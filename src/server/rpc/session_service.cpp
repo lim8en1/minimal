@@ -360,6 +360,8 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
                 queued.target_seq = event.rewind().target_seq();
             } else if (event.rewind().redo()) {
                 queued.redo = true;
+            } else if (event.rewind().step()) {
+                queued.step = true;
             }
             session.SubmitRewind(queued);
             return;

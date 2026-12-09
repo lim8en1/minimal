@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "minimal/agent/injection_queue.hpp"
+#include "minimal/agent/policy.hpp"
 
 namespace minimal::agent {
 
@@ -22,7 +23,25 @@ RewindOutcome TranscriptRewinder::Rewind(std::int64_t target_seq) {
         return RewindOutcome::Refused("rewind target " + std::to_string(target_seq) +
                                       " is not an active user message");
     }
+    return CutBefore(target_seq);
+}
 
+RewindOutcome TranscriptRewinder::StepBack() {
+    // Newest first, through the reader, so discarded rows are already gone: a
+    // repeated step walks back one assistant message at a time.
+    std::optional<std::int64_t> before;
+    while (true) {
+        const auto page = reader_.GetMessages(session_id_, before, kStepBackScanPageSize);
+        for (const auto& stored : page.messages) {
+            if (stored.message.role == llm::Role::Assistant) return CutBefore(stored.seq);
+        }
+        if (!page.has_more || page.messages.empty()) break;
+        before = page.messages.back().seq;
+    }
+    return RewindOutcome::Refused("nothing to step back: no model reply in the transcript");
+}
+
+RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
     // Everything that can fail on a READ happens before the cut: the rebuilt
     // working set is loaded (and trimmed to the kept prefix) first, so a
     // failed load refuses the rewind with the durable transcript untouched

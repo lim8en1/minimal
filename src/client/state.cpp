@@ -2227,6 +2227,13 @@ void AppState::SendRewind(const std::string& session_id, std::optional<int64_t> 
     });
 }
 
+void AppState::SendStepBack(const std::string& session_id) {
+    SendOnStream(session_id, "step back", [](v1::ClientEvent& ev) {
+        ev.mutable_rewind()->set_step(true);
+        return true;
+    });
+}
+
 // The /pause // /resume guard. The lookup is TAB-keyed (GetDetails matches
 // tab.info.tab_id): the state of the session the user is LOOKING at, which is
 // what "already paused" means. It used to be fed FocusedSessionId() -- a ULID

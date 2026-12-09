@@ -967,6 +967,11 @@ public:
     // redo=true to restore the most recently discarded tail.
     void SendRewind(const std::string& session_id, std::optional<int64_t> target_seq, bool redo);
 
+    // The same wire event's `step` action: undo the model's newest step (its
+    // reply and that reply's tool results). The SERVER resolves the position
+    // -- no client-side scan, so a trimmed scrollback window cannot misname it.
+    void SendStepBack(const std::string& session_id);
+
     // The client has no other way to let a user target a rewind -- raw
     // transcript seq numbers are never surfaced in the UI. Scans the tab's
     // current scrollback window backward for the n-th (1 = most recent)
