@@ -620,8 +620,9 @@ void Session::RunOneCommand(const QueuedCommand& command) {
 bool Session::SubmitRewind(QueuedRewind request) {
     // Malformed before queued: neither action named. The queue would only
     // defer the same answer, and nothing about it depends on the worker.
-    if (!request.redo && request.target_seq < 0) {
-        EmitOrWarn(SessionEvent{SessionError{"rewind request names neither a target seq nor a redo"}},
+    if (!request.redo && !request.step && request.target_seq < 0) {
+        EmitOrWarn(SessionEvent{SessionError{
+                       "rewind request names no target seq, redo, or step"}},
                    "malformed rewind refusal");
         return false;
     }
@@ -701,12 +702,18 @@ void Session::RunOneRewind(const QueuedRewind& request) {
     }
     try {
         TranscriptRewinder rewinder(params_.session_id, *store_, *history_reader_, *loop_, logger_);
-        const RewindOutcome outcome =
-            request.redo ? rewinder.Redo() : rewinder.Rewind(request.target_seq);
+        const RewindOutcome outcome = request.redo   ? rewinder.Redo()
+                                      : request.step ? rewinder.StepBack()
+                                                     : rewinder.Rewind(request.target_seq);
         if (outcome.refusal) {
             EmitRewindRefusal(*outcome.refusal);
             return;
         }
+        // A step back leaves the prompt it cut after unanswered at the
+        // history's end. That is the user's chosen position, not a steer that
+        // missed its turn: the steering sweep must not answer it with a
+        // provider call nobody asked for (the next prompt does that).
+        last_turn_natural_ = false;
         observers_.NotifySessionRewound(InfoSnapshot(), outcome.truncated_to_seq);
         EmitSessionRewound(outcome.truncated_to_seq, outcome.active_last_seq);
     } catch (const std::exception& e) {

@@ -691,7 +691,7 @@ TEST_CASE("FindRewindTargetSeq refuses once the window is trimmed",
 // never refetched the restored ones. Quiesces the RPC queue first so a stale
 // pre-rewind page cannot reapply over the event's effect (the fetches and the
 // rewind are not ordered against each other on the wire).
-TEST_CASE("a rewind trims the tab's scrollback; redo clears it for a refetch",
+TEST_CASE("a rewind trims the tab's scrollback; redo clears it; a step back trims one reply",
           "[app_state][rewind]") {
     ClientFixture fixture;
     fixture.ScriptSteps({testing::TextResponse("first reply"), testing::TextResponse("second reply")});
@@ -757,6 +757,16 @@ TEST_CASE("a rewind trims the tab's scrollback; redo clears it for a refetch",
     }
     REQUIRE(rows(tab) == 0);
     REQUIRE(wait_rows(sid, tab, 4));   // the restored transcript refetches whole
+
+    // STEP BACK: the server resolves the newest assistant row itself and cuts
+    // just that reply -- the prompt it answered stays in the window.
+    REQUIRE(quiesce());
+    app.SendStepBack(sid);
+    const auto stepped = std::chrono::steady_clock::now() + 5s;
+    while (rows(tab) != 3 && std::chrono::steady_clock::now() < stepped) {
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(rows(tab) == 3);
 }
 
 TEST_CASE("subagent grouping and focus via OnSubagentSpawned", "[app_state]") {

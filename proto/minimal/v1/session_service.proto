@@ -144,6 +144,12 @@ message RewindRequest {
     // while nothing has been appended since -- after the fork the rows are
     // gone and redo answers "nothing to redo".
     bool redo = 2;
+    // Step back: discard the newest model STEP -- the latest active assistant
+    // message and everything after it (its tool results, late completions).
+    // The server resolves the position itself; the transcript then ends at
+    // the user message that step answered, and the next prompt continues
+    // from there. The same mark as a rewind: redo restores it.
+    bool step = 3;
   }
 }
 
