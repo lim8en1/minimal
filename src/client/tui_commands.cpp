@@ -3,8 +3,9 @@
 // offered in /-autocomplete; one without is a server command whose `run`
 // intercepts particular forms and returns false for the rest.
 //
-// /rewind and /redo are client-native ClientEvents, not server Commands (the
-// client resolves "N user turns back" to a seq itself); /new, /detach-session
+// /rewind, /back and /redo are client-native ClientEvents, not server Commands
+// (the client resolves "N user turns back" to a seq itself; /back leaves the
+// position to the server); /new, /detach-session
 // and /theme are client operations the server has no part in; /pause and
 // /resume send SetPausedEvent directly (a /-command would queue for the worker
 // and land only at a turn boundary -- the delay pause exists to avoid). Bare
@@ -55,6 +56,18 @@ void TuiApp::RegisterClientCommands() {
             FocusedNotice("/redo needs a session; send a message to start one first");
         } else {
             app_->SendRewind(sid, std::nullopt, /*redo=*/true);
+        }
+        return true;
+    }});
+    // One model step rather than a whole user turn: drops a bad reply or tool
+    // call (and its results) while keeping the prompt that led to it.
+    router.Add({"back", "undo the model's last step (its reply and tool results)", false, true,
+                [this](const CommandInvocationText&) {
+        const std::string sid = app_->FocusedSessionId();
+        if (sid.empty()) {
+            FocusedNotice("/back needs a session; send a message to start one first");
+        } else {
+            app_->SendStepBack(sid);
         }
         return true;
     }});

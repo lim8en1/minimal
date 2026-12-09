@@ -56,10 +56,19 @@ public:
 
     // Cuts the active transcript before `target_seq`.
     RewindOutcome Rewind(std::int64_t target_seq);
+    // Cuts before the newest active assistant message: undoes one model step
+    // (its reply and the tool results answering it) instead of a whole user
+    // turn. An assistant boundary never splits a tool-call pair either -- the
+    // results live after their tool_use -- so no snap rule is needed.
+    RewindOutcome StepBack();
     // Restores the tail the most recent rewind discarded.
     RewindOutcome Redo();
 
 private:
+    // The cut itself, shared by Rewind and StepBack: `target_seq` is an
+    // already-validated active position.
+    RewindOutcome CutBefore(std::int64_t target_seq);
+
     std::string session_id_;
     session::HistoryStore& store_;
     const session::SessionReader& reader_;

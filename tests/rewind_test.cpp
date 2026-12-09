@@ -633,3 +633,88 @@ TEST_CASE("rewinding into a discarded branch is refused", "[rewind][session]") {
     CHECK(rewound->active_last_seq() == -1);
     CHECK(fx.db.LastMessageSeq(fx.row.session_id) == -1);
 }
+
+// --- Step back (one model step, not a whole user turn) -----------------------
+
+TEST_CASE("a step back drops the newest model step and keeps its prompt",
+          "[rewind][session][step]") {
+    SqliteSessionFixture fx;
+    fx.registry.Register(std::make_unique<testing::FakeTool>("probe", tools::ToolCategory::ReadOnly));
+    fx.Start();
+    // One turn of two steps: a tool call, then the final reply.
+    // seqs: go=0, tool_use=1, tool_result=2, done=3.
+    fx.Script(testing::ToolUseResponse("call-1", "probe"));
+    fx.RunTurn("go", "done");
+    fx.DrainQueue();
+
+    // First step back: the final reply goes; the tool round stays.
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.step = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    auto events = fx.DrainQueue();
+    const auto* rewound = fx.FindRewound(events);
+    REQUIRE(rewound != nullptr);
+    CHECK(rewound->truncated_to_seq() == 3);
+    CHECK(rewound->active_last_seq() == 2);
+    CHECK(fx.FindError(events) == nullptr);
+
+    // Second step back: the tool call AND its result go together -- the cut
+    // never orphans a tool_result. The prompt itself survives.
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.step = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    events = fx.DrainQueue();
+    rewound = fx.FindRewound(events);
+    REQUIRE(rewound != nullptr);
+    CHECK(rewound->truncated_to_seq() == 1);
+    CHECK(rewound->active_last_seq() == 0);
+    CHECK(TextAt(fx.db, fx.row.session_id, 0) == "go");
+
+    // The next turn runs on the kept prompt plus the new one.
+    // No provider call in between: the prompt left unanswered at the end is
+    // the user's chosen position, not a steer for the sweep to answer.
+    REQUIRE(fx.provider->requests().size() == 2);
+    fx.RunTurn("again", "ok");
+    REQUIRE(fx.provider->requests().size() == 3);
+    const auto& last = fx.provider->requests().back();
+    REQUIRE(last.messages.size() == 2);
+    CHECK(llm::TextOf(last.messages[0]) == "go");
+    CHECK(llm::TextOf(last.messages[1]) == "again");
+}
+
+TEST_CASE("a step back is redoable like a rewind", "[rewind][session][step]") {
+    SqliteSessionFixture fx;
+    fx.Start();
+    fx.RunTurn("first", "re: first");
+
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.step = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    fx.DrainQueue();
+    CHECK(fx.db.LastMessageSeq(fx.row.session_id) == 0);
+
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.redo = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    const auto events = fx.DrainQueue();
+    const auto* rewound = fx.FindRewound(events);
+    REQUIRE(rewound != nullptr);
+    CHECK(rewound->active_last_seq() == 1);
+    CHECK(TextAt(fx.db, fx.row.session_id, 1) == "re: first");
+}
+
+TEST_CASE("a step back with no model reply is refused on the wire",
+          "[rewind][session][step]") {
+    SqliteSessionFixture fx;
+    fx.Start();
+    fx.RunTurn("first", "re: first");
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.step = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    fx.DrainQueue();
+
+    // Only the user prompt is left: nothing to step back over.
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{.step = true}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    const auto events = fx.DrainQueue();
+    const auto* error = fx.FindError(events);
+    REQUIRE(error != nullptr);
+    CHECK(error->message().find("nothing to step back") != std::string::npos);
+    CHECK(fx.FindRewound(events) == nullptr);
+    CHECK(fx.db.LastMessageSeq(fx.row.session_id) == 0);
+}

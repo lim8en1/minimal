@@ -37,12 +37,14 @@ struct QueuedCommand {
 
 // One traversal request for the session worker. A rewind cuts the ACTIVE
 // transcript before target_seq (the target must be an active, text-bearing
-// user message); a redo restores the tail the most recent rewind discarded.
+// user message); a redo restores the tail the most recent rewind discarded; a
+// step cuts before the newest active assistant message, resolved on the worker.
 // See ARCHITECTURE.md "Session traversal" and the RewindRequest proto comment
 // for the mark/fork/reclaim model.
 struct QueuedRewind {
-    std::int64_t target_seq = -1;  // meaningful only when redo == false
+    std::int64_t target_seq = -1;  // meaningful only when neither redo nor step
     bool redo = false;
+    bool step = false;
 };
 
 // One client-driven run-mode change (shift+tab) is NOT a work item: like

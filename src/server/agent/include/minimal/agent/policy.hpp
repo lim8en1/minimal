@@ -41,6 +41,14 @@ inline constexpr std::int64_t kEstimatedJsonNumberBytes = 8;
 inline constexpr int kDefaultContextPriority = 100;
 inline constexpr int kSignalContextPriority = 50;
 
+// --- session traversal ----------------------------------------------------------
+
+// Rows per page while a step-back scans the active tail, newest first, for the
+// latest assistant message. That message is almost always within the last
+// few rows (its tool results, a late completion); paging only bounds the odd
+// transcript where it is not.
+inline constexpr int kStepBackScanPageSize = 32;
+
 // --- bounded queues: ceilings against a runaway producer, not tuning knobs ----
 
 // The session worker's queue (turns, commands, rewinds). One turn can run for
