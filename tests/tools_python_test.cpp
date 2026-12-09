@@ -92,9 +92,8 @@ void WaitFor(const std::function<bool()>& predicate, std::chrono::milliseconds b
 struct Injected {
     std::vector<llm::Message> messages;
     std::mutex mu;
-    // The injection carries a tool-result user message keyed to the original
-    // tool_use_id (the background-bash shape): ToolResultBlock wrapping
-    // TextBlocks -- look inside it.
+    // The injection is a task-result notification (the background-bash
+    // shape, llm::MakeTaskResultMessage): plain TextBlocks only.
     bool Has(const std::string& needle) {
         std::lock_guard<std::mutex> lock(mu);
         for (const auto& message : messages) {
@@ -103,15 +102,18 @@ struct Injected {
                     std::get<llm::TextBlock>(block).text.find(needle) != std::string::npos) {
                     return true;
                 }
-                if (std::holds_alternative<llm::ToolResultBlock>(block)) {
-                    for (const auto& inner : std::get<llm::ToolResultBlock>(block).content) {
-                        if (std::holds_alternative<llm::TextBlock>(inner) &&
-                            std::get<llm::TextBlock>(inner).text.find(needle) !=
-                                std::string::npos) {
-                            return true;
-                        }
-                    }
-                }
+            }
+        }
+        return false;
+    }
+
+    // A ToolResultBlock here would be a SECOND tool_result for an already
+    // answered tool_use_id, which the provider APIs reject outright.
+    bool AnyToolResultBlock() {
+        std::lock_guard<std::mutex> lock(mu);
+        for (const auto& message : messages) {
+            for (const auto& block : message.content) {
+                if (std::holds_alternative<llm::ToolResultBlock>(block)) return true;
             }
         }
         return false;
@@ -1075,6 +1077,9 @@ TEST_CASE("an async request injects its result keyed to the original tool_use_id
     WaitFor([&] { return injected->Has("completed"); }, std::chrono::seconds(10));
     CHECK(injected->Has("[python " + *id + " completed]"));
     CHECK(injected->Has("42"));
+    // Keyed to the original call as a notification, not a second tool_result.
+    CHECK(injected->Has(std::string(llm::kTaskResultTag) + " tool_use_id=\"tu_async\""));
+    CHECK_FALSE(injected->AnyToolResultBlock());
     CHECK(interp->alive());
 }
 
