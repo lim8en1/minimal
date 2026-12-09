@@ -597,12 +597,13 @@ void Interpreter::InjectAsync(const Pending& p) {
     std::string text = FormatOutcome(p.id, p.outcome, 0, settings_.max_output_bytes, &spill);
     text = ok ? text + "\n[python " + p.id + " completed]"
               : "[python " + p.id + " failed]\n" + text;
-    llm::ToolResultBlock block;
-    block.tool_use_id = p.handles.tool_use_id;
-    block.is_error = !ok;
-    block.content.push_back(llm::TextBlock{std::move(text)});
+    // A task-result notification, never a ToolResultBlock: the call that
+    // started this request was already answered ("py-N started" / the sync
+    // wait's demotion notice), and a second tool_result for that tool_use_id
+    // is a hard 400 on every provider (see llm::MakeTaskResultMessage).
     if (p.handles.schedule_injection &&
-        !p.handles.schedule_injection(llm::Message{llm::Role::User, {std::move(block)}})) {
+        !p.handles.schedule_injection(
+            llm::MakeTaskResultMessage(p.handles.tool_use_id, !ok, text))) {
         logger_.warn("python[{}]: {} result dropped; session already terminating", pid_, p.id);
     }
 }
