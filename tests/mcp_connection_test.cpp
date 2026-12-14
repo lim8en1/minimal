@@ -79,6 +79,9 @@ public:
     }
 
     ~CountingRawHttpServer() {
+        // shutdown() first: on Linux, close() alone does not wake a thread
+        // blocked in accept(), and the join below would hang forever.
+        ::shutdown(listener_, SHUT_RDWR);
         ::close(listener_);
         if (thread_.joinable()) thread_.join();
     }

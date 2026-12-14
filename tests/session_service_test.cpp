@@ -425,7 +425,12 @@ public:
     }
 
     ~JevStubServer() {
-        if (listen_fd_ >= 0) ::close(listen_fd_);
+        if (listen_fd_ >= 0) {
+            // shutdown() first: on Linux, close() alone does not wake a thread
+            // blocked in accept(), and the join below would hang forever.
+            ::shutdown(listen_fd_, SHUT_RDWR);
+            ::close(listen_fd_);
+        }
         if (thread_.joinable()) thread_.join();
     }
 
