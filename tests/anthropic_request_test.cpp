@@ -227,6 +227,41 @@ TEST_CASE("BuildRequestBody: a whitespace-only tool result serializes as a marke
     CHECK(block["content"] == "(no output)");
 }
 
+TEST_CASE("BuildRequestBody: whitespace-only text blocks are dropped, never sent blank",
+          "[anthropic_request][invariant]") {
+    // The API rejects them ("text content blocks must contain non-whitespace
+    // text"), and a persisted one is resent on every later request. A turn
+    // left with nothing is skipped like any fully-dropped message, so its
+    // neighbors still alternate.
+    llm::ToolUseBlock tool_use;
+    tool_use.id = "toolu_1";
+    tool_use.name = "read";
+    tool_use.input = nlohmann::json::object();
+    Fixture fixture({
+        llm::Message{llm::Role::User, {llm::TextBlock{"go"}}},
+        llm::Message{llm::Role::Assistant, {llm::TextBlock{"\n\n"}, tool_use}},
+    });
+    fixture.request.model = "claude-opus-5";
+    fixture.request.max_tokens = 1024;
+
+    const nlohmann::json messages = ParseBody(fixture.request)["messages"];
+    REQUIRE(messages.size() == 2);
+    REQUIRE(messages[1]["content"].size() == 1);
+    CHECK(messages[1]["content"][0]["type"] == "tool_use");
+
+    Fixture blank({
+        llm::Message{llm::Role::User, {llm::TextBlock{"one"}}},
+        llm::Message{llm::Role::Assistant, {llm::TextBlock{" \n"}}},
+        llm::Message{llm::Role::User, {llm::TextBlock{"two"}}},
+    });
+    blank.request.model = "claude-opus-5";
+    blank.request.max_tokens = 1024;
+    const nlohmann::json folded = ParseBody(blank.request)["messages"];
+    REQUIRE(folded.size() == 1);   // the blank turn is gone; the user turns fold
+    CHECK(folded[0]["role"] == "user");
+    CHECK(folded[0]["content"].size() == 2);
+}
+
 TEST_CASE("BuildRequestBody: unsigned thinking blocks are dropped on replay",
           "[anthropic_request]") {
     // An unsigned block cannot be replayed (the API rejects or silently

@@ -94,21 +94,26 @@ std::string SessionIdRoutingValue(const llm::ChatRequest& request) {
     return {};
 }
 
+// Whitespace-only text is treated as absent on the wire. The APIs trim it to
+// empty and then reject the request -- Anthropic's "text content blocks must
+// contain non-whitespace text", strict OpenAI-compatible backends' "Each
+// message must include content or tool calls" -- and a PERSISTED row of it
+// (a model turn that was just "\n", a command whose output was a bare
+// newline) wedges the session: it is resent on every later request.
+bool IsBlank(std::string_view text) {
+    return text.find_first_not_of(" \t\r\n\f\v") == std::string_view::npos;
+}
+
 std::string JoinResultContent(const std::vector<llm::ToolResultContentBlock>& content) {
     std::string joined;
     for (const auto& block : content) {
         // ToolResultContentBlock is variant<TextBlock> only -- see message.hpp.
         joined += std::get<llm::TextBlock>(block).text;
     }
-    // A whitespace-only tool result survives the executor's empty check and
-    // lands here from a PERSISTED row (see the sibling guard in
-    // anthropic_request.cpp): strict OpenAI-compatible backends (Databricks
-    // via LiteLLM: "Each message must include content or tool calls") trim it
-    // to empty and 400, which wedges the session on a transcript row it
-    // cannot rewrite. A visible marker keeps the request accepted.
-    if (joined.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
-        return "(no output)";
-    }
+    // A tool result cannot be dropped (its tool call needs it), so a blank one
+    // becomes a visible marker. The executor already does this for new
+    // results; this covers rows persisted before it did.
+    if (IsBlank(joined)) return "(no output)";
     return joined;
 }
 
@@ -285,15 +290,15 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         // message is either all TextBlocks or all ToolResultBlocks, never
         // mixed, so labeling a flush as "user" here is always correct.
         const auto flush_user_text = [&]() {
-            if (!pending_text.empty()) {
+            if (!IsBlank(pending_text)) {  // see IsBlank
                 WireMessage user;
                 user.head = R"({"role":"user","content":)";
                 user.content_is_string = true;
                 AppendStringValue(user.content, pending_text);
                 user.tail = "}";
                 emit_message(std::move(user));
-                pending_text.clear();
             }
+            pending_text.clear();
         };
 
         for (const auto& block : message.content) {
@@ -325,6 +330,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             // ThinkingBlock has no chat-completions equivalent -- dropped silently.
         }
 
+        if (IsBlank(pending_text)) pending_text.clear();  // see IsBlank
         if (message.role == llm::Role::User) {
             flush_user_text();
         } else if (pending_text.empty() && first_tool_call) {

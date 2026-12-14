@@ -40,21 +40,27 @@ void AppendStringValue(std::string& out, std::string_view value) {
                                       nlohmann::json::error_handler_t::replace);
 }
 
+// Whitespace-only text is treated as absent on the wire. The APIs trim it to
+// empty and then reject the request -- Anthropic's "text content blocks must
+// contain non-whitespace text", strict OpenAI-compatible backends' "Each
+// message must include content or tool calls" -- and a PERSISTED row of it
+// (a model turn that was just "\n", a command whose output was a bare
+// newline) wedges the session: it is resent on every later request.
+bool IsBlank(std::string_view text) {
+    return text.find_first_not_of(" \t\r\n\f\v") == std::string_view::npos;
+}
+
 std::string JoinResultContent(const std::vector<llm::ToolResultContentBlock>& content) {
     std::string joined;
     for (const auto& block : content) {
         // ToolResultContentBlock is variant<TextBlock> only -- see message.hpp.
         joined += std::get<llm::TextBlock>(block).text;
     }
-    // A whitespace-only tool result survives the executor's empty check and
-    // lands here from a PERSISTED row (see the sibling guard in
-    // openai_request.cpp): the API trims it to empty and rejects the request,
-    // which wedges the session on a transcript row it cannot rewrite. A
-    // visible marker keeps the request accepted; it is also truer to what the
-    // operator saw than silence.
-    if (joined.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
-        return "(no output)";
-    }
+    // A tool result cannot be dropped (its tool_use needs it), so a blank one
+    // becomes a visible marker -- also truer to what the operator saw than
+    // silence. The executor already does this for new results; this covers
+    // rows persisted before it did.
+    if (IsBlank(joined)) return "(no output)";
     return joined;
 }
 
@@ -252,6 +258,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
         };
         for (const auto& block : message.content) {
             if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                if (IsBlank(text->text)) continue;  // see IsBlank
                 std::string item = R"({"type":"text","text":)";
                 AppendStringValue(item, text->text);
                 item += '}';
