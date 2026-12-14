@@ -711,6 +711,27 @@ TEST_CASE("a tool with no output still yields a non-empty result block", "[tool_
     CHECK_FALSE(TextOf(block).empty());
 }
 
+TEST_CASE("a whitespace-only tool result is replaced, not passed through",
+          "[tool_executor]") {
+    // The wire-facing reason: a bare "\n" result is NOT empty, so the empty
+    // check above lets it through -- and a strict OpenAI-compatible backend
+    // (Databricks via LiteLLM: "Each message must include content or tool
+    // calls") trims it to empty and 400s, wedging the session on a result
+    // that is already persisted. Whitespace is treated as no output.
+    Fixture f;
+    f.AddTool("newliney", ToolCategory::ReadOnly, /*result_text=*/"\n \t");
+    UnreachablePermissionChecker checker;
+
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto block = executor.Run("tu1", "newliney", nlohmann::json::object(), ctx);
+
+    CHECK_FALSE(block.is_error);
+    REQUIRE_FALSE(block.content.empty());
+    CHECK(TextOf(block) == "(no output)");
+}
+
 TEST_CASE("an unknown tool is an error result, not a crash", "[tool_executor]") {
     Fixture f;
     UnreachablePermissionChecker checker;

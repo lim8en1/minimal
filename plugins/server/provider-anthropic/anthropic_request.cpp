@@ -46,6 +46,15 @@ std::string JoinResultContent(const std::vector<llm::ToolResultContentBlock>& co
         // ToolResultContentBlock is variant<TextBlock> only -- see message.hpp.
         joined += std::get<llm::TextBlock>(block).text;
     }
+    // A whitespace-only tool result survives the executor's empty check and
+    // lands here from a PERSISTED row (see the sibling guard in
+    // openai_request.cpp): the API trims it to empty and rejects the request,
+    // which wedges the session on a transcript row it cannot rewrite. A
+    // visible marker keeps the request accepted; it is also truer to what the
+    // operator saw than silence.
+    if (joined.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
+        return "(no output)";
+    }
     return joined;
 }
 
