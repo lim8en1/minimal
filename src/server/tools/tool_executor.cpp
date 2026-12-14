@@ -660,10 +660,18 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
         llm::ToolResultBlock block;
         block.tool_use_id = prepared.tool_use_id;
         block.is_error = result.is_error;
-        // Never emit an empty text block: `touch x` succeeds silently, and an empty
-        // block is a hard 400 on the Anthropic wire format. Systemic here rather than
-        // per-tool, since any tool can produce no output.
-        if (result.content_text.empty()) result.content_text = "(no output)";
+        // Never emit an empty or whitespace-only text block: `touch x` succeeds
+        // silently, and an empty block is a hard 400 on the Anthropic wire
+        // format -- while a whitespace-only one (a command whose whole output
+        // is a bare newline) passes every empty() check and still gets trimmed
+        // to empty by strict OpenAI-compatible backends (Databricks via
+        // LiteLLM rejects it with "Each message must include content or tool
+        // calls"), wedging the session on a result that is already persisted.
+        // Systemic here rather than per-tool, since any tool can produce no
+        // output.
+        if (result.content_text.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
+            result.content_text = "(no output)";
+        }
         block.content.push_back(llm::TextBlock{std::move(result.content_text)});
         block.display = std::move(result.display);
         return block;

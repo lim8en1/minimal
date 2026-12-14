@@ -188,6 +188,24 @@ TEST_CASE("BuildRequestBody: a tool_result's display payload never reaches the m
     CHECK_FALSE(body["messages"][0].contains("display"));
 }
 
+TEST_CASE("BuildRequestBody: a whitespace-only tool result serializes as a marker, "
+         "never as trimmable-to-empty content", "[openai_request][invariant]") {
+    // The executor replaces whitespace-only results before they are persisted,
+    // but the store can already hold one from before that guard existed (a
+    // command whose whole output was a bare newline). Strict backends trim
+    // such content to empty and 400 ("Each message must include content or
+    // tool calls" on Databricks via LiteLLM), wedging the session on a row it
+    // cannot rewrite -- so the WIRE is the last line of defense.
+    llm::ToolResultBlock result{"call_1", {llm::TextBlock{"\n"}}, false};
+    Fixture fixture({llm::Message{llm::Role::User, {result}}});
+
+    const nlohmann::json messages = ParseBody(fixture.request)["messages"];
+
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0]["role"] == "tool");
+    CHECK(messages[0]["content"] == "(no output)");
+}
+
 TEST_CASE("BuildRequestBody: ThinkingBlock is dropped silently", "[openai_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,

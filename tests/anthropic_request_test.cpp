@@ -208,6 +208,25 @@ TEST_CASE("BuildRequestBody: a tool_result's display payload never reaches the m
     CHECK_FALSE(body["messages"][0]["content"][0].contains("display"));
 }
 
+TEST_CASE("BuildRequestBody: a whitespace-only tool result serializes as a marker, "
+         "never as trimmable-to-empty content", "[anthropic_request][invariant]") {
+    // Same rule and same reason as openai_request's variant: the store can
+    // hold a whitespace-only result from before the executor's guard existed,
+    // and the API trims it to empty and rejects the request. The wire is the
+    // last line of defense for a row the session cannot rewrite.
+    llm::ToolResultBlock result;
+    result.tool_use_id = "toolu_1";
+    result.content = {llm::TextBlock{"\n"}};
+    Fixture fixture({llm::Message{llm::Role::User, {result}}});
+    fixture.request.model = "claude-opus-5";
+    fixture.request.max_tokens = 1024;
+
+    const nlohmann::json body = ParseBody(fixture.request);
+    const auto& block = body["messages"][0]["content"][0];
+    CHECK(block["type"] == "tool_result");
+    CHECK(block["content"] == "(no output)");
+}
+
 TEST_CASE("BuildRequestBody: unsigned thinking blocks are dropped on replay",
           "[anthropic_request]") {
     // An unsigned block cannot be replayed (the API rejects or silently
