@@ -206,6 +206,29 @@ TEST_CASE("BuildRequestBody: a whitespace-only tool result serializes as a marke
     CHECK(messages[0]["content"] == "(no output)");
 }
 
+TEST_CASE("BuildRequestBody: whitespace-only text is absent on the wire, never blank content",
+          "[openai_request][invariant]") {
+    // A persisted model turn that was just "\n" is resent on every later
+    // request; strict backends trim it to empty and 400 ("Each message must
+    // include content or tool calls"), wedging the session.
+    Fixture fixture({
+        llm::Message{llm::Role::User, {llm::TextBlock{"go"}}},
+        llm::Message{llm::Role::Assistant, {llm::TextBlock{"\n\n"}}},
+        llm::Message{llm::Role::Assistant,
+                     {llm::TextBlock{" \n"}, llm::ToolUseBlock{"call_1", "read", nlohmann::json::object()}}},
+    });
+
+    const nlohmann::json messages = ParseBody(fixture.request)["messages"];
+
+    // The text-only blank turn is skipped; the one with a tool call keeps the
+    // call and carries null content, like any text-less tool-call turn.
+    REQUIRE(messages.size() == 2);
+    CHECK(messages[0]["role"] == "user");
+    CHECK(messages[1]["role"] == "assistant");
+    CHECK(messages[1]["content"].is_null());
+    CHECK(messages[1]["tool_calls"].size() == 1);
+}
+
 TEST_CASE("BuildRequestBody: ThinkingBlock is dropped silently", "[openai_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
