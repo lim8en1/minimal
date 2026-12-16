@@ -73,11 +73,17 @@ public:
         spec_.name = kPluginName;
         spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
+        // No status for dropped or blocked work: without the rule below the
+        // model marked such items completed to look done. And nothing re-shows
+        // the list after a compaction (it is stored, not in the context), so
+        // the model is told to view it.
         spec_.definition.description =
             "Maintain this session's task checklist. Track multi-step work: create the full "
             "list up front with op=set, then mark items in_progress before starting and "
-            "completed as soon as each finishes. The list is visible to the user and "
-            "survives context compaction.";
+            "completed as soon as each finishes. Never mark completed what was not done: if an "
+            "item is dropped or blocked, rewrite its text to say so (e.g. 'BLOCKED: needs API "
+            "key') and leave it pending. The list is visible to the user and kept across "
+            "context compaction; after a compaction, call op=view to see it again.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
