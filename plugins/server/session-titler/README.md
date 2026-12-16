@@ -39,7 +39,7 @@ optional cosmetic plugin must not disable it.
 | `model` | *(empty = the session's own model)* | `<provider>/<model>` override. The default costs no second connection. Set a small model to spend less. |
 | `max_tokens` | `64` | Max tokens for the title request. Enough for a non-reasoning model; a **reasoning model** (like the example's `gpt-5-mini`) spends hidden tokens first and needs far more, or the reply comes back empty. That case logs a warning naming this key. |
 | `input_char_budget` | `2000` | The first user message is truncated to this before it is sent (a prompt can carry inlined @-mention file content; only enough to title by is needed). |
-| `prompt` | *(empty = built-in instruction)* | Overrides the default titling instruction. |
+| `prompt` | *(empty = built-in instruction)* | Replaces the default titling instruction (the system prompt). The first message always arrives as the user turn inside `<message>` tags, so an override should say to title it, not answer it. |
 
 ## Enabled state
 

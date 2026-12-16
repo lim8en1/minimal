@@ -291,8 +291,9 @@ TEST_CASE("ProcessJob titles from the session's own model by default", "[titler]
     CHECK(request.system.has_value());
     CHECK(*request.system == session_titler::DefaultPrompt());
     REQUIRE(request.messages.size() == 1);
+    // Fenced, so the titling model names the message instead of answering it.
     CHECK(std::get<llm::TextBlock>(request.messages[0].content[0]).text ==
-          "please fix the login bug");
+          "<message>\nplease fix the login bug\n</message>");
 }
 
 TEST_CASE("ProcessJob truncates the first user text to the input budget", "[titler]") {
@@ -314,7 +315,7 @@ TEST_CASE("ProcessJob truncates the first user text to the input budget", "[titl
     REQUIRE(support.provider->requests().size() == 1);
     // 5 code points, 10 bytes -- never a split sequence.
     CHECK(std::get<llm::TextBlock>(support.provider->requests()[0].messages[0].content[0])
-              .text == long_text.substr(0, 10));
+              .text == "<message>\n" + long_text.substr(0, 10) + "\n</message>");
 }
 
 TEST_CASE("ProcessJob routes a configured model override through ResolveModelRef",
