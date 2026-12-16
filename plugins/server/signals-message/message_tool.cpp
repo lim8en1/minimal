@@ -32,9 +32,7 @@ public:
             "boundary, or immediately if it is idle and wakes on signals. A session that "
             "did not subscribe to signals at startup drops the message; you are told. "
             "target_session is a session id, not a name (children learn their parent's id "
-            "at spawn). A signal to your own id is refused -- delayed self-reminders are a "
-            "timer's job. In content, say what happened and what, if anything, the "
-            "recipient should do.";
+            "at spawn). A signal to your own id is refused.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -98,8 +96,7 @@ public:
                 // described inputs this tool had already checked.
                 return target == ctx.session_id
                            ? Error("message_session cannot target the calling session "
-                                   "itself -- self-reminders are a timer's job, not a "
-                                   "signal")
+                                   "itself; a signal to your own id is refused")
                            : Error("message_session could not identify the calling session "
                                    "(empty caller id) -- the signal was refused");
             case agent::SignalDelivery::kDropped:
