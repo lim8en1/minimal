@@ -1,0 +1,87 @@
+#pragma once
+
+// Memory entries are markdown files -- readable, editable by hand, and for
+// project scope committed with the project:
+//
+//   fact           <worktree>/.agents/memory/<name>.md     <config>/memory/<name>.md
+//   learned skill  <worktree>/.agents/skills/<name>/SKILL.md  <config>/skills/<name>/SKILL.md
+//
+// A fact's frontmatter holds name, description and (when set) pinned: true. A
+// learned skill is an ordinary SKILL.md whose frontmatter says learned: true;
+// the skills plugin loads it like any other skill, and deleting that line
+// hands the skill over to the operator (it leaves the memory budget). Memory
+// manages learned skills only in the two directories it writes to.
+//
+// Every entry has a cost: the bytes it puts into every session's context.
+// The rendering and the cost come from the same functions below, so the
+// budget always measures what is actually shown.
+
+#include <cstddef>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace minimal::memory {
+
+enum class EntryType { kFact, kSkill };
+enum class Scope { kProject, kGlobal };
+
+const char* TypeName(EntryType type);   // "fact" | "skill"
+const char* ScopeName(Scope scope);     // "project" | "global"
+
+struct Entry {
+    EntryType type = EntryType::kFact;
+    Scope scope = Scope::kProject;
+    std::string name;
+    std::string description;
+    std::string body;
+    bool pinned = false;  // facts only
+    std::filesystem::path path;  // the fact's .md, or the skill's SKILL.md
+    // Non-empty: the file could not be read or parsed. Such an entry is not
+    // shown to the model and costs nothing; the memory view lists it so the
+    // operator can fix or delete it.
+    std::string error;
+};
+
+// Where the entries a session sees live.
+struct Locations {
+    std::filesystem::path project_root;  // the worktree root; empty = no project
+    // False: the project's entries are neither shown nor written (a cloned
+    // repository's pinned "facts" would otherwise be standing instructions).
+    bool project_trusted = false;
+    std::filesystem::path config_dir;
+};
+
+std::filesystem::path FactsDir(Scope scope, const Locations& where);
+std::filesystem::path SkillsDir(Scope scope, const Locations& where);
+
+// One scope's facts and learned skills, sorted by name. Never throws.
+std::vector<Entry> ScanScope(Scope scope, const Locations& where);
+// What a session sees: global entries, plus the project's when it is trusted.
+std::vector<Entry> ScanVisible(const Locations& where);
+// The project's entries whatever its trust: the trust prompt's inventory and
+// the "not loaded" notice.
+std::size_t CountProjectEntries(const std::filesystem::path& project_root);
+
+// The Memory section's renderings, and the cost each puts into context. A
+// learned skill's cost is its line in the skill tool's listing.
+std::string RenderPinned(const Entry& entry);
+std::string RenderLine(const Entry& entry);
+std::size_t CostBytes(const Entry& entry);
+int EstimateTokens(std::size_t bytes);
+int CostTokens(const Entry& entry);
+int TotalTokens(const std::vector<Entry>& entries);
+
+// The file an entry is stored as (frontmatter + body).
+std::string FormatEntryFile(const Entry& entry);
+// Creates the directory and writes the file atomically. False + error on
+// failure, the original left untouched.
+bool WriteEntry(const Entry& entry, std::string& error);
+// Removes a fact's file, or a learned skill's SKILL.md and then its
+// directory when nothing else is left in it.
+bool DeleteEntry(const Entry& entry, std::string& error);
+
+// The first kPreviewChars of the body on one line.
+std::string Preview(const std::string& body);
+
+}  // namespace minimal::memory

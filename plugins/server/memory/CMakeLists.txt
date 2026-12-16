@@ -1,15 +1,9 @@
 minimal_add_plugin(memory
     plugin.cpp
-    runtime_factory.cpp
     memory_settings.cpp
-    memory_store.cpp
-    embedding_http.cpp
-    embedding_sidecar.cpp
-    embedding_service.cpp
-    search.cpp
-    ingest.cpp
-    tagger.cpp
-    tools_read.cpp
-    tools_write.cpp
+    memory_files.cpp
+    memory_runtime.cpp
+    memory_tools.cpp
+    memory_section.cpp
     memory_command.cpp
-    context_index.cpp)
+    memory_endpoint.cpp)

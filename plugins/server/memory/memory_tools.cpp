@@ -1,0 +1,370 @@
+// memory_save, memory_read and memory_forget.
+//
+// The descriptions are prompts: they were written against the
+// prompt-writing checklist (goal: later sessions act on what was saved
+// without being asked; a saved entry is worth its place in the budget), and
+// are reviewed as a whole with the Memory section (memory_section.cpp) and
+// the skill tool's listing. Change one, re-read the others.
+
+#include <algorithm>
+#include <system_error>
+
+#include "memory_runtime.hpp"
+#include "minimal/common/utf8.hpp"
+#include "minimal/tools/tool.hpp"
+#include "policy.hpp"
+
+namespace minimal::memory {
+namespace {
+
+std::string Dump(const nlohmann::json& j) {
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+tools::ToolResult Ok(const nlohmann::json& body) { return {false, Dump(body)}; }
+tools::ToolResult Error(std::string message) { return {true, std::move(message)}; }
+
+std::string StringField(const nlohmann::json& input, const char* key) {
+    const auto it = input.find(key);
+    return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+bool ValidName(const std::string& name) {
+    if (name.empty() || name.size() > kMaxNameChars) return false;
+    if (name.front() == '-' || name.back() == '-') return false;
+    char previous = 0;
+    for (const char c : name) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (!ok || (c == '-' && previous == '-')) return false;
+        previous = c;
+    }
+    return true;
+}
+
+std::string OneLine(std::string_view text) {
+    std::string out;
+    bool space = false;
+    for (const char c : text) {
+        if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+            space = !out.empty();
+            continue;
+        }
+        if (space) out += ' ';
+        space = false;
+        out += c;
+    }
+    return out;
+}
+
+nlohmann::json Budget(const std::vector<Entry>& visible, int total) {
+    return {{"used", TotalTokens(visible)}, {"total", total}};
+}
+
+const Entry* FindNamed(const std::vector<Entry>& entries, const std::string& name) {
+    const auto it = std::find_if(entries.begin(), entries.end(),
+                                 [&](const Entry& e) { return e.name == name; });
+    return it == entries.end() ? nullptr : &*it;
+}
+
+std::string NamesOf(const std::vector<Entry>& entries) {
+    if (entries.empty()) return "nothing is saved";
+    std::string out = "saved entries: ";
+    for (std::size_t i = 0; i < entries.size(); ++i) out += (i ? ", " : "") + entries[i].name;
+    return out;
+}
+
+tools::ToolCategory WriteCategory(const MemoryRuntime& runtime) {
+    return runtime.Settings()->writes_prompt ? tools::ToolCategory::FileWrite
+                                             : tools::ToolCategory::ReadOnly;
+}
+
+// --- memory_save -----------------------------------------------------------------
+
+class MemorySaveTool final : public tools::Tool {
+public:
+    explicit MemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
+        spec_.name = "memory_save";
+        spec_.category = WriteCategory(*runtime_);
+        spec_.definition.name = spec_.name;
+        spec_.definition.description =
+            "Save a fact or a workflow for future sessions. Saved entries share one token "
+            "budget and are shown in every future session -- a pinned fact in full, any other "
+            "entry as its one-line description -- so save only what a future session would "
+            "otherwise get wrong or have to work out again: a decision and its reason, a "
+            "preference the user stated, a non-obvious fact about the environment, a workflow "
+            "that took several attempts to get right. Do not save task progress, a summary of "
+            "this session, or anything the project's files, docs or git history already "
+            "record. Saving under an existing name replaces that entry. If the entry does not "
+            "fit the budget, nothing is saved and the error lists the saved entries by cost: "
+            "make room or tell the user.";
+        spec_.definition.input_schema = {
+            {"type", "object"},
+            {"properties",
+             {{"type",
+               {{"type", "string"},
+                {"enum", {"fact", "skill"}},
+                {"description",
+                 "fact: something to know. skill: step-by-step instructions for a task, loaded "
+                 "on demand with the skill tool."}}},
+              {"scope",
+               {{"type", "string"},
+                {"enum", {"project", "global"}},
+                // Without a rule and a default, "everywhere" read as the safe
+                // choice and project facts leaked into every other project.
+                {"description",
+                 "project: anything about or depending on the current project -- its content, "
+                 "conventions, commands, decisions, people, state of work. global: only what "
+                 "holds wherever the user works -- their own preferences, facts about them, "
+                 "know-how not tied to any one project. If it names or depends on this "
+                 "project, it is project. When unsure, project."}}},
+              {"name",
+               {{"type", "string"},
+                {"description",
+                 "Lowercase words joined by hyphens, e.g. deploy-staging. The entry's id for "
+                 "memory_read, memory_forget and the skill tool."}}},
+              {"description",
+               {{"type", "string"},
+                {"description",
+                 "One line, the part future sessions always see. For a fact: the fact itself, "
+                 "so the line alone is usually enough (\"staging deploys run `make "
+                 "deploy-stg`, never kubectl apply\"). For a skill: what it does and when to "
+                 "load it."}}},
+              {"body",
+               {{"type", "string"},
+                {"description",
+                 "The full text: a fact's details and reasons, or a skill's steps."}}},
+              {"pinned",
+               {{"type", "boolean"},
+                {"description",
+                 "Facts only. true: the full body is shown in every session -- for standing "
+                 "rules and preferences that apply to most work. The whole body then counts "
+                 "against the budget, not just the description line."}}}}},
+            {"required", {"type", "scope", "name", "description", "body"}}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+
+    // The prompt shows what would be remembered, not a JSON blob.
+    tools::PermissionDisclosure Disclose(const nlohmann::json& input,
+                                         const tools::ToolContext& ctx) const override {
+        (void)ctx;
+        tools::PermissionDisclosure disclosure;
+        disclosure.summary = "remember " + StringField(input, "type") + " " +
+                             StringField(input, "name") + " (" + StringField(input, "scope") +
+                             (input.value("pinned", false) ? ", pinned" : "") +
+                             "): " + OneLine(StringField(input, "description"));
+        disclosure.complete = true;
+        return disclosure;
+    }
+
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        auto& rt = *runtime_;
+        const auto settings = rt.Settings();
+        Entry entry;
+        const std::string type = StringField(input, "type");
+        if (type != "fact" && type != "skill") return Error("type must be \"fact\" or \"skill\"");
+        entry.type = type == "skill" ? EntryType::kSkill : EntryType::kFact;
+        const std::string scope = StringField(input, "scope");
+        if (scope != "project" && scope != "global") {
+            return Error("scope must be \"project\" or \"global\"");
+        }
+        entry.scope = scope == "global" ? Scope::kGlobal : Scope::kProject;
+
+        entry.name = StringField(input, "name");
+        if (!ValidName(entry.name)) {
+            return Error("name must be lowercase letters and digits in words joined by single "
+                         "hyphens (e.g. deploy-staging), at most " +
+                         std::to_string(kMaxNameChars) + " characters");
+        }
+        entry.description = OneLine(StringField(input, "description"));
+        if (entry.description.empty()) return Error("description is empty");
+        if (common::CountCodePoints(entry.description) > kMaxDescriptionChars) {
+            return Error("description is longer than " + std::to_string(kMaxDescriptionChars) +
+                         " characters -- one line; details belong in the body");
+        }
+        entry.body = StringField(input, "body");
+        if (OneLine(entry.body).empty()) return Error("body is empty");
+        if (entry.body.size() > static_cast<std::size_t>(settings->max_body_bytes)) {
+            return Error("body is longer than " + std::to_string(settings->max_body_bytes) +
+                         " bytes -- keep the durable point, or split it into entries");
+        }
+        entry.pinned = input.value("pinned", false);
+        if (entry.pinned && entry.type == EntryType::kSkill) {
+            return Error("pinned applies to facts only; a skill is loaded when needed");
+        }
+
+        const Locations where = rt.LocationsFor(ctx.project_root);
+        if (entry.scope == Scope::kProject) {
+            if (where.project_root.empty()) {
+                return Error("no project is bound to this session; use scope \"global\"");
+            }
+            if (!where.project_trusted) {
+                return Error("this project is not trusted, so its memory is not loaded and "
+                             "nothing can be saved to it. Ask the user to run /trust-directory, "
+                             "or save it with scope \"global\" if it holds beyond this project");
+            }
+        }
+        entry.path = entry.type == EntryType::kFact
+                         ? FactsDir(entry.scope, where) / (entry.name + ".md")
+                         : SkillsDir(entry.scope, where) / entry.name / "SKILL.md";
+
+        std::lock_guard<std::mutex> lock(rt.write_mu);
+        const std::vector<Entry> visible = ScanVisible(where);
+        bool replaced = false;
+        for (const auto& existing : visible) {
+            if (existing.name != entry.name) continue;
+            if (existing.type == entry.type && existing.scope == entry.scope) {
+                replaced = true;
+                continue;
+            }
+            return Error("the name " + entry.name + " is taken by a " + TypeName(existing.type) +
+                         " (" + ScopeName(existing.scope) +
+                         "): choose another name, or memory_forget that entry first");
+        }
+        if (entry.type == EntryType::kSkill && !replaced) {
+            std::error_code ec;
+            if (std::filesystem::exists(entry.path, ec)) {
+                return Error("a skill named " + entry.name +
+                             " already exists and was not saved to memory: choose another name");
+            }
+        }
+        if (auto over = OverBudget(visible, entry, settings->budget_tokens)) return Error(*over);
+
+        std::string error;
+        if (!WriteEntry(entry, error)) return Error("memory_save: " + error);
+
+        std::vector<Entry> after = visible;
+        after.erase(std::remove_if(after.begin(), after.end(),
+                                   [&](const Entry& e) {
+                                       return e.name == entry.name && e.type == entry.type &&
+                                              e.scope == entry.scope;
+                                   }),
+                    after.end());
+        after.push_back(entry);
+        nlohmann::json result{{"saved", entry.name},
+                              {"type", TypeName(entry.type)},
+                              {"scope", ScopeName(entry.scope)},
+                              {"tokens", CostTokens(entry)},
+                              {"budget", Budget(after, settings->budget_tokens)}};
+        if (replaced) result["replaced"] = true;
+        if (entry.type == EntryType::kSkill) {
+            // The skill tool's listing is fixed when the session starts.
+            result["note"] = "loadable now with the skill tool; it appears in the skill list "
+                             "from the next session";
+        }
+        return Ok(result);
+    }
+
+private:
+    std::shared_ptr<MemoryRuntime> runtime_;
+    tools::ToolSpec spec_;
+};
+
+// --- memory_read -----------------------------------------------------------------
+
+class MemoryReadTool final : public tools::Tool {
+public:
+    explicit MemoryReadTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
+        spec_.name = "memory_read";
+        spec_.category = tools::ToolCategory::ReadOnly;
+        spec_.definition.name = spec_.name;
+        spec_.definition.description =
+            "The full text of a saved entry, by the name the Memory section lists it under.";
+        spec_.definition.input_schema = {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", {"name"}}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        const std::string name = StringField(input, "name");
+        const auto visible = ScanVisible(runtime_->LocationsFor(ctx.project_root));
+        const Entry* entry = FindNamed(visible, name);
+        if (entry == nullptr) return Error("no saved entry named \"" + name + "\"; " + NamesOf(visible));
+        if (!entry->error.empty()) {
+            return Error("the entry " + name + " cannot be read: " + entry->error);
+        }
+        nlohmann::json result{{"name", entry->name},
+                              {"type", TypeName(entry->type)},
+                              {"scope", ScopeName(entry->scope)},
+                              {"description", entry->description},
+                              {"body", entry->body}};
+        if (entry->pinned) result["pinned"] = true;
+        return Ok(result);
+    }
+
+private:
+    std::shared_ptr<MemoryRuntime> runtime_;
+    tools::ToolSpec spec_;
+};
+
+// --- memory_forget ---------------------------------------------------------------
+
+class MemoryForgetTool final : public tools::Tool {
+public:
+    explicit MemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime)
+        : runtime_(std::move(runtime)) {
+        spec_.name = "memory_forget";
+        spec_.category = WriteCategory(*runtime_);
+        spec_.definition.name = spec_.name;
+        spec_.definition.description =
+            "Delete a saved entry -- fact or skill -- by name: when it is wrong or outdated, or "
+            "to make room in the budget. No future session will see it.";
+        spec_.definition.input_schema = {
+            {"type", "object"},
+            {"properties", {{"name", {{"type", "string"}}}}},
+            {"required", {"name"}}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+
+    tools::PermissionDisclosure Disclose(const nlohmann::json& input,
+                                         const tools::ToolContext& ctx) const override {
+        (void)ctx;
+        tools::PermissionDisclosure disclosure;
+        disclosure.summary = "forget " + StringField(input, "name");
+        disclosure.complete = true;
+        return disclosure;
+    }
+
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        auto& rt = *runtime_;
+        const std::string name = StringField(input, "name");
+        const Locations where = rt.LocationsFor(ctx.project_root);
+        std::lock_guard<std::mutex> lock(rt.write_mu);
+        std::vector<Entry> visible = ScanVisible(where);
+        const auto it = std::find_if(visible.begin(), visible.end(),
+                                     [&](const Entry& e) { return e.name == name; });
+        if (it == visible.end()) {
+            return Error("no saved entry named \"" + name + "\"; " + NamesOf(visible));
+        }
+        std::string error;
+        if (!DeleteEntry(*it, error)) return Error("memory_forget: " + error);
+        const std::string type = TypeName(it->type);
+        const std::string scope = ScopeName(it->scope);
+        visible.erase(it);
+        return Ok({{"forgotten", name},
+                   {"type", type},
+                   {"scope", scope},
+                   {"budget", Budget(visible, rt.Settings()->budget_tokens)}});
+    }
+
+private:
+    std::shared_ptr<MemoryRuntime> runtime_;
+    tools::ToolSpec spec_;
+};
+
+}  // namespace
+
+std::unique_ptr<tools::Tool> MakeMemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) {
+    return std::make_unique<MemorySaveTool>(std::move(runtime));
+}
+std::unique_ptr<tools::Tool> MakeMemoryReadTool(std::shared_ptr<MemoryRuntime> runtime) {
+    return std::make_unique<MemoryReadTool>(std::move(runtime));
+}
+std::unique_ptr<tools::Tool> MakeMemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime) {
+    return std::make_unique<MemoryForgetTool>(std::move(runtime));
+}
+
+}  // namespace minimal::memory

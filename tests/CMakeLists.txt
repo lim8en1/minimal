@@ -152,24 +152,18 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     plugin_storage_test.cpp
     plugin_rpc_test.cpp
     checklist_test.cpp
-    # The memory plugin: store, search, tools, embedding backends, tagger and
-    # context index are pure plugin logic over core headers; plugin.cpp (the
-    # extern "C" entry points) stays out, like every other bundled plugin.
-    # Same pattern as checklist above.
+    # The memory plugin: files, budget, tools, section, command and endpoint
+    # are pure plugin logic over core headers; plugin.cpp (the extern "C"
+    # entry points) stays out, like every other bundled plugin. Same pattern
+    # as checklist above.
     memory_test.cpp
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_store.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_settings.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/embedding_http.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/embedding_sidecar.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/embedding_service.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/search.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/ingest.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/tagger.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/tools_read.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/tools_write.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_files.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_runtime.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_tools.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_section.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_command.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/context_index.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/memory/runtime_factory.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/memory/memory_endpoint.cpp"
     # The checklist-VIEW client plugin: model (header-only), feed and panel
     # view are pure plugin logic over the ClientApi/FocusProvider seams,
     # compiled in with stub seams; checklist_view_plugin.cpp (the extern "C"
@@ -537,11 +531,6 @@ target_link_libraries(minimal_tests PRIVATE
     minimal_re2
     # node sources are compiled in too; the validator comes with them.
     nlohmann_json_schema_validator::validator
-    # memory sources are compiled directly into the test binary (see the
-    # sources list above), same as every other bundled plugin's non-entry-
-    # point sources; the sidecar backend spawns a plain python subprocess
-    # (minimal::sidecar, already in server_core), so unlike the old onnx
-    # backend there is no extra native dependency to keep plugin-only.
     minimal_tree_sitter_bash)
 
 # Scripted stdio MCP server spawned by the MCP tests as a real child process

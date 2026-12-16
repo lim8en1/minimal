@@ -31,8 +31,8 @@ minimal/
                                   #   tools-python, provider-openai, provider-anthropic,
                                   #   commands-core, commands-md, checklist, signals-message,
                                   #   session-titler (shipped disabled -- see naming),
-                                  #   cost-tracker, tool-ask, memory (shipped disabled --
-                                  #   see its own README)
+                                  #   cost-tracker, tool-ask, memory (see its own
+                                  #   README)
     client/                       # logo (the ASCII-banner start view)
   bundled/                    # non-code assets that ship WITH the binary
     prompts/{compression,subagent}.md  # all of it copied into the config dir by
@@ -1164,7 +1164,7 @@ Core never names a plugin, a plugin's tool, or a plugin's directory layout: a pl
 | OpenAI provider (`provider-openai`) | **Bundled plugin** | Two-method interface; the obvious thing to fork. |
 | Anthropic provider (`provider-anthropic`) | **Bundled plugin** | Same rationale as `provider-openai` — two-method interface, obvious to fork. Its "@effort" variant wire shape (`thinking: {budget_tokens: N}`) is a second, sibling kind-keyed registry (`VariantParamsRegistry`, `llm/variant_params.hpp`) alongside `ModelCatalogRegistry`/`MetadataCatalogRegistry` — same additive, non-capability-query rationale, registered under the plugin's own kind string ("anthropic"). Core's dispatcher (`VariantParametersFor`) falls back to the generic `reasoning_effort` shape for any kind with no registered provider. |
 | Built-in `/`-commands (`commands-core`, `commands-md`) | **Bundled plugins** | Built-in commands split across two bundled plugins by authoring shape — native C++ (`commands-core`) vs. markdown-declared, opencode-compatible (`commands-md`) — not nine one-off plugins. |
-| `memory` (tools + `/memory` command) | **Bundled plugin, shipped disabled** | The model's durable lesson store — DB-backed, with embedding search behind a swappable backend seam (http or a local sidecar process) and an optional LLM enrichment pass. Shipped disabled: it writes to disk on the model's own initiative, and under the http strategy sends entry text to an external endpoint. |
+| `memory` (tools + `/memory` command + the `memory-view` client plugin) | **Bundled plugin pair** | Facts and learned skills the model saves for later sessions, as markdown files under one token budget. Everything saved is in every session's context (pinned facts in full, the rest as one line), so recall never depends on the model thinking to search; a save that does not fit fails and makes the model curate. Project entries live in the project and load only for a trusted one. |
 | llama.cpp KV-cache commands (`llamacpp-kv`) | **Deferred to v1.x+** | Retained below as the worked example that drove the plugin design, not shipped in v1. |
 | `spawn_subagent` tool | **Core** | Entry point to the core subagent loop; making it a plugin means exposing session *creation* across the ABI to relocate a thin wrapper. |
 | Skills (`skills`: the `skill` tool, its permission model, the listing and preloads) | **Bundled plugin** | Prompt content a preset opts into; its gate is a plugin permission model, its listing and preloads are preset extensions. Disabled, no skill concept remains. |

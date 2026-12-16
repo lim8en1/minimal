@@ -1,7 +1,7 @@
 ---
 name: review
 description: Investigates and QAs code.
-allowed_tools: ["ask_user", "checklist", "memory_search", "memory_get", "skill"]
+allowed_tools: ["ask_user", "checklist", "memory_read", "skill"]
 plugins: ["tools-fs", "tools-search", "tools-bash"]
 tool_sources: {}
 permission_mode:

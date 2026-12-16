@@ -1,95 +1,99 @@
 #pragma once
 
-// The plugin's shared state and its entry points: one store, one embedding
-// service (possibly unconfigured = lexical only), one tagger (possibly
-// disabled), shared by the tools, the /memory command and the context index.
+// The plugin's shared state and entry points: the live settings, where
+// entries live, and the session -> project map the memory view needs. Shared
+// by the tools, the /memory command, the context section and the view
+// endpoint.
 
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <unordered_map>
 
-#include "embedding_service.hpp"
+#include "memory_files.hpp"
 #include "memory_settings.hpp"
-#include "minimal/common/live_value.hpp"
-#include "memory_store.hpp"
-#include "tagger.hpp"
-
 #include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/session_observer.hpp"
 #include "minimal/commands/command.hpp"
+#include "minimal/common/live_value.hpp"
 
-namespace minimal::tools {
-class Tool;
+namespace minimal::config {
+class ProjectTrustQuery;
 }
 namespace minimal::plugins {
-class ServiceRegistry;
+class PluginEndpoint;
+}
+namespace minimal::tools {
+class Tool;
 }
 
 namespace minimal::memory {
 
 struct MemoryRuntime {
-    // The settings, swapped by minimal_plugin_reconfigure (live fields only;
-    // the embedding backend and the tools' shape are restart). Read through
-    // Settings() at the point of use, never cached across calls.
+    // Swapped by minimal_plugin_reconfigure. Read through Settings() at the
+    // point of use, never cached across calls.
     std::shared_ptr<common::LiveValue<MemorySettings>> live;
     std::shared_ptr<const MemorySettings> Settings() const { return live->Get(); }
 
-    // Declaration order is destruction order reversed: the tagger (which
-    // uses both) stops first, then the embedding worker, then the store.
-    std::unique_ptr<MemoryStore> store;
-    std::unique_ptr<EmbeddingService> embeddings;  // non-null
-    std::unique_ptr<Tagger> tagger;                // non-null; inert when disabled
+    std::filesystem::path config_dir;  // global entries live under it
+    // Null: no gate (a host without the trust service, tests).
+    const config::ProjectTrustQuery* trust = nullptr;
 
-    // Workers start on first use, not at registration: the tagger resolves
-    // its model through a core service that is only wired after plugins
-    // load, and a server that never touches memory should not spawn the
-    // embedding sidecar.
-    std::once_flag workers_started;
+    // Serializes memory_save / memory_forget / the view's delete across
+    // sessions: the budget check and the write are one step.
+    std::mutex write_mu;
+
+    // Which project each live session works in, recorded when its context is
+    // built and dropped when it ends: the memory view addresses a session,
+    // and only the server knows its project.
+    std::mutex roots_mu;
+    std::unordered_map<std::string, std::filesystem::path> session_roots;
+
+    // The entries a session rooted at `session_root` sees, and where it saves.
+    // An empty root (no session) means global only.
+    Locations LocationsFor(const std::filesystem::path& session_root) const;
+    void RememberSession(const std::string& session_id, const std::filesystem::path& root);
+    void ForgetSession(const std::string& session_id);
+    std::optional<std::filesystem::path> RootOf(const std::string& session_id);
 };
 
-// Builds the whole runtime from the plugin's config. Never throws: on any
-// failure (the store cannot open -- corrupt, unreadable, written by a newer
-// binary; disk errors) it returns null and fills `error`. A bundled plugin
-// whose registration throws aborts server startup, and an optional feature
-// must never take the harness down with it -- the caller degrades instead.
-std::shared_ptr<MemoryRuntime> BuildMemoryRuntime(const nlohmann::json& config,
-                                                  const std::filesystem::path& data_dir,
-                                                  plugins::ServiceRegistry* services,
-                                                  std::string& error);
+// The project an entry belongs to: the nearest enclosing directory holding
+// .git (a directory normally, a FILE in a linked worktree), falling back to
+// the session root itself -- stable across subdirectories, and works without
+// git.
+std::filesystem::path WorktreeRoot(const std::filesystem::path& session_root);
 
-// Idempotent; every entry point (tools, command, context index) calls it.
-inline void StartWorkers(MemoryRuntime& runtime) {
-    std::call_once(runtime.workers_started, [&] {
-        runtime.embeddings->Start();
-        runtime.tagger->Start();
-    });
-}
+// What saving `candidate` would leave: nullopt when it fits, else the
+// over-budget message listing the entries by cost. `visible` is what the
+// session sees now; an entry with the candidate's name, type and scope is the
+// one being replaced and does not count.
+std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const Entry& candidate,
+                                      int budget_tokens);
 
-// scope=project resolves to the enclosing worktree root: walk up from the
-// session root to the nearest directory holding .git (a directory normally,
-// a FILE in a linked worktree), falling back to the session root itself. So
-// project scope is stable across subdirectories, and works without git.
-std::filesystem::path WorktreeRoot(const std::filesystem::path& project_root);
+std::unique_ptr<tools::Tool> MakeMemorySaveTool(std::shared_ptr<MemoryRuntime> runtime);
+std::unique_ptr<tools::Tool> MakeMemoryReadTool(std::shared_ptr<MemoryRuntime> runtime);
+std::unique_ptr<tools::Tool> MakeMemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime);
 
-// What a session rooted at `session_root` may see: global rows plus its own
-// project's rows.
-ScopeFilter VisibleFrom(const std::filesystem::path& session_root);
-
-std::unique_ptr<tools::Tool> MakeMemorySearchTool(std::shared_ptr<MemoryRuntime> runtime);
-std::unique_ptr<tools::Tool> MakeMemoryGetTool(std::shared_ptr<MemoryRuntime> runtime);
-std::unique_ptr<tools::Tool> MakeMemoryStoreTool(std::shared_ptr<MemoryRuntime> runtime);
-std::unique_ptr<tools::Tool> MakeMemoryUpdateTool(std::shared_ptr<MemoryRuntime> runtime);
-std::unique_ptr<tools::Tool> MakeMemoryDeleteTool(std::shared_ptr<MemoryRuntime> runtime);
-
-// /memory: status, tags maintenance, purge, reindex.
+// /memory: opens the memory view; `/memory status` answers in text.
 std::unique_ptr<commands::Command> MakeMemoryCommand(std::shared_ptr<MemoryRuntime> runtime);
-// /memory when the runtime could not be built: says why, does nothing else.
+// /memory when the plugin could not start: says why, does nothing else.
 std::unique_ptr<commands::Command> MakeMemoryUnavailableCommand(std::string reason);
 
-// The "Memory" section pre-filled into each session's context.
-std::shared_ptr<agent::ContextContributor> MakeMemoryIndexContributor(
+// The "Memory" section of each session's context; records the session's
+// project for the view.
+std::shared_ptr<agent::ContextContributor> MakeMemorySectionContributor(
     std::shared_ptr<MemoryRuntime> runtime);
-// The same rendering, callable directly (tests, /memory index).
-std::string RenderMemoryIndex(MemoryRuntime& runtime, const std::filesystem::path& session_root);
+// The same rendering, callable directly (tests). Empty when there is nothing
+// to say.
+std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root);
+
+// Drops a session's project when the session ends.
+std::shared_ptr<agent::SessionObserver> MakeSessionRootObserver(
+    std::shared_ptr<MemoryRuntime> runtime);
+
+// The memory view's endpoint (memory_endpoint.cpp).
+std::unique_ptr<plugins::PluginEndpoint> MakeMemoryEndpoint(std::shared_ptr<MemoryRuntime> runtime);
 
 }  // namespace minimal::memory

@@ -1,0 +1,111 @@
+// The "Memory" section of each session's context (the core
+// context-contributor seam): every saved entry the session sees, pinned facts
+// in full and the rest as one line each. The budget guarantees it all fits,
+// so the model never has to search for what it might have saved -- recall is
+// by construction, not by initiative.
+//
+// A prompt: reviewed with the memory tools' descriptions (memory_tools.cpp)
+// and the skill tool's listing as one whole. Rendered once per session and
+// frozen with the rest of the system context, so the prompt cache stays
+// stable; entries saved during the session show from the next one.
+
+#include <algorithm>
+
+#include "memory_runtime.hpp"
+
+namespace minimal::memory {
+namespace {
+
+class MemorySectionContributor final : public agent::ContextContributor {
+public:
+    explicit MemorySectionContributor(std::shared_ptr<MemoryRuntime> runtime)
+        : runtime_(std::move(runtime)) {}
+
+    std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
+        runtime_->RememberSession(request.session_id, request.project_root);
+        std::string body = RenderMemorySection(*runtime_, request.project_root);
+        if (body.empty()) return std::nullopt;
+        return agent::ContextSection{"Memory", std::move(body)};
+    }
+
+private:
+    std::shared_ptr<MemoryRuntime> runtime_;
+};
+
+class SessionRootObserver final : public agent::SessionObserver {
+public:
+    explicit SessionRootObserver(std::shared_ptr<MemoryRuntime> runtime)
+        : runtime_(std::move(runtime)) {}
+    void OnSessionEnded(const agent::SessionInfo& info) override {
+        runtime_->ForgetSession(info.session_id);
+    }
+
+private:
+    std::shared_ptr<MemoryRuntime> runtime_;
+};
+
+}  // namespace
+
+std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root) {
+    const Locations where = runtime.LocationsFor(session_root);
+    std::vector<Entry> entries = ScanVisible(where);
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                 [](const Entry& e) { return !e.error.empty(); }),
+                  entries.end());
+
+    std::string untrusted;
+    if (!where.project_root.empty() && !where.project_trusted) {
+        if (const std::size_t count = CountProjectEntries(where.project_root)) {
+            untrusted = "This project has " + std::to_string(count) +
+                        (count == 1 ? " saved entry that is" : " saved entries that are") +
+                        " not loaded because the project is not trusted; the user can run "
+                        "/trust-directory to load them.\n";
+        }
+    }
+    if (entries.empty()) return untrusted;
+
+    std::string pinned;
+    std::string facts;
+    std::string skills;
+    bool any_global = false;
+    for (const auto& entry : entries) {
+        any_global = any_global || entry.scope == Scope::kGlobal;
+        if (entry.type == EntryType::kSkill) {
+            skills += (skills.empty() ? "" : ", ") + entry.name;
+        } else if (entry.pinned) {
+            pinned += RenderPinned(entry);
+        } else {
+            facts += RenderLine(entry);
+        }
+    }
+
+    const int budget = runtime.Settings()->budget_tokens;
+    const int used = TotalTokens(entries);
+    std::string out =
+        "Facts and skills saved in earlier sessions. Pinned facts are standing rules: follow "
+        "them. Every other fact is shown as its one-line summary; when one bears on what you "
+        "are doing and you need its details, read the full text with memory_read. Load a saved "
+        "skill with the skill tool when its description fits the task.";
+    if (any_global) out += " (global) marks an entry saved for every project.";
+    out += "\nBudget: " + std::to_string(used) + " of " + std::to_string(budget) + " tokens used";
+    out += used > budget ? " -- over budget: saving fails until entries are forgotten.\n" : ".\n";
+    out += untrusted;
+    if (!pinned.empty()) out += "\nPinned facts:\n" + pinned;
+    if (!facts.empty()) out += "\nFacts:\n" + facts;
+    if (!skills.empty()) {
+        out += "\nSaved skills (described in the skill tool's list): " + skills + "\n";
+    }
+    return out;
+}
+
+std::shared_ptr<agent::ContextContributor> MakeMemorySectionContributor(
+    std::shared_ptr<MemoryRuntime> runtime) {
+    return std::make_shared<MemorySectionContributor>(std::move(runtime));
+}
+
+std::shared_ptr<agent::SessionObserver> MakeSessionRootObserver(
+    std::shared_ptr<MemoryRuntime> runtime) {
+    return std::make_shared<SessionRootObserver>(std::move(runtime));
+}
+
+}  // namespace minimal::memory
