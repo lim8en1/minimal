@@ -103,6 +103,14 @@ ftxui::Element WithGutter(ftxui::Element body, ftxui::Color gutter,
     return hbox({separatorCharacter(glyph) | color(gutter), text(" "), std::move(body) | flex});
 }
 
+// `row` with its clock stamp right-aligned after it. The gap is the stamp's
+// own leading spaces: the flex filler between the two is zero once the row
+// overflows, which glued a duration straight onto the stamp ("12ms21:58:44").
+ftxui::Element WithStamp(ftxui::Element row, const std::string& stamp, const Theme& theme) {
+    using namespace ftxui;
+    return hbox({std::move(row) | flex, text("  " + stamp) | color(theme.ColorFor("system_message"))});
+}
+
 // Rows that stack without a blank line between them while collapsed: a turn
 // of ten tool calls is a ten-line list, not thirty lines of chrome.
 bool IsCompact(ChatRowKind kind) {
@@ -454,8 +462,7 @@ ftxui::Element ChatView::RenderLiveToolRow(const plugins::ToolActivity& tool) co
     if (show_timestamps_ && tool.started_at_unix_ms >= 0) {
         const auto stamp = FormatClockTime(tool.started_at_unix_ms);
         if (!stamp.empty()) {
-            row = hbox({std::move(row) | flex,
-                        text(stamp) | color(theme_.ColorFor("system_message"))});
+            row = WithStamp(std::move(row), stamp, theme_);
         }
     }
     return row;
@@ -764,8 +771,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     i < row_timestamps_.size()) {
                     const auto stamp = FormatClockTime(row_timestamps_[i]);
                     if (!stamp.empty()) {
-                        parts[0] = hbox({std::move(parts[0]) | flex,
-                                         text(stamp) | color(theme_.ColorFor("system_message"))});
+                        parts[0] = WithStamp(std::move(parts[0]), stamp, theme_);
                     }
                 }
                 std::size_t part_index = 0;
@@ -846,8 +852,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     i < row_timestamps_.size()) {
                     const auto stamp = FormatClockTime(row_timestamps_[i]);
                     if (!stamp.empty()) {
-                        parts[0] = hbox({std::move(parts[0]) | flex,
-                                         text(stamp) | color(theme_.ColorFor("system_message"))});
+                        parts[0] = WithStamp(std::move(parts[0]), stamp, theme_);
                     }
                 }
                 // ONE spy per PART, not one per row: a row's rendered extent

@@ -85,27 +85,35 @@ std::string InputSummary(const nlohmann::json& input) {
     }
 }
 
-// The single-line merge of the above, for a caller (the LIVE tool row) that
+std::string FirstLineSummary(std::string_view text) {
+    std::vector<std::string_view> lines;
+    for (std::size_t start = 0; start <= text.size();) {
+        auto end = text.find('\n', start);
+        if (end == std::string_view::npos) end = text.size();
+        auto line = text.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        lines.push_back(line);
+        start = end + 1;
+    }
+    const auto blank = [](std::string_view line) {
+        return line.find_first_not_of(" \t") == std::string_view::npos;
+    };
+    while (!lines.empty() && blank(lines.back())) lines.pop_back();
+    std::size_t first = 0;
+    while (first < lines.size() && blank(lines[first])) ++first;
+    if (first >= lines.size()) return {};
+    std::string summary(lines[first]);
+    if (const std::size_t more = lines.size() - first - 1; more > 0) {
+        summary += " … +" + std::to_string(more) + (more == 1 ? " line" : " lines");
+    }
+    return summary;
+}
+
+// The single-line form of the above, for a caller (the LIVE tool row) that
 // has no room for the persisted view's per-kind styling and just wants the
 // best available one-liner.
 std::string OneLineSummary(std::string summary) {
-    if (summary.find('\n') != std::string::npos ||
-        summary.find('\r') != std::string::npos) {
-        std::string joined;
-        joined.reserve(summary.size());
-        for (const char c : summary) {
-            if (c == '\r') continue;
-            if (c == '\n') {
-                // A space, not a visible break glyph: an ambiguous-width
-                // character here would itself drift the columns this exists
-                // to keep aligned.
-                if (!joined.empty() && joined.back() != ' ') joined += ' ';
-            } else {
-                joined += c;
-            }
-        }
-        summary = std::move(joined);
-    }
+    if (summary.find('\n') != std::string::npos) summary = FirstLineSummary(summary);
     if (summary.size() > kLiveToolSummaryBytes) {
         summary = common::TruncateUtf8Bytes(summary, kLiveToolSummaryBytes) + "…";
     }
