@@ -38,24 +38,27 @@ public:
         spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Find files by glob pattern (supports *, ?, [...], {a,b} and **). Returns paths "
-            "sorted by modification time, newest first, capped at head_limit with a footer "
-            "stating the total when more exist. Paths are relative to the project root, "
-            "not to the `path` argument.";
+            "Find files by glob pattern (supports *, ?, [...], {a,b} and **); matching "
+            "directories are listed too, ending in `/`. Returns paths newest first (by "
+            "modification time), capped at head_limit with a footer stating the total when more "
+            "exist. Paths are relative to the project root, not to `path`.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"pattern",
                {{"type", "string"},
                 {"description",
-                 "Glob relative to `path`: `src/**/*.cpp`, `*.md`, `**/*.{hpp,cpp}`"}}},
+                 "Anchored at `path`: `*.md` matches only files directly in it; use `**/*.md` "
+                 "for every depth, `src/**/*.{hpp,cpp}` for one subtree"}}},
               {"path",
                {{"type", "string"},
-                {"description", "Directory to search, relative to the project root "
-                                "or absolute within it (default: project root)"}}},
+                {"description", "Directory to search (default: project root), relative to the "
+                                "project root, or absolute. A path outside the project needs "
+                                "permission and may be refused."}}},
               {"head_limit",
                {{"type", "integer"},
-                {"description", "Maximum paths to return (default 200)"}}}}},
+                {"description", "Maximum paths to return. Omitted or <= 0: a default applies; "
+                                "over the cap: clipped (the footer says so)."}}}}},
             {"required", nlohmann::json::array({"pattern"})}};
     }
 
@@ -264,7 +267,10 @@ public:
 
         // Early stops and skips, in the order the non-empty footer uses.
         std::vector<std::string> notes;
-        if (stats.timed_out) notes.push_back("stopped early: timeout");
+        if (stats.timed_out) {
+            notes.push_back("stopped early: timeout -- results are partial; narrow `path` or "
+                            "`pattern`, do not rerun unchanged");
+        }
         if (stats.cancelled) notes.push_back("stopped early: cancelled");
         if (stats.skipped_entries > 0) {
             notes.push_back(std::to_string(stats.skipped_entries) +
@@ -302,8 +308,11 @@ public:
         // one failure mode worse than a truncation.
         const bool partial = stats.timed_out || stats.cancelled;
         if (total > static_cast<int>(kept.size())) {
+            // glob has no offset: the footer names the levers that do exist,
+            // or the model reruns the same call hoping for the next page.
             out += "(" + std::string(partial ? "at least " : "") + std::to_string(total) +
-                   " total; showing newest " + std::to_string(kept.size()) + ")\n";
+                   " total; showing newest " + std::to_string(kept.size()) +
+                   ". No paging: narrow pattern or path, or raise head_limit up to the cap.)\n";
         }
         if (clamped) {
             out += "(head_limit clipped to the configured glob max_results=" +

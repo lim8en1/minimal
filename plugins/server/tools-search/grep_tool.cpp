@@ -258,39 +258,48 @@ public:
         spec_.definition.description =
             "Search file contents with a regex (RE2 syntax: no backreferences or "
             "lookarounds). Respects .gitignore and skips binary files. output_mode: "
-            "files_with_matches (default), content (path:line:text with optional context) or "
-            "count (path:matches). Paths are relative to the project root, not to the `path` "
-            "argument. Results are capped; the footer states what was withheld.";
+            "files_with_matches (default; one path per line), content (`path:N:text` per "
+            "matching line, `path-N:text` per context line, `--` between separate blocks) or "
+            "count (`path:matches`). Paths are relative to the project root, not to `path`. "
+            "Results are capped and the footer states what was withheld; if it shows many more, "
+            "narrow pattern, path or glob rather than paging through them all.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"pattern", {{"type", "string"}, {"description", "Regular expression to match"}}},
               {"path",
                {{"type", "string"},
-                {"description", "File or directory to search, relative to the project root "
-                                "or absolute within it (default: project root)"}}},
+                {"description", "File or directory to search (default: project root), relative "
+                                "to the project root, or absolute. A path outside the project "
+                                "needs permission and may be refused."}}},
               {"glob",
                {{"type", "string"},
                 {"description",
-                 "Only search files matching this glob, e.g. `*.py` or `src/**/*.{h,cpp}`. "
-                 "Relative to `path` (not the project root): with path `src`, use "
-                 "`**/*.cpp`, not `src/**/*.cpp`"}}},
+                 "Only search files matching this glob. Without `/`, matches file names at any "
+                 "depth (`*.py` = every .py file); with `/`, anchored at `path`: with path "
+                 "`src`, use `**/*.{h,cpp}`, not `src/**/*.{h,cpp}`"}}},
               {"output_mode",
                {{"type", "string"},
                 {"enum", nlohmann::json::array({"files_with_matches", "content", "count"})}}},
               {"case_insensitive", {{"type", "boolean"}, {"description", "Default false"}}},
               {"context_before",
                {{"type", "integer"},
-                {"description", "content mode only: context lines above each match"}}},
+                {"description", "content mode only: context lines above each match; capped (the "
+                                "result says so)"}}},
               {"context_after",
                {{"type", "integer"},
-                {"description", "content mode only: context lines below each match"}}},
+                {"description", "content mode only: context lines below each match; capped (the "
+                                "result says so)"}}},
               {"head_limit",
                {{"type", "integer"},
                 {"description", "Maximum files (files_with_matches, count) or matching lines "
-                                "(content) to report; default 250"}}},
+                                "(content) to report. Omitted or <= 0: a default applies; over "
+                                "the cap: clipped (the footer says so)."}}},
               {"offset",
-               {{"type", "integer"}, {"description", "Skip this many matches first"}}}}},
+               {{"type", "integer"},
+                {"description", "Skip this many results first: files in files_with_matches and "
+                                "count mode, matching lines in content mode. When results are "
+                                "cut off, the footer gives the next value."}}}}},
             {"required", nlohmann::json::array({"pattern"})}};
     }
 
@@ -364,21 +373,30 @@ public:
         }
         const bool case_insensitive = input.value("case_insensitive", false);
 
+        // Clamped to grep_max_context_lines, and the clamp is disclosed like
+        // head_limit's: a model that asked for 50 lines and silently got 10
+        // reads the missing context as absent from the file.
+        const int max_context = S().grep_max_context_lines;
         int context_before = 0;
         int context_after = 0;
+        bool context_clamped = false;
         if (input.contains("context_before")) {
             if (!input.at("context_before").is_number_integer()) {
                 return Error("context_before must be an integer");
             }
-            context_before =
-                ClampedInt(input.at("context_before"), 0, S().grep_max_context_lines);
+            const int requested =
+                ClampedInt(input.at("context_before"), 0, std::numeric_limits<int>::max());
+            context_before = std::min(requested, max_context);
+            context_clamped = context_clamped || requested > max_context;
         }
         if (input.contains("context_after")) {
             if (!input.at("context_after").is_number_integer()) {
                 return Error("context_after must be an integer");
             }
-            context_after =
-                ClampedInt(input.at("context_after"), 0, S().grep_max_context_lines);
+            const int requested =
+                ClampedInt(input.at("context_after"), 0, std::numeric_limits<int>::max());
+            context_after = std::min(requested, max_context);
+            context_clamped = context_clamped || requested > max_context;
         }
         if ((context_before > 0 || context_after > 0) && mode != OutputMode::kContent) {
             return Error("context_before/context_after require output_mode: content");
@@ -541,7 +559,10 @@ public:
                 out_footer(run, partial);
             }
         }
-        if (stats.timed_out) run.Append("(stopped early: timeout)\n");
+        if (stats.timed_out) {
+            run.Append("(stopped early: timeout -- results are partial; narrow `path` or `glob`, "
+                       "do not rerun unchanged)\n");
+        }
         if (stats.cancelled) run.Append("(stopped early: cancelled)\n");
         if (skipped_oversize > 0) {
             run.Append("(" + std::to_string(skipped_oversize) +
@@ -556,6 +577,10 @@ public:
         if (clamped) {
             run.Append("(head_limit clipped to the configured grep_max_results=" +
                        std::to_string(S().grep_max_results) + ")\n");
+        }
+        if (context_clamped) {
+            run.Append("(context_before/context_after clipped to the configured "
+                       "grep_max_context_lines=" + std::to_string(max_context) + ")\n");
         }
         if (stats.skipped_entries > 0) {
             run.Append("(" + std::to_string(stats.skipped_entries) +
