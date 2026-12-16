@@ -307,6 +307,18 @@ public:
         return input.at("path").get<std::string>();
     }
 
+    // The tool row's one-liner: "TODO in src (*.cpp)" rather than the JSON.
+    std::string Summary(const nlohmann::json& input) const override {
+        const auto pattern = input.find("pattern");
+        if (pattern == input.end() || !pattern->is_string()) return {};
+        std::string summary = pattern->get<std::string>();
+        if (const auto path = ExtractPath(input)) summary += " in " + *path;
+        if (const auto glob = input.find("glob"); glob != input.end() && glob->is_string()) {
+            summary += " (" + glob->get<std::string>() + ")";
+        }
+        return summary;
+    }
+
     // See GlobTool::Disclose: names the pattern and the search root instead
     // of just the word "grep".
     PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext&) const override {

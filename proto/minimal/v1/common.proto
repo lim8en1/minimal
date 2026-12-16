@@ -36,6 +36,11 @@ message ToolResultBlock {
   // Never shown to the model. A string, not a Struct: core transports it
   // uninterpreted, and Struct would turn every number into a double.
   optional string display_json = 4;
+  // Optional client-only one-line description of the CALL (Tool::Summary:
+  // "$ make test", "grep TODO in src"), set for every result -- a denied or
+  // failed one included, which has no display payload to say what was run.
+  // Never shown to the model.
+  optional string summary = 5;
 }
 
 message ContentBlock {

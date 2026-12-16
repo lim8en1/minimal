@@ -260,7 +260,7 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     // Collapsed is ONE line -- the input summary rides the header rather than
     // a row of its own -- so a turn of many calls reads as a compact list.
     if (ctx.collapsed) {
-        const std::string summary = SummarizeToolInput(row.tool_input);
+        const std::string summary = ToolRowSummary(row);
         // Shrinks first: the chat view right-aligns the row timestamp after it.
         if (!summary.empty()) line.push_back(text("  " + summary) | Muted(theme) | flex_shrink);
         return {hbox(std::move(line))};
@@ -274,7 +274,9 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     first.push_back(hbox(std::move(line)));
     // The input summary rides the header (pending and result alike): it is
     // what makes "tool <name>" say what was run.
-    if (const std::string summary = InputSummary(row.tool_input); !summary.empty()) {
+    if (const std::string summary =
+            row.tool_summary.empty() ? InputSummary(row.tool_input) : row.tool_summary;
+        !summary.empty()) {
         first.push_back(paragraph(summary) | color(theme.ColorFor("system_message")));
     }
     Elements blocks;

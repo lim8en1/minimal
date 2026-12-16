@@ -45,6 +45,9 @@ struct ToolResultBlock {
     // Client-only display payload (tools::ToolResult::display). Providers must
     // NEVER serialize it -- the model sees `content` only.
     nlohmann::json display = nullptr;
+    // Client-only one-line description of the call (Tool::Summary), on every
+    // result incl. a denied one. Never serialized to a provider either.
+    std::string summary = {};
 };
 
 using ContentBlock = std::variant<TextBlock, ToolUseBlock, ToolResultBlock, ThinkingBlock>;

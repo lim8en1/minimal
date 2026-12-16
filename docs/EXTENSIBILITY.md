@@ -400,6 +400,8 @@ A section's roles are addressable only as `git_plugin.branch`, merged **after** 
 - **Versioned by name.** An incompatible shape change gets a new kind (`diff2`); unknown fields are ignored.
 - **Carried uninterpreted.** Persisted inside the message's `content_json`, sent as `ToolResultBlock.display_json` (a string, not a `Struct`, which would turn every number into a double).
 
+Every result also carries the call's one-liner, `Tool::Summary(input)` (`"$ make test"`, `"TODO in src"`), as `ToolResultBlock.summary`: the live row's header is that same string (`ToolExecutionEvent.summary`), and a denied or failed result -- which has no display payload -- still says what was run. Client-only like `display`; a tool with no `Summary` override leaves it empty and the row falls back to the input JSON.
+
 A result row tries, most specific first: a tool-name `ToolResultRenderer`, then a `DisplayRenderer` for the payload's kind, then the default row. A renderer that throws is contained and the next tier draws the row. Kinds rather than tool names are the key because `plugins.json` aliases rename tools, and because kinds are shared: a third-party or MCP tool that emits a core kind gets the core rendering without shipping a client plugin.
 
 Core kinds (v1):

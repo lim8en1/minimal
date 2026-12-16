@@ -844,6 +844,7 @@ TEST_CASE("a tool result's display payload round-trips through the store", "[ses
     result.tool_use_id = "toolu_1";
     result.content.push_back(llm::TextBlock{"replaced 1 occurrence in a.cpp"});
     result.display = {{"kind", "diff"}, {"path", "a.cpp"}, {"hunks", nlohmann::json::array()}};
+    result.summary = "a.cpp";
     store.Append(llm::Message{llm::Role::User, {result}}, std::nullopt, {});
 
     SessionReader reader(db);
@@ -851,6 +852,7 @@ TEST_CASE("a tool result's display payload round-trips through the store", "[ses
     REQUIRE(page.messages.size() == 1);
     const auto& reloaded = std::get<llm::ToolResultBlock>(page.messages[0].message.content[0]);
     CHECK(reloaded.display == result.display);
+    CHECK(reloaded.summary == "a.cpp");   // the call's one-liner (Tool::Summary) too
 }
 
 TEST_CASE("seqs are per-session and independent", "[session][store]") {

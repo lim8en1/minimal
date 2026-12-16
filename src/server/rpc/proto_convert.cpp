@@ -161,6 +161,7 @@ v1::ContentBlock ToProto(const llm::ContentBlock& block) {
                     result->set_display_json(value.display.dump(
                         -1, ' ', false, nlohmann::json::error_handler_t::replace));
                 }
+                if (!value.summary.empty()) result->set_summary(Clean(value.summary));
             } else {
                 // THE TOTALITY GUARANTEE THE HEADER CLAIMS, made real. The enum
                 // switches get it from -Wswitch; this chain had no terminal

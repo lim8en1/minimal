@@ -43,6 +43,7 @@ nlohmann::json BlockToJson(const llm::ContentBlock& block) {
                 nlohmann::json j = {{"type", "tool_result"}, {"tool_use_id", b.tool_use_id},
                                     {"content", std::move(content)}, {"is_error", b.is_error}};
                 if (!b.display.is_null()) j["display"] = b.display;
+                if (!b.summary.empty()) j["summary"] = b.summary;
                 return j;
             }
         },
@@ -136,6 +137,9 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
         // Lenient, unlike the fields above: display is presentation-only, and
         // a malformed payload must never cost the row (and resume) its text.
         if (j.contains("display") && j.at("display").is_object()) b.display = j.at("display");
+        if (j.contains("summary") && j.at("summary").is_string()) {
+            b.summary = j.at("summary").get<std::string>();
+        }
         return b;
     }
 

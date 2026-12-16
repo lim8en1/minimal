@@ -305,6 +305,23 @@ public:
         return result;
     }
 
+    // The tool row's one-liner while the question waits: the first question,
+    // and how many follow it.
+    std::string Summary(const nlohmann::json& input) const override {
+        const auto questions = input.find("questions");
+        if (questions == input.end() || !questions->is_array() || questions->empty() ||
+            !(*questions)[0].is_object()) {
+            return {};
+        }
+        const auto question = (*questions)[0].find("question");
+        if (question == (*questions)[0].end() || !question->is_string()) return {};
+        std::string summary = question->get<std::string>();
+        if (questions->size() > 1) {
+            summary += " (+" + std::to_string(questions->size() - 1) + " more)";
+        }
+        return summary;
+    }
+
     // The question text is the disclosure: an operator who pins this tool to
     // Ask via per_tool_overrides should see what would be asked.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,

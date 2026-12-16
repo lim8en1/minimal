@@ -247,6 +247,15 @@ public:
         return ExtractPathField(input);
     }
 
+    // The tool row's one-liner: the path as typed, and where the window starts.
+    std::string Summary(const nlohmann::json& input) const override {
+        std::string summary = DisplayPath(input);
+        if (const auto it = input.find("offset"); it != input.end() && it->is_number_integer()) {
+            summary += " from line " + std::to_string(it->get<std::int64_t>());
+        }
+        return summary;
+    }
+
     // The base default (spec().name -- the bare word "read") disclosed
     // NOTHING about the target: the permission prompt asked the user to
     // authorize reading a file without saying which one, though the very
@@ -326,6 +335,10 @@ public:
     std::optional<std::string> ExtractPath(const nlohmann::json& input) const override {
         return ExtractPathField(input);
     }
+
+    // The tool row's one-liner, the path as typed -- what a denied or failed
+    // call's row shows, having no diff to.
+    std::string Summary(const nlohmann::json& input) const override { return DisplayPath(input); }
 
     // See ReadTool::Disclose: the base default named only the tool, never
     // the file this MUTATES -- the least informative case for the tool
@@ -410,6 +423,10 @@ public:
     std::optional<std::string> ExtractPath(const nlohmann::json& input) const override {
         return ExtractPathField(input);
     }
+
+    // The tool row's one-liner, the path as typed -- what a denied or failed
+    // call's row shows, having no diff to.
+    std::string Summary(const nlohmann::json& input) const override { return DisplayPath(input); }
 
     // `view` reads; the rest mutate. Reporting the narrower category means
     // viewing a file never raises a write prompt, which is the same trick that

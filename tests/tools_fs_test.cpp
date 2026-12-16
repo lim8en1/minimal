@@ -49,6 +49,16 @@ struct Fixture {
 
 // --- read --------------------------------------------------------------------
 
+TEST_CASE("read, write and edit rows summarize as the path typed",
+          "[tools_fs][tool_summary]") {
+    Fixture f;
+    CHECK(tools_fs::MakeReadTool(f.settings)->Summary({{"path", "a.txt"}, {"offset", 40}}) ==
+          "a.txt from line 40");
+    CHECK(tools_fs::MakeWriteTool(f.settings)->Summary({{"path", "notes/todo.md"}, {"content", "x"}}) ==
+          "notes/todo.md");
+    CHECK(tools_fs::MakeEditTool(f.settings)->Summary({{"path", "b.cpp"}}) == "b.cpp");
+}
+
 TEST_CASE("read renders numbered lines", "[tools_fs][read]") {
     Fixture f;
     f.Write("a.txt", "alpha\nbeta\n");

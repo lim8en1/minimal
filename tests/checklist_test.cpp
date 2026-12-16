@@ -65,6 +65,17 @@ plugins::PluginRpcHandler::Reply Call(checklist::ChecklistRpcService& service,
 
 // --- the tool -----------------------------------------------------------------
 
+TEST_CASE("the checklist row summary says what the call does to the list",
+          "[checklist][tool][tool_summary]") {
+    Fixture f;
+    CHECK(f.tool->Summary({{"op", "set"}, {"items", {{{"text", "a"}}, {{"text", "b"}}}}}) ==
+          "set 2 items");
+    CHECK(f.tool->Summary({{"op", "update"}, {"id", 1}, {"status", "completed"}}) ==
+          "update #1 -> completed");
+    CHECK(f.tool->Summary({{"op", "view"}}) == "view");
+    CHECK(f.tool->Summary({{"op", 3}}).empty());   // never throws
+}
+
 TEST_CASE("set assigns ids, stores, and renders the tasklist", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
