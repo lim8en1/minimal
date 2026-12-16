@@ -21,6 +21,12 @@ echo '{"text":"Total 12.50 EUR"}' \
     retries.
   - A valid call finishes the turn: its input becomes the turn's structured
     result (`TurnCompletedEvent.result_json`).
+- **`report_failure` tool**: offered wherever `submit_result` is. `{reason}`
+  ends the turn as FAILED: `TurnCompletedEvent.result_failure` carries the
+  reason, and `minimal -p` exits 7 with it on stderr (jsonl: `failure` on the
+  `turn_completed` line). A task the input does not support is a failure,
+  reported as one -- never a value invented or shaped to pass the schema.
+  `submit_result`'s description points at it only when the preset grants it.
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted
@@ -37,7 +43,7 @@ Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 
 ```yaml
 tool_choice: required          # core: the model cannot end a round in prose
-allowed_tools: [submit_result] # plus whatever the node may use first
+allowed_tools: [submit_result, report_failure] # plus whatever the node may use first
 tool_config:
   node:
     input_schema:  {...}       # optional: the prompt's contract
@@ -52,19 +58,14 @@ for it. See `examples/agents/node-extract.md`.
   the model may answer in prose. `--output-format result` then exits 6 ("no
   structured result").
 - With `tool_choice: required`, the turn ends only through a valid
-  `submit_result` or the turn ceiling.
+  `submit_result`, a `report_failure`, or the turn ceiling.
 - Anthropic rejects `tool_choice: required` together with extended thinking.
   Don't enable thinking on a node preset there.
 
-Give `output_schema` an explicit way to say a value is absent: a nullable
-field, or a status field (e.g. `"status": {"enum": ["ok", "not_found"]}`).
-`submit_result` tells the model to use what the schema allows for absence and
-never to invent a value. A schema that requires every value with no absence
-option leaves it two choices: fabricate one, or fail to submit.
-
-`submit_result` also tells the model to stop after two failed corrections and
-explain in text. Under `tool_choice: required` it cannot end in text, so the
-turn ceiling is what bounds a contract the model cannot meet.
+Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
+field to carry failure: the contract would then pass a "failed" value as a
+result. Grant `report_failure` instead; `submit_result` tells the model never
+to invent a value and, when granted, to report failure through it.
 
 The input gate applies to top-level turns, i.e. headless runs and TUI turns.
 A node spawned as a subagent gets its task from its parent model, unchecked.
@@ -72,6 +73,6 @@ Its `submit_result` contract still holds.
 
 ## Disabled
 
-`submit_result` and the gate are gone. A node preset that lists
-`submit_result` in `allowed_tools` simply doesn't get it, and
+`submit_result`, `report_failure` and the gate are gone. A node preset that
+lists them in `allowed_tools` simply doesn't get them, and
 `--output-format result` exits 6.

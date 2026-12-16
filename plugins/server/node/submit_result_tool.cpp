@@ -5,27 +5,30 @@
 #include <utility>
 
 #include "node_config.hpp"
+#include "report_failure_tool.hpp"
 
 namespace minimal::node {
 namespace {
 
 // What the model cannot infer: that prose is not the result (so it does not
-// answer in text and stop), that the schema's own absence values are the
-// honest way to report a missing input value (so it does not invent one to
-// pass validation), and that corrections are bounded (so a contract it cannot
-// meet ends in an explanation, not a retry loop).
+// answer in text and stop), and that a task the input does not support is a
+// FAILURE to report as one -- never a value invented or shaped to pass
+// validation. The failure exit is named only where the preset grants it.
 constexpr const char* kBaseDescription =
     "Submit the final result of this task. The task's result is ONLY what you pass "
     "here; a text reply is not the result. The input must match the required schema "
     "exactly. A valid submission ends the task -- call it once, when the result is "
-    "complete. An invalid one returns the schema violations to fix. If the input lacks "
-    "a value, use what the schema allows for absence (null, empty, or a status field "
-    "it defines) -- never invent a value to satisfy the schema. If you cannot produce "
-    "a valid result after two corrections, stop and explain why in text.";
+    "complete. An invalid one returns the schema violations to fix. Never invent a "
+    "value to satisfy the schema; an optional value the input lacks may be left out "
+    "where the schema allows.";
 
-std::string Description(const std::string& extra) {
-    return extra.empty() ? std::string(kBaseDescription)
-                         : std::string(kBaseDescription) + "\n\n" + extra;
+constexpr const char* kFailureExit =
+    " If the input does not support a valid result, call report_failure with the "
+    "reason instead.";
+
+std::string Description(const std::string& extra, bool failure_exit) {
+    std::string text = std::string(kBaseDescription) + (failure_exit ? kFailureExit : "");
+    return extra.empty() ? text : text + "\n\n" + extra;
 }
 
 tools::ToolSpec MakeSpec() {
@@ -36,7 +39,7 @@ tools::ToolSpec MakeSpec() {
     // human to ask) needs -- an Ask would auto-deny the node's only exit.
     spec.category = tools::ToolCategory::ReadOnly;
     spec.definition.name = kSubmitToolName;
-    spec.definition.description = Description("");
+    spec.definition.description = Description("", /*failure_exit=*/false);
     // Placeholder: a preset without an output schema never sees the tool (the
     // builder withholds it), and one with a schema gets that schema instead.
     nlohmann::json schema = nlohmann::json::object();
@@ -139,7 +142,8 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
 
     llm::ToolDefinition definition;
     definition.name = kSubmitToolName;
-    definition.description = Description(config.description);
+    definition.description =
+        Description(config.description, GrantsReportFailure(context.preset));
     definition.input_schema = *config.output_schema;
     // Constrained decoding where the provider can do it; submit_result's own
     // validation enforces the contract either way.

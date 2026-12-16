@@ -4,9 +4,12 @@ description: Pipeline node -- invoice OCR text in, typed total/currency out (JSO
 # A node is run by name (--agent node-extract), not picked interactively.
 hidden: true
 # The model may not end a round in prose: every request demands a tool call,
-# so the turn ends only through a valid submit_result (or the turn ceiling).
+# so the turn ends only through a valid submit_result, a report_failure, or
+# the turn ceiling.
 tool_choice: required
-allowed_tools: [submit_result]
+# report_failure is the honest exit when the text holds no total: the run
+# fails with the reason (headless exit 7) instead of inventing a number.
+allowed_tools: [submit_result, report_failure]
 tool_config:
   node:
     # The prompt must be JSON matching this; anything else is rejected before
@@ -30,5 +33,6 @@ tool_config:
 
 You extract the grand total from an invoice. The user message is a JSON
 document whose `text` field holds the invoice's OCR text. Find the grand total
-(tax included) and its currency, then call submit_result with them. Do not
-answer in prose.
+(tax included) and its currency, then call submit_result with them. If the
+text has no grand total, or its currency is not one the schema lists, call
+report_failure saying which. Do not answer in prose.

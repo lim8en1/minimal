@@ -78,6 +78,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/node/node_config.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/schema_cache.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/submit_result_tool.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/node/report_failure_tool.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/input_gate.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context/project_context.cpp"
     skills_plugin_test.cpp

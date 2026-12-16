@@ -22,6 +22,7 @@
 
 #include "input_gate.hpp"
 #include "node_config.hpp"
+#include "report_failure_tool.hpp"
 #include "schema_cache.hpp"
 #include "submit_result_tool.hpp"
 
@@ -43,6 +44,7 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;  // configured per preset (tool_config.node), not in plugins.d
     registry.Register(minimal::node::MakeSubmitResultTool(Schemas()));
+    registry.Register(minimal::node::MakeReportFailureTool());
 }
 
 void minimal_plugin_register_preset_extensions(
@@ -54,6 +56,10 @@ void minimal_plugin_register_preset_extensions(
         [schemas = Schemas()](const minimal::agent::PresetToolContext& preset) {
             return minimal::node::BuildSubmitResultDefinition(preset, *schemas);
         });
+    registry.AddDefinitionBuilder(minimal::node::kFailureToolName,
+                                  [](const minimal::agent::PresetToolContext& preset) {
+                                      return minimal::node::BuildReportFailureDefinition(preset);
+                                  });
 }
 
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& registry,
