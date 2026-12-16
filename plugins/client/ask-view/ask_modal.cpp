@@ -66,11 +66,30 @@ struct ModalState {
     // A first Escape with answers entered only arms the dismissal.
     bool dismiss_armed = false;
     bool interacted = false;
+    // Outside the free-text lines, stray text (the user still typing a
+    // message when the question popped up) means the keys are not meant for
+    // this modal: neither the rest of the sentence, its digits nor its Enter
+    // picks, advances or submits until a navigation key (nobody types one
+    // into a sentence) or a click resumes answering.
+    bool typing = false;
     bool replied = false;
 };
 
 bool HasOther(const AskQuestion& question) { return question.allow_other; }
 int OtherIndex(const AskQuestion& question) { return static_cast<int>(question.options.size()); }
+
+// A free-text line has the keys: they are its text, never an answer key.
+bool TextLineFocused(const ModalState& state) {
+    if (state.reviewing) return false;
+    for (const auto& q : state.qs) {
+        // Parent(): a detached component counts as Focused() to ftxui.
+        if (const auto input = q.input.lock();
+            input && input->Parent() != nullptr && input->Focused()) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool OtherChosen(const AskQuestion& question, const QuestionState& qs) {
     if (!HasOther(question)) return false;
@@ -454,6 +473,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         const std::string hints =
             state->dismiss_armed
                 ? "esc again: dismiss and discard your answers  ·  any other key: keep editing"
+            : state->typing
+                ? "typing went here, not to the question  ·  ↑/↓: answer  ·  esc: dismiss"
                 : "enter: pick & next  ·  1-9: pick  ·  space: pick/toggle  ·  "
                   "tab: skip  ·  esc: dismiss";
         const std::string window_title =
@@ -467,7 +488,26 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     // Enter/Escape are offered to the focused widget explicitly and only
     // their unclaimed remainder is handled here.
     return CatchEvent(body, [state, all, submit, finish, dismiss](const Event& event) {
+        if (event == Event::Custom) return false;   // the host's frame wake-up, not a key
         state->interacted = true;
+        if (event.is_mouse()) {
+            // A click is aimed: it resumes answering.
+            const auto mouse = Event(event).mouse();
+            if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed) {
+                state->typing = false;
+            }
+        } else if (event != Event::Escape && event != Event::CtrlC && !TextLineFocused(*state)) {
+            if (event.is_character() && DigitOf(event) == 0 && event != Event::Character(" ")) {
+                state->typing = true;
+                return true;
+            }
+            if (state->typing) {
+                const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
+                                        event == Event::Tab || event == Event::TabReverse;
+                if (!navigation) return true;
+                state->typing = false;
+            }
+        }
         if (state->reviewing) {
             if (event == Event::Return) {
                 submit();

@@ -131,6 +131,11 @@ inline constexpr int kMentionSuggestionCount = 20;
 // rewrite megabytes).
 inline constexpr std::size_t kMaxPromptHistoryEntries = 500;
 inline constexpr std::size_t kMaxPromptHistoryFileBytes = common::kMiB;
+// A permission, confirmation or ask modal that arrives while the user is
+// typing waits until the keys stop for this long: shown at once, the rest of
+// a sentence lands in it and a space or digit answers it unread. Longer than
+// the pauses between words, short enough not to read as a hang.
+inline constexpr std::chrono::milliseconds kModalRevealSettle{750};
 
 // --- layout -----------------------------------------------------------------------------
 

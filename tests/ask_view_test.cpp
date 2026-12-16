@@ -159,6 +159,30 @@ TEST_CASE("ask modal: digit keys pick a single row and toggle checkboxes", "[ask
     CHECK(replies.slot(1).at("selected") == nlohmann::json::array({"A", "C"}));
 }
 
+TEST_CASE("ask modal: after stray text, digits and Enter are text until an arrow",
+          "[ask_view][type_ahead]") {
+    // A question popping up mid-sentence: the rest of the sentence and its
+    // Enter must not pick, advance or submit.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("Approach", "which approach?", {"one", "two", "three"})}, "",
+                              theme, minimal_test::CoreWidgetKit(), replies.sink());
+    RenderFrame(modal);
+    for (const char* key : {"o", "k", " ", "2"}) {
+        REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
+        SendEvent(modal, ftx::Event::Custom);   // the host's frame wake-ups: not keys
+    }
+    REQUIRE(SendEvent(modal, ftx::Event::Return));           // the sentence's end
+    CHECK(replies.sent.empty());
+    CHECK(RenderFrame(modal).find("-> ") == std::string::npos);   // nothing picked
+    CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));        // deliberate: resumes
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // picks "two" -> review
+    REQUIRE(SendEvent(modal, ftx::Event::Return));           // submit
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"two"}));
+}
+
 TEST_CASE("ask modal: a question skipped with Tab stays unanswered, not row 0",
           "[ask_view]") {
     const auto theme = TestTheme();

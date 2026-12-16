@@ -6,6 +6,7 @@
 #include <ftxui/dom/elements.hpp>
 
 #include "ftxui_harness.hpp"
+#include "minimal/client/view/modal_reveal_gate.hpp"
 #include "minimal/client/view/modal_stack.hpp"
 
 using minimal::client::ModalId;
@@ -44,4 +45,37 @@ TEST_CASE("modal stack: the permission prompt draws above everything else",
     // Events route to the topmost open layer only.
     stack.Flag(ModalId::kPermission) = false;
     CHECK(minimal_test::RenderFrame(tree).find("plugin-modal") != std::string::npos);
+}
+
+TEST_CASE("modal reveal gate: a modal waits for typing to settle, then stays shown",
+          "[modal_stack][type_ahead]") {
+    using Clock = minimal::client::ModalRevealGate::Clock;
+    using minimal::client::kModalRevealSettle;
+    minimal::client::ModalRevealGate gate;
+    const auto t0 = Clock::now();
+    std::string revealed_for;
+
+    SECTION("nobody typing: shown at once") {
+        CHECK_FALSE(gate.HoldUntil(revealed_for, "r1", t0).has_value());
+        CHECK(revealed_for == "r1");
+    }
+
+    SECTION("typing: held until the keys stop, then shown for good") {
+        gate.NoteKeystroke(t0);
+        const auto hold = gate.HoldUntil(revealed_for, "r1", t0 + std::chrono::milliseconds(10));
+        REQUIRE(hold.has_value());
+        CHECK(*hold == t0 + kModalRevealSettle);
+        CHECK(revealed_for.empty());
+
+        gate.NoteKeystroke(t0 + std::chrono::milliseconds(500));   // still typing
+        CHECK(gate.HoldUntil(revealed_for, "r1", t0 + kModalRevealSettle).has_value());
+
+        const auto settled = t0 + std::chrono::milliseconds(500) + kModalRevealSettle;
+        CHECK_FALSE(gate.HoldUntil(revealed_for, "r1", settled).has_value());
+        // Keys into the shown modal are answers: it does not hide again.
+        gate.NoteKeystroke(settled);
+        CHECK_FALSE(gate.HoldUntil(revealed_for, "r1", settled).has_value());
+        // A NEW request is held again.
+        CHECK(gate.HoldUntil(revealed_for, "r2", settled).has_value());
+    }
 }

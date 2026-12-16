@@ -537,13 +537,16 @@ void TuiApp::BuildFrame() {
     // Event::Custom, even while a modal would consume ordinary keys), runs
     // the maintenance pass, and consumes NOTHING -- a pure pre-render
     // observation point. This is what keeps side-effects out of Render().
-    final_tree_ = CatchEvent(with_modals, [this](const Event&) {
+    final_tree_ = CatchEvent(with_modals, [this](const Event& event) {
         // This event is consumed and its frame is about to render -- the
         // pump may queue its next post. Set here (not at post time) so at
         // most one un-consumed Custom is ever outstanding: a frame render
         // that cannot keep pace must not find a fresh post queued every 50ms
         // tick (each queued Custom renders one FULL frame).
         custom_event_in_flight_.store(false, std::memory_order_release);
+        // A key the user typed holds back a security/ask modal arriving in
+        // this same pass (ModalRevealGate): noted BEFORE Run() decides.
+        if (event != Event::Custom && !event.is_mouse()) tab_maintenance_->NoteKeystroke();
         tab_maintenance_->Run();
         // A paste can only be IN PROGRESS while the editor is the stack's
         // active leaf; any modal grabbing exclusive routing (FTXUI Modal()'s
@@ -694,7 +697,7 @@ void TuiApp::RunPump() {
             prompt_editors_.WantsFrames(app_->FocusedTabId()) ||
             env_.host_focus_provider->TakeRedrawDue() ||
             running_tool_redraw_due || spinner_redraw_due ||
-            tab_maintenance_->RefreshRetryDue();
+            tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue();
         if (version != last_version || debounce_pending) {
             // Coalesce: skip the post while the previous Custom is still
             // unconsumed. last_version moves ONLY on a successful post, so a

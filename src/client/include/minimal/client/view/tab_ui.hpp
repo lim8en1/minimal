@@ -39,6 +39,7 @@
 #include "minimal/client/scrollback_refresh.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/ui_config.hpp"
+#include "minimal/client/view/modal_reveal_gate.hpp"
 
 namespace minimal::client {
 
@@ -73,6 +74,11 @@ struct TabUi {
     std::string confirmation_for_request;
     // A plugin prompt modal's rebuild key, same rule.
     std::string prompt_for_request;
+    // The request each modal was last SHOWN for (ModalRevealGate): built
+    // when it arrives, shown once the user's typing settles.
+    std::string permission_revealed_for;
+    std::string confirmation_revealed_for;
+    std::string prompt_revealed_for;
     // THIS tab's built modals, kept per tab: the app's modal slots are
     // shared, and focus A -> B -> A used to rebuild A's modal from scratch
     // -- a half-typed deny message or partial prompt answers were lost on
@@ -187,6 +193,16 @@ public:
     bool RefreshRetryDue(std::chrono::steady_clock::time_point now =
                              std::chrono::steady_clock::now()) const;
 
+    // A key went to the frame: a modal arriving now waits for typing to
+    // settle (ModalRevealGate). Loop thread, before Run().
+    void NoteKeystroke(std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now()) {
+        reveal_gate_.NoteKeystroke(at);
+    }
+    // True once a modal held back for typing may show: the pump wakes a
+    // frame for it, as for RefreshRetryDue. Safe from the pump thread.
+    bool ModalRevealDue(std::chrono::steady_clock::time_point now =
+                            std::chrono::steady_clock::now()) const;
+
 private:
     SessionState::Snapshot Maintain(const std::string& tab_id, SessionState::Snapshot snap);
     void HandleNotice(const SessionState::Snapshot& snap);
@@ -207,6 +223,12 @@ private:
     // since epoch), 0 when none is waiting. Atomic: read by the pump thread
     // through RefreshRetryDue.
     std::atomic<int64_t> refresh_retry_at_{0};
+    ModalRevealGate reveal_gate_;
+    // When the earliest held modal may show (steady_clock ticks), 0 when
+    // none is held. Atomic: read by the pump thread through ModalRevealDue.
+    std::atomic<int64_t> modal_reveal_at_{0};
+    // Shows a built modal unless the gate holds it, arming the wake if so.
+    bool Reveal(std::string& revealed_for, const std::string& request_id);
 };
 
 }  // namespace minimal::client
