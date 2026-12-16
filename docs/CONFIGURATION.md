@@ -197,7 +197,7 @@ always compact instead of being stuck past its window.
 | `startup_timeout_s` | int | `10` — spawn + ready-handshake window (a broken venv is caught here) |
 | `install_timeout_s` | int | `300` — venv creation / package installation |
 | `grace_s` | int | `2` — how long `python_interrupt` waits for evidence the SIGINT landed |
-| `background_max_runtime_s` | int | `0` (= unlimited) — default kill deadline for background requests |
+| `background_max_runtime_s` | int | `0` (= unlimited) — kill deadline for a request that passes no `max_runtime` (an explicit `max_runtime: 0` is unlimited) |
 | `rlimit_cpu_s` | int | `0` (= disabled) — RLIMIT_CPU backstop for the interpreter process |
 | `max_output_bytes` | int | `65536` (64 KiB) — persisted result cap per request (start and end kept; the whole text is spilled) |
 | `max_capture_bytes` | int | `1048576` (1 MiB) — driver-side per-stream stdout/stderr capture cap |
@@ -1116,10 +1116,13 @@ is diffed against the running interpreter on EVERY call:
   notice; `clean: true` moves into it.
 
 **Timeouts demote, never destroy.** `python_exec(code, timeout=0)` runs
-async — the result is injected at a turn boundary whenever it finishes; there
-is no deadline. `timeout > 0` waits synchronously; at the deadline (or on
-turn cancel) the request CONVERTS to async — the interpreter and its state are
-untouched. The interpreter itself is killed only explicitly
+async — when it finishes, the result reaches the model as a separate
+`<task-result>` message at the next turn boundary (not as the call's tool
+result; on an idle session, in the next turn), and the only deadline is
+`max_runtime` (omitted: `background_max_runtime_s`). Unlike bash's `timeout`,
+python's is how long to wait, never a kill. `timeout > 0` waits
+synchronously; at the deadline (or on turn cancel) the request CONVERTS to
+async — the interpreter and its state are untouched. The interpreter itself is killed only explicitly
 (`python_interrupt(kill=true)`, `clean: true`, `/python restart`) or
 structurally (session terminate, server exit). A soft interrupt
 (`python_interrupt`, SIGINT) fails the running request with

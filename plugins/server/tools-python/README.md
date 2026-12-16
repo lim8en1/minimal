@@ -11,7 +11,7 @@ session-lifecycle observer.
   code runs with the full privileges of the local user, and disclosure names
   the resolved interpreter binary. Same "model error, not malice" threat model
   as bash: against an adversarial model, only a container helps.
-- **Tool**: `python_output` — poll background work without blocking: task
+- **Tool**: `python_output` — check on running work without blocking: task
   listing (running/queued/finished) and byte-offset slices of a running
   task's live output (or a finished task's final stdout capture), with an
   optional post-scope line regex. Category ReadOnly: polling runs nothing.
@@ -80,7 +80,7 @@ to 0, which means disabled/unlimited).
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for files the executed code writes. |
 | `stream_head_bytes` | `262144` (256 KiB) | Live-output ring, head window (first bytes); `python_output` reads this while a task runs. |
 | `stream_tail_bytes` | `786432` (768 KiB) | Live-output ring, tail window (last bytes). Total live ring bound is head + tail; bytes outside both come back as explicit gap markers. |
-| `background_max_runtime` | `0` (off) | Default `max_runtime` deadline for background requests; a per-call value overrides it. |
+| `background_max_runtime` | `0` (off) | The `max_runtime` deadline for a request that passes none; a per-call value overrides it (`0` = unlimited). |
 
 ## Preset-declared packages
 
