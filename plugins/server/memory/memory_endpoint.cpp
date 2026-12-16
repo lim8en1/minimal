@@ -1,10 +1,12 @@
 // The memory view's endpoint, Provided as "memory.endpoint" (plugin_abi.h's
 // PluginEndpoint convention). Unary only; every payload names the focused
-// session, whose project the server resolves (the client cannot: it may not
-// even share the server's filesystem). An unknown or empty session is
-// global-only.
+// session, whose project the server resolves. A tab has no session until its
+// first message, so the payload may also carry "project_root": the directory
+// that tab's session will start in, the same one CreateSession would be given.
+// A known session wins; with neither, the answer is global-only. Trust gates a
+// project either way.
 //
-//   list    {"session_id"}  -> {"budget": {"used", "total"}, "project_root",
+//   list    {"session_id", "project_root"?} -> {"budget": {"used", "total"}, "project_root",
 //                               "project_trusted", "untrusted_entries",
 //                               "entries": [{"name", "type", "scope", "pinned",
 //                                            "tokens", "description", "preview",
@@ -61,7 +63,11 @@ public:
 private:
     Locations LocationsOf(const nlohmann::json& payload) const {
         const std::string session = payload.value("session_id", "");
-        const auto root = session.empty() ? std::nullopt : runtime_->RootOf(session);
+        auto root = session.empty() ? std::nullopt : runtime_->RootOf(session);
+        if (!root) {
+            const std::filesystem::path given = payload.value("project_root", "");
+            if (given.is_absolute()) root = given;
+        }
         return runtime_->LocationsFor(root.value_or(std::filesystem::path()));
     }
 

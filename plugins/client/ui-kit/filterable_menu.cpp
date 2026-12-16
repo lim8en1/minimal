@@ -318,10 +318,13 @@ ftxui::Component MakeFilterableMenuModal(
         // Never hand Menu's own Render() an empty label list -- same
         // reasoning as the event guard above; this file keeps the reserved
         // space so the window doesn't jump when a filter starts matching
-        // again.
+        // again. yframe, not frame: a frame also scrolls sideways to keep
+        // the focused row in view, which shifts EVERY row left whenever the
+        // focused one is wider than the window. Clip on the right instead,
+        // so a row's leading columns always show.
         rows.push_back(state->labels.empty()
                             ? (filler() | flex)
-                            : (interactive->Render() | vscroll_indicator | frame | flex));
+                            : (interactive->Render() | vscroll_indicator | yframe | flex));
         // Key hints in a pinned footer, like the permission/confirm modals --
         // one place to look, whichever overlay is open. paragraph(): a long
         // hint line wraps rather than losing its tail.
