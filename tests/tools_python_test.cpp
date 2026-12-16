@@ -1512,8 +1512,9 @@ TEST_CASE("python_exec timeout=0 acknowledges and injects later", "[tools_python
                             nlohmann::json{{"code", "import time; time.sleep(1); 'bg done'"}});
     REQUIRE_FALSE(run.result.is_error);
     CHECK(run.result.content_text.find(
-              "started; its result arrives as a tool result before your next reply") !=
+              "started. When it finishes, the result arrives as a separate <task-result") !=
           std::string::npos);
+    CHECK(run.result.content_text.find("Do not poll in a loop") != std::string::npos);
     CHECK_FALSE(run.events.empty());
     CHECK(run.events.front().state == tools::BackgroundTaskEvent::State::kStarted);
 

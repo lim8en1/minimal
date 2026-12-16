@@ -66,6 +66,26 @@ std::string ConflictNotice(const std::vector<std::string>& conflicts) {
            "manually, or python_exec(clean=true) once no other session depends on it]";
 }
 
+// How an async (or demoted) request's result reaches the model, worded once
+// for the `timeout` description and every ack: a separate User-role
+// <task-result> message (llm::MakeTaskResultMessage), never a second
+// tool_result, so a model told "tool result" waits for something that never
+// comes. When the session is idle it lands in the next turn -- the one
+// background_wake starts, or the next user prompt. `tool_use_id` empty = the
+// description's placeholder.
+std::string ResultDelivery(const std::string& tool_use_id) {
+    return "When it finishes, the result arrives as a separate <task-result tool_use_id=\"" +
+           (tool_use_id.empty() ? std::string("...") : tool_use_id) +
+           "\" status=\"ok|error\"> message -- not a user message, and not this call's "
+           "result; if you end your turn first, it arrives in the next turn.";
+}
+
+// A model with nothing else to do burns rounds polling a task whose result is
+// delivered anyway.
+constexpr char kNoPolling[] =
+    "Do not poll in a loop: do other work or end your turn; check progress (python_output) "
+    "only when you need a mid-run value.";
+
 }  // namespace
 
 // --- python_exec -----------------------------------------------------------------
@@ -82,7 +102,7 @@ public:
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
             "imports, live connections) survives across calls and turns. Companions: "
-            "python_output (poll background work), python_interrupt (stop one), "
+            "python_output (check on running work), python_interrupt (stop one), "
             "python_input (feed stdin). Environment is shared per-project: "
             "<project_root>/.venv, created on demand when the agent preset declares "
             "packages. All times are SECONDS.";
@@ -95,20 +115,23 @@ public:
                                 "trailing expression's value is returned as the result."}}},
               {"timeout",
                {{"type", "integer"},
+                // Opens with the contrast: a model used to bash's kill
+                // deadline omits this for print(x) and gets "py-N started".
                 {"description",
-                 "Seconds to wait for a result. 0 (default) = async: returns 'py-N started' "
-                 "immediately; the result arrives as a tool result before your next reply. "
-                 ">0 = wait synchronously up to N seconds; if the code is still running at "
-                 "the deadline, the wait converts to async -- a sync wait never kills "
-                 "anything."}}},
+                 "Seconds to wait for the result -- unlike bash's timeout, this never stops the "
+                 "code (max_runtime does). Pass one (e.g. 30) for code you expect to finish "
+                 "soon; a configured ceiling may shorten the wait. 0 or omitted: returns "
+                 "'py-N started' immediately. If the wait ends first, the call returns 'still "
+                 "running' and the code keeps going. " +
+                     ResultDelivery("")}}},
               {"max_runtime",
                {{"type", "integer"},
                 {"description",
-                 "Deadline for the request itself, counted from when it starts running "
-                 "(queue time excluded; 0 or omitted = unlimited). On expiry the request is "
-                 "interrupted; if it ignores the interrupt, the whole interpreter is "
-                 "hard-killed and its state is LOST -- the only timer that destroys "
-                 "anything."}}},
+                 "Kill deadline in seconds, counted from when the code starts running (queue "
+                 "time excluded). Omitted = the configured default; 0 = unlimited. On expiry "
+                 "the request is interrupted; if it ignores the interrupt, the whole "
+                 "interpreter is hard-killed and its state is LOST -- the only timer that "
+                 "destroys anything."}}},
               {"clean",
                {{"type", "boolean"},
                 {"description", "Restart the interpreter before running: all previous state "
@@ -206,9 +229,8 @@ public:
             ahead == 0 ? "" : " Queued behind " + std::to_string(ahead) + " running/queued request(s).";
 
         if (async) {
-            std::string ack =
-                *id + " started; its result arrives as a tool result before your next reply. "
-                      "python_output polls progress; python_interrupt stops it." + queued;
+            std::string ack = *id + " started. " + ResultDelivery(ctx.tool_use_id) + " " +
+                              kNoPolling + " python_interrupt stops it." + queued;
             if (max_runtime > 0) ack += " Deadline: " + std::to_string(max_runtime) + "s.";
             return Ok(ack + advisory);
         }
@@ -230,21 +252,18 @@ public:
                 return result;
             }
             case Interpreter::WaitOutcome::kDemoted:
-                return Ok(*id + " is still running after " + std::to_string(wait) +
-                          "s; its result arrives as a tool result before your next reply. "
-                          "python_output polls progress; python_interrupt stops it." + queued +
-                          advisory);
+                return Ok(*id + " is still running after " + std::to_string(wait) + "s. " +
+                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
+                          " python_interrupt stops it." + queued + advisory);
             case Interpreter::WaitOutcome::kBackgrounded:
                 return Ok(*id + " was moved to the background by the user; it continues in the "
-                                "interpreter and its result arrives as a tool result before your "
-                                "next reply. python_output polls progress; python_interrupt "
-                                "stops it." +
-                          advisory);
+                                "interpreter. " +
+                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
+                          " python_interrupt stops it." + advisory);
             case Interpreter::WaitOutcome::kCancelled:
-                return Ok(*id + " was cancelled while waiting; it continues in the interpreter "
-                                "and its result arrives as a tool result before your next "
-                                "reply. python_output polls progress." +
-                          advisory);
+                return Ok(*id + " was cancelled while waiting; it continues in the "
+                                "interpreter. " +
+                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling + advisory);
             case Interpreter::WaitOutcome::kDead:
             default:
                 return Error(*id + " was lost: the interpreter died before replying. The next "
@@ -472,14 +491,16 @@ public:
         spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = "python_output";
         spec_.definition.description =
-            "Poll background work in this session's Python interpreter without blocking.\n"
+            "Check on work running in this session's Python interpreter, without blocking. "
+            "A task's result is delivered on its own when it finishes: do not call this in a "
+            "loop -- only when you need a mid-run value.\n"
             "No arguments (or scope='all'): one status line per task -- running (age, live "
             "output size), queued behind N, or finished (ok/failed, runtime).\n"
             "task_id + scope: that task's output. scope is 'top:N', 'tail:N', or "
             "'read:OFFSET,LENGTH' -- byte-offset slices of the task's output stream (a running "
             "task's live ring; a finished task's final stdout capture). Responses carry the "
             "stream total and the next read for paging; output that fell out of a running "
-            "task's ring comes back as an explicit '[... N bytes lost ...]' marker.\n"
+            "task's ring comes back as an explicit '[..., N bytes lost ...]' marker.\n"
             "grep (optional regex): filters the sliced text line-by-line; each match is "
             "prefixed with its byte offset in the stream (usable as a read: offset).";
         spec_.definition.input_schema = nlohmann::json{

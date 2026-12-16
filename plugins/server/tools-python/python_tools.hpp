@@ -13,18 +13,19 @@ namespace minimal::tools_python {
 // python_exec -- run code in this session's persistent interpreter.
 //
 //   timeout = 0 (default): async. Acknowledges immediately ("py-N started");
-//     the result is INJECTED at a turn boundary keyed to the original
-//     tool_use_id -- it arrives as a tool result before the model's next
-//     reply. python_output polls progress and partial stdout meanwhile.
+//     the result is INJECTED at a turn boundary as a separate <task-result>
+//     message keyed to the original tool_use_id (llm::MakeTaskResultMessage)
+//     -- not a tool result; on an idle session it lands in the next turn.
+//     python_output reads progress and partial stdout meanwhile.
 //   timeout > 0: sync. Blocks up to min(timeout, sync_wait_ceiling); on
 //     expiry (or CancelTurn) the request DEMOTES to async -- the interpreter
 //     and its state are untouched, and the result still arrives by injection.
 //     Timeouts demote, never destroy.
-//   max_runtime (seconds, default unlimited): the request's own deadline,
-//     counted from when it starts RUNNING (queue time excluded). On expiry
-//     the request is soft-interrupted; if it ignores SIGINT for
-//     grace_seconds, the interpreter is hard-killed (state LOST). The one
-//     destructive timer, and it is opt-in.
+//   max_runtime (seconds; omitted = background_max_runtime, 0 = unlimited):
+//     the request's own deadline, counted from when it starts RUNNING (queue
+//     time excluded). On expiry the request is soft-interrupted; if it
+//     ignores SIGINT for grace_seconds, the interpreter is hard-killed (state
+//     LOST). The one destructive timer, and it is opt-in.
 //   clean = true: SIGKILL the current interpreter first, then run in a fresh
 //     one (also the recovery path for a wedged interpreter: state is lost as
 //     an explicit choice).
