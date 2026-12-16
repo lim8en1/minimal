@@ -125,6 +125,57 @@ TEST_CASE("permission modal: answers after the caller's request snapshot dies") 
     CHECK(keys[0] == "bash:/usr/bin/make");
 }
 
+TEST_CASE("permission modal: typing meant for the prompt never answers it",
+          "[consent_prompts][type_ahead]") {
+    // The user was mid-sentence when the modal took the keys: " after that"
+    // used to be swallowed and its space approved the call.
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    std::optional<PermissionVerdict> answered;
+    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
+                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    RenderFrame(modal);
+
+    SECTION("space on an answer row picks nothing, armed or not") {
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));   // armed, cursor on an answer
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));
+        SendEvent(modal, ftx::Event::Character(" "));
+        CHECK_FALSE(answered.has_value());
+    }
+
+    SECTION("after stray text, its digits and Enter are text too; an arrow resumes") {
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));   // armed
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));
+        // The host's frame wake-ups arrive between the keys: never keys.
+        for (const char* key : {"o", "k", " ", "a", "2", " ", "1"}) {
+            REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
+            SendEvent(modal, ftx::Event::Custom);
+        }
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        CHECK_FALSE(answered.has_value());
+        CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));   // deliberate: resumes
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(answered.has_value());
+        CHECK(answered->choice == PermissionChoice::Allow);
+    }
+
+    SECTION("the host's frame wake-ups do not arm it") {
+        SendEvent(modal, ftx::Event::Custom);
+        REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // first key: arms only
+        CHECK_FALSE(answered.has_value());
+    }
+
+    SECTION("space still toggles a grant") {
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));     // arms; onto grant 1
+        REQUIRE(SendEvent(modal, ftx::Event::Character(" ")));
+        CHECK(toggles.selected[1]);
+        CHECK_FALSE(answered.has_value());
+    }
+}
+
 TEST_CASE("permission modal: Escape denies without recording grants") {
     const auto theme = TestTheme();
     GrantToggles toggles;
@@ -455,6 +506,31 @@ TEST_CASE("confirmation modal: default focus is the cancel option, not the "
     CHECK(answers[0] == "cancel");
 }
 
+TEST_CASE("confirmation modal: after stray text only a navigation key answers",
+          "[consent_prompts][type_ahead]") {
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.kind = "wire_confirm";
+    request.title = "clear the conversation?";
+    request.options = {"Yes", "No"};
+    std::vector<std::string> answers;
+    auto modal = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    RenderFrame(modal);
+    SendEvent(modal, ftx::Event::ArrowRight);                   // arms
+    SendEvent(modal, ftx::Event::ArrowLeft);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("x")));     // still typing elsewhere
+    SendEvent(modal, ftx::Event::Custom);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));             // part of the typing
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    CHECK(answers.empty());
+    SendEvent(modal, ftx::Event::ArrowRight);                   // deliberate: resumes
+    SendEvent(modal, ftx::Event::ArrowLeft);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0] == "Yes");
+}
+
 TEST_CASE("confirmation modal: with no cancel option, the first Enter only arms it") {
     // The server's Yes/No confirms have no cancel option to default to, so
     // focus starts on "Yes" -- and a reflexive Enter (the user was mid-way
@@ -551,3 +627,4 @@ TEST_CASE("consent prompts: no renderer, or a throwing one, builds no modal") {
     CHECK(client::MakeConsentModal(registry, "permission", nlohmann::json::object(), "",
                                    TestTheme(), [](plugins::PromptReply) {}) == nullptr);
 }
+

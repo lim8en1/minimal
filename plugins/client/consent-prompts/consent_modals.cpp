@@ -65,6 +65,9 @@ struct PermissionModalState {
     int cursor = 0;            // set to grant_count (Allow) once the request is known
     bool composing = false;    // the deny-with-message input is open
     bool interacted = false;   // the arming rule (see the CatchEvent)
+    // Text arrived that is no key of this modal: the user is still typing a
+    // message. Only a navigation key (or a click) answers from here.
+    bool typing = false;
     std::string message;
     // Per-row hit boxes, captured by `reflect()` during Render and read back
     // by the SAME CatchEvent on the next mouse event -- one path drives both
@@ -219,11 +222,13 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         std::string footer_text;
         if (state->composing) {
             footer_text = "enter: deny with this message  ·  esc: back to the list";
+        } else if (state->typing) {
+            footer_text = "typing went here, not to the prompt  ·  ↑/↓: answer  ·  esc: deny";
         } else if (grant_count > 0) {
             // Kept under the modal's 78 usable columns: a wrap could split an
             // affordance across two lines.
-            footer_text = "↑/↓ 1-4: choose  ·  space/enter: pick  ·  tab: grants/answers  ·  "
-                          "esc: deny";
+            footer_text = "↑/↓ 1-4: choose  ·  space: grant  ·  enter: pick  ·  "
+                          "tab: grants/answers  ·  esc: deny";
         } else {
             footer_text = "↑/↓ 1-4: choose  ·  enter: confirm  ·  esc: deny";
         }
@@ -246,6 +251,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     // reads via GrantedKeys -- a copy here would toggle a box nobody reads.
     return CatchEvent(body, [on_answer, state, input, request_state, &toggles](Event event) {
         if (event == Event::CtrlC) return false;   // the root's turn-cancel
+        // The host's frame wake-ups are not keys: they must not arm it.
+        if (event == Event::Custom) return false;
 
         if (state->composing) {
             if (event == Event::Escape) {
@@ -286,6 +293,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                     continue;
                 }
                 state->interacted = true;
+                state->typing = false;
                 state->cursor = i;
                 toggles.selected[static_cast<std::size_t>(i)] =
                     !toggles.selected[static_cast<std::size_t>(i)];
@@ -296,6 +304,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                     continue;
                 }
                 state->interacted = true;
+                state->typing = false;
                 state->cursor = grant_count + i;
                 switch (kPermissionChoices[i].choice) {
                     case PermissionChoice::Allow: on_answer({PermissionChoice::Allow, {}}); break;
@@ -323,6 +332,15 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             on_answer({PermissionChoice::Deny, {}});
             return true;
         }
+        // Still typing (see below): a digit or the Enter that ends the
+        // sentence is part of it. Nobody types an arrow or Tab into a
+        // sentence, so those -- and only those -- resume answering.
+        if (state->typing) {
+            const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
+                                    event == Event::Tab || event == Event::TabReverse;
+            if (!navigation) return true;
+            state->typing = false;
+        }
         if (event == Event::ArrowUp || event == Event::ArrowDown) {
             const int step = event == Event::ArrowUp ? -1 : 1;
             state->cursor = std::clamp(state->cursor + step, 0, total - 1);
@@ -339,20 +357,29 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             return true;
         }
 
-        // Space and Enter act on whatever the cursor currently points at:
-        // toggle a grant, or pick an answer. Digits pick an answer directly,
-        // moving the cursor onto it first.
+        // Enter acts on whatever the cursor points at: toggle a grant, or
+        // pick an answer. Space only ever toggles a grant -- between words it
+        // is the likeliest key to land here unread, so it never answers.
+        // Digits pick an answer directly, moving the cursor onto it first.
         int pick = -1;             // an answer index, once resolved below
         bool toggle_grant = false;
-        if (event == Event::Return || event == Event::Character(" ")) {
+        if (event == Event::Return) {
             if (state->cursor < grant_count) {
                 toggle_grant = true;
             } else {
                 pick = state->cursor - grant_count;
             }
+        } else if (event == Event::Character(" ") && state->cursor < grant_count) {
+            toggle_grant = true;
         } else if (event.is_character() && event.character().size() == 1) {
             const char c = event.character()[0];
             if (c >= '1' && c < '1' + kPermissionChoiceCount) pick = c - '1';
+        }
+        // Any other printable key is text meant for somewhere else: the user
+        // is still typing, not answering.
+        if (pick < 0 && !toggle_grant && event.is_character()) {
+            state->typing = true;
+            return true;
         }
 
         if (toggle_grant) {
@@ -421,7 +448,9 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         }
     }
     const auto interacted = std::make_shared<bool>(false);
-    auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, &widgets, &theme, interacted] {
+    const auto typing = std::make_shared<bool>(false);   // the permission modal's rule
+    auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, &widgets, &theme,
+                                   interacted, typing] {
         const PendingConfirmation& request = *request_state;
         Elements rows;
         rows.push_back(text(request.title) | bold | color(theme.ColorFor("attention")));
@@ -432,8 +461,13 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         // Content scrolls; the esc hint stays pinned below it. (No esc hint
         // at all when the wire request offers no cancel option -- see the
         // CatchEvent below.)
-        return widgets.ModalFrame(theme, "confirm", std::move(rows), {},
-                                  has_cancel ? "esc: cancel" : "", client::ModalAccent::Attention) |
+        std::string footer = has_cancel ? "esc: cancel" : "";
+        if (*typing) {
+            footer = "typing went here, not to the prompt  ·  ←/→: answer" +
+                     (has_cancel ? "  ·  " + footer : std::string());
+        }
+        return widgets.ModalFrame(theme, "confirm", std::move(rows), {}, footer,
+                                  client::ModalAccent::Attention) |
                size(WIDTH, LESS_THAN, kConfirmModalMaxWidth);
     });
     // Escape picks the "cancel" option when the modal offers one: both
@@ -447,7 +481,21 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // mid-way through submitting a message -- answered "Yes". The permission
     // modal's arming rule applies: until some other key has touched the
     // modal, Enter only arms it (and the focus frame appears).
-    return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted](const Event& event) {
+    // Printable keys are typing meant for somewhere else (the permission
+    // modal's rule): from then on only a navigation key resumes answering.
+    return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted,
+                             typing](const Event& event) {
+        if (event == Event::Custom || event.is_mouse()) return false;   // not keys
+        if (event.is_character()) {
+            *typing = true;
+            return true;
+        }
+        if (*typing && event != Event::Escape && event != Event::CtrlC) {
+            const bool navigation = event == Event::ArrowLeft || event == Event::ArrowRight ||
+                                    event == Event::Tab || event == Event::TabReverse;
+            if (!navigation) return true;
+            *typing = false;
+        }
         const bool armed = *interacted;
         *interacted = true;
         if (!has_cancel && !armed && event == Event::Return) return true;

@@ -220,10 +220,12 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             if (ui.permission_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
         *deps_.permission_child = ui.permission_modal;
-        deps_.show_permission = ui.permission_modal != nullptr;
+        deps_.show_permission = ui.permission_modal != nullptr &&
+                                Reveal(ui.permission_revealed_for, request.request_id);
     } else {
         ui.permission_modal = nullptr;
         ui.grants_for_request.clear();
+        ui.permission_revealed_for.clear();
         deps_.show_permission = false;
     }
 
@@ -246,10 +248,12 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             if (ui.confirmation_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
         *deps_.confirmation_child = ui.confirmation_modal;
-        deps_.show_confirmation = ui.confirmation_modal != nullptr;
+        deps_.show_confirmation = ui.confirmation_modal != nullptr &&
+                                  Reveal(ui.confirmation_revealed_for, request.request_id);
     } else {
         ui.confirmation_modal = nullptr;
         ui.confirmation_for_request.clear();
+        ui.confirmation_revealed_for.clear();
         deps_.show_confirmation = false;
     }
 
@@ -301,10 +305,12 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             ui.prompt_modal = std::move(modal);
         }
         *deps_.prompt_child = ui.prompt_modal;
-        deps_.show_prompt = ui.prompt_modal != nullptr;
+        deps_.show_prompt = ui.prompt_modal != nullptr &&
+                            Reveal(ui.prompt_revealed_for, request.request_id);
     } else {
         ui.prompt_modal = nullptr;
         ui.prompt_for_request.clear();
+        ui.prompt_revealed_for.clear();
         deps_.show_prompt = false;
     }
 }
@@ -314,11 +320,29 @@ bool TabMaintenance::RefreshRetryDue(std::chrono::steady_clock::time_point now) 
     return at != 0 && now.time_since_epoch().count() >= at;
 }
 
+bool TabMaintenance::ModalRevealDue(std::chrono::steady_clock::time_point now) const {
+    const int64_t at = modal_reveal_at_.load(std::memory_order_acquire);
+    return at != 0 && now.time_since_epoch().count() >= at;
+}
+
+bool TabMaintenance::Reveal(std::string& revealed_for, const std::string& request_id) {
+    const auto hold = reveal_gate_.HoldUntil(revealed_for, request_id,
+                                             std::chrono::steady_clock::now());
+    if (!hold) return true;
+    // Keys after this deadline push it out; the wake then finds the gate
+    // still closed and re-arms. Earliest of the held modals wins.
+    const int64_t at = hold->time_since_epoch().count();
+    const int64_t current = modal_reveal_at_.load(std::memory_order_acquire);
+    if (current == 0 || at < current) modal_reveal_at_.store(at, std::memory_order_release);
+    return false;
+}
+
 void TabMaintenance::Run() {
     const uint64_t version = deps_.app.UiVersion();
-    if (version == last_ui_version_ && !RefreshRetryDue()) return;
+    if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue()) return;
     last_ui_version_ = version;
     refresh_retry_at_.store(0, std::memory_order_release);   // Maintain() re-arms it
+    modal_reveal_at_.store(0, std::memory_order_release);    // MaintainModals() re-arms it
 
     // A picker's async fetch completion is exactly what bumped the version
     // that got this pass past the gate above (PickerController::QueueApply
