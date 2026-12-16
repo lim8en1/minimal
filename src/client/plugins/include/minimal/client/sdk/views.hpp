@@ -25,6 +25,10 @@ namespace minimal::client::plugins {
 struct PromptReply {
     v1::PromptOutcome outcome = v1::PROMPT_OUTCOME_DISMISSED;
     nlohmann::json answer = nullptr;
+    // With DISMISSED: the user closed the prompt to stop -- the host cancels
+    // the turn right after relaying the dismissal (an Escape that closes a
+    // prompt means what Escape means everywhere else). Ignored with ANSWERED.
+    bool stop_turn = false;
 };
 
 // Everything a prompt renderer builds its modal FROM. Valid only for the
