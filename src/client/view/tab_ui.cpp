@@ -110,6 +110,7 @@ nlohmann::json PermissionPayload(const PendingPermission& request) {
             {"summary", request.summary},
             {"complete", request.complete},
             {"reason", request.reason},
+            {"preview", request.preview},
             {"grants", std::move(grants)}};
 }
 

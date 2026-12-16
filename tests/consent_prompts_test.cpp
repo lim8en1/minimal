@@ -176,6 +176,22 @@ TEST_CASE("permission modal: typing meant for the prompt never answers it",
     }
 }
 
+TEST_CASE("permission modal: names the tool once, wraps grants, previews the change",
+          "[consent_prompts][preview]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    auto request = MakePermissionRequest();
+    request.tool_name = "write";
+    request.grants = {MakeGrant("file_write:/p", "any file in /a/rather/long/project/path/here")};
+    request.preview = "+ int main() {\n+     return 0;\n";
+    auto modal = MakePermissionModal(request, toggles, Kit(), theme, [](PermissionVerdict) {});
+    const auto frame = RenderFrame(modal, 60, 40);
+    CHECK(frame.find("permission required") == std::string::npos);   // the title says it
+    CHECK(frame.find("this session") != std::string::npos);           // wrapped, not cut
+    CHECK(frame.find("+ int main() {") != std::string::npos);
+    CHECK(frame.find("+     return 0;") != std::string::npos);        // indentation kept
+}
+
 TEST_CASE("permission modal: Escape denies without recording grants") {
     const auto theme = TestTheme();
     GrantToggles toggles;

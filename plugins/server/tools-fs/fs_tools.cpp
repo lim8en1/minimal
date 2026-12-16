@@ -6,10 +6,13 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "file_editor.hpp"
 #include "line_diff.hpp"
+#include "policy.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/tools/path_confinement.hpp"
 
@@ -94,6 +97,39 @@ ToolResult CreateParents(const std::filesystem::path& absolute_path) {
 // the place too. Resolved through tools::confine -- the resolver execute()
 // itself uses -- and compared against the LEXICALLY normalized join, so a
 // cosmetic `./a` or `a//b` is not mistaken for a redirect.
+// A write's or edit's text for the permission prompt: each line prefixed
+// (`+ ` added, `- ` removed) into `out`, which stops at
+// kPermissionPreviewMaxLines overall and says how much it left out.
+void AppendPreviewLines(std::string& out, std::string_view text, std::string_view prefix) {
+    if (text.empty()) return;
+    std::size_t shown = static_cast<std::size_t>(std::count(out.begin(), out.end(), '\n'));
+    std::size_t start = 0;
+    std::size_t lines = 0;
+    while (start <= text.size()) {
+        const std::size_t newline = text.find('\n', start);
+        const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
+        if (newline == std::string_view::npos && start == text.size()) break;   // trailing newline
+        if (shown < kPermissionPreviewMaxLines) {
+            out += prefix;
+            out += text.substr(start, end - start);
+            out += '\n';
+            ++shown;
+        } else {
+            ++lines;
+        }
+        if (newline == std::string_view::npos) break;
+        start = newline + 1;
+    }
+    if (lines > 0) {
+        out += "… " + std::to_string(lines) + (lines == 1 ? " more line\n" : " more lines\n");
+    }
+}
+
+std::string StringField(const nlohmann::json& input, const char* key) {
+    const auto it = input.find(key);
+    return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
 std::string DisclosedPath(const ToolContext& ctx, const std::string& typed) {
     std::error_code ec;
     const std::filesystem::path root = std::filesystem::weakly_canonical(ctx.project_root, ec);
@@ -357,6 +393,7 @@ public:
         }
         disclosure.summary =
             "write: " + DisclosedPath(ctx, *path) + size_note + " -- creates or overwrites this file";
+        AppendPreviewLines(disclosure.preview, StringField(input, "content"), "+ ");
         if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
     }
@@ -457,6 +494,14 @@ public:
         else if (command == "str_replace") note = " -- replaces text in this file";
         else if (command == "insert") note = " -- inserts text into this file";
         disclosure.summary = "edit (" + command + "): " + DisclosedPath(ctx, *path) + note;
+        if (command == "create") {
+            AppendPreviewLines(disclosure.preview, StringField(input, "file_text"), "+ ");
+        } else if (command == "str_replace") {
+            AppendPreviewLines(disclosure.preview, StringField(input, "old_str"), "- ");
+            AppendPreviewLines(disclosure.preview, StringField(input, "new_str"), "+ ");
+        } else if (command == "insert") {
+            AppendPreviewLines(disclosure.preview, StringField(input, "insert_text"), "+ ");
+        }
         if (command != "view") {
             if (auto grant = ProjectEditGrant(ctx, *path)) {
                 disclosure.grants.push_back(std::move(*grant));

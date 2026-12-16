@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <limits>
 #include <sstream>
@@ -10,6 +11,7 @@
 #include "fakes.hpp"
 #include "fs_tools.hpp"
 #include "line_diff.hpp"
+#include "policy.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "temp_dir.hpp"
 
@@ -520,6 +522,32 @@ TEST_CASE("edit create's disclosure says it creates the file", "[tools_fs][edit]
     const auto disclosure = tool->Disclose({{"command", "create"}, {"path", "new.txt"}}, ctx);
     CHECK(disclosure.summary.find("new.txt") != std::string::npos);
     CHECK(disclosure.summary.find("creates this file") != std::string::npos);
+}
+
+TEST_CASE("write and edit preview the change for the permission prompt",
+          "[tools_fs][disclosure][preview]") {
+    Fixture f;
+    auto write = tools_fs::MakeWriteTool(f.settings);
+    auto edit = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    CHECK(write->Disclose({{"path", "a.txt"}, {"content", "one\n  two\n"}}, ctx).preview ==
+          "+ one\n+   two\n");
+    CHECK(edit->Disclose({{"command", "str_replace"}, {"path", "a.txt"},
+                          {"old_str", "x = 1"}, {"new_str", "x = 2\ny = 3"}}, ctx)
+              .preview == "- x = 1\n+ x = 2\n+ y = 3\n");
+    CHECK(edit->Disclose({{"command", "insert"}, {"path", "a.txt"}, {"insert_line", 0},
+                          {"insert_text", "top"}}, ctx)
+              .preview == "+ top\n");
+    CHECK(edit->Disclose({{"command", "view"}, {"path", "a.txt"}}, ctx).preview.empty());
+
+    // A long file is cut to the cap and says how much it left out.
+    std::string big;
+    for (std::size_t i = 0; i < tools_fs::kPermissionPreviewMaxLines + 5; ++i) big += "l\n";
+    const auto preview = write->Disclose({{"path", "a.txt"}, {"content", big}}, ctx).preview;
+    CHECK(std::count(preview.begin(), preview.end(), '\n') ==
+          static_cast<std::ptrdiff_t>(tools_fs::kPermissionPreviewMaxLines + 1));
+    CHECK(preview.find("… 5 more lines") != std::string::npos);
 }
 
 TEST_CASE("write and edit offer one project-wide edit grant, never outside or into .git",

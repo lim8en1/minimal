@@ -278,6 +278,10 @@ message PermissionRequest {
   // "preset: execute=ask", "pattern `git push *`=ask", "outside the project:
   // out_of_workdir=ask". Display text, never parsed.
   string reason = 8;
+  // What the call will change, before it runs (a write's content, an edit's
+  // old/new text): lines prefixed "+ " (added) and "- " (removed), or plain
+  // text. Bounded by the tool; display only, never parsed. Empty = none.
+  string preview = 9;
 }
 
 message ConfirmationRequest {

@@ -23,6 +23,7 @@ PendingPermission ParsePermission(const json& payload) {
     request.summary = payload.value("summary", "");
     request.complete = payload.value("complete", false);
     request.reason = payload.value("reason", "");
+    request.preview = payload.value("preview", "");
     for (const auto& grant : payload.value("grants", json::array())) {
         v1::GrantOffer offer;
         offer.set_key(grant.value("key", ""));

@@ -792,9 +792,12 @@ A bare `Ask` prompts for every invocation, which trains the operator to click th
 
 ```cpp
 struct GrantOffer { std::string key, label; };  // "bash:/usr/bin/make", "/usr/bin/make *"
-struct PermissionDisclosure { std::string summary; std::vector<GrantOffer> grants; bool complete = true; };
+struct PermissionDisclosure { std::string summary; std::vector<GrantOffer> grants; bool complete = true;
+                              std::string preview; };
 virtual PermissionDisclosure Tool::Disclose(const nlohmann::json&, const ToolContext&) const;
 ```
+
+`preview` shows what the call will change before anyone answers: `write` and `edit` put their content or old/new text there as `+ `/`- ` lines, cut at `kPermissionPreviewMaxLines`. It travels as `PermissionRequest.preview` and is display only; the modal tints it like a diff.
 
 `ToolExecutor` owns the grant set (it already holds a per-session `PermissionPolicy` by value). The mechanism is not bash-specific. `write` and `edit` offer ONE key, `file_write:<canonical project root>` — "edits to any file in <root>" — so a session can stop asking about edits without reaching for bypass. Blanket, like a binary grant, and bounded the same way the conjunction bounds everything: a path outside the project or under `.git/` (a hook there runs code on the next git call) offers nothing, and an empty offer never satisfies, so those calls always prompt. Per-file keys were rejected: under the conjunction, offering both a file key and the project key would demand both.
 

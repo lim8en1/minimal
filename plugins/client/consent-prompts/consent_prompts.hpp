@@ -10,7 +10,7 @@
 //
 // The payloads and answers (JSON):
 //   permission:   {"tool_name", "category" (v1::ToolCategory name), "summary",
-//                  "complete", "reason", "grants": [{"key", "label"}]}
+//                  "complete", "reason", "preview", "grants": [{"key", "label"}]}
 //              -> {"decision": "allow" | "deny" | "deny_with_message" |
 //                  "deny_and_stop", "granted_keys": [...], "message"}
 //   confirmation: {"kind", "title", "detail", "options": [...]}

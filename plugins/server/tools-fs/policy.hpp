@@ -33,4 +33,8 @@ inline constexpr std::int64_t kDefaultEditMaxFileBytes = 5 * static_cast<std::in
 inline constexpr int kMaxDiffEditDistance = 1000;
 inline constexpr std::size_t kMaxDiffHunkLines = 2000;
 
+// The permission prompt's preview of a write or edit: enough to judge the
+// change at a glance inside a modal, not a review of a whole file.
+inline constexpr std::size_t kPermissionPreviewMaxLines = 40;
+
 }  // namespace minimal::tools_fs
