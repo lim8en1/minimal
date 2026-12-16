@@ -1,6 +1,7 @@
 #include "minimal/sidecar/process.hpp"
 
 #include "minimal/common/env.hpp"
+#include "minimal/common/fd_hygiene.hpp"
 #include "minimal/sidecar/policy.hpp"
 
 #include <fcntl.h>
@@ -346,6 +347,7 @@ Launched Launch(const LaunchSpec& spec) {
     sigset_t all_signals;
     sigset_t parent_mask;
     sigfillset(&all_signals);
+    common::PrepareForFork();   // see there: a child SIGKILLed inside fork() on macOS
     pthread_sigmask(SIG_SETMASK, &all_signals, &parent_mask);
     const pid_t pid = fork();
     if (pid != 0) {
