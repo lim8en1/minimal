@@ -20,6 +20,7 @@
 #include <stdexcept>
 
 #include "minimal/client/sdk/utf8.hpp"
+#include "minimal/client/policy.hpp"
 #include "minimal/client/view/status_bar.hpp"
 
 using minimal::client::ResolveStatusBar;
@@ -184,6 +185,21 @@ TEST_CASE("{>} splits the bar; the right group's first value takes no separator"
                                                          {"agent", "build"}};
     CHECK(Texts(ResolveStatusBar(format, no_model, 0)) ==
           std::vector<std::string>{"thinking…", "", "build"});
+}
+
+TEST_CASE("a full bar keeps a gap between its two groups", "[status_bar]") {
+    // Exactly as wide as both groups' text: the bar used to read
+    // "cr 17klocal/model" -- the split's filler had no room left.
+    const auto format = ParseStatusFormat("{version} · {tokens}{>}{model}");
+    const std::map<std::string, std::string> values = {
+        {"version", "1.0"}, {"tokens", "17k"}, {"model", "local/m"}};
+    const int text_width = 3 + 3 + 3 + 7;   // "1.0" " · " "17k" "local/m"
+    CHECK(Texts(ResolveStatusBar(format, values, text_width, kLayout)) ==
+          std::vector<std::string>{"17k", "", "local/m"});   // version gave way for the gap
+    CHECK(Texts(ResolveStatusBar(format, values,
+                                 text_width + static_cast<int>(minimal::client::kStatusGroupGap),
+                                 kLayout))
+              .size() == 5);
 }
 
 TEST_CASE("a plugin segment gives way by its own declared priority", "[status_bar]") {

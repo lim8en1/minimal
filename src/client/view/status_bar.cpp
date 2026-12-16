@@ -21,9 +21,12 @@ int SegmentPriority(std::string_view id, const std::map<std::string, int>& prior
     return kPluginStatusSegmentPriority;
 }
 
+// The split counts as the gap it guarantees between the two groups.
 std::size_t PartsWidth(const std::vector<StatusBarPart>& parts) {
     std::size_t width = 0;
-    for (const auto& part : parts) width += Utf8ColumnWidth(part.text);
+    for (const auto& part : parts) {
+        width += part.is_split ? kStatusGroupGap : Utf8ColumnWidth(part.text);
+    }
     return width;
 }
 
@@ -142,6 +145,7 @@ ftxui::Element RenderStatusBar(const std::vector<StatusSegment>& format,
             // space inside the SAME hbox the bgcolor decorates below, so the
             // background spans the full width and the right group sits flush
             // right.
+            elements.push_back(text(std::string(kStatusGroupGap, ' ')));
             elements.push_back(filler());
             split = true;
             continue;

@@ -5,7 +5,7 @@ server plugin's data.
 
 ## What it provides
 
-- **`{cost}`** — `$1.23 · 45.6k/7.8k tok` for the focused session, subagent
+- **`{cost}`** — `$1.23` for the focused session, subagent
   subtree included. An unknown price renders `cost?`, and a partly priced
   total renders as a floor (`>= $1.23`). It never shows `$0.00` for "unknown".
 - **`{token_detail}`** — `i 45.6k · o 7.8k · cr 1.2M · cw 3.4k`. Zero
