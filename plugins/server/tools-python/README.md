@@ -35,6 +35,9 @@ session-lifecycle observer.
   live session's in the project — additive entries auto-install (immediately
   importable), spec conflicts are reported once instead of silently
   re-versioning the shared environment under code that already imported it.
+  A package nobody declared is the model's to add: `python_exec` tells it to
+  install into `.venv` (uv, else pip; creating the venv first if needed) and
+  rerun with `clean=true`, which restarts the interpreter into the venv.
 - **Output**: `print`/`sys.stdout` is captured per request and streamed live;
   process-level output (fd 1/2 — `subprocess`, `os.system`, C extensions) is
   attributed to the running request and reported as its own section. A

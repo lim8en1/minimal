@@ -105,7 +105,11 @@ public:
             "python_output (check on running work), python_interrupt (stop one), "
             "python_input (feed stdin). Environment is shared per-project: "
             "<project_root>/.venv, created on demand when the agent preset declares "
-            "packages. All times are SECONDS.";
+            "packages. A missing package (ModuleNotFoundError): install it into that venv "
+            "-- `uv pip install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m "
+            "pip install <pkg>` without uv; create the venv first (`uv venv` or `python3 -m "
+            "venv .venv`) if it does not exist -- then rerun with clean=true, which restarts "
+            "the interpreter into it (state is lost). All times are SECONDS.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
