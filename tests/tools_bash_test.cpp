@@ -748,17 +748,22 @@ TEST_CASE("cd and export persist across calls via the state channel", "[tools_ba
     REQUIRE_FALSE(f.Run({{"command", "cd sub && export MINIMAL_TEST_VAR=kept"}}).result.is_error);
 
     // A separate process, yet it starts where the previous one ended.
+    // Output first; the "[cwd: ...]" note (the shell is away from the
+    // project root) follows it.
+    const auto starts = [](const std::string& text, const std::string& prefix) {
+        return text.rfind(prefix, 0) == 0;
+    };
     const auto pwd = f.Run({{"command", "pwd -P"}});
-    CHECK(pwd.result.content_text ==
-          (std::filesystem::canonical(f.dir.path()) / "sub").string() + "\n");
+    CHECK(starts(pwd.result.content_text,
+                 (std::filesystem::canonical(f.dir.path()) / "sub").string() + "\n"));
 
     const auto env = f.Run({{"command", "printenv MINIMAL_TEST_VAR"}});
     CHECK_FALSE(env.result.is_error);
-    CHECK(env.result.content_text == "kept\n");
+    CHECK(starts(env.result.content_text, "kept\n"));
 
     // Relative movement composes from where the session IS.
     REQUIRE_FALSE(f.Run({{"command", "cd deeper"}}).result.is_error);
-    CHECK(f.Run({{"command", "cat leaf.txt"}}).result.content_text == "leaf\n");
+    CHECK(starts(f.Run({{"command", "cat leaf.txt"}}).result.content_text, "leaf\n"));
 }
 
 TEST_CASE("a directory change is reported to the model, not just the UI",
@@ -772,12 +777,30 @@ TEST_CASE("a directory change is reported to the model, not just the UI",
 
     const auto moved = f.Run({{"command", "cd sub"}});
     CHECK_FALSE(moved.result.is_error);
-    CHECK(moved.result.content_text.find("cwd is now") != std::string::npos);
-    CHECK(moved.result.content_text.find("sub") != std::string::npos);
+    CHECK(moved.result.content_text.find("[cwd: ") != std::string::npos);
+    CHECK(moved.result.content_text.find("sub; project_root: ") != std::string::npos);
+}
 
-    // A call that does not change directory gets no such note.
-    const auto stayed = f.Run({{"command", "pwd -P"}});
-    CHECK(stayed.result.content_text.find("cwd is now") == std::string::npos);
+TEST_CASE("away from the project root, EVERY result says where the shell is",
+          "[tools_bash][state]") {
+    // Reported only on the call that moved, a `cd` many calls back fell out of
+    // the model's view: later commands silently ran elsewhere, and the model
+    // could not find its way back without a pwd it had no reason to run.
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "sub");
+    const auto has_note = [](const auto& run) {
+        return run.result.content_text.find("[cwd: ") != std::string::npos;
+    };
+
+    CHECK_FALSE(has_note(f.Run({{"command", "true"}})));   // at the root: silent
+
+    REQUIRE(has_note(f.Run({{"command", "cd sub"}})));
+    const auto later = f.Run({{"command", "echo hi"}});    // did not move, still away
+    CHECK(has_note(later));
+    CHECK(later.result.content_text.find("project_root: ") != std::string::npos);
+
+    CHECK(has_note(f.Run({{"command", "cd .."}})));        // the return is reported too
+    CHECK_FALSE(has_note(f.Run({{"command", "true"}})));   // back at the root: silent
 }
 
 TEST_CASE("unset is reflected, not merged away", "[tools_bash][state]") {
