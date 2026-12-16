@@ -269,21 +269,19 @@ TEST_CASE("minimal-server plugin: set, get, unset, and refusals", "[plugin_cli]"
 TEST_CASE("minimal-server plugin: a field that does nothing in the current mode says so",
           "[plugin_cli]") {
     TempDir dir;
-    REQUIRE(RunCli(dir.path(), "set memory strategy sidecar").code == 0);
-
-    auto result = RunCli(dir.path(), "set memory api_base http://localhost:8080/v1");
+    // tools-web's search fields do nothing until search.api_url is set.
+    auto result = RunCli(dir.path(), "set tools-web search.timeout_ms 5000");
     INFO(result.output);
     CHECK(result.code == 0);
-    CHECK(result.output.find("not used while strategy is sidecar") != std::string::npos);
+    CHECK(result.output.find("not used while search.api_url is not set") != std::string::npos);
 
-    result = RunCli(dir.path(), "memory");
-    CHECK(result.output.find("(not used: strategy is sidecar)") != std::string::npos);
-    CHECK(result.output.find("(not used: tagger_model is not set)") != std::string::npos);
+    result = RunCli(dir.path(), "tools-web");
+    CHECK(result.output.find("(not used: search.api_url is not set)") != std::string::npos);
 
-    result = RunCli(dir.path(), "memory --json");
+    result = RunCli(dir.path(), "tools-web --json");
     const json show = json::parse(result.output);
-    CHECK(show.at("unused").at("api_base") == "strategy is sidecar");
-    CHECK_FALSE(show.at("unused").contains("sidecar_model"));
+    CHECK(show.at("unused").at("search.timeout_ms") == "search.api_url is not set");
+    CHECK_FALSE(show.at("unused").contains("search.api_url"));
 }
 
 TEST_CASE("minimal-server plugin --json: list and show are machine-readable", "[plugin_cli]") {

@@ -1,185 +1,110 @@
 # memory
 
-Durable memory the model grows itself across sessions: facts, preferences,
-people, places, procedures, decisions, context. Nothing here is specific to
-coding. Entries live per project (scope `project`, keyed by the worktree
-root, falling back to the session root when there is no `.git`) or
-machine-wide (scope `global`).
+Facts and workflows the model saves for later sessions. Nothing here is
+specific to coding.
 
-An entry has a **title**, a one-line **description** (what it is about; this
-is what search, the index and tagging all key on), a **body**, optional
-**tags** from a controlled vocabulary, and a **pinned** flag.
+Every saved entry is in every session's context: pinned facts in full, every
+other entry as its one-line description. A **token budget** bounds the total,
+and a save that would exceed it fails. So the model never has to remember to
+search for what it might have saved, and the memory cannot grow into a pile
+nobody reads -- a full budget makes the model forget, shorten or merge first.
+
+## Entries
+
+Two types, each `project` or `global` scoped:
+
+| | project | global |
+|---|---|---|
+| **fact** | `<worktree>/.agents/memory/<name>.md` | `<config>/memory/<name>.md` |
+| **skill** | `<worktree>/.agents/skills/<name>/SKILL.md` | `<config>/skills/<name>/SKILL.md` |
+
+`<worktree>` is the nearest directory above the session holding `.git` (the
+session root without one). Project entries live in the project, so they can
+be committed and reviewed with it.
+
+A fact:
+
+```markdown
+---
+name: deploy-target
+description: the service deploys to fly.io app adr-prod; staging is adr-stg
+pinned: true          # optional
+---
+Details and reasons.
+```
+
+The `description` is the line every session sees: for a fact, the fact itself;
+for a skill, what it does and when to load it. A **pinned** fact shows its
+whole body in every session -- for standing rules and preferences.
+
+A **skill** is an ordinary SKILL.md with `learned: true` in its frontmatter;
+the skills plugin loads it with the `skill` tool, and its `@learned` access
+selector (allowed in the bundled `permissions.json`) is what lets it through.
+Deleting the `learned:` line hands the skill over to you: it leaves the
+memory budget and the memory view. Memory only manages learned skills in the
+two directories above.
+
+Edit the files by hand freely; a file that does not parse is skipped (and
+listed as unreadable in `/memory`).
+
+## The budget
+
+What an entry costs is the bytes it puts into context, at ~4 bytes a token:
+
+- a pinned fact: its `### name` heading and body
+- any other fact: its `- name: description` line
+- a skill: its line in the skill tool's listing
+
+One budget (`budget_tokens`, default 3000) covers everything a session sees:
+this project's entries and the global ones, facts and skills. It gates saves,
+not rendering: a global entry saved in a small project can leave a bigger one
+over budget. That session still shows everything and its Memory section says
+so; the next save there fails until something is forgotten.
 
 ## How the model meets it
 
-- **The Memory section.** Through the core context-contributor seam, every
-  session starts with a short index in its system context:
-  - how many project and global entries exist;
-  - pinned entries (full bodies first, then one-liners);
-  - the most-used tags with counts;
-  - the most recently updated entries as `title -- description`.
-
-  One budget (`index_budget_bytes`, default 4000, about 1k tokens) fills
-  those in that order, with pinned entries capped at half. Anything trimmed
-  is announced with a count and the call that fetches it ("+3 more pinned",
-  "+40 more tags", "12 of 110 shown; memory_search finds the rest"), so the
-  model never has to guess that more exists.
-
-  It is rendered once per session, so the prompt cache stays stable.
-  Subagents skip it unless `index_in_subagents` is set. The operator can
-  turn it off with settings.json `context_contributors.disabled: ["memory"]`.
+- **The Memory section** of each session's context (the core
+  context-contributor seam): pinned facts, one line per fact, the names of
+  saved skills (their descriptions are in the skill tool), and budget use.
+  Rendered once per session, so the prompt cache stays stable; what is saved
+  during a session shows from the next one.
 - **Tools:**
 
 | Tool | Purpose |
 |---|---|
-| `memory_search` | Hybrid search over project + global entries (`scope` narrows it). `query` is natural language. Without a query it browses: pinned entries first, then the most recent, plus the full tag vocabulary with counts. `tags` is an AND filter. |
-| `memory_get` | Full entries by id (up to 20). |
-| `memory_store` | `title`, `description`, plus `body` inline or `path` to a markdown file. Reports a likely duplicate (`similar`). |
-| `memory_update` | Edit in place: id, created_at and provenance survive. |
-| `memory_delete` | By `id`, or a whole file import by `group_id`. |
+| `memory_save` | `type`, `scope`, `name`, `description`, `body`, `pinned` (facts). Replaces an entry with the same name. Fails over budget, listing entries by cost. |
+| `memory_read` | An entry's full text by name. |
+| `memory_forget` | Deletes an entry by name. |
 
-The write tools are `FileWrite` by default, so they follow the operator's
-write-permission policy: a stored memory outlives the session and, at global
-scope, follows the user everywhere. `writes_prompt: false` makes them
-prompt-free.
+`memory_save` and `memory_forget` are `FileWrite` by default, so they follow
+the operator's write-permission policy; `writes_prompt: false` makes them
+prompt-free. The bundled `build`/`helper` presets take all three
+(`plugins: [memory]`); `plan`/`review`/`explore` take `memory_read`.
 
-A preset reaches the tools by naming them in `allowed_tools`, or all five
-at once with `plugins: [memory]` (docs/CONFIGURATION.md, agents). The
-bundled `build`/`helper` presets take the group; `plan`/`review`/`explore`
-list only `memory_search` and `memory_get`.
+## Trust
 
-## Search
-
-Lexical and semantic candidates are fused with Reciprocal Rank Fusion:
-
-- **Lexical:** SQLite FTS5 (`unicode61`, diacritics folded) over title,
-  description, tags and body. Query words are OR-ed and prefix-matched, and
-  bm25 ranks with title and description weighted above the body. When that
-  finds nothing (a script without word boundaries, a fragment of a word), a
-  substring scan takes over.
-- **Semantic:** cosine similarity over an in-memory cache of unit vectors,
-  when an embedding backend is configured and reachable.
-
-Either list alone still works. With no backend, search is lexical.
-
-## Tags
-
-Tags are filed by a cheap **tagger model** (`tagger_model`), never by the
-main model. The main model spends no turns or tokens on them, and a store
-never fails over a tag. Each tagging call sees:
-
-- the entries' full text,
-- the scope's whole vocabulary with descriptions,
-- and, per entry, the tags of its most similar already-tagged entries.
-
-It answers with existing tags, plus new ones with descriptions. A proposed
-new tag becomes an existing one when:
-
-- its normalized name matches an existing tag (case, separators, plurals), or
-- its name and description embed within `tag_merge_similarity` of an
-  existing tag.
-
-At the vocabulary cap (`max_tags` per scope) only existing tags apply.
-Unused tags are dropped. Without a `tagger_model`, entries stay untagged
-and remain fully searchable.
-
-The work queue is the database itself (untagged entries). So tagging
-survives restarts, backfills once a tagger is configured, and re-files
-entries whose text changed.
-
-## Files as memory
-
-`memory_store(path=...)` imports a markdown file:
-
-- Each heading section becomes an entry, titled by its heading breadcrumb
-  (`Deploy > Staging`). Headings inside code fences are ignored.
-- Oversized sections split on paragraphs.
-- Optional front matter may set `title` and `description`.
-- Storing the same path again **replaces** its entries. That is how you
-  refine a file-based memory; single imported entries are not edited or
-  deleted directly.
+A project's entries are instructions its author chose, so they load only for
+a trusted project (`/trust-directory`, or `project_local.mode: "all"`), like
+project skills. The trust prompt counts them; an untrusted project's Memory
+section says how many are not loaded, and project-scope saves there fail.
 
 ## Operator: `/memory`
 
-```
-/memory                                  status: counts, backends, queues
-/memory index                            the Memory section a session here gets
-/memory tags [global]                    vocabulary with counts
-/memory tags merge <from> <to> [global]
-/memory tags rename <from> <to> [global]
-/memory tags suggest-merges [global]     the tagger model proposes; you apply
-/memory purge <path|group-id>            remove one file import
-/memory reindex                          retry entries that failed to embed
-```
-
-## Embedding backends (`strategy`)
-
-- `"auto"` (default): `sidecar` if `sidecar_model` is set, else `http` if
-  `api_base` is set, else none.
-- `"http"`: OpenAI-shape `POST {api_base}/embeddings` (llama.cpp server,
-  vLLM, OpenAI...). `api_key` is a key reference (docs/CONFIGURATION.md
-  § Secrets): `"secret:embeddings"` after `/secret set embeddings <key>`
-  (read per call, so setting it later needs no restart), `"env:NAME"`, or a
-  literal. A key that does not resolve fails the call, which trips the
-  breaker below; entries stay pending until it resolves.
-- `"sidecar"`: a long-lived python subprocess running
-  [fastembed](https://github.com/qdrant/fastembed). It needs
-  `sidecar_python_path` (an interpreter with fastembed installed; empty =
-  `python3` on PATH) and `sidecar_model` (e.g. `BAAI/bge-small-en-v1.5`).
-  The model downloads on first use into `<data_dir>/fastembed_cache/`.
-- `"none"`: lexical only.
-
-Embedding happens on one background worker: tool calls never wait for
-backlog. The backend (including the sidecar spawn) is created on that
-worker at first use, never during plugin registration. A failing backend
-trips a circuit breaker (30 s backoff doubling to 5 min). While it is open,
-search is lexical and nothing blocks. A batch that fails while the backend
-is healthy is retried row by row, so one unembeddable entry is marked
-failed alone (`/memory reindex` retries it). Changing the backend or model
-re-embeds everything.
+`/memory` opens the memory view (the `memory-view` client plugin): budget use,
+every entry with its type, scope, pin, cost and a preview, the full entry,
+and deletion. `/memory status` answers in text.
 
 ## Configuration
 
-Enabled by default. Unconfigured it makes no network calls and spawns
-nothing: search is lexical and entries stay untagged. Writes go through the
-`file_write` permission policy. If the store cannot be opened (corrupt, or
-written by a newer binary), the plugin disables itself for that run and
-`/memory` says why; server startup is never affected.
-
-Installs that already have a `plugins.json` keep their existing
-`"enabled": false` entry, so there memory has to be switched on by hand.
-An unknown field disables the plugin for that run, naming the field.
-Full config, in `plugins.d/memory.json`:
+`plugins.d/memory.json`:
 
 ```json
 {
-  "strategy": "auto",
-  "sidecar_python_path": "/usr/bin/python3",
-  "sidecar_model": "BAAI/bge-small-en-v1.5",
-  "api_base": "http://127.0.0.1:8080/v1",
-  "api_key": "secret:embeddings",
-  "model": "nomic-embed-text",
-  "tagger_model": "llamacpp-local/qwen3-4b-instruct",
-  "max_tags": 100,
-  "allow_inline": true,
-  "max_text_bytes": 8192,
-  "writes_prompt": true,
-  "index_budget_bytes": 4000,
-  "index_in_subagents": false
+  "budget_tokens": 3000,
+  "max_body_bytes": 16384,
+  "writes_prompt": true
 }
 ```
 
-The remaining knobs:
-
-- `tagger_max_tokens`, `tagger_timeout_ms`, `max_tags_per_entry`,
-  `tag_merge_similarity`
-- `timeout_ms`, `sidecar_startup_timeout_ms`, `sidecar_request_timeout_ms`
-- `batch_size`, `default_limit`
-- `index_enabled`
-
-`allow_inline: false` is the file-only mode: entries enter only through
-`memory_store(path=...)`.
-
-## Config check
-
-`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). The embedding backend `strategy` picks: an http backend's model list names a `model` it does not serve, and one real embedding of a word confirms `api_base` and `api_key`; a sidecar's interpreter must run (fastembed itself is checked when the sidecar starts); `tagger_model` must resolve through providers.json (checked only while the server runs the plugin).
+`budget_tokens` and `max_body_bytes` apply live; `writes_prompt` on restart.
+An invalid config disables the plugin for that run, and `/memory` says why.

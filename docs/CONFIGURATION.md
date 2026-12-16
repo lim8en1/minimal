@@ -249,7 +249,7 @@ widen, your permissions.
 ### `context_contributors.*`
 
 Plugin-contributed sections of the system context (the project-context
-plugin's AGENTS.md, the `memory` plugin's index, ...), rendered once per
+plugin's AGENTS.md, the `memory` plugin's saved entries, ...), rendered once per
 session and ordered by each contributor's declared priority: `0` first,
 core's signal-channel instructions at `50`, plugins by default at `100`; ties
 keep plugin load order. A contributor that declares its own size cap
@@ -408,7 +408,7 @@ same list-or-map convention the skills plugin's slice uses):
 ## Secrets
 
 Every config field that carries a key — providers.json `api_key`, and the
-plugin settings that send one (`memory`'s `api_key`, `tools-web`'s
+plugin settings that send one (`tools-web`'s
 `search.api_key`, `decision-advisor`'s `api_key`) — takes the same reference:
 
 | Reference | Resolves to | When it is read |
@@ -856,7 +856,7 @@ shows through.
   tools, warns at startup and allows nothing. A subagent's groups are clamped
   by its parent like any `allowed_tools` entry. Prefer explicit `allowed_tools`
   names where a preset must NOT get a plugin's future tools (the bundled
-  read-only presets list `memory_search`/`memory_get` rather than `memory`).
+  read-only presets list `memory_read` rather than `memory`).
 - **`allowed_tools`** — the allow-list of core/plugin tools the preset runs
   with. **Fail-closed: omitted or empty means NO core tools.** `permission_mode`
   only decides what happens when an admitted tool is called (allow/ask/deny);

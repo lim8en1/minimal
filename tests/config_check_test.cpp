@@ -160,19 +160,6 @@ TEST_CASE("bundled checks: each rate source fetched, its finding on its own entr
                ContainsSubstring("holds no prices in the litellm shape"));
 }
 
-TEST_CASE("bundled checks: memory names a model its embedding server does not serve",
-          "[config_check]") {
-    test::LoopbackHttpServer server(
-        {Response(200, R"({"data": [{"id": "embed-a"}, {"id": "embed-c"}]})"),
-         Response(400, R"({"error": {"message": "model not found"}})")});
-    const auto results = Run("memory", {{"strategy", "http"},
-                                        {"api_base", server.url("/v1")},
-                                        {"model", "embed-b"}});
-    CHECK(At(results, "model").at("message") == "not served here (it serves: embed-a, embed-c)");
-    CHECK_THAT(At(results, "api_base").at("message").get<std::string>(),
-               ContainsSubstring("model not found"));
-}
-
 TEST_CASE("bundled checks: a model ref is not checked without the running host",
           "[config_check]") {
     const auto row = At(Run("session-titler", {{"model", "local/x"}}), "model");

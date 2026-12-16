@@ -1,12 +1,17 @@
-// memory -- durable, cross-session memory the model grows itself: a SQLite
-// store with hybrid (bm25 + embedding) search, a controlled tag vocabulary
-// filed by a cheap tagger model, and a "Memory" index pre-filled into every
-// session's context through the core context-contributor seam.
+// memory -- facts and workflows the model saves for later sessions, kept as
+// markdown files under one token budget (memory_files.hpp). Everything saved
+// is in every session's context -- pinned facts in full, the rest as one
+// line -- so recall never depends on the model thinking to look.
 //
-// With no embedding backend and no tagger configured the store still works --
-// search is lexical and entries stay untagged. If the store cannot open at
-// all, the plugin degrades to a /memory command that says why: a bundled
-// plugin whose registration throws aborts server startup.
+//   register_tools                memory_save, memory_read, memory_forget
+//   register_commands             /memory (opens the memory view)
+//   register_context_contributors the Memory section
+//   register_session_observer     drops a session's project when it ends
+//   register_services             "memory.endpoint" for the memory-view client plugin
+//   describe_project_content      a project's entries, for the trust prompt
+//
+// Learned skills are SKILL.md files the skills plugin loads; that plugin's
+// `@learned` access selector is what lets them through.
 
 #include <memory>
 #include <mutex>
@@ -14,34 +19,45 @@
 
 #include "memory_runtime.hpp"
 
-#include "minimal/common/abi_tag.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 namespace {
 
 // One runtime per process, built by whichever registration hook runs first.
-// Registration is single-threaded; the mutex only makes that assumption
-// cheap to keep. A failed build is remembered, so it is attempted and
-// reported once.
+// Registration is single-threaded; the mutex only makes that assumption cheap
+// to keep. A failed build is remembered, so it is attempted and reported once.
 std::mutex g_runtime_mu;
 bool g_built = false;
 std::shared_ptr<minimal::memory::MemoryRuntime> g_runtime;
 std::string g_error;
+// Process lifetime: the service registry hands out a raw pointer.
+std::unique_ptr<minimal::plugins::PluginEndpoint> g_endpoint;
 
 std::shared_ptr<minimal::memory::MemoryRuntime> Runtime(
     const minimal::plugins::PluginRegistrationContext& context) {
     std::lock_guard<std::mutex> lock(g_runtime_mu);
-    if (!g_built) {
-        g_built = true;
-        g_runtime = minimal::memory::BuildMemoryRuntime(context.config, context.data_dir,
-                                                        context.services, g_error);
-        if (g_runtime == nullptr) {
-            minimal::common::DefaultLogger().warn(
-                "memory: disabled for this run, the store could not be opened: {}", g_error);
+    if (g_built) return g_runtime;
+    g_built = true;
+    try {
+        auto runtime = std::make_shared<minimal::memory::MemoryRuntime>();
+        runtime->live = std::make_shared<minimal::common::LiveValue<minimal::memory::MemorySettings>>(
+            minimal::memory::ParseMemorySettings(context.config));
+        runtime->config_dir = minimal::common::ConfigDir();
+        if (context.services != nullptr) {
+            if (void* trust = context.services->Find(minimal::config::kProjectTrustServiceName)) {
+                runtime->trust = static_cast<const minimal::config::ProjectTrustQuery*>(trust);
+            }
         }
+        g_runtime = std::move(runtime);
+    } catch (const std::exception& error) {
+        g_error = error.what();
+        minimal::common::DefaultLogger().warn("memory: disabled for this run: {}", g_error);
     }
     return g_runtime;
 }
@@ -50,17 +66,14 @@ std::shared_ptr<minimal::memory::MemoryRuntime> Runtime(
 
 MINIMAL_PLUGIN_CONFIG_SCHEMA(
     minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName, "memory"),
-    [](const nlohmann::json& config) {
-        (void)minimal::memory::ParseMemorySettings(config);
-    })
+    [](const nlohmann::json& config) { (void)minimal::memory::ParseMemorySettings(config); })
 
 extern "C" {
 
 MINIMAL_PLUGIN_ABI_SYMBOLS("memory")
 
-// Only "live" fields reach here -- limits read per use by the tools, the
-// tagger and the context index -- so swapping the whole parsed struct leaves
-// the embedding backend and the tools' shape as they were built.
+// Every field is read per use except writes_prompt (the tools' permission
+// category is fixed at registration), so swapping the parsed struct is enough.
 bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error) {
     std::shared_ptr<minimal::memory::MemoryRuntime> runtime;
     {
@@ -84,11 +97,9 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
     auto runtime = Runtime(context);
     if (runtime == nullptr) return;
-    registry.Register(minimal::memory::MakeMemorySearchTool(runtime));
-    registry.Register(minimal::memory::MakeMemoryGetTool(runtime));
-    registry.Register(minimal::memory::MakeMemoryStoreTool(runtime));
-    registry.Register(minimal::memory::MakeMemoryUpdateTool(runtime));
-    registry.Register(minimal::memory::MakeMemoryDeleteTool(runtime));
+    registry.Register(minimal::memory::MakeMemorySaveTool(runtime));
+    registry.Register(minimal::memory::MakeMemoryReadTool(runtime));
+    registry.Register(minimal::memory::MakeMemoryForgetTool(runtime));
 }
 
 void minimal_plugin_register_commands(minimal::commands::CommandRegistry& registry,
@@ -106,74 +117,30 @@ void minimal_plugin_register_context_contributors(
     const minimal::plugins::PluginRegistrationContext& context) {
     auto runtime = Runtime(context);
     if (runtime == nullptr) return;
-    registry.Register(minimal::memory::MakeMemoryIndexContributor(runtime));
+    registry.Register(minimal::memory::MakeMemorySectionContributor(runtime));
 }
 
-// The embedding backend the strategy picks, for real: an http backend
-// lists the model (where it lists models at all) and embeds a word; a
-// sidecar's interpreter runs; the tagger's model ref resolves.
-void minimal_plugin_check_config(const nlohmann::json& config,
-                                 const minimal::plugins::ConfigCheckContext& context,
-                                 nlohmann::json& out) {
-    using minimal::memory::StrategyKind;
-    minimal::plugins::CheckReport report;
-    const auto settings = minimal::memory::ParseMemorySettings(config);
-    StrategyKind strategy = settings.strategy;
-    if (strategy == StrategyKind::kAuto) {
-        strategy = !settings.sidecar_model.empty() ? StrategyKind::kSidecar
-                   : !settings.api_base.empty()    ? StrategyKind::kHttp
-                                                   : StrategyKind::kNone;
-    }
-    if (strategy == StrategyKind::kHttp) {
-        std::string base = settings.api_base;
-        while (!base.empty() && base.back() == '/') base.pop_back();
-        std::string key;
-        if (const auto problem = minimal::plugins::ResolveKey(context.services, settings.api_key,
-                                                              base + "/embeddings", key)) {
-            report.Fail("api_key", *problem);
-        } else {
-            const auto share = context.remaining() / 2;
-            std::string listing_problem;
-            if (const auto served = minimal::plugins::ListOpenAiModels(base, key, share,
-                                                                       context.cancelled,
-                                                                       listing_problem)) {
-                if (const auto missing = minimal::plugins::ModelNotServed(settings.model, *served)) {
-                    report.Fail("model", *missing);
-                }
-            }
-            const nlohmann::json request = {{"model", settings.model}, {"input", {"check"}}};
-            const auto probe = minimal::plugins::ProbeHttp(base + "/embeddings", key, share,
-                                                           context.cancelled, true, request.dump());
-            if (probe.ok) {
-                report.Ok("api_base", "embeds with " + settings.model);
-            } else {
-                report.Fail(probe.status == 401 || probe.status == 403 ? "api_key" : "api_base",   // NOLINT(readability-magic-numbers): HTTP status codes
-                            probe.problem);
-            }
-        }
-    } else if (strategy == StrategyKind::kSidecar) {
-        const std::string python =
-            settings.sidecar_python_path.empty() ? "python3" : settings.sidecar_python_path;
-        if (const auto problem = minimal::plugins::ExecutableProblem(python)) {
-            report.Fail("sidecar_python_path", *problem);
-        } else {
-            report.Ok("sidecar_python_path", python + " runs (fastembed itself is checked when the sidecar starts)");
-        }
-    } else {
-        report.Ok("strategy", "no embedding backend: lexical search");
-    }
-    if (!settings.tagger_model.empty()) {
-        if (const auto problem = minimal::plugins::ModelRefProblem(context.services, settings.tagger_model)) {
-            if (problem->rfind("not checked", 0) == 0) {
-                report.Warn("tagger_model", *problem);
-            } else {
-                report.Fail("tagger_model", *problem);
-            }
-        } else {
-            report.Ok("tagger_model", settings.tagger_model + " resolves");
-        }
-    }
-    out = report.rows();
+void minimal_plugin_register_session_observer(
+    minimal::agent::SessionObserverRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    auto runtime = Runtime(context);
+    if (runtime == nullptr) return;
+    registry.Register(minimal::memory::MakeSessionRootObserver(runtime));
+}
+
+void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registry,
+                                      const minimal::plugins::PluginRegistrationContext& context) {
+    auto runtime = Runtime(context);
+    if (runtime == nullptr) return;
+    g_endpoint = minimal::memory::MakeMemoryEndpoint(runtime);
+    registry.Provide(minimal::plugins::PluginEndpointServiceName("memory"), g_endpoint.get());
+}
+
+void minimal_plugin_describe_project_content(
+    const std::filesystem::path& project_root,
+    std::vector<minimal::config::ProjectContentCount>& out) {
+    out.push_back({"memory entry", "memory entries",
+                   minimal::memory::CountProjectEntries(minimal::memory::WorktreeRoot(project_root))});
 }
 
 }  // extern "C"

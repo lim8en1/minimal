@@ -294,8 +294,8 @@ object code.
   string, which `/config` offers from the server's models; `empty_label`
   says what leaving it empty means), and
   `reader.RelevantWhen(key, field, {values})` / `RelevantWhenSet(key, field)`
-  say a field matters only in some modes (memory's http fields under
-  `strategy` http/auto). The CLI and `/config` show an unused field as such,
+  say a field matters only in some modes (an http backend's fields only
+  under `strategy: http`). The CLI and `/config` show an unused field as such,
   and changing one has no effect on the running plugin
 - `minimal_plugin_reconfigure` — take a changed config without a restart.
   Only fields declared `ApplyPolicy::kLive` change this way; the host calls
@@ -325,7 +325,7 @@ object code.
   most checks need: `ProbeHttp` (failures in words: cannot connect, the key
   was refused, a typo in the path, not an API), `ListOpenAiModels` +
   `ModelNotServed`, `ModelRefProblem`, `ResolveKey`, `ExecutableProblem`.
-  The bundled checks: decision-advisor, cost-tracker, memory,
+  The bundled checks: decision-advisor, cost-tracker,
   session-titler, tools-web, tools-python, tools-bash
 
 A plugin that owns a config file validates it itself and reports problems
