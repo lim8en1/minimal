@@ -53,6 +53,7 @@
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/plugins/name_resolution.hpp"
 #include "minimal/plugins/plugin_config_endpoint.hpp"
+#include "minimal/plugins/project_trust_endpoint.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "minimal/agent/host_registries.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
@@ -564,6 +565,12 @@ static int RunServer(int argc, char** argv) {
     services.Provide(minimal::plugins::PluginEndpointServiceName(
                          minimal::plugins::kPluginConfigEndpointName),
                      &plugin_config_endpoint);
+    // The TUI's startup question ("trust this directory?") reads and records
+    // the operator's answer here.
+    minimal::plugins::ProjectTrustEndpoint project_trust_endpoint(project_trust);
+    services.Provide(minimal::plugins::PluginEndpointServiceName(
+                         minimal::plugins::kProjectTrustEndpointName),
+                     &project_trust_endpoint);
     // The load thread is the only writer; from here the map is read-only, which
     // is what makes unguarded Find from session workers and the command pool
     // safe. A runtime Provide is logged and ignored (the registry's own rule).

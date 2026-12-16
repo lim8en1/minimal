@@ -8,7 +8,7 @@
 //   register_context_contributors the Memory section
 //   register_session_observer     drops a session's project when it ends
 //   register_services             "memory.endpoint" for the memory-view client plugin
-//   describe_project_content      a project's entries, for the trust prompt
+//   describe_project_content      a project's saved facts, for the trust prompt
 //
 // Learned skills are SKILL.md files the skills plugin loads; that plugin's
 // `@learned` access selector is what lets them through.
@@ -139,8 +139,15 @@ void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registr
 void minimal_plugin_describe_project_content(
     const std::filesystem::path& project_root,
     std::vector<minimal::config::ProjectContentCount>& out) {
-    out.push_back({"memory entry", "memory entries",
-                   minimal::memory::CountProjectEntries(minimal::memory::WorktreeRoot(project_root))});
+    // Facts only: a learned skill is a SKILL.md the skills plugin already
+    // counts as a skill, and counting it here too would list it twice.
+    minimal::memory::Locations where;
+    where.project_root = minimal::memory::WorktreeRoot(project_root);
+    std::size_t facts = 0;
+    for (const auto& entry : minimal::memory::ScanScope(minimal::memory::Scope::kProject, where)) {
+        if (entry.type == minimal::memory::EntryType::kFact) ++facts;
+    }
+    out.push_back({"saved fact", "saved facts", facts});
 }
 
 }  // extern "C"

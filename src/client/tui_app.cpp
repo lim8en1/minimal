@@ -169,6 +169,18 @@ int TuiApp::Connect() {
     // that project's commands.
     const auto listed = client_->ListCommands(CurrentProjectRootOrEmpty());
     if (listed.status.ok()) seed_catalog_ = ToCatalogEntries(listed.response);
+
+    // "Trust this directory?" -- for the project the first session will run
+    // in: a resumed session keeps its stored root. A server without the
+    // endpoint (another build) or a failed call asks nothing: the question
+    // is a convenience over /trust-directory, never a gate.
+    const std::string trust_root = startup_resume_ ? startup_resume_->project_root()
+                                                   : CurrentProjectRootOrEmpty();
+    if (!trust_root.empty()) {
+        const auto status = client_->PluginCall(
+            "trust", "status", nlohmann::json{{"project_root", trust_root}}.dump());
+        if (status.status.ok()) startup_trust_ = TrustQuestionFrom(status.json_payload);
+    }
     return kOk;
 }
 
@@ -418,6 +430,15 @@ void TuiApp::BuildModals() {
     // --- quit / close confirmation --------------------------------------------
     // A stable host; StageClose builds a fresh modal into it each time.
     modals_.Set(ModalId::kQuitConfirm, MakeModalHost(quit_confirm_child_, show_quit_confirm_));
+
+    // --- startup trust question -------------------------------------------------
+    // Above the quit confirmation's layer only by declaration order; they never
+    // compete (this one is up before any work can be in flight).
+    modals_.Set(ModalId::kTrustConfirm, MakeModalHost(trust_confirm_child_, show_trust_confirm_));
+    if (startup_trust_) {
+        *trust_confirm_child_ = MakeTrustConfirm(*startup_trust_);
+        show_trust_confirm_ = true;
+    }
 
     // The pickers are plugin views (sessions, subagents, agents, models,
     // subagent-models); core keeps what their choices do.
@@ -1134,6 +1155,54 @@ ftxui::Component TuiApp::MakeQuitConfirm() {
                                     });
     }
     return modal;
+}
+
+ftxui::Component TuiApp::MakeTrustConfirm(const TrustQuestion& question) {
+    using namespace ftxui;
+    const std::string root = question.root;
+    auto modal = MakeConsentModal(
+        env_.registries.prompt_renderers, "confirmation",
+        ConfirmationPayload("project_trust", question.title, question.detail, TrustOptions()), "",
+        *env_.theme, [this, root](const plugins::PromptReply& reply) {
+            AnswerTrust(root, ConfirmationChoice(TrustOptions(), reply));
+        });
+    // Startup refuses without a "confirmation" renderer; if it threw here,
+    // a bare layer that Escape dismisses (undecided) -- never one that traps
+    // input.
+    if (modal == nullptr) {
+        modal = CatchEvent(Renderer([] {
+                               return text("trust question unavailable -- esc: dismiss") | border;
+                           }),
+                           [this, root](const Event& event) {
+                               if (event == Event::Escape) AnswerTrust(root, "");
+                               return true;
+                           });
+    }
+    return modal;
+}
+
+void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
+    show_trust_confirm_ = false;
+    if (chosen == "quit") {
+        // The normal quit: a resumed session's work in flight still asks.
+        RequestQuit();
+        return;
+    }
+    // Escape (or anything unexpected): undecided, asked again next start.
+    if (chosen != "yes" && chosen != "no") return;
+    const auto answer = client_->PluginCall(
+        "trust", "decide", nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump());
+    const auto doc = nlohmann::json::parse(answer.json_payload, nullptr, /*allow_exceptions=*/false);
+    std::string problem;
+    if (!answer.status.ok()) {
+        problem = answer.status.error_message();
+    } else if (doc.is_object() && doc.contains("error")) {
+        problem = doc["error"].is_string() ? doc["error"].get<std::string>() : doc["error"].dump();
+    }
+    if (!problem.empty()) {
+        common::DefaultLogger().warn("tui: recording the trust answer for {}: {}", root, problem);
+        FocusedNotice("could not record the trust answer: " + problem);
+    }
 }
 
 void TuiApp::StageClose(std::vector<std::string> ids, bool quit) {

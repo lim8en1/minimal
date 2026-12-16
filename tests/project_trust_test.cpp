@@ -7,9 +7,13 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/startup_trust.hpp"
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/settings_config.hpp"
+#include "minimal/plugins/project_trust_endpoint.hpp"
 
 namespace fs = std::filesystem;
 using minimal::config::ProjectLocalMode;
@@ -88,7 +92,7 @@ TEST_CASE("grants persist across instances and revoke removes them", "[project_t
     ProjectTrust reloaded(state, ProjectLocalMode::kTrusted);
     CHECK(reloaded.Allows(repo));
     std::string error;
-    REQUIRE(reloaded.Revoke(repo, error));
+    REQUIRE(reloaded.Decline(repo, error));
     CHECK_FALSE(reloaded.Allows(repo));
     CHECK_FALSE(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(repo));
 }
@@ -110,9 +114,43 @@ TEST_CASE("two instances sharing a state file keep each other's grants", "[proje
     CHECK(reloaded.Allows(a));
     CHECK(reloaded.Allows(b));
 
-    REQUIRE(first.Revoke(b, error));  // a revoke likewise starts from the file
+    REQUIRE(first.Decline(b, error));  // a revoke likewise starts from the file
     CHECK(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(a));
     CHECK_FALSE(ProjectTrust(state, ProjectLocalMode::kTrusted).Allows(b));
+}
+
+TEST_CASE("a no is recorded too, and each answer replaces the other", "[project_trust]") {
+    // The TUI asks once per project: a recorded no is what keeps it from
+    // asking again, and it gates nothing more than no answer at all.
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    const fs::path state = tmp.path / "trusted.json";
+    using minimal::config::TrustDecision;
+    ProjectTrust trust(state, ProjectLocalMode::kTrusted);
+    CHECK(trust.Decision(repo / "src") == TrustDecision::kUndecided);
+    CHECK(trust.Decision("") == TrustDecision::kUndecided);
+
+    std::string error;
+    REQUIRE(trust.Decline(repo / "src" / "deep", error));  // the git root is what is recorded
+    CHECK(trust.Decision(repo) == TrustDecision::kDeclined);
+    CHECK_FALSE(trust.Allows(repo));
+    CHECK(ProjectTrust(state, ProjectLocalMode::kTrusted).Decision(repo) ==
+          TrustDecision::kDeclined);
+
+    REQUIRE(trust.Trust(repo, error));
+    CHECK(trust.Decision(repo) == TrustDecision::kTrusted);
+    CHECK(ProjectTrust(state, ProjectLocalMode::kTrusted).Decision(repo) ==
+          TrustDecision::kTrusted);
+    REQUIRE(trust.Decline(repo, error));
+    const ProjectTrust reloaded(state, ProjectLocalMode::kTrusted);
+    CHECK(reloaded.Decision(repo) == TrustDecision::kDeclined);
+    CHECK(reloaded.trusted().empty());
+
+    // A file with grants only (no "declined" list) reads as no "no"s.
+    const fs::path grants_only = tmp.path / "grants.json";
+    std::ofstream(grants_only) << R"({"version": 1, "trusted": [")" << repo.string() << R"("]})";
+    CHECK(ProjectTrust(grants_only, ProjectLocalMode::kTrusted).Decision(repo) ==
+          TrustDecision::kTrusted);
 }
 
 TEST_CASE("a corrupt state file trusts nothing", "[project_trust]") {
@@ -201,7 +239,7 @@ TEST_CASE("ProjectCommandSource asks plugins only for trusted roots", "[project_
     CHECK(source.For(repo) != nullptr);
     CHECK(provider.registered == 1);
 
-    REQUIRE(trust.Revoke(repo, error));
+    REQUIRE(trust.Decline(repo, error));
     const int before = provider.registered;
     CHECK(source.For(repo) == untrusted);  // the shared empty registry again
     CHECK(provider.registered == before);
@@ -249,4 +287,67 @@ TEST_CASE("InspectProjectLocal counts what a project would contribute", "[projec
     const auto inventory = minimal::config::InspectProjectLocal(repo / "src", &commands);
     CHECK(inventory.CountOf("command") == 3);
     CHECK(inventory.Describe() == "2 agents, 3 commands");
+}
+
+// --- the `trust` endpoint and the TUI's startup question -------------------------
+
+TEST_CASE("trust endpoint: status names the root and the answer; decide records it",
+          "[project_trust]") {
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    ProjectTrust trust(tmp.path / "t.json", ProjectLocalMode::kTrusted);
+    minimal::plugins::ProjectTrustEndpoint endpoint(trust);
+    using nlohmann::json;
+    const std::string inside = json{{"project_root", (repo / "src").string()}}.dump();
+
+    auto status = json::parse(endpoint.Call("status", inside));
+    CHECK(status["mode"] == "trusted");
+    CHECK(status["root"] == repo.string());
+    CHECK(status["decision"] == "undecided");
+    CHECK(status["found"] == "nothing");
+
+    auto decided = json::parse(endpoint.Call(
+        "decide", json{{"project_root", (repo / "src").string()}, {"trust", false}}.dump()));
+    CHECK(decided["decision"] == "declined");
+    CHECK(json::parse(endpoint.Call("status", inside))["decision"] == "declined");
+    decided = json::parse(endpoint.Call(
+        "decide", json{{"project_root", repo.string()}, {"trust", true}}.dump()));
+    CHECK(decided["decision"] == "trusted");
+    CHECK(trust.Allows(repo / "src" / "deep"));
+
+    // Refusals.
+    CHECK(json::parse(endpoint.Call("decide", inside)).contains("error"));  // no "trust"
+    CHECK(json::parse(endpoint.Call(
+              "decide", R"({"project_root": "relative/dir", "trust": true})"))
+              .contains("error"));
+    CHECK(json::parse(endpoint.Call("status", R"({"project_root": "relative/dir"})"))["root"] ==
+          "");
+    CHECK(json::parse(endpoint.Call("nope", "{}"))["error"] == "unknown method: nope");
+    CHECK(json::parse(endpoint.Call("status", "[]")).contains("error"));
+
+    ProjectTrust all(tmp.path / "all.json", ProjectLocalMode::kAll);
+    minimal::plugins::ProjectTrustEndpoint all_endpoint(all);
+    CHECK(json::parse(all_endpoint.Call("status", inside))["mode"] == "all");
+    CHECK(json::parse(all_endpoint.Call(
+              "decide", json{{"project_root", repo.string()}, {"trust", true}}.dump()))
+              .contains("error"));
+}
+
+TEST_CASE("startup trust question: asked only for an undecided project under mode trusted",
+          "[project_trust]") {
+    using minimal::client::TrustQuestionFrom;
+    const auto question = TrustQuestionFrom(
+        R"({"mode": "trusted", "root": "/r", "decision": "undecided", "found": "1 skill"})");
+    REQUIRE(question.has_value());
+    CHECK(question->root == "/r");
+    CHECK(question->title == "Trust /r?");
+    CHECK(question->detail.find("found now: 1 skill") != std::string::npos);
+    CHECK(question->detail.find("/trust-directory") != std::string::npos);
+
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "/r", "decision": "declined"})"));
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "/r", "decision": "trusted"})"));
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": "all", "root": "/r", "decision": "undecided"})"));
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "", "decision": "undecided"})"));
+    CHECK_FALSE(TrustQuestionFrom("not json"));
+    CHECK(minimal::client::TrustOptions() == std::vector<std::string>{"yes", "no", "quit"});
 }

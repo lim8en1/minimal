@@ -7,5 +7,6 @@ minimal_server_module(plugins
         plugin_storage.cpp
         plugin_discovery.cpp
         plugin_config_endpoint.cpp
+        project_trust_endpoint.cpp
         config_check.cpp
 )
