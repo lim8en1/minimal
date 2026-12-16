@@ -234,13 +234,20 @@ author chose, so by default they are **ignored until you trust the directory**.
 
 The unit of trust is the project's **git worktree root**, so one grant covers a
 repository and every directory a session starts in beneath it; a directory with
-no git root is its own root. `/trust-directory` shows the directory and what it
-would enable and asks for confirmation; `/untrust-directory` revokes. Grants live
-in `<config dir>/trusted_projects.json` (operator state — not hand-edited
-settings); an unreadable file trusts nothing. A grant takes effect for what is
+no git root is its own root. When the TUI starts in a project with no answer
+recorded, it asks **Trust <root>?** — `yes` trusts it, `no` records a no (not
+asked again), `quit` exits without deciding, and Escape leaves it undecided
+(asked next start). It asks only under mode `"trusted"`, never headless; a
+resumed session is asked about its own project. `/trust-directory` shows the
+directory and what it would enable and asks for confirmation;
+`/untrust-directory` revokes and records a no. Both answers live in
+`<config dir>/trusted_projects.json` (`trusted` and `declined` lists; operator
+state — not hand-edited settings); an unreadable file trusts nothing and decides
+nothing. A grant takes effect for what is
 resolved afterwards (`/agent`, a new session, the next listing) — the running
 session's current preset is not swapped. A new session in an untrusted project
-that ships such content gets a one-line notice naming `/trust-directory`.
+that ships such content gets a one-line notice naming `/trust-directory`,
+unless you already answered no.
 The project-context plugin (AGENTS.md / CLAUDE.md) is not governed by this
 section. Presets in the config dir and bundled presets are always
 trusted; a *trusted* project's presets are still only allowed to narrow, never

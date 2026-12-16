@@ -1059,7 +1059,8 @@ TEST_CASE("/trust-directory asks, then trusts the project and /untrust-directory
 
     fixture.confirmations.answer = "Cancel";
     CHECK(fixture.Run("trust-directory").status == Status::kOk);
-    CHECK_FALSE(trust.IsTrusted(root));  // declined: nothing recorded
+    CHECK_FALSE(trust.IsTrusted(root));  // cancelled: nothing recorded
+    CHECK(trust.Decision(root) == config::TrustDecision::kUndecided);
 
     fixture.confirmations.answer = "";   // no answer is not consent
     CHECK(fixture.Run("trust-directory").status == Status::kError);
@@ -1079,6 +1080,8 @@ TEST_CASE("/trust-directory asks, then trusts the project and /untrust-directory
 
     CHECK(fixture.Run("untrust-directory").status == Status::kOk);
     CHECK_FALSE(trust.IsTrusted(root));
+    // Recorded as a no, so the TUI's startup question is not asked again.
+    CHECK(trust.Decision(root) == config::TrustDecision::kDeclined);
 }
 
 TEST_CASE("/trust-directory explains modes where there is nothing to grant", "[commands][trust]") {

@@ -313,12 +313,13 @@ void SessionRegistry::AnnounceIgnoredProjectContent(Session& session) const {
     // A top-level session in a project that ships its own agents/skills/commands
     // that are being IGNORED (project_local.mode "trusted", directory not
     // trusted) says so once. Silence would read as "the repo has no agents"; the
-    // notice names the one command that changes it. Subagents never announce.
+    // notice names the one command that changes it. Not after a recorded no:
+    // the operator already decided. Subagents never announce.
     if (!session.info().parent_session_id.empty()) return;
     const config::ProjectTrust* trust = presets_.project_trust();
     if (trust == nullptr || trust->mode() != config::ProjectLocalMode::kTrusted) return;
     const std::filesystem::path& root = session.info().project_root;
-    if (trust->Allows(root)) return;
+    if (trust->Decision(root) != config::TrustDecision::kUndecided) return;
     const config::ProjectLocalInventory found = trust->Inspect(root);
     if (found.empty()) return;
     session.EmitOrWarn(

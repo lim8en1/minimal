@@ -863,10 +863,12 @@ private:
 
 }  // namespace
 
-// /trust-directory and /untrust-directory: the operator's grant for a project's
-// own agents, skills and commands (settings.json project_local.mode). The grant
-// covers the project's git root, so it holds for every session started anywhere
-// inside the repository. It takes effect for what is resolved from now on
+// /trust-directory and /untrust-directory: the operator's answer for a
+// project's own agents, skills and commands (settings.json project_local.mode)
+// -- the same answer the TUI's startup question records. It covers the
+// project's git root, so it holds for every session started anywhere inside
+// the repository. /untrust-directory records a "no", so the startup question
+// is not asked again. It takes effect for what is resolved from now on
 // (/agent, a new session, the next listing); the session's current preset is not
 // swapped underneath it.
 class TrustDirectoryCommand : public HarnessCommand {
@@ -934,12 +936,13 @@ public:
         const std::filesystem::path root =
             minimal::config::ProjectTrust::RootFor(context.session().project_root());
         if (root.empty()) return CommandResult::Error("this session has no project directory");
-        if (!trust->IsTrusted(root)) return CommandResult::Ok(root.string() + " was not trusted");
+        const bool was_trusted = trust->IsTrusted(root);
         std::string error;
-        if (!trust->Revoke(root, error)) {
+        if (!trust->Decline(root, error)) {
             return CommandResult::Error("could not record the change: " + error);
         }
-        return CommandResult::Ok("no longer trusting " + root.string());
+        return CommandResult::Ok(was_trusted ? "no longer trusting " + root.string()
+                                             : root.string() + " was not trusted (recorded as not trusted)");
     }
 };
 

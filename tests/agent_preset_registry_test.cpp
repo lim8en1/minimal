@@ -1172,7 +1172,7 @@ TEST_CASE("AgentPresetRegistry: an untrusted project's presets are invisible unt
     CHECK(registry.Resolve("build", project_root).system_prompt == "PROJECT BUILD.\n");
 
     // Revoking hides them again even though they were cached while trusted.
-    REQUIRE(trust.Revoke(project_root, error));
+    REQUIRE(trust.Decline(project_root, error));
     CHECK_THROWS_AS(registry.Resolve("local", project_root), std::runtime_error);
     CHECK(registry.Resolve("build", project_root).system_prompt == "You are a build agent.\n");
 }

@@ -17,31 +17,36 @@
 
 namespace minimal::config {
 
-namespace {
-
-// The recorded grants. Missing is "nothing trusted"; so is an unreadable or
-// malformed file -- the fail-closed direction -- and the problem is logged.
-std::set<std::string> ReadRoots(const std::filesystem::path& state_file) {
-    std::set<std::string> roots;
+// The recorded answers. Missing is "nothing decided"; so is an unreadable or
+// malformed file -- the fail-closed direction (nothing trusted; the startup
+// question is asked again) -- and the problem is logged. An absent
+// "declined" is an empty one.
+ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_file) {
+    Recorded recorded;
     std::error_code ec;
-    if (!std::filesystem::exists(state_file, ec) || ec) return roots;
+    if (!std::filesystem::exists(state_file, ec) || ec) return recorded;
     try {
         const auto file = common::ReadFile(state_file, common::kMaxConfigFileBytes);
         if (!file.ok()) throw std::runtime_error(file.error);
         const auto doc = nlohmann::json::parse(file.contents);
-        for (const auto& entry : doc.at("trusted")) roots.insert(entry.get<std::string>());
+        for (const auto& entry : doc.at("trusted")) recorded.trusted.insert(entry.get<std::string>());
+        if (doc.contains("declined")) {
+            for (const auto& entry : doc.at("declined")) {
+                recorded.declined.insert(entry.get<std::string>());
+            }
+        }
     } catch (const std::exception& error) {
-        roots.clear();
+        recorded = Recorded{};
         common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
                                      state_file.string(), error.what());
     }
-    return roots;
+    return recorded;
 }
 
-}  // namespace
-
 ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mode)
-    : state_file_(std::move(state_file)), mode_(mode), roots_(ReadRoots(state_file_)) {}
+    : state_file_(std::move(state_file)),
+      mode_(mode),
+      recorded_(Read(state_file_)) {}
 
 std::filesystem::path ProjectTrust::RootFor(const std::filesystem::path& project_root) {
     const ProjectDirs dirs(project_root);
@@ -113,7 +118,16 @@ bool ProjectTrust::IsTrusted(const std::filesystem::path& project_root) const {
     const std::filesystem::path root = RootFor(project_root);
     if (root.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    return roots_.count(root.string()) != 0;
+    return recorded_.trusted.count(root.string()) != 0;
+}
+
+TrustDecision ProjectTrust::Decision(const std::filesystem::path& project_root) const {
+    const std::filesystem::path root = RootFor(project_root);
+    if (root.empty()) return TrustDecision::kUndecided;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (recorded_.trusted.count(root.string()) != 0) return TrustDecision::kTrusted;
+    if (recorded_.declined.count(root.string()) != 0) return TrustDecision::kDeclined;
+    return TrustDecision::kUndecided;
 }
 
 bool ProjectTrust::Allows(const std::filesystem::path& project_root) const {
@@ -146,16 +160,16 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
         error = "could not lock " + state_file_.string() + ": " + e.what();
         return false;
     }
-    const std::set<std::string> recorded = ReadRoots(state_file_);
-    std::set<std::string> next = recorded;
-    if (trust) {
-        next.insert(root.string());
-    } else {
-        next.erase(root.string());
-    }
+    const Recorded recorded = Read(state_file_);
+    Recorded next = recorded;
+    (trust ? next.trusted : next.declined).insert(root.string());
+    (trust ? next.declined : next.trusted).erase(root.string());
     if (next != recorded) {
-        nlohmann::json doc{{"version", 1}, {"trusted", nlohmann::json::array()}};
-        for (const auto& entry : next) doc["trusted"].push_back(entry);
+        nlohmann::json doc{{"version", 1},
+                           {"trusted", nlohmann::json::array()},
+                           {"declined", nlohmann::json::array()}};
+        for (const auto& entry : next.trusted) doc["trusted"].push_back(entry);
+        for (const auto& entry : next.declined) doc["declined"].push_back(entry);
         const auto outcome = common::write_file(
             state_file_, doc.dump(2) + "\n",
             std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
@@ -164,7 +178,7 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
             return false;
         }
     }
-    roots_ = std::move(next);
+    recorded_ = std::move(next);
     return true;
 }
 
@@ -172,13 +186,13 @@ bool ProjectTrust::Trust(const std::filesystem::path& project_root, std::string&
     return Update(project_root, /*trust=*/true, error);
 }
 
-bool ProjectTrust::Revoke(const std::filesystem::path& project_root, std::string& error) {
+bool ProjectTrust::Decline(const std::filesystem::path& project_root, std::string& error) {
     return Update(project_root, /*trust=*/false, error);
 }
 
 std::vector<std::filesystem::path> ProjectTrust::trusted() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return {roots_.begin(), roots_.end()};
+    return {recorded_.trusted.begin(), recorded_.trusted.end()};
 }
 
 }  // namespace minimal::config

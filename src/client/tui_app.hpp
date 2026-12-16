@@ -32,6 +32,7 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 
+#include "minimal/client/startup_trust.hpp"
 #include "minimal/client/last_selection.hpp"
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/command_catalog.hpp"
@@ -164,6 +165,9 @@ private:
     void StageClose(std::vector<std::string> ids, bool quit);
     // The close/quit confirmation, through the "confirmation" prompt kind.
     ftxui::Component MakeQuitConfirm();
+    // The startup "trust this directory?" question, same prompt kind.
+    ftxui::Component MakeTrustConfirm(const TrustQuestion& question);
+    void AnswerTrust(const std::string& root, const std::string& chosen);
     KeyContext MakeKeyContext();
     void RunPump();
 
@@ -172,6 +176,8 @@ private:
     std::shared_ptr<SessionClient> client_;
     std::optional<v1::SessionSummary> startup_resume_;
     std::optional<std::vector<CommandCatalogEntry>> seed_catalog_;
+    // Asked once the modals exist (Connect fetches it; BuildModals shows it).
+    std::optional<TrustQuestion> startup_trust_;
     // MUST stay in place for the object's lifetime: several of its fields
     // hold pointers into ITS OWN other fields (tui_bootstrap.hpp's
     // address-stability contract).
@@ -200,6 +206,7 @@ private:
     // these names are references into it.
     ModalStack modals_;
     bool& show_quit_confirm_ = modals_.Flag(ModalId::kQuitConfirm);
+    bool& show_trust_confirm_ = modals_.Flag(ModalId::kTrustConfirm);
     bool& show_permission_ = modals_.Flag(ModalId::kPermission);
     bool& show_confirmation_ = modals_.Flag(ModalId::kConfirmation);
     bool& show_plugin_modal_ = modals_.Flag(ModalId::kPluginModal);
@@ -230,6 +237,7 @@ private:
     std::shared_ptr<ftxui::Component> prompt_child_ = std::make_shared<ftxui::Component>();
     std::shared_ptr<ftxui::Component> plugin_modal_child_ = std::make_shared<ftxui::Component>();
     std::shared_ptr<ftxui::Component> quit_confirm_child_ = std::make_shared<ftxui::Component>();
+    std::shared_ptr<ftxui::Component> trust_confirm_child_ = std::make_shared<ftxui::Component>();
     std::optional<PickerController> picker_controller_;
     // The modal host the plugin modals render in (ModalHost over the slot).
     ftxui::Component plugin_modal_host_;

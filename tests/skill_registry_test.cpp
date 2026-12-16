@@ -498,7 +498,7 @@ TEST_CASE("an untrusted project's skills are not visible until trusted",
     std::string error;
     REQUIRE(trust.Trust(root, error));
     REQUIRE(registry.FindFor(root, "local").has_value());
-    REQUIRE(trust.Revoke(root, error));
+    REQUIRE(trust.Decline(root, error));
     CHECK(!registry.FindFor(root, "local").has_value());
     CHECK_FALSE(registry.LoadBodyFor(root, "local").has_value());
 }

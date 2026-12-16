@@ -13,10 +13,12 @@
 // directory with no git root is its own root.
 //
 // State lives in one operator-owned file (not settings.json, which stays
-// hand-authored). A missing file is "nothing trusted"; so is an unreadable or
-// malformed one -- the fail-closed direction -- and the problem is logged. A
-// grant or revoke re-reads the file under a cross-process lock, so servers
-// sharing a config dir do not overwrite each other's grants.
+// hand-authored). It records both answers: a grant, and a "no" (declined), so
+// the TUI's startup question is asked once per project, not every start. A
+// missing file is "nothing decided"; so is an unreadable or malformed one --
+// the fail-closed direction -- and the problem is logged. A grant or decline
+// re-reads the file under a cross-process lock, so servers sharing a config
+// dir do not overwrite each other's answers.
 //
 // Thread-safe.
 
@@ -75,6 +77,9 @@ public:
     virtual bool Allows(const std::filesystem::path& project_root) const = 0;
 };
 
+// The operator's recorded answer for a project root.
+enum class TrustDecision { kUndecided, kTrusted, kDeclined };
+
 class ProjectTrust : public ProjectTrustQuery {
 public:
     ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mode);
@@ -92,13 +97,16 @@ public:
 
     // An explicit grant covers `project_root` (regardless of mode).
     bool IsTrusted(const std::filesystem::path& project_root) const;
+    // The recorded answer for `project_root`'s root (regardless of mode);
+    // kUndecided for an empty root.
+    TrustDecision Decision(const std::filesystem::path& project_root) const;
 
-    // False with `error` set when the state file could not be locked or
-    // written; the in-memory set is changed only on success (and then also
-    // picks up grants other processes recorded).
+    // Record an answer; each replaces the other. False with `error` set when
+    // the state file could not be locked or written; the in-memory state is
+    // changed only on success (and then also picks up answers other processes
+    // recorded). Declining an empty root succeeds (nothing to record).
     bool Trust(const std::filesystem::path& project_root, std::string& error);
-    // Revoking a directory that was never trusted succeeds (nothing to do).
-    bool Revoke(const std::filesystem::path& project_root, std::string& error);
+    bool Decline(const std::filesystem::path& project_root, std::string& error);
 
     std::vector<std::filesystem::path> trusted() const;
 
@@ -110,13 +118,20 @@ public:
     void SetContentProvider(const ProjectContentProvider* provider) { content_provider_ = provider; }
 
 private:
+    // Canonical git-root paths, by answer.
+    struct Recorded {
+        std::set<std::string> trusted;
+        std::set<std::string> declined;
+        bool operator==(const Recorded&) const = default;
+    };
+    static Recorded Read(const std::filesystem::path& state_file);
     bool Update(const std::filesystem::path& project_root, bool trust, std::string& error);
 
     std::filesystem::path state_file_;
     ProjectLocalMode mode_;
     const ProjectContentProvider* content_provider_ = nullptr;
     mutable std::mutex mutex_;
-    std::set<std::string> roots_;  // canonical git-root paths, guarded by mutex_
+    Recorded recorded_;  // guarded by mutex_
 };
 
 }  // namespace minimal::config
