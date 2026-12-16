@@ -28,6 +28,12 @@ add_subdirectory(checklist-view)
 
 add_subdirectory(mcp-view)
 
+# memory-view is the client half of the memory plugin pair: `/memory`'s modal
+# (saved entries, budget use, the full entry, deletion) over the server-side
+# memory plugin's endpoint.
+
+add_subdirectory(memory-view)
+
 # session-export: `/export`, the focused session's transcript to a .md/.txt
 # file through a modal (filters, start point). Client-only: it reads over
 # GetMessages and writes where the user is.

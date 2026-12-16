@@ -1,0 +1,102 @@
+#pragma once
+
+// The memory view: a Modal plugin view with id "memory" -- the view_hint the
+// server-side memory plugin's bare `/memory` answers with. Over that plugin's
+// endpoint ("memory.endpoint": list, get, delete) for the focused session's
+// project:
+//
+//   list   budget use in the title; one row per entry (type, scope, pin,
+//          name, description; tokens and a body preview muted). Type to
+//          filter. Enter opens the entry, ctrl+d deletes.
+//   entry  the full text, scrollable (↑↓, pgup/pgdn); d deletes; esc back.
+//   delete a confirmation naming the file; y deletes, n/esc cancels.
+//
+// Every PluginCall runs on the feed's worker thread -- the UI thread never
+// blocks on the server. OnShow queues a fresh fetch; the component rebuilds
+// its list at render time when a newer snapshot has landed.
+
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include <ftxui/component/component.hpp>
+
+#include "memory_view_model.hpp"
+#include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/theme.hpp"
+#include "minimal/client/sdk/views.hpp"
+#include "minimal/client/sdk/widgets.hpp"
+
+namespace minimal::memory_view {
+
+namespace plugins = minimal::client::plugins;
+
+inline constexpr const char* kViewId = "memory";
+
+// The data half: the worker, its queue, the latest list and opened entry.
+class MemoryFeed {
+public:
+    // `focus` names the session whose project the list is for; `ui` is asked
+    // for a repaint whenever a fetch lands. Either may be null (a test host).
+    MemoryFeed(plugins::ClientApi* api, plugins::FocusProvider* focus, plugins::HostUi* ui);
+    ~MemoryFeed();
+
+    void Refresh();                      // UI thread: captures the focused session
+    void Open(const EntryKey& key);      // fetches one entry's full text
+    void Delete(const EntryKey& key);    // then refreshes the list
+
+    std::uint64_t generation() const;    // bumped per landed list
+    std::optional<Listing> listing() const;
+    std::optional<EntryDetail> entry() const;
+    std::string status() const;          // "" | "loading" | an error line
+
+private:
+    void Post(std::function<void()> task);
+    void Run();
+    void FetchList(const std::string& session_id);
+    nlohmann::json Payload(const std::string& session_id, const EntryKey* key) const;
+
+    plugins::ClientApi* api_;
+    plugins::FocusProvider* focus_;
+    plugins::HostUi* ui_;
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> tasks_;
+    bool stop_ = false;
+    std::string session_id_;
+    std::optional<Listing> listing_;
+    std::optional<EntryDetail> entry_;
+    std::uint64_t generation_ = 0;
+    std::string status_;
+    std::thread worker_;  // last: starts after every member above exists
+};
+
+class MemoryView final : public plugins::View {
+public:
+    MemoryView(plugins::ClientApi* api, plugins::FocusProvider* focus,
+               const plugins::WidgetKit* widgets, plugins::HostUi* ui);
+
+    const plugins::ViewSpec& spec() const override;
+    ftxui::Component component() override;
+    void OnTheme(const client::Theme& theme) override { theme_ = theme; }
+    void OnShow() const override { feed_->Refresh(); }
+
+    // The component over a given feed (tests).
+    static ftxui::Component MakeComponent(std::shared_ptr<MemoryFeed> feed,
+                                          const plugins::WidgetKit* widgets,
+                                          const client::Theme* theme, plugins::HostUi* ui);
+
+private:
+    std::shared_ptr<MemoryFeed> feed_;
+    const plugins::WidgetKit* widgets_;
+    plugins::HostUi* ui_;
+    client::Theme theme_;
+};
+
+}  // namespace minimal::memory_view

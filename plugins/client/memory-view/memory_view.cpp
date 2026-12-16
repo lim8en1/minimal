@@ -1,0 +1,376 @@
+#include "memory_view.hpp"
+
+#include <algorithm>
+#include <sstream>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/sdk/utf8.hpp"
+#include "minimal/common/logger.hpp"
+#include "policy.hpp"
+
+namespace minimal::memory_view {
+namespace {
+
+constexpr const char* kServerPlugin = "memory";
+
+enum class Mode { kList, kEntry, kConfirm };
+
+// One component, three modes. The list is the kit's filterable menu, rebuilt
+// in place when the feed has a newer snapshot (render-time rebuild keeps the
+// worker off the UI's objects); the entry and the confirmation are drawn
+// here. Escape belongs to the view while an entry or a confirmation is open:
+// it steps back instead of closing.
+class MemoryViewComponent final : public ftxui::ComponentBase, public client::EscapeAware {
+public:
+    MemoryViewComponent(std::shared_ptr<MemoryFeed> feed, const plugins::WidgetKit* widgets,
+                        const client::Theme* theme, plugins::HostUi* ui)
+        : feed_(std::move(feed)), widgets_(widgets), theme_(theme), ui_(ui) {}
+
+    bool WantsEscape() const override { return mode_ != Mode::kList; }
+
+    ftxui::Element OnRender() override {
+        RebuildIfStale();
+        switch (mode_) {
+            case Mode::kEntry: return RenderEntry();
+            case Mode::kConfirm: return RenderConfirm();
+            case Mode::kList: break;
+        }
+        return menu_->Render();
+    }
+
+    bool OnEvent(ftxui::Event event) override {
+        RebuildIfStale();
+        switch (mode_) {
+            case Mode::kEntry: return EntryEvent(event);
+            case Mode::kConfirm: return ConfirmEvent(event);
+            case Mode::kList: break;
+        }
+        return menu_->OnEvent(event);
+    }
+
+    bool Focusable() const override { return true; }
+
+private:
+    void RebuildIfStale() {
+        const auto generation = feed_->generation();
+        if (menu_ && generation == built_generation_) return;
+        built_generation_ = generation;
+        const auto listing = feed_->listing();
+        const std::string status = feed_->status();
+        const Listing data = listing.value_or(Listing{});
+        auto build_rows = [data](const std::string& filter) { return BuildRows(data, filter); };
+        const std::string note = ListNote(data);
+        client::FilterableMenuSpec spec{
+            .window_title = listing ? ListTitle(data) : "memory",
+            .hint_line = " enter: view  ·  ctrl+d: delete  ·  esc: close",
+            .status_suffix = [note](const std::string&) { return note; },
+            .empty_message = " (nothing saved)",
+        };
+        spec.status = {status == "loading", status == "loading" ? "" : status, memory_};
+        client::FilterableMenuCallbacks callbacks{
+            .on_select =
+                [this](const client::MenuRow& row) {
+                    if (const auto key = KeyFromRowId(row.id)) {
+                        key_ = *key;
+                        scroll_ = 0;
+                        feed_->Open(*key);
+                        mode_ = Mode::kEntry;
+                    }
+                },
+            .on_close =
+                [ui = ui_] {
+                    if (ui != nullptr) ui->CloseView(kViewId);
+                },
+            .on_extra_key =
+                [this](const ftxui::Event& event, const client::MenuContext& ctx,
+                       const std::function<void()>&) {
+                    if (event != ftxui::Event::CtrlD) return false;
+                    if (ctx.rows.empty()) return true;
+                    if (const auto key = KeyFromRowId(ctx.rows[ctx.selected].id)) {
+                        key_ = *key;
+                        back_ = Mode::kList;
+                        mode_ = Mode::kConfirm;
+                    }
+                    return true;
+                },
+        };
+        if (menu_) DetachAllChildren();
+        menu_ = widgets_->FilterableMenuModal(build_rows, spec, callbacks, *theme_);
+        Add(menu_);
+    }
+
+    // The opened entry, once the feed has the one asked for.
+    std::optional<EntryDetail> OpenedEntry() const {
+        auto entry = feed_->entry();
+        if (!entry || entry->summary.name != key_.name || entry->summary.type != key_.type ||
+            entry->summary.scope != key_.scope) {
+            return std::nullopt;
+        }
+        return entry;
+    }
+
+    ftxui::Element RenderEntry() {
+        using namespace ftxui;
+        const client::Theme& theme = *theme_;
+        const Decorator muted = client::Muted(theme);
+        const auto entry = OpenedEntry();
+        std::string title = key_.name;
+        Elements rows;
+        Elements pinned;
+        if (!entry) {
+            const std::string status = feed_->status();
+            rows.push_back(text(status.empty() ? " (loading...)" : " " + status) | muted);
+        } else {
+            const EntrySummary& s = entry->summary;
+            title = client::StripControlChars(s.name) + " · " + s.type + ", " + s.scope +
+                    (s.pinned ? ", pinned" : "") + " · " + std::to_string(s.tokens) + " tokens";
+            rows.push_back(paragraph(client::StripControlChars(
+                               s.error.empty() ? s.description : "unreadable: " + s.error)) |
+                           bold);
+            rows.push_back(widgets_->ModalRule(theme));
+            std::istringstream lines(client::StripControlChars(entry->body));
+            std::vector<std::string> body;
+            for (std::string line; std::getline(lines, line);) body.push_back(line);
+            line_count_ = static_cast<int>(body.size());
+            scroll_ = std::clamp(scroll_, 0, std::max(0, line_count_ - 1));
+            for (std::size_t i = static_cast<std::size_t>(scroll_); i < body.size(); ++i) {
+                rows.push_back(paragraph(body[i].empty() ? " " : body[i]));
+            }
+            pinned.push_back(text(client::StripControlChars(entry->path)) | muted);
+        }
+        return widgets_->ModalFrame(theme, title, std::move(rows), std::move(pinned),
+                                    "↑↓ pgup/pgdn: scroll  ·  d: delete  ·  esc: back",
+                                    client::ModalAccent::Focus);
+    }
+
+    bool EntryEvent(const ftxui::Event& event) {
+        using ftxui::Event;
+        if (event == Event::Escape || event == Event::Backspace || event == Event::ArrowLeft) {
+            mode_ = Mode::kList;
+            return true;
+        }
+        if (event == Event::Character('d')) {
+            back_ = Mode::kEntry;
+            mode_ = Mode::kConfirm;
+            return true;
+        }
+        if (event == Event::ArrowDown) scroll_ = std::min(scroll_ + 1, std::max(0, line_count_ - 1));
+        if (event == Event::ArrowUp) scroll_ = std::max(0, scroll_ - 1);
+        if (event == Event::PageDown) {
+            scroll_ = std::min(scroll_ + kPageLines, std::max(0, line_count_ - 1));
+        }
+        if (event == Event::PageUp) scroll_ = std::max(0, scroll_ - kPageLines);
+        return !event.is_mouse();  // a modal: keys go nowhere else
+    }
+
+    ftxui::Element RenderConfirm() const {
+        using namespace ftxui;
+        const std::string what = key_.type + " " + client::StripControlChars(key_.name) + " (" +
+                                 key_.scope + ")";
+        Elements rows{text(" " + what) | bold,
+                      text(" its file is deleted; no future session will see it")};
+        if (key_.scope == "project") rows.push_back(text(" (the project's git history keeps it)"));
+        return widgets_->ModalFrame(*theme_, "delete memory entry?", std::move(rows), {},
+                                    "y: delete  ·  n / esc: cancel", client::ModalAccent::Attention);
+    }
+
+    bool ConfirmEvent(const ftxui::Event& event) {
+        using ftxui::Event;
+        if (event == Event::Character('y') || event == Event::Character('Y')) {
+            feed_->Delete(key_);
+            mode_ = Mode::kList;
+            return true;
+        }
+        if (event == Event::Character('n') || event == Event::Character('N') ||
+            event == Event::Escape) {
+            mode_ = back_;
+            return true;
+        }
+        return !event.is_mouse();
+    }
+
+    std::shared_ptr<MemoryFeed> feed_;
+    const plugins::WidgetKit* widgets_;
+    const client::Theme* theme_;
+    plugins::HostUi* ui_;
+    ftxui::Component menu_;
+    std::uint64_t built_generation_ = 0;
+    // The filter and selection survive a rebuild (a delete's refresh).
+    std::shared_ptr<client::MenuMemory> memory_ = std::make_shared<client::MenuMemory>();
+    Mode mode_ = Mode::kList;
+    Mode back_ = Mode::kList;  // where a cancelled confirmation returns
+    EntryKey key_;
+    int scroll_ = 0;
+    int line_count_ = 0;
+};
+
+}  // namespace
+
+// --- feed -----------------------------------------------------------------------
+
+MemoryFeed::MemoryFeed(plugins::ClientApi* api, plugins::FocusProvider* focus, plugins::HostUi* ui)
+    : api_(api), focus_(focus), ui_(ui), worker_([this] { Run(); }) {}
+
+MemoryFeed::~MemoryFeed() {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        stop_ = true;
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) worker_.join();
+}
+
+void MemoryFeed::Post(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        tasks_.push_back(std::move(task));
+    }
+    cv_.notify_one();
+}
+
+void MemoryFeed::Run() {
+    for (;;) {
+        std::function<void()> task;
+        {
+            std::unique_lock<std::mutex> lock(mu_);
+            cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
+            if (stop_) return;
+            task = std::move(tasks_.front());
+            tasks_.pop_front();
+        }
+        try {
+            task();
+        } catch (const std::exception& e) {
+            common::DefaultLogger().warn("memory-view: {}", e.what());
+        }
+    }
+}
+
+nlohmann::json MemoryFeed::Payload(const std::string& session_id, const EntryKey* key) const {
+    nlohmann::json payload{{"session_id", session_id}};
+    if (key != nullptr) {
+        payload["name"] = key->name;
+        payload["type"] = key->type;
+        payload["scope"] = key->scope;
+    }
+    return payload;
+}
+
+void MemoryFeed::Refresh() {
+    const std::string session = focus_ != nullptr ? focus_->FocusedSessionId() : std::string();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        session_id_ = session;
+        if (!listing_) status_ = "loading";
+        ++generation_;
+    }
+    Post([this, session] { FetchList(session); });
+}
+
+void MemoryFeed::Open(const EntryKey& key) {
+    std::string session;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        session = session_id_;
+        entry_.reset();
+        status_.clear();
+    }
+    Post([this, session, key] {
+        const auto answer = api_->PluginCall(kServerPlugin, "get", Payload(session, &key).dump());
+        auto entry = answer ? ParseEntry(*answer) : std::nullopt;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            entry_ = std::move(entry);
+            if (!entry_) status_ = answer ? "the entry is gone" : "memory plugin unavailable";
+        }
+        if (ui_ != nullptr) ui_->RequestRedraw();
+    });
+}
+
+void MemoryFeed::Delete(const EntryKey& key) {
+    std::string session;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        session = session_id_;
+    }
+    Post([this, session, key] {
+        const auto answer =
+            api_->PluginCall(kServerPlugin, "delete", Payload(session, &key).dump());
+        std::string error;
+        if (!answer) {
+            error = "delete failed: memory plugin unavailable";
+        } else if (const auto doc = nlohmann::json::parse(*answer, nullptr, false);
+                   !doc.is_object() || !doc.value("ok", false)) {
+            error = "delete failed: " +
+                    (doc.is_object() ? doc.value("error", std::string("unknown error"))
+                                     : std::string("bad answer"));
+        }
+        FetchList(session);
+        if (!error.empty()) {
+            std::lock_guard<std::mutex> lock(mu_);
+            status_ = error;
+            ++generation_;
+        }
+    });
+}
+
+void MemoryFeed::FetchList(const std::string& session_id) {
+    const auto answer = api_->PluginCall(kServerPlugin, "list", Payload(session_id, nullptr).dump());
+    auto listing = answer ? ParseListing(*answer) : std::nullopt;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (listing) {
+            listing_ = std::move(listing);
+            status_.clear();
+        } else {
+            // No answer: the server-side memory plugin is disabled or absent.
+            // Say so rather than showing an empty, healthy list.
+            status_ = "memory plugin unavailable";
+        }
+        ++generation_;
+    }
+    if (ui_ != nullptr) ui_->RequestRedraw();  // outside mu_: host code
+}
+
+std::uint64_t MemoryFeed::generation() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return generation_;
+}
+
+std::optional<Listing> MemoryFeed::listing() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return listing_;
+}
+
+std::optional<EntryDetail> MemoryFeed::entry() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return entry_;
+}
+
+std::string MemoryFeed::status() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return status_;
+}
+
+// --- view -----------------------------------------------------------------------
+
+MemoryView::MemoryView(plugins::ClientApi* api, plugins::FocusProvider* focus,
+                       const plugins::WidgetKit* widgets, plugins::HostUi* ui)
+    : feed_(std::make_shared<MemoryFeed>(api, focus, ui)), widgets_(widgets), ui_(ui) {}
+
+const plugins::ViewSpec& MemoryView::spec() const {
+    static const plugins::ViewSpec kSpec{kViewId, "memory", plugins::ViewPlacement::Modal};
+    return kSpec;
+}
+
+ftxui::Component MemoryView::component() { return MakeComponent(feed_, widgets_, &theme_, ui_); }
+
+ftxui::Component MemoryView::MakeComponent(std::shared_ptr<MemoryFeed> feed,
+                                           const plugins::WidgetKit* widgets,
+                                           const client::Theme* theme, plugins::HostUi* ui) {
+    return ftxui::Make<MemoryViewComponent>(std::move(feed), widgets, theme, ui);
+}
+
+}  // namespace minimal::memory_view

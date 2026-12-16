@@ -415,6 +415,10 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     task_worker_test.cpp
     model_selector_test.cpp
     mcp_view_test.cpp
+    # memory-view: its row model, feed and component, over a fake endpoint.
+    "${CMAKE_SOURCE_DIR}/plugins/client/memory-view/memory_view_model.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/memory-view/memory_view.cpp"
+    memory_view_test.cpp
     # session-export: its renderer, paged read and path resolution.
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export/export_render.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export/export_view.cpp"
@@ -425,6 +429,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp"
     "${CMAKE_SOURCE_DIR}/plugins/client/mcp-view"
+    "${CMAKE_SOURCE_DIR}/plugins/client/memory-view"
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export"
     "${CMAKE_SOURCE_DIR}/plugins/client/config-view"
     "${CMAKE_SOURCE_DIR}/plugins/client/help-view"
