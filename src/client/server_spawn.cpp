@@ -78,6 +78,7 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
     ::fcntl(status_pipe[0], F_SETFD, FD_CLOEXEC);
     ::fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
 
+    common::PrepareForFork();   // the client's RPC/render threads may be running
     const pid_t middle = ::fork();
     if (middle < 0) {
         ::close(status_pipe[0]);

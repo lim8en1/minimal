@@ -6,6 +6,10 @@
 
 #include <cstdlib>
 
+#if defined(__APPLE__)
+#include <notify.h>
+#endif
+
 namespace minimal::common {
 
 std::size_t MarkInheritedFdsCloseOnExec() {
@@ -36,6 +40,18 @@ std::size_t MarkInheritedFdsCloseOnExec() {
     }
     ::closedir(dir);
     return marked;
+}
+
+void PrepareForFork() {
+#if defined(__APPLE__)
+    // Any libnotify call runs the run-once initialization (or waits for a
+    // concurrent one to finish); a token check needs no IPC.
+    static const bool initialized = [] {
+        (void)::notify_is_valid_token(0);
+        return true;
+    }();
+    (void)initialized;
+#endif
 }
 
 }  // namespace minimal::common
