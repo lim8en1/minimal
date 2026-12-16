@@ -39,6 +39,7 @@ struct PendingPermission {
     std::string summary;   // one-line description shown in the prompt
     bool complete = false; // the server offered full disclosure (false = lower bound)
     std::string reason;    // the rule that made this call ask (display only)
+    std::string preview;   // what the call will change ("+ "/"- " lines), display only
     // Session-grant offers ("/usr/bin/make *"): blanket, for the whole binary,
     // any arguments -- worded exactly that way.
     std::vector<v1::GrantOffer> grants;

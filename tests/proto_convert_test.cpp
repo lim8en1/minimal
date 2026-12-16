@@ -509,9 +509,11 @@ TEST_CASE("a permission request carries its disclosure", "[proto_convert]") {
     request.disclosure.grants = {{"bash:/usr/bin/make", "/usr/bin/make *"},
                                  {"bash:/usr/bin/tail", "/usr/bin/tail *"}};
     request.disclosure.complete = true;
+    request.disclosure.preview = "+ added\n";
 
     const v1::PermissionRequest out = ToProto(request);
     CHECK(out.tool_name() == "bash");
+    CHECK(out.preview() == "+ added\n");
     CHECK(out.category() == v1::TOOL_CATEGORY_EXECUTE);
     CHECK(out.summary() == "make 2>&1 | tail -50");
     CHECK(out.complete());

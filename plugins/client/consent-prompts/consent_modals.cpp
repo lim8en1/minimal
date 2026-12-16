@@ -85,6 +85,47 @@ std::string TrimmedMessage(const std::string& s) {
     return s.substr(first, last - first + 1);
 }
 
+// The call's preview (a write's content, an edit's old/new text: "+ " and
+// "- " lines, or plain text), tinted like a diff. Each line wraps under its
+// own prefix and indentation -- paragraph() alone would drop the indent
+// that makes code readable.
+ftxui::Element PreviewBlock(const std::string& preview, const Theme& theme) {
+    using namespace ftxui;
+    Elements lines;
+    std::size_t start = 0;
+    while (start < preview.size()) {
+        std::size_t end = preview.find('\n', start);
+        if (end == std::string::npos) end = preview.size();
+        std::string line;
+        for (const char c : std::string_view(preview).substr(start, end - start)) {
+            if (c == '\t') {
+                line += "    ";
+            } else {
+                line += c;
+            }
+        }
+        start = end + 1;
+        Color tint = MutedColor(theme);
+        std::size_t body_at = 0;
+        if (line.rfind("+ ", 0) == 0) {
+            tint = theme.ColorFor("diff_added");
+            body_at = 2;
+        } else if (line.rfind("- ", 0) == 0) {
+            tint = theme.ColorFor("diff_removed");
+            body_at = 2;
+        }
+        const std::size_t indent_end = line.find_first_not_of(' ', body_at);
+        if (indent_end == std::string::npos) {
+            lines.push_back(text(line) | color(tint));
+            continue;
+        }
+        lines.push_back(hbox({text(line.substr(0, indent_end)),
+                              paragraph(line.substr(indent_end)) | flex}) |
+                        color(tint));
+    }
+    return vbox(std::move(lines)) | borderLight;
+}
+
 }  // namespace
 
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
@@ -136,9 +177,10 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         const PendingPermission& request = *request_state;
         const int grant_count = static_cast<int>(request.grants.size());
         Elements rows;
-        rows.push_back(text("permission required") | bold | color(theme.ColorFor("attention")));
-        rows.push_back(text("tool: " + request.tool_name) | Muted(theme));
-        rows.push_back(paragraph(request.summary));  // rows[2]: the scroll anchor below
+        // The frame's title already says "permission": the tool leads.
+        rows.push_back(text(request.tool_name) | bold | color(theme.ColorFor("attention")));
+        const std::size_t summary_row = rows.size();   // the scroll anchor below
+        rows.push_back(paragraph(request.summary));
         if (!request.reason.empty()) {
             // Which rule is asking -- the answer to "why am I being asked
             // this?", and the line to edit to stop being asked.
@@ -152,6 +194,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                           "Allowing grants this tool, not this text.") |
                 color(theme.ColorFor("error")));
         }
+        if (!request.preview.empty()) rows.push_back(PreviewBlock(request.preview, theme));
 
         // cursor_row tracks whichever row the unified cursor currently
         // points at, grant or answer alike -- there is exactly one, so
@@ -162,10 +205,12 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             for (int i = 0; i < grant_count; ++i) {
                 const bool checked =
                     static_cast<std::size_t>(i) < toggles.selected.size() && toggles.selected[i];
+                // paragraph: a long binary path wraps instead of losing
+                // the "· this session" that says how long the grant lasts.
                 auto row = hbox({text(checked ? "[x] " : "[ ] "),
-                                 text("allow " + request.grants[i].label() +
-                                      " · this session") |
-                                     color(theme.ColorFor("attention"))});
+                                 paragraph("allow " + request.grants[i].label() +
+                                           " · this session") |
+                                     flex | color(theme.ColorFor("attention"))});
                 row |= reflect(state->grant_boxes[i]);
                 if (i == state->cursor) {
                     row |= bgcolor(theme.ColorFor("status_bar_bg"));
@@ -207,7 +252,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // message line while composing. One anchor at a time: two `focus`
         // markers would fight over the frame's viewport.
         if (!state->interacted) {
-            rows[2] |= focus;   // the summary
+            rows[summary_row] |= focus;
         } else if (message_row >= 0) {
             rows[message_row] |= focus;
         } else if (cursor_row >= 0) {

@@ -32,6 +32,10 @@ struct PermissionDisclosure {
     // ToolExecutor::SatisfiedByGrants for why that is a logic requirement rather
     // than a policy judgement about which programs are dangerous.
     bool complete = true;
+    // What the call will change, shown before the operator answers (a
+    // write's content, an edit's old and new text): lines prefixed "+ " and
+    // "- ", or free text. Display only, never parsed; empty = nothing to show.
+    std::string preview = {};
 };
 
 // Ordered: Deny < Ask < Allow. The ordering is the point -- most_restrictive() is

@@ -392,6 +392,7 @@ v1::PermissionRequest ToProto(const tools::PermissionRequest& request) {
     }
     out.set_complete(request.disclosure.complete);
     out.set_reason(Clean(request.reason));
+    out.set_preview(Clean(request.disclosure.preview));
     return out;
 }
 
