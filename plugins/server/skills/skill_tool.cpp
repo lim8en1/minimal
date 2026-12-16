@@ -21,9 +21,9 @@ llm::ToolDefinition MakeSkillToolDefinition() {
     llm::ToolDefinition def;
     def.name = kSkillToolName;
     def.description =
-        "Load the full instructions for a skill by name. The result includes the "
-        "skill's directory, which may contain additional supporting files referenced "
-        "by the skill.";
+        "Load a skill's full instructions by name. The result starts with the skill's "
+        "directory: read any file the skill references with the read tool, by its "
+        "absolute path in that directory.";
     def.input_schema = {
         {"type", "object"},
         {"properties",
@@ -70,13 +70,18 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // Surface the skill's directory so the body can point at sibling files
     // ("in that case load additional.md") and the model can resolve them with
     // the read tool. Most skills are single-file; the line is unconditional so
-    // the model never has to guess whether the directory exists. Canonicalized
-    // so global and project-overlay skills report the same form (the global
-    // scan keeps the config dir as given; the overlay canonicalizes its root),
-    // and the read tool's confinement canonicalizes too.
+    // the model never has to guess whether the directory exists. A global
+    // skill's directory lies outside the project, where the read tool asks the
+    // user first -- said here so the model expects the prompt instead of
+    // assuming the read is forbidden. Canonicalized so global and
+    // project-overlay skills report the same form (the global scan keeps the
+    // config dir as given; the overlay canonicalizes its root), and the read
+    // tool's confinement canonicalizes too.
     std::error_code ec;
     const std::filesystem::path dir = std::filesystem::weakly_canonical(meta->body_path.parent_path(), ec);
-    const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() + "\n\n";
+    const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() +
+                               "\nRead files this skill references with the read tool, by absolute path "
+                               "in this directory; a path outside the project needs the user's approval.\n\n";
     return ToolResult{false, header + *body, nlohmann::json{{"kind", "markdown"}}};
 }
 

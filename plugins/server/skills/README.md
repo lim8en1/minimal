@@ -6,7 +6,9 @@ preset's system prompt.
 ## What it adds
 
 - **`skill` tool** — `{name}` → the skill's `SKILL.md` body, prefixed with a
-  `skill directory: <dir>` header so the model can read sibling files.
+  `skill directory: <dir>` header telling the model to read sibling files
+  with the read tool by absolute path (a global skill's directory is outside
+  the project, so that read asks the user).
 - **Permission model `skills`** — the gate on that tool, per skill name.
   Because it is a permission model, core's pipeline applies to it: the
   subagent ceiling, operator per-tool denies, run modes, and the `skill:<name>`
