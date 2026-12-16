@@ -110,8 +110,6 @@ inline std::optional<std::string> FormatTotals(const nlohmann::json& totals) {
     const auto turns = SafeValue<int>(totals, "turns", 0);
     if (turns <= 0) return std::nullopt;   // nothing spent yet -- not "$0.00"
 
-    const TokenTotals tokens = AggregateModelTokens(totals);
-
     std::string text;
     // A missing price is not a price of zero (cost_model.hpp's own rule) --
     // an unknown total renders as "cost?", never as a wrong dollar figure.
@@ -130,8 +128,8 @@ inline std::optional<std::string> FormatTotals(const nlohmann::json& totals) {
     } else {
         text = "cost?";
     }
-    text += " · " + common::CompactCount(tokens.input_tokens) + "/" + common::CompactCount(tokens.output_tokens) +
-           " tok";
+    // Dollars only: the token sums are {token_detail}'s, and the bar used to
+    // show the same input/output figures twice side by side.
     if (SafeValue<int>(totals, "unpriced_turns", 0) > 0) text += " (+unpriced)";
     return text;
 }

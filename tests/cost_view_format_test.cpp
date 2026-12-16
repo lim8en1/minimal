@@ -35,7 +35,7 @@ TEST_CASE("a negative per-model token count counts as zero, not a refund") {
                        {{"input_tokens", 5'000}, {"output_tokens", -7'000}},
                        {{"input_tokens", -2'000}, {"output_tokens", 3'000}},
                    })}};
-    CHECK(FormatTotals(totals).value_or("") == "$1.00 · 5k/3k tok");
+    CHECK(FormatTotals(totals).value_or("") == "$1.00");
     CHECK(FormatTokenDetail(totals).value_or("") == "i 5k · o 3k");
 }
 
@@ -49,15 +49,15 @@ TEST_CASE("unknown or anomalous cost renders as cost?, never as $0.0000") {
     // total_cost_known DEFAULTED to true: a blob missing the field (or
     // written before it existed) rendered "$0.0000" -- free. The default is
     // now unknown.
-    CHECK(FormatTotals(nlohmann::json{{"turns", 3}}).value_or("") == "cost? · 0/0 tok");
+    CHECK(FormatTotals(nlohmann::json{{"turns", 3}}).value_or("") == "cost?");
     // An explicit false keeps the marker.
     CHECK(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", false}})
-              .value_or("") == "cost? · 0/0 tok");
+              .value_or("") == "cost?");
     // A NEGATIVE total is corruption, not a refund: same marker.
     CHECK(FormatTotals(nlohmann::json{{"turns", 3},
                                       {"total_cost_known", true},
                                       {"total_cost", -1.5}})
-              .value_or("") == "cost? · 0/0 tok");
+              .value_or("") == "cost?");
 }
 
 TEST_CASE("a partially-known total (mixed priced/unpriced models) shows a floor, not cost?") {
@@ -73,7 +73,7 @@ TEST_CASE("a partially-known total (mixed priced/unpriced models) shows a floor,
                                      nlohmann::json{{"input_tokens", 10'000},
                                                     {"output_tokens", 7'000}},
                                  })}};
-    CHECK(FormatTotals(totals).value_or("") == ">= $0.42 · 10k/7k tok (+unpriced)");
+    CHECK(FormatTotals(totals).value_or("") == ">= $0.42 (+unpriced)");
 }
 
 TEST_CASE("known totals format normally") {
@@ -84,7 +84,7 @@ TEST_CASE("known totals format normally") {
                                      nlohmann::json{{"input_tokens", 1'234'567},
                                                     {"output_tokens", 12'345}},
                                  })}};
-    CHECK(FormatTotals(totals).value_or("") == "$0.42 · 1.2M/12k tok");
+    CHECK(FormatTotals(totals).value_or("") == "$0.42");
 }
 
 TEST_CASE("a fresh session with no turns shows nothing, not $0.00") {
@@ -171,7 +171,7 @@ TEST_CASE("FormatTotals degrades instead of throwing on a wrong-typed field") {
     // total_cost_known present as an int, not a bool.
     CHECK_NOTHROW(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", 1}}));
     CHECK(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", 1}}).value_or("") ==
-          "cost? · 0/0 tok");
+          "cost?");
     // total_cost present as a string.
     CHECK_NOTHROW(FormatTotals(
         nlohmann::json{{"turns", 3}, {"total_cost_known", true}, {"total_cost", "oops"}}));
