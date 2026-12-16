@@ -56,6 +56,16 @@ for it. See `examples/agents/node-extract.md`.
 - Anthropic rejects `tool_choice: required` together with extended thinking.
   Don't enable thinking on a node preset there.
 
+Give `output_schema` an explicit way to say a value is absent: a nullable
+field, or a status field (e.g. `"status": {"enum": ["ok", "not_found"]}`).
+`submit_result` tells the model to use what the schema allows for absence and
+never to invent a value. A schema that requires every value with no absence
+option leaves it two choices: fabricate one, or fail to submit.
+
+`submit_result` also tells the model to stop after two failed corrections and
+explain in text. Under `tool_choice: required` it cannot end in text, so the
+turn ceiling is what bounds a contract the model cannot meet.
+
 The input gate applies to top-level turns, i.e. headless runs and TUI turns.
 A node spawned as a subagent gets its task from its parent model, unchecked.
 Its `submit_result` contract still holds.
