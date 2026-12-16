@@ -781,6 +781,28 @@ TEST_CASE("the md4c engine renders GFM table HEADER cells", "[client_plugins]") 
     CHECK(rendered.find("1") != std::string::npos);   // body cells still render
 }
 
+TEST_CASE("the md4c engine never wraps a word's punctuation away from an inline span",
+          "[client_plugins]") {
+    // md4c reports `yy` and the "," after it as separate texts; as separate
+    // flexbox runs the "," could wrap onto a line of its own.
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    for (const std::string source : {"xxxxxxxxx `yy`, zz", "xxxxxxxxx **yy**. zz"}) {
+        ftxui::Screen screen(12, 4);
+        ftxui::Render(screen, renderer.Render(source));
+        // Cell by cell: ToString's style escapes would split "yy" from ".".
+        std::string frame;
+        for (int y = 0; y < screen.dimy(); ++y) {
+            frame += '\n';
+            for (int x = 0; x < screen.dimx(); ++x) frame += screen.PixelAt(x, y).character;
+        }
+        INFO(frame);
+        CHECK(frame.find("\n,") == std::string::npos);
+        CHECK(frame.find("\n.") == std::string::npos);
+        CHECK((frame.find("yy,") != std::string::npos || frame.find("yy.") != std::string::npos));
+    }
+}
+
 TEST_CASE("client plugin discovery: provenance defaults, merge, and round-trip",
           "[client_plugins][discovery]") {
     // Round-trip: unmodelled keys survive the rewrite.
