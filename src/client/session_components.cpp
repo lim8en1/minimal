@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <utility>
 
 #include "minimal/client/sdk/utf8.hpp"
@@ -540,19 +541,34 @@ void ScrollbackWindow::SubmitEcho(const std::string& text) {
     PendingUserMessage entry;
     entry.text = text;
     entry.baseline_seq = NewestSeq();
+    entry.submitted_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
     echoes_.push_back(std::move(entry));
 }
 
-void ScrollbackWindow::EchoQueued(std::uint64_t turn_id, const std::string& text) {
+void ScrollbackWindow::EchoQueued(std::uint64_t turn_id, const std::string& text, bool steered) {
     // The server acks submissions in queue order; match the id to the OLDEST
     // still-unassigned echo with the same text. An event with no matching
     // echo is another client's submission -- ignored.
     for (auto& entry : echoes_) {
         if (entry.turn_id == 0 && entry.text == text) {
             entry.turn_id = turn_id;
+            entry.steered = steered;
+            entry.started = turn_id == started_before_ack_;
             return;
         }
     }
+}
+
+void ScrollbackWindow::EchoStarted(std::uint64_t turn_id) {
+    for (auto& entry : echoes_) {
+        if (entry.turn_id == turn_id) {
+            entry.started = true;
+            return;
+        }
+    }
+    started_before_ack_ = turn_id;
 }
 
 bool ScrollbackWindow::EchoCanceled(std::uint64_t turn_id, bool removed) {

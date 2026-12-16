@@ -35,7 +35,12 @@ plugins::ChatFrame ChatFrameFrom(const SessionState::Snapshot& snapshot) {
     frame.desired_model = snapshot.desired_model;
     frame.desired_agent_preset = snapshot.desired_agent_preset;
     for (const auto& pending : snapshot.pending_user_messages) {
-        frame.pending_user_messages.push_back({pending.turn_id, pending.text});
+        frame.pending_user_messages.push_back({.turn_id = pending.turn_id,
+                                               .text = pending.text,
+                                               .steered = pending.steered,
+                                               .running = pending.started,
+                                               .submitted_at_unix_ms =
+                                                   pending.submitted_at_unix_ms});
     }
     for (const auto& segment : snapshot.live_segments) {
         plugins::ChatLiveSegment out;

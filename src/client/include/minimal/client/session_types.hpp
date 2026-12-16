@@ -190,6 +190,12 @@ struct LiveTurnSegment {
 struct PendingUserMessage {
     std::uint64_t turn_id = 0;
     std::string text;
+    // TurnQueuedEvent.steered: on the running turn's injection path, not the
+    // work queue -- nothing for a per-message cancel to address.
+    bool steered = false;
+    // TurnStartedEvent: the turn popped and runs; the live output answers it.
+    bool started = false;
+    std::int64_t submitted_at_unix_ms = 0;
     // The window's NEWEST seq at submit time: the persisted row provably
     // landed once a page carries a text-bearing user row past this -- paired
     // with entries in FIFO order, one row per entry.

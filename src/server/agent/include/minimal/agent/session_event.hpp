@@ -128,11 +128,17 @@ struct TurnCanceled {
     bool removed = false;
 };
 
+// A queued turn left the work queue and is now RUNNING. A client's echo of
+// it stops reading "queued": it is the prompt the live output answers.
+struct TurnStarted {
+    std::uint64_t turn_id = 0;
+};
+
 using SessionEvent = std::variant<llm::StreamEvent, ToolLifecycleEvent, tools::BackgroundTaskEvent,
                                   llm::LlmError, SessionCommandResult, ToolOutputDelta,
                                   SubagentStarted, SessionMetadataChanged, SessionEnded,
                                   SessionRewound, TurnCompleted, SessionError, TurnQueued,
-                                  TurnCanceled, CompactionEvent>;
+                                  TurnCanceled, TurnStarted, CompactionEvent>;
 
 // Returns whether the transport accepted the event -- mirrors
 // EventBroadcaster::Publish's own return exactly (false only means the

@@ -23,10 +23,15 @@ namespace minimal::client::plugins {
 
 // --- Chat surface (EXCLUSIVE, REQUIRED) -------------------------------------
 
-// A message queued behind the running turn, until the server takes it.
+// A sent message not yet in the transcript: queued behind the running turn,
+// steered into it (delivered at its next tool boundary), or the prompt of the
+// turn now running.
 struct ChatPendingMessage {
-    std::uint64_t turn_id = 0;
+    std::uint64_t turn_id = 0;   // 0 until the server's ack
     std::string text;
+    bool steered = false;
+    bool running = false;
+    std::int64_t submitted_at_unix_ms = 0;
 };
 
 // One piece of the turn in flight, in arrival order: assistant text, a

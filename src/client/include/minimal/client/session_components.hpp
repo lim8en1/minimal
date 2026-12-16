@@ -134,7 +134,8 @@ public:
 
     // --- the optimistic echoes (Snapshot::pending_user_messages) ---
     void SubmitEcho(const std::string& text);
-    void EchoQueued(std::uint64_t turn_id, const std::string& text);
+    void EchoQueued(std::uint64_t turn_id, const std::string& text, bool steered);
+    void EchoStarted(std::uint64_t turn_id);
     // Removed: drops the echo. Not removed (already popped): keeps it, and
     // returns true when an echo with that id exists -- the facade says the
     // cancel lost the race.
@@ -191,6 +192,10 @@ private:
     std::shared_ptr<const std::vector<v1::CompactionEvent>> compactions_shared_ =
         std::make_shared<const std::vector<v1::CompactionEvent>>();
     std::vector<PendingUserMessage> echoes_;   // FIFO, retired by their persisted rows
+    // A TurnStartedEvent that beat its TurnQueuedEvent here (the server emits
+    // the ack after the push, and the worker may pop in between): applied
+    // when the ack names the echo. Only the newest such id matters.
+    std::uint64_t started_before_ack_ = 0;
     std::int64_t last_loaded_seq_ = -1;        // oldest seq loaded so far
     bool has_earlier_ = false;
     bool trimmed_ = false;

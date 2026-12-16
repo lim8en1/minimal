@@ -921,47 +921,64 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     }
 
     // The turns the user submitted that have not landed as persisted rows
-    // yet (state.cpp's OnChatSubmitted FIFO): rendered through the same
-    // UserText renderer the persisted rows use, one row each, in submit
-    // order, ahead of the streaming block -- the replies come AFTER the
-    // prompts, always. A mid-turn submit is QUEUED server-side, so each row
-    // carries a queued tag; once the entry's server-assigned turn id has
-    // arrived (TurnQueuedEvent) the row is addressable, and a click cancels
-    // the queued message before it ever runs. Retired server-side of this
-    // view: a page apply pairs each entry's persisted row with it (FIFO).
+    // yet (state.cpp's OnChatSubmitted FIFO), through the same UserText
+    // renderer the persisted rows use, in two passes around the live turn:
+    //   * the RUNNING turn's prompt (TurnStartedEvent) above it -- the live
+    //     output answers it, so it reads like the row it is about to become;
+    //   * everything still WAITING below it, by the prompt -- above, a long
+    //     thinking block pushed the message just sent out of view.
+    // A waiting row says why: "queued" (a click cancels it once the server's
+    // turn id arrived), or "delivers at the next tool boundary" for a
+    // steered message, which no per-message cancel can address. With no
+    // turn running it is about to start and carries no tag at all.
+    // Retired outside this view: a page apply pairs each entry's persisted
+    // row with it (FIFO).
     pending_row_boxes_.clear();
     pending_row_turn_ids_.clear();
     if (pending_box_slots_.size() < snapshot.pending_user_messages.size()) {
         pending_box_slots_.resize(snapshot.pending_user_messages.size());
     }
-    if (const auto* renderer = message_renderers_.Find(ChatRowKind::UserText)) {
+    const auto* user_renderer = message_renderers_.Find(ChatRowKind::UserText);
+    const auto render_pending = [&](bool running_pass) {
+        if (user_renderer == nullptr) return;
         for (std::size_t i = 0; i < snapshot.pending_user_messages.size(); ++i) {
             const auto& pending = snapshot.pending_user_messages[i];
+            if (pending.running != running_pass) continue;
             ChatRow echo{.kind = ChatRowKind::UserText, .text = pending.text};
             // A separate call from RebuildRows' own try/catch (this is the
             // live echo, not a persisted row) -- plugin code is not trusted
             // to return normally here either.
             try {
                 Elements parts;
-                parts.push_back(
-                    renderer->Render(
-                        echo, theme_,
-                        plugins::RowRenderContext{.toggle_collapse_hint = toggle_collapse_hint_}));
-                // The cancel affordance rides the row, not a second line:
-                // one line of chrome, and the hit-test wraps the whole thing
-                // either way. Before the turn id arrives the cancel is not
+                parts.push_back(user_renderer->Render(
+                    echo, theme_,
+                    plugins::RowRenderContext{.toggle_collapse_hint = toggle_collapse_hint_}));
+                if (running_pass && show_timestamps_ && pending.submitted_at_unix_ms > 0) {
+                    if (const auto stamp = FormatClockTime(pending.submitted_at_unix_ms);
+                        !stamp.empty()) {
+                        parts[0] = WithStamp(std::move(parts[0]), stamp, theme_);
+                    }
+                }
+                // The affordance rides the row, not a second line: one line
+                // of chrome, and the hit-test wraps the whole thing either
+                // way. Before the turn id arrives the cancel is not
                 // addressable -- say queued, not clickable.
-                const bool cancellable = cancel_pending_ != nullptr && pending.turn_id != 0;
-                parts.push_back(text(cancellable ? "  queued · click to cancel"
-                                                 : "  queued") |
-                                color(theme_.ColorFor("system_message")));
+                bool cancellable = false;
+                if (!running_pass && snapshot.turn_busy) {
+                    cancellable =
+                        cancel_pending_ != nullptr && pending.turn_id != 0 && !pending.steered;
+                    parts.push_back(text(pending.steered ? "  delivers at the next tool boundary"
+                                         : cancellable   ? "  queued · click to cancel"
+                                                         : "  queued") |
+                                    color(theme_.ColorFor("system_message")));
+                }
                 // ONE persistent box slot per pending row: the spy records the
                 // row's rendered position every layout pass (last write wins)
                 // for CancelPendingAt's hit test, the same way row_boxes_ works.
                 auto& slot = pending_box_slots_[i];
                 if (!slot) slot = std::make_shared<ftxui::Box>();
                 pending_row_boxes_.push_back(slot);
-                pending_row_turn_ids_.push_back(pending.turn_id);
+                pending_row_turn_ids_.push_back(cancellable ? pending.turn_id : 0);
                 column.push_back(ftxui::Element(std::make_shared<RowBoxSpy>(
                     slot, WithGutter(vbox(std::move(parts)),
                                      GutterColor(ChatRowKind::UserText, theme_)))));
@@ -974,7 +991,8 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     "message renderer for UserText threw a non-standard exception");
             }
         }
-    }
+    };
+    render_pending(/*running_pass=*/true);
 
     // The current turn's live content, INTERLEAVED in arrival order (track
     // C4). Text and tool activity used to render as two separate groups --
@@ -1128,6 +1146,8 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             }
         }
     }
+
+    render_pending(/*running_pass=*/false);
 
     // Scroll position: ScrollRegion (the wrapper this returns) applies an
     // explicit offset-from-bottom in lines -- no focus() marker anywhere in

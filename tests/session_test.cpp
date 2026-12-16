@@ -2265,6 +2265,24 @@ TEST_CASE("a paused session holds the injection wake until resume", "[session][p
     REQUIRE(WaitForCallCount(*fixture.provider, 1));  // the seedless wake ran on resume
 }
 
+TEST_CASE("a queued turn announces when it starts running, by its queued id",
+          "[session][turn_started]") {
+    SessionFixture fixture;
+    fixture.Script(testing::TextResponse("hi"));
+    fixture.Start();
+
+    REQUIRE(fixture.session->SubmitTurn("hello"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    std::uint64_t queued_id = 0;
+    std::uint64_t started_id = 0;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_turn_queued()) queued_id = event.turn_queued().turn_id();
+        if (event.has_turn_started()) started_id = event.turn_started().turn_id();
+    }
+    CHECK(queued_id != 0);
+    CHECK(started_id == queued_id);
+}
+
 TEST_CASE("a mid-turn submission steers into the running turn's next request",
           "[session][steering]") {
     SessionFixture fixture;

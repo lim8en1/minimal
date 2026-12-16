@@ -346,6 +346,8 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 queued->set_turn_id(value.turn_id);
                 queued->set_text(Clean(value.text));
                 queued->set_steered(value.steered);
+            } else if constexpr (std::is_same_v<T, agent::TurnStarted>) {
+                out.mutable_turn_started()->set_turn_id(value.turn_id);
             } else if constexpr (std::is_same_v<T, agent::TurnCanceled>) {
                 auto* canceled = out.mutable_turn_canceled();
                 canceled->set_turn_id(value.turn_id);
