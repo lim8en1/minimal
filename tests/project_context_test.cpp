@@ -39,6 +39,7 @@ TEST_CASE("project context: AGENTS.md is found and loaded verbatim", "[project_c
     REQUIRE(context.has_value());
     CHECK(context->body == "Always run the tests.\n");
     CHECK(context->file_name == "AGENTS.md");
+    CHECK(context->relative_path == "AGENTS.md");
     std::error_code ec;
     CHECK(context->source_path ==
           std::filesystem::weakly_canonical(project.dir / "AGENTS.md", ec));
@@ -140,6 +141,12 @@ TEST_CASE("project context: search_ancestors walks upward", "[project_context]")
     std::error_code ec;
     CHECK(context->source_path ==
           std::filesystem::weakly_canonical(project.dir / "parent" / "AGENTS.md", ec));
+    // The header must not claim a parent's file sits in the project root.
+    CHECK(context->relative_path == "../AGENTS.md");
+    const std::string section = RenderProjectContextSection(*context);
+    CHECK(section.find("Instructions from ../AGENTS.md (relative to the project root):") !=
+          std::string::npos);
+    CHECK(section.find("in the project root") == std::string::npos);
 }
 
 TEST_CASE("project context: the ancestor walk terminates at the filesystem root",
@@ -190,6 +197,7 @@ TEST_CASE("RenderProjectContextSection: header names the winning file", "[projec
     ProjectContext context;
     context.body = "Be brief.\n";
     context.file_name = "CLAUDE.md";
+    context.relative_path = "CLAUDE.md";
     context.source_path = "/tmp/CLAUDE.md";
 
     const std::string section = RenderProjectContextSection(context);

@@ -93,6 +93,7 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
             ProjectContext context;
             context.source_path = candidate;
             context.file_name = name;
+            context.relative_path = candidate.lexically_relative(origin).generic_string();
             if (!ReadBounded(candidate, settings.max_bytes, context.body, context.truncated,
                              context.total_bytes)) {
                 if (error != nullptr) {
@@ -120,7 +121,12 @@ std::string RenderProjectContextSection(const ProjectContext& context) {
     std::string out;
     out.reserve(context.body.size());
     out += "## Project context\n\n";
-    out += "Instructions from " + context.file_name + " in the project root:\n\n";
+    // In the root, the plain wording; found higher up (search_ancestors), the
+    // path says where -- "in the project root" would be false.
+    out += context.relative_path == context.file_name
+               ? "Instructions from " + context.file_name + " in the project root:\n\n"
+               : "Instructions from " + context.relative_path +
+                     " (relative to the project root):\n\n";
     out += context.body;
     if (context.truncated) {
         out += "\n\n[... " + context.file_name + " truncated: showing the first " +

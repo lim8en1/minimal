@@ -60,8 +60,12 @@ struct ProjectContext {
     // that is set and the file is larger.
     std::string body;
     std::filesystem::path source_path;
-    // The winning file NAME ("AGENTS.md") -- what the rendered section names.
+    // The winning file NAME ("AGENTS.md") -- what the truncation marker names.
     std::string file_name;
+    // The file relative to the project root ("AGENTS.md", or "../AGENTS.md"
+    // when search_ancestors found it higher up) -- what the header names, so
+    // the model is not told a parent directory's file is the project's own.
+    std::string relative_path;
     bool truncated = false;
     // Valid when truncated: the file's size before truncation, for the marker.
     std::uintmax_t total_bytes = 0;
@@ -75,8 +79,8 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
                                                  const ProjectContextSettings& settings,
                                                  std::string* error = nullptr);
 
-// The system-prompt section for a loaded context: a header naming the file,
-// then the body. The caller supplies any blank-line separation -- the section
+// The system-prompt section for a loaded context: a header naming the file
+// (relative_path), then the body. The caller supplies any blank-line separation -- the section
 // itself starts at "##". Empty for an empty body (which the loader already
 // refuses, so this only guards direct calls).
 std::string RenderProjectContextSection(const ProjectContext& context);
