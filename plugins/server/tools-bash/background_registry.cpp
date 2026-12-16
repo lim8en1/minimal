@@ -146,8 +146,8 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
         }
         case BackgroundTaskEvent::State::kTimedOut:
             is_error = true;
-            text = with_output("[timed out after " + std::to_string(timeout_ms) +
-                               " ms; process group killed]");
+            text = with_output("[timed out after " + FormatDuration(timeout_ms) +
+                               "; process group killed]");
             break;
         default:
             break;  // kStarted/kKilled: unreachable here

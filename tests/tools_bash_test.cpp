@@ -886,6 +886,12 @@ TEST_CASE("detach acks immediately and runs as a background task",
     CHECK(out.elapsed_ms < 2000);
     CHECK(out.result.content_text.find("running detached as task bg-") != std::string::npos);
     CHECK(out.result.content_text.find("(pid ") != std::string::npos);
+    // The ack says how the result really arrives -- a separate <task-result>
+    // naming THIS call, not a tool result -- and steers away from polling.
+    CHECK(out.result.content_text.find(
+              "the result arrives as a separate <task-result tool_use_id=\"tu-fixture\"") !=
+          std::string::npos);
+    CHECK(out.result.content_text.find("Do not poll in a loop") != std::string::npos);
 
     // The task is registered and live, and dies with the session's lifetime.
     const auto tasks = f.background.List("s1");

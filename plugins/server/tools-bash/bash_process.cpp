@@ -1,5 +1,6 @@
 #include "bash_process.hpp"
 
+#include <chrono>
 #include <csignal>
 
 #include <unistd.h>
@@ -116,6 +117,13 @@ std::string SignalFooter(int sig, const BashSettings& settings, common::Logger& 
                   std::to_string(settings.memory_max_percent) + "% of RAM)";
     }
     return footer + "]";
+}
+
+std::string FormatDuration(std::int64_t ms) {
+    const std::chrono::milliseconds duration(ms);
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
+    return seconds == duration ? std::to_string(seconds.count()) + " s"
+                               : std::to_string(ms) + " ms";
 }
 
 }  // namespace minimal::tools_bash
