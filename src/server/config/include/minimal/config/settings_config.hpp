@@ -168,10 +168,12 @@ struct SettingsConfig {
     std::int64_t max_concurrent_subagents = 4;
     // When an out-of-band message (a background task's result, a non-blocking
     // subagent's completion) lands on an IDLE session, run a turn for it
-    // immediately instead of waiting for the next user turn. Off by default:
-    // a wake is a real provider call the user did not ask for. Per-session,
-    // resolved at creation; a session never changes its answer mid-life.
-    bool background_wake = false;
+    // immediately instead of waiting for the next user turn. On by default:
+    // the tools tell the model its detached work reports back on its own, and
+    // without a wake that report waits for a user message nobody knows to
+    // send. A wake is a real provider call, so an operator can turn it off.
+    // Per-session, resolved at creation; never changes mid-life.
+    bool background_wake = true;
     // Whether a user turn submitted while the session is PAUSED auto-resumes
     // it. On by default: the message IS the intent to continue. Per-session,
     // resolved at creation like background_wake.

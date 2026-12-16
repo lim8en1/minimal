@@ -2,7 +2,7 @@
   "default_agent_preset": "build",
   "max_concurrent_subagents": 4,
 
-  "background_wake": false,
+  "background_wake": true,
   "pause_auto_resume_on_submit": true,
 
   "memory": {
