@@ -32,6 +32,7 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 | `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field) |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
+| `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa` |
 | `cost-rates.json` | server | optional | cost-tracker's fallback price table |
 | `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |

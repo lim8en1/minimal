@@ -32,6 +32,7 @@
 #include "bash_settings.hpp"
 #include "bash_tool.hpp"
 #include "fakes.hpp"
+#include "skill_registry.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -242,5 +243,20 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
             CHECK(edit_raw->calls.size() == 1);
         }
         CHECK_FALSE(checker.called);  // nothing was ever ask-gated
+    }
+}
+
+TEST_CASE("every bundled skill loads through SkillRegistry", "[bundled_assets][skills]") {
+    // bundled/ is seeded as the config dir itself, so it loads in place the way
+    // the server reads <config>/skills/. A skill that fails to load ships as a
+    // listing entry with a load_error and no body -- inert, and only on a
+    // user's machine.
+    const auto skills = skills::SkillRegistry::Load(MINIMAL_BUNDLED_DIR);
+    REQUIRE(!skills.All().empty());
+    for (const auto& skill : skills.All()) {
+        INFO("skill '" << skill.name << "': " << skill.load_error);
+        CHECK(skill.loaded);
+        CHECK(!skill.description.empty());
+        CHECK(skills.LoadBody(skill.name).has_value());
     }
 }
