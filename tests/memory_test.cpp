@@ -27,6 +27,7 @@
 namespace fs = std::filesystem;
 using namespace minimal::memory;
 using Catch::Matchers::ContainsSubstring;
+using nlohmann::json;
 
 namespace {
 
@@ -319,6 +320,16 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
     auto list = nlohmann::json::parse(endpoint->Call("list", R"({"session_id":"unknown"})"));
     REQUIRE(list["entries"].size() == 1);
     CHECK(list["project_root"] == "");
+
+    // A tab with no session yet names the directory its session will start
+    // in; a relative path is ignored.
+    list = nlohmann::json::parse(endpoint->Call(
+        "list", json{{"session_id", ""}, {"project_root", f.session_root.string()}}.dump()));
+    CHECK(list["entries"].size() == 3);
+    CHECK(list["project_root"] == f.project.string());
+    list = nlohmann::json::parse(
+        endpoint->Call("list", R"({"session_id":"","project_root":"relative/dir"})"));
+    CHECK(list["entries"].size() == 1);
 
     f.rt->RememberSession("s1", f.session_root);
     list = nlohmann::json::parse(endpoint->Call("list", R"({"session_id":"s1"})"));

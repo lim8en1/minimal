@@ -95,12 +95,17 @@ std::vector<client::MenuRow> BuildRows(const Listing& listing, const std::string
         row.id = RowId(entry);
         // Model-written text: no control characters reach the terminal.
         const std::string name = client::StripControlChars(entry.name);
+        // Fixed columns first, so a narrow window clips text, never the
+        // type, scope, pin or cost. The preview rides in the label, not the
+        // muted detail: two texts in one row split a narrow width between
+        // them, cutting the description short to show a body fragment.
+        const std::string tokens = std::to_string(entry.tokens);
         row.label = Pad(entry.type, kTypeColumnWidth) + "  " + Pad(entry.scope, kScopeColumnWidth) +
-                    "  " + (entry.pinned ? "pin " : "    ") + name + " -- " +
+                    "  " + std::string(kTokensColumnWidth - std::min(kTokensColumnWidth, tokens.size()), ' ') +
+                    tokens + " tok  " + (entry.pinned ? "pin " : "    ") + name + " -- " +
                     client::StripControlChars(entry.error.empty() ? entry.description
                                                                   : "unreadable: " + entry.error);
-        row.detail = std::to_string(entry.tokens) + " tok";
-        if (!entry.preview.empty()) row.detail += " · " + client::StripControlChars(entry.preview);
+        if (!entry.preview.empty()) row.label += "  · " + client::StripControlChars(entry.preview);
         rows.push_back(std::move(row));
     }
     return rows;
@@ -114,7 +119,7 @@ std::string ListTitle(const Listing& listing) {
 }
 
 std::string ListNote(const Listing& listing) {
-    if (listing.project_root.empty()) return "no session: global entries only";
+    if (listing.project_root.empty()) return "no project: global entries only";
     if (!listing.project_trusted) {
         return "project not trusted: " + std::to_string(listing.untrusted_entries) +
                " entries not loaded (/trust-directory)";

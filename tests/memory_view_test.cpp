@@ -67,11 +67,14 @@ TEST_CASE("memory-view: rows show type, scope, pin, cost and preview, and filter
     const auto listing = *ParseListing(kListing);
     const auto rows = BuildRows(listing, "");
     REQUIRE(rows.size() == 4);
-    CHECK(rows[0].label == "fact   project      ci -- CI runs on buildkite");
-    CHECK(rows[0].detail == "12 tok · Not GitHub Actions.");
-    CHECK(rows[1].label == "fact   global   pin house-style -- how code is written");
+    CHECK(rows[0].label ==
+          "fact   project    12 tok      ci -- CI runs on buildkite  · Not GitHub Actions.");
+    CHECK(rows[1].label ==
+          "fact   global     90 tok  pin house-style -- how code is written  · Small diffs.");
     CHECK(rows[2].label.rfind("skill  project", 0) == 0);
-    CHECK(rows[3].label == "fact   project      broken -- unreadable: missing frontmatter block");
+    CHECK(rows[3].label == "fact   project     0 tok      broken -- unreadable: missing frontmatter block");
+    CHECK(rows[3].detail.empty());
+    CHECK(BuildRows(listing, "Small diffs").empty());  // the filter skips previews
 
     CHECK(BuildRows(listing, "SKILL").size() == 1);
     CHECK(BuildRows(listing, "buildkite").size() == 1);
@@ -87,7 +90,7 @@ TEST_CASE("memory-view: rows show type, scope, pin, cost and preview, and filter
     untrusted.untrusted_entries = 3;
     CHECK(ListNote(untrusted) == "project not trusted: 3 entries not loaded (/trust-directory)");
     Listing sessionless;
-    CHECK(ListNote(sessionless) == "no session: global entries only");
+    CHECK(ListNote(sessionless) == "no project: global entries only");
 }
 
 namespace {

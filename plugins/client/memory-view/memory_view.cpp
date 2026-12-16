@@ -1,6 +1,8 @@
 #include "memory_view.hpp"
 
 #include <algorithm>
+#include <filesystem>
+#include <system_error>
 #include <sstream>
 #include <utility>
 
@@ -65,7 +67,8 @@ private:
         client::FilterableMenuSpec spec{
             .window_title = listing ? ListTitle(data) : "memory",
             .hint_line = " enter: view  ·  ctrl+d: delete  ·  esc: close",
-            .status_suffix = [note](const std::string&) { return note; },
+            .status_suffix =
+                [note](const std::string&) { return note.empty() ? note : "  ·  " + note; },
             .empty_message = " (nothing saved)",
         };
         spec.status = {status == "loading", status == "loading" ? "" : status, memory_};
@@ -171,7 +174,6 @@ private:
                                  key_.scope + ")";
         Elements rows{text(" " + what) | bold,
                       text(" its file is deleted; no future session will see it")};
-        if (key_.scope == "project") rows.push_back(text(" (the project's git history keeps it)"));
         return widgets_->ModalFrame(*theme_, "delete memory entry?", std::move(rows), {},
                                     "y: delete  ·  n / esc: cancel", client::ModalAccent::Attention);
     }
@@ -250,6 +252,12 @@ void MemoryFeed::Run() {
 
 nlohmann::json MemoryFeed::Payload(const std::string& session_id, const EntryKey* key) const {
     nlohmann::json payload{{"session_id", session_id}};
+    // A tab without a session yet: the project its session will start in.
+    if (session_id.empty()) {
+        std::error_code ec;
+        const auto cwd = std::filesystem::current_path(ec);
+        if (!ec) payload["project_root"] = cwd.string();
+    }
     if (key != nullptr) {
         payload["name"] = key->name;
         payload["type"] = key->type;
