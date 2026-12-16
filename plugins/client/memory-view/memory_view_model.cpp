@@ -1,0 +1,125 @@
+#include "memory_view_model.hpp"
+
+#include <algorithm>
+#include <cctype>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/sdk/utf8.hpp"
+#include "policy.hpp"
+
+namespace minimal::memory_view {
+namespace {
+
+std::string Lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+std::string Pad(std::string text, std::size_t width) {
+    if (text.size() < width) text.append(width - text.size(), ' ');
+    return text;
+}
+
+std::optional<EntrySummary> SummaryFrom(const nlohmann::json& j) {
+    if (!j.is_object() || !j.contains("name") || !j["name"].is_string()) return std::nullopt;
+    EntrySummary e;
+    e.name = j["name"].get<std::string>();
+    e.type = j.value("type", "fact");
+    e.scope = j.value("scope", "project");
+    e.pinned = j.value("pinned", false);
+    e.tokens = j.value("tokens", 0);
+    e.description = j.value("description", "");
+    e.preview = j.value("preview", "");
+    e.error = j.value("error", "");
+    return e;
+}
+
+}  // namespace
+
+std::optional<Listing> ParseListing(const std::string& json) {
+    const auto doc = nlohmann::json::parse(json, nullptr, false);
+    if (!doc.is_object() || !doc.contains("entries") || !doc["entries"].is_array()) {
+        return std::nullopt;
+    }
+    Listing out;
+    if (const auto budget = doc.find("budget"); budget != doc.end() && budget->is_object()) {
+        out.used = budget->value("used", 0);
+        out.total = budget->value("total", 0);
+    }
+    out.project_root = doc.value("project_root", "");
+    out.project_trusted = doc.value("project_trusted", false);
+    out.untrusted_entries = doc.value("untrusted_entries", 0);
+    for (const auto& item : doc["entries"]) {
+        if (auto entry = SummaryFrom(item)) out.entries.push_back(std::move(*entry));
+    }
+    return out;
+}
+
+std::optional<EntryDetail> ParseEntry(const std::string& json) {
+    const auto doc = nlohmann::json::parse(json, nullptr, false);
+    if (!doc.is_object() || !doc.contains("entry")) return std::nullopt;
+    auto summary = SummaryFrom(doc["entry"]);
+    if (!summary) return std::nullopt;
+    EntryDetail out;
+    out.summary = std::move(*summary);
+    out.body = doc["entry"].value("body", "");
+    out.path = doc["entry"].value("path", "");
+    return out;
+}
+
+std::string RowId(const EntrySummary& entry) {
+    return entry.type + "/" + entry.scope + "/" + entry.name;
+}
+
+std::optional<EntryKey> KeyFromRowId(const std::string& id) {
+    const auto first = id.find('/');
+    if (first == std::string::npos) return std::nullopt;
+    const auto second = id.find('/', first + 1);
+    if (second == std::string::npos) return std::nullopt;
+    return EntryKey{id.substr(second + 1), id.substr(0, first),
+                    id.substr(first + 1, second - first - 1)};
+}
+
+std::vector<client::MenuRow> BuildRows(const Listing& listing, const std::string& filter) {
+    const std::string needle = Lower(filter);
+    std::vector<client::MenuRow> rows;
+    for (const auto& entry : listing.entries) {
+        if (!needle.empty()) {
+            const std::string haystack =
+                Lower(entry.name + " " + entry.description + " " + entry.type + " " + entry.scope);
+            if (haystack.find(needle) == std::string::npos) continue;
+        }
+        client::MenuRow row;
+        row.id = RowId(entry);
+        // Model-written text: no control characters reach the terminal.
+        const std::string name = client::StripControlChars(entry.name);
+        row.label = Pad(entry.type, kTypeColumnWidth) + "  " + Pad(entry.scope, kScopeColumnWidth) +
+                    "  " + (entry.pinned ? "pin " : "    ") + name + " -- " +
+                    client::StripControlChars(entry.error.empty() ? entry.description
+                                                                  : "unreadable: " + entry.error);
+        row.detail = std::to_string(entry.tokens) + " tok";
+        if (!entry.preview.empty()) row.detail += " · " + client::StripControlChars(entry.preview);
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::string ListTitle(const Listing& listing) {
+    std::string title = "memory · " + std::to_string(listing.used) + " / " +
+                        std::to_string(listing.total) + " tokens";
+    if (listing.used > listing.total) title += " (over budget)";
+    return title;
+}
+
+std::string ListNote(const Listing& listing) {
+    if (listing.project_root.empty()) return "no session: global entries only";
+    if (!listing.project_trusted) {
+        return "project not trusted: " + std::to_string(listing.untrusted_entries) +
+               " entries not loaded (/trust-directory)";
+    }
+    return {};
+}
+
+}  // namespace minimal::memory_view

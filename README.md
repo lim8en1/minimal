@@ -147,7 +147,7 @@ What ships in the box, every piece of it removable or replaceable:
 |---|---|
 | The TUI itself | `chat-view`, `chat-renderers`, `prompt-editor`, `ui-kit`, `markdown-md4c`, `syntax-grammars`, `tab-bar`, `session-status`, `consent-prompts` |
 | Views and pickers | `tools-panel`, `session-view`, `selection-view`, `config-view`, `theme-view`, `help-view`, `session-export`, `logo` |
-| Halves of server plugins | `ask-view`, `checklist-view`, `cost-view`, `mcp-view` |
+| Halves of server plugins | `ask-view`, `checklist-view`, `cost-view`, `mcp-view`, `memory-view` |
 
 \* Ships disabled. `decision-advisor` sends tool input to a decision-model
 endpoint to auto-answer permission prompts, so enabling it takes three

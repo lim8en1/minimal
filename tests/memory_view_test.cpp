@@ -1,0 +1,209 @@
+// memory-view: the endpoint answers decode, rows say what each entry is and
+// costs, and the component lists, opens and deletes through a fake endpoint.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+
+#include "ftxui_harness.hpp"
+#include "memory_view.hpp"
+#include "memory_view_model.hpp"
+#include "widget_kit_fixture.hpp"
+
+using namespace minimal::memory_view;
+using namespace std::chrono_literals;
+using nlohmann::json;
+
+namespace {
+
+const char* kListing = R"({
+  "budget": {"used": 120, "total": 3000},
+  "project_root": "/p", "project_trusted": true,
+  "entries": [
+    {"name": "ci", "type": "fact", "scope": "project", "pinned": false, "tokens": 12,
+     "description": "CI runs on buildkite", "preview": "Not GitHub Actions."},
+    {"name": "house-style", "type": "fact", "scope": "global", "pinned": true, "tokens": 90,
+     "description": "how code is written", "preview": "Small diffs."},
+    {"name": "bisect", "type": "skill", "scope": "project", "pinned": false, "tokens": 18,
+     "description": "find a regression", "preview": "1. git bisect start"},
+    {"name": "broken", "type": "fact", "scope": "project", "pinned": false, "tokens": 0,
+     "description": "", "preview": "", "error": "missing frontmatter block"}
+  ]})";
+
+}  // namespace
+
+TEST_CASE("memory-view: list and entry answers decode; other shapes do not", "[memory_view]") {
+    const auto listing = ParseListing(kListing);
+    REQUIRE(listing.has_value());
+    CHECK(listing->used == 120);
+    CHECK(listing->total == 3000);
+    REQUIRE(listing->entries.size() == 4);
+    CHECK(listing->entries[1].pinned);
+    CHECK(listing->entries[3].error == "missing frontmatter block");
+    CHECK_FALSE(ParseListing("[]").has_value());
+    CHECK_FALSE(ParseListing("not json").has_value());
+
+    const auto entry = ParseEntry(
+        R"({"entry": {"name": "ci", "type": "fact", "scope": "project", "tokens": 12,
+            "description": "d", "body": "full\ntext\n", "path": "/p/.agents/memory/ci.md"}})");
+    REQUIRE(entry.has_value());
+    CHECK(entry->body == "full\ntext\n");
+    CHECK_FALSE(ParseEntry(R"({"error": "no such entry"})").has_value());
+
+    const auto key = KeyFromRowId(RowId(listing->entries[2]));
+    REQUIRE(key.has_value());
+    CHECK(key->name == "bisect");
+    CHECK(key->type == "skill");
+    CHECK(key->scope == "project");
+    CHECK_FALSE(KeyFromRowId("no-slashes").has_value());
+}
+
+TEST_CASE("memory-view: rows show type, scope, pin, cost and preview, and filter", "[memory_view]") {
+    const auto listing = *ParseListing(kListing);
+    const auto rows = BuildRows(listing, "");
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[0].label == "fact   project      ci -- CI runs on buildkite");
+    CHECK(rows[0].detail == "12 tok · Not GitHub Actions.");
+    CHECK(rows[1].label == "fact   global   pin house-style -- how code is written");
+    CHECK(rows[2].label.rfind("skill  project", 0) == 0);
+    CHECK(rows[3].label == "fact   project      broken -- unreadable: missing frontmatter block");
+
+    CHECK(BuildRows(listing, "SKILL").size() == 1);
+    CHECK(BuildRows(listing, "buildkite").size() == 1);
+    CHECK(BuildRows(listing, "global").size() == 1);
+
+    CHECK(ListTitle(listing) == "memory · 120 / 3000 tokens");
+    Listing over = listing;
+    over.used = 3100;
+    CHECK(ListTitle(over) == "memory · 3100 / 3000 tokens (over budget)");
+    CHECK(ListNote(listing).empty());
+    Listing untrusted = listing;
+    untrusted.project_trusted = false;
+    untrusted.untrusted_entries = 3;
+    CHECK(ListNote(untrusted) == "project not trusted: 3 entries not loaded (/trust-directory)");
+    Listing sessionless;
+    CHECK(ListNote(sessionless) == "no session: global entries only");
+}
+
+namespace {
+
+class FakeApi final : public minimal::client::plugins::ClientApi {
+public:
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
+                                          const std::string& payload) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        calls_.push_back(plugin + " " + method + " " + payload);
+        cv_.notify_all();
+        if (method == "list") return deleted_ ? R"({"entries": []})" : kListing;
+        if (method == "get") {
+            return json{{"entry",
+                         {{"name", "ci"}, {"type", "fact"}, {"scope", "project"}, {"tokens", 12},
+                          {"description", "CI runs on buildkite"},
+                          {"body", "Not GitHub Actions.\nBuildkite since 2025.\n"},
+                          {"path", "/p/.agents/memory/ci.md"}}}}
+                .dump();
+        }
+        if (method == "delete") {
+            deleted_ = true;
+            return R"({"ok": true})";
+        }
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
+                                                                  std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<std::vector<minimal::v1::SessionSummary>> ListSubagents(const std::string&,
+                                                                          std::string*) override {
+        return std::nullopt;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    minimal::client::SubscribeOutcome PluginSubscribe(
+        const std::string&, const std::string&, const std::string&,
+        const std::function<bool(const std::string&)>&) override {
+        return minimal::client::SubscribeOutcome::kError;
+    }
+
+    std::vector<std::string> WaitFor(std::size_t count) {
+        std::unique_lock<std::mutex> lock(mtx_);
+        cv_.wait_for(lock, 5s, [&] { return calls_.size() >= count; });
+        return calls_;
+    }
+
+private:
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::vector<std::string> calls_;
+    bool deleted_ = false;
+};
+
+class FakeFocus final : public minimal::client::plugins::FocusProvider {
+public:
+    std::string FocusedSessionId() const override { return "s1"; }
+    std::vector<minimal::client::plugins::TabInfo> Tabs() const override { return {}; }
+};
+
+// Renders until `needle` shows (the feed answers on its own thread).
+std::string FrameWith(const ftxui::Component& component, const std::string& needle) {
+    std::string frame;
+    for (int i = 0; i < 500; ++i) {
+        frame = minimal_test::RenderFrame(component, 120, 30);
+        if (frame.find(needle) != std::string::npos) break;
+        std::this_thread::sleep_for(5ms);
+    }
+    return frame;
+}
+
+}  // namespace
+
+TEST_CASE("memory-view: the component lists, opens an entry and deletes after confirming",
+          "[memory_view]") {
+    FakeApi api;
+    FakeFocus focus;
+    minimal::client::Theme theme;
+    auto feed = std::make_shared<MemoryFeed>(&api, &focus, nullptr);
+    auto component = MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
+    feed->Refresh();
+
+    std::string frame = FrameWith(component, "house-style");
+    CHECK(frame.find("120 / 3000 tokens") != std::string::npos);
+    CHECK(api.WaitFor(1)[0] == R"(memory list {"session_id":"s1"})");
+
+    // Enter on the first row opens it; Escape steps back instead of closing.
+    minimal_test::SendEvent(component, ftxui::Event::Return);
+    frame = FrameWith(component, "Buildkite since 2025.");
+    CHECK(frame.find("/p/.agents/memory/ci.md") != std::string::npos);
+    auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    CHECK(aware->WantsEscape());
+
+    // d asks; n goes back to the entry; d, y deletes and the list refreshes.
+    minimal_test::SendEvent(component, ftxui::Event::Character('d'));
+    CHECK(minimal_test::RenderFrame(component, 120, 30).find("delete memory entry?") !=
+          std::string::npos);
+    minimal_test::SendEvent(component, ftxui::Event::Character('n'));
+    CHECK(minimal_test::RenderFrame(component, 120, 30).find("Buildkite since 2025.") !=
+          std::string::npos);
+    minimal_test::SendEvent(component, ftxui::Event::Character('d'));
+    minimal_test::SendEvent(component, ftxui::Event::Character('y'));
+    const auto calls = api.WaitFor(4);  // list, get, delete, list
+    REQUIRE(calls.size() >= 4);
+    CHECK(calls[2] == R"(memory delete {"name":"ci","scope":"project","session_id":"s1","type":"fact"})");
+    CHECK(FrameWith(component, "nothing saved").find("nothing saved") != std::string::npos);
+    CHECK_FALSE(aware->WantsEscape());
+}
