@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <string>
 
@@ -31,7 +32,7 @@ struct TempConfigDir {
     }
 };
 
-const SkillMeta* FindSkill(const SkillRegistry& registry, const std::string& name) {
+std::optional<SkillMeta> FindSkill(const SkillRegistry& registry, const std::string& name) {
     return registry.Find(name);
 }
 
@@ -49,7 +50,7 @@ TEST_CASE("a valid skill loads with frontmatter resident and body lazy", "[skill
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     REQUIRE(registry.All().size() == 1);
-    const SkillMeta& meta = registry.All().front();
+    const SkillMeta meta = registry.All().front();
     CHECK(meta.name == "git-release");
     CHECK(meta.description == "Cut a release.");
     CHECK(meta.loaded);
@@ -83,8 +84,8 @@ TEST_CASE("a directory without SKILL.md is recorded as not loaded", "[skill_regi
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     REQUIRE(registry.All().size() == 1);
-    const SkillMeta* meta = FindSkill(registry, "broken");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "broken");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "no SKILL.md in directory");
     CHECK_FALSE(registry.LoadBody("broken").has_value());
@@ -97,8 +98,8 @@ TEST_CASE("a stray file directly under skills/ is recorded as not loaded", "[ski
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     REQUIRE(registry.All().size() == 1);
-    const SkillMeta* meta = FindSkill(registry, "stray.txt");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "stray.txt");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "expected a skill directory containing SKILL.md, found a file");
 }
@@ -117,8 +118,8 @@ TEST_CASE("an oversized SKILL.md is recorded as not loaded, never parsed",
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "huge");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "huge");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "SKILL.md could not be read (check permissions)");
 }
@@ -129,8 +130,8 @@ TEST_CASE("an unterminated frontmatter block is recorded with the parse error", 
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "broken");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "broken");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error.rfind("frontmatter parse error:", 0) == 0);
 }
@@ -141,8 +142,8 @@ TEST_CASE("a SKILL.md with no frontmatter block is recorded as not loaded", "[sk
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "broken");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "broken");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "missing frontmatter block");
 }
@@ -153,8 +154,8 @@ TEST_CASE("a missing description is recorded as not loaded", "[skill_registry]")
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "broken");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "broken");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "missing required frontmatter field: description");
 }
@@ -168,11 +169,11 @@ TEST_CASE("a frontmatter name that disagrees with the directory is recorded as n
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     // The DIRECTORY name stays the identity, even for a failed entry.
-    const SkillMeta* meta = FindSkill(registry, "alpha");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "alpha");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "frontmatter name 'beta' does not match 'alpha'");
-    CHECK(FindSkill(registry, "beta") == nullptr);
+    CHECK_FALSE(FindSkill(registry, "beta").has_value());
 }
 
 TEST_CASE("a frontmatter name matching the directory is accepted", "[skill_registry]") {
@@ -181,8 +182,8 @@ TEST_CASE("a frontmatter name matching the directory is accepted", "[skill_regis
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "alpha");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "alpha");
+    REQUIRE(meta.has_value());
     CHECK(meta->loaded);
 }
 
@@ -192,7 +193,7 @@ TEST_CASE("a missing skills directory yields an empty registry", "[skill_registr
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     CHECK(registry.All().empty());
-    CHECK(FindSkill(registry, "anything") == nullptr);
+    CHECK_FALSE(FindSkill(registry, "anything").has_value());
 }
 
 TEST_CASE("entries are sorted by name regardless of directory iteration order", "[skill_registry]") {
@@ -217,15 +218,15 @@ TEST_CASE("one broken skill does not affect its healthy siblings", "[skill_regis
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     REQUIRE(registry.All().size() == 2);
-    const SkillMeta* alpha = FindSkill(registry, "alpha");
-    REQUIRE(alpha != nullptr);
+    const auto alpha = FindSkill(registry, "alpha");
+    REQUIRE(alpha.has_value());
     CHECK(alpha->loaded);
     const auto body = registry.LoadBody("alpha");
     REQUIRE(body.has_value());
     CHECK(*body == "A body.\n");
 
-    const SkillMeta* broken = FindSkill(registry, "broken");
-    REQUIRE(broken != nullptr);
+    const auto broken = FindSkill(registry, "broken");
+    REQUIRE(broken.has_value());
     CHECK_FALSE(broken->loaded);
 }
 
@@ -235,7 +236,7 @@ TEST_CASE("Find returns null for unknown names and LoadBody follows suit", "[ski
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
-    CHECK(FindSkill(registry, "nope") == nullptr);
+    CHECK_FALSE(FindSkill(registry, "nope").has_value());
     CHECK_FALSE(registry.LoadBody("nope").has_value());
 }
 
@@ -296,13 +297,13 @@ TEST_CASE("an unreadable SKILL.md names the read failure, not frontmatter",
                                  std::filesystem::perms::none);
 
     const auto registry = SkillRegistry::Load(config.dir);
-    const SkillMeta* meta = FindSkill(registry, "locked");
-    std::string error = meta == nullptr ? "" : meta->load_error;
+    const auto meta = FindSkill(registry, "locked");
+    std::string error = !meta ? "" : meta->load_error;
 
     std::filesystem::permissions(config.dir / "skills/locked/SKILL.md",
                                  std::filesystem::perms::owner_all);
 
-    REQUIRE(meta != nullptr);
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(error.find("could not be read") != std::string::npos);
     CHECK(error.find("frontmatter") == std::string::npos);
@@ -317,8 +318,8 @@ TEST_CASE("a non-scalar frontmatter name is an error, not a silent skip", "[skil
 
     const auto registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "weird");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "weird");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error.find("must be a string") != std::string::npos);
 }
@@ -332,8 +333,8 @@ TEST_CASE("a multi-line description is folded to one line", "[skill_registry]") 
 
     const auto registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "multi");
-    REQUIRE(meta != nullptr);
+    const auto meta = FindSkill(registry, "multi");
+    REQUIRE(meta.has_value());
     CHECK(meta->loaded);
     CHECK(meta->description == "Line one. Line two.");
 
@@ -348,8 +349,8 @@ TEST_CASE("a whitespace-only description is no description at all", "[skill_regi
 
     const auto registry = SkillRegistry::Load(config.dir);
 
-    const SkillMeta* meta = FindSkill(registry, "blank");
-    REQUIRE(meta != nullptr);  // Find reports unloaded entries too, with a reason
+    const auto meta = FindSkill(registry, "blank");
+    REQUIRE(meta.has_value());  // Find reports unloaded entries too, with a reason
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error.find("description") != std::string::npos);
 }
@@ -363,8 +364,8 @@ TEST_CASE("an empty project root degenerates to the global view", "[skill_regist
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
     CHECK(registry.AllFor({}).size() == registry.All().size());
-    CHECK(registry.FindFor({}, "alpha") != nullptr);
-    CHECK(registry.FindFor({}, "beta") == nullptr);
+    CHECK(registry.FindFor({}, "alpha").has_value());
+    CHECK(!registry.FindFor({}, "beta").has_value());
 }
 
 TEST_CASE("a project skill is discovered and shadows a global one of the same name",
@@ -385,8 +386,8 @@ TEST_CASE("a project skill is discovered and shadows a global one of the same na
     const auto all = registry.AllFor(project_root);
     REQUIRE(all.size() == 3);  // alpha shadowed in place, beta added
 
-    const SkillMeta* alpha = registry.FindFor(project_root, "alpha");
-    REQUIRE(alpha != nullptr);
+    const auto alpha = registry.FindFor(project_root, "alpha");
+    REQUIRE(alpha.has_value());
     CHECK(alpha->loaded);
     CHECK(alpha->body_path == project_root / "skills" / "alpha" / "SKILL.md");
     const auto body = registry.LoadBodyFor(project_root, "alpha");
@@ -396,8 +397,8 @@ TEST_CASE("a project skill is discovered and shadows a global one of the same na
     // The global view is untouched by the overlay: Find (not FindFor) still
     // sees the global alpha, and the project-only beta is invisible to it.
     CHECK(registry.Find("alpha")->body_path == config.dir / "skills" / "alpha" / "SKILL.md");
-    CHECK(registry.Find("beta") == nullptr);
-    CHECK(registry.FindFor(project_root, "only-global") != nullptr);
+    CHECK(!registry.Find("beta").has_value());
+    CHECK(registry.FindFor(project_root, "only-global").has_value());
 }
 
 TEST_CASE("skill directories are honored along the ancestor walk up to the git root",
@@ -429,7 +430,7 @@ TEST_CASE("without a git root only the project root itself is searched", "[skill
     const auto all = registry.AllFor(config.dir / "plain");
     REQUIRE(all.size() == 1);
     CHECK(all.front().name == "mine");
-    CHECK(registry.FindFor(config.dir / "plain", "theirs") == nullptr);
+    CHECK(!registry.FindFor(config.dir / "plain", "theirs").has_value());
 }
 
 TEST_CASE("the Claude-compatible overlay directories load", "[skill_registry]") {
@@ -475,8 +476,8 @@ TEST_CASE("a broken project skill surfaces its reason like a global one", "[skil
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
     const auto project_root = config.dir / "proj";
 
-    const SkillMeta* meta = registry.FindFor(project_root, "broken");
-    REQUIRE(meta != nullptr);
+    const auto meta = registry.FindFor(project_root, "broken");
+    REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "no SKILL.md in directory");
     CHECK_FALSE(registry.LoadBodyFor(project_root, "broken").has_value());
@@ -492,12 +493,69 @@ TEST_CASE("an untrusted project's skills are not visible until trusted",
     registry.SetProjectTrust(&trust);
     const auto root = std::filesystem::weakly_canonical(config.dir / "proj");
 
-    CHECK(registry.FindFor(root, "local") == nullptr);
+    CHECK(!registry.FindFor(root, "local").has_value());
     CHECK(registry.AllFor(root).empty());
     std::string error;
     REQUIRE(trust.Trust(root, error));
-    REQUIRE(registry.FindFor(root, "local") != nullptr);
+    REQUIRE(registry.FindFor(root, "local").has_value());
     REQUIRE(trust.Revoke(root, error));
-    CHECK(registry.FindFor(root, "local") == nullptr);
+    CHECK(!registry.FindFor(root, "local").has_value());
     CHECK_FALSE(registry.LoadBodyFor(root, "local").has_value());
+}
+
+// --- learned skills and rescans -------------------------------------------------
+
+TEST_CASE("frontmatter learned: true marks a learned skill; a malformed flag fails it",
+          "[skill_registry]") {
+    TempConfigDir config;
+    config.Write("skills/taught/SKILL.md", "---\ndescription: t.\nlearned: true\n---\nT.\n");
+    config.Write("skills/curated/SKILL.md", "---\ndescription: c.\n---\nC.\n");
+    config.Write("skills/odd/SKILL.md", "---\ndescription: o.\nlearned: maybe\n---\nO.\n");
+
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+
+    CHECK(FindSkill(registry, "taught")->learned);
+    CHECK_FALSE(FindSkill(registry, "curated")->learned);
+    const auto odd = FindSkill(registry, "odd");
+    REQUIRE(odd.has_value());
+    CHECK_FALSE(odd->loaded);
+    CHECK(odd->load_error == "frontmatter field 'learned' must be true or false");
+}
+
+TEST_CASE("a skill saved while the server runs is found without a reload", "[skill_registry]") {
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    const auto root = std::filesystem::weakly_canonical(config.dir / "proj");
+    REQUIRE(registry.AllFor(root).empty());  // caches the empty view
+
+    // Global: skills/ did not exist at Load.
+    config.Write("skills/global-new/SKILL.md", "---\ndescription: g.\n---\nG.\n");
+    CHECK(registry.Find("global-new").has_value());
+    // Project: the save creates .agents/skills/ itself.
+    config.Write("proj/.agents/skills/project-new/SKILL.md",
+                 "---\ndescription: p.\nlearned: true\n---\nP.\n");
+    const auto found = registry.FindFor(root, "project-new");
+    REQUIRE(found.has_value());
+    CHECK(found->learned);
+    CHECK(registry.AllFor(root).size() == 2);
+}
+
+TEST_CASE("an edited SKILL.md is rescanned: promoting a learned skill clears the flag",
+          "[skill_registry]") {
+    TempConfigDir config;
+    const auto path = std::filesystem::path("skills/taught/SKILL.md");
+    config.Write(path, "---\ndescription: t.\nlearned: true\n---\nT.\n");
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    REQUIRE(FindSkill(registry, "taught")->learned);
+
+    config.Write(path, "---\ndescription: now curated.\n---\nT.\n");
+    // Same-second rewrites must not hide behind a coarse mtime.
+    std::filesystem::last_write_time(config.dir / path,
+                                     std::filesystem::last_write_time(config.dir / path) +
+                                         std::chrono::seconds(2));
+    const auto meta = FindSkill(registry, "taught");
+    REQUIRE(meta.has_value());
+    CHECK_FALSE(meta->learned);
+    CHECK(meta->description == "now curated.");
 }

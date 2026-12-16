@@ -55,7 +55,11 @@ public:
             return {PermissionMode::AlwaysAllow, "skill name missing"};
         }
         const std::string name = it->get<std::string>();
-        const SkillMode mode = ModeFor(layer->access, name);
+        // The skill as this session sees it -- a learned one may have been
+        // saved after the session started (the registry rescans).
+        const auto meta = registry_ != nullptr ? registry_->FindFor(query.ctx.project_root, name)
+                                               : std::nullopt;
+        const SkillMode mode = ModeFor(layer->access, name, meta && meta->learned);
         const std::string why = "skills " + name + "=" + ModeName(mode);
         switch (mode) {
             case SkillMode::Allow: return {PermissionMode::AlwaysAllow, why};
@@ -83,7 +87,7 @@ public:
         }
         for (const auto& [name, mode] : access) {
             (void)mode;
-            if (name != "*" && registry_->Find(name) == nullptr) {
+            if (name != "*" && name != kLearnedSelector && !registry_->Find(name)) {
                 out.push_back("skill '" + name + "' is unknown");
             }
         }

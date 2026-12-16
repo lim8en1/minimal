@@ -23,12 +23,17 @@ struct SkillMeta {
     std::string name;  // directory name under skills/ -- the canonical identity
     std::string description;  // frontmatter; empty when not loaded
     std::filesystem::path body_path;  // the SKILL.md candidate path
+    // Frontmatter `learned: true`: the model wrote this skill (the memory
+    // plugin's memory_save). Access policy can address learned skills as a
+    // class (`@learned`, skill_access.hpp); deleting the line promotes the
+    // skill to an ordinary curated one.
+    bool learned = false;
     bool loaded = false;
     std::string load_error;  // reason when !loaded
 };
 
-// The resident cost of a skill library is its frontmatter, nothing more: Load()
-// reads only frontmatter, and bodies are read lazily by LoadBody(), on
+// The resident cost of a skill library is its frontmatter, nothing more: a
+// scan reads only frontmatter, and bodies are read lazily by LoadBody(), on
 // invocation. That is what makes a large skills/ directory cheap to have.
 //
 // Project-local overlay: alongside the global config_dir scan, the *For()
@@ -39,16 +44,18 @@ struct SkillMeta {
 // agent harness that reads it. The nearest directory wins on a name collision,
 // and a project skill shadows a global one of the same name. A project overlay
 // can only be discovered per session -- project_root is a SESSION property --
-// so the merged view is built lazily per canonical root and cached; the frontmatter-only
-// scan keeps that cost at resident cost, and project-local problems (a broken
-// skill, an unreadable directory) surface through the same loaded/load_error
-// entries and logs a global scan produces, at resolve time rather than startup.
+// so it is built lazily per canonical root and cached.
 //
-// Thread-safety: const after Load(); the global accessors hold no mutable
-// state, and the overlay cache is mutex-guarded, so concurrent calls from
-// multiple session workers are safe. Pointers handed out by FindFor() stay
-// valid for the process lifetime (the cache is never erased, and node-based
-// containers keep element addresses stable).
+// Skills appear while the server runs (the memory plugin saves learned ones,
+// an operator drops one in), so every cached scan -- global and per root --
+// carries the mtimes of what it read: each scanned skills/ directory (absent
+// included, so a first skill creating it is seen) and each SKILL.md. A lookup
+// re-stats those and rescans on any difference. That is a handful of stats per
+// lookup, and it keeps the plugins decoupled: nothing has to tell the registry.
+//
+// Thread-safety: every view sits behind one mutex and lookups return COPIES --
+// a rescan replaces the cached vectors, so a pointer into them would dangle
+// under a concurrent session.
 class SkillRegistry {
 public:
     // Scans config_dir/skills/. Never throws for individual candidate problems:
@@ -66,17 +73,17 @@ public:
     // shared; `trust` must outlive it.
     void SetProjectTrust(const config::ProjectTrustQuery* trust) { trust_ = trust; }
 
-    const std::vector<SkillMeta>& All() const { return skills_; }
+    std::vector<SkillMeta> All() const;
 
     // Non-empty when skills/ exists but could not be scanned. Distinct from an
     // empty registry, which is the normal "no skills configured" state -- a
     // permissions problem must not look like a deliberate absence.
-    const std::string& scan_error() const { return scan_error_; }
+    std::string scan_error() const;
 
-    // null when no candidate exists under that name at all; non-null (possibly
-    // !loaded) otherwise. Callers that need the failure reason use this rather
-    // than LoadBody(), which reports only nullopt.
-    const SkillMeta* Find(std::string_view name) const;
+    // nullopt when no candidate exists under that name at all; a value
+    // (possibly !loaded) otherwise. Callers that need the failure reason use
+    // this rather than LoadBody(), which reports only nullopt.
+    std::optional<SkillMeta> Find(std::string_view name) const;
 
     // The lazy read: parses and returns the SKILL.md body, frontmatter stripped.
     // nullopt when the skill is unknown, not loaded, or unreadable at call time.
@@ -84,43 +91,54 @@ public:
 
     // --- project-local overlay -------------------------------------------------
     // An empty project_root means "no project scope" and degenerates to the
-    // global view. AllFor() returns a snapshot (global ∪ overlay, project
-    // shadows global, sorted by name); FindFor() returns a pointer into the
-    // cached merged view (see the thread-safety note above).
+    // global view. AllFor() is global ∪ overlay, project shadowing global.
 
     // Sorted by name; deterministic, so a system-prompt listing built from it
     // is stable inside the cached prefix.
     std::vector<SkillMeta> AllFor(const std::filesystem::path& project_root) const;
 
     // Overlay first, then global: the nearest declaration wins.
-    const SkillMeta* FindFor(const std::filesystem::path& project_root,
-                             std::string_view name) const;
+    std::optional<SkillMeta> FindFor(const std::filesystem::path& project_root,
+                                     std::string_view name) const;
 
     std::optional<std::string> LoadBodyFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
 
+    // What one scan read, for the staleness check: a path and its mtime
+    // (nullopt = absent or unreadable when scanned).
+    struct Stamp {
+        std::filesystem::path path;
+        std::optional<std::filesystem::file_time_type> mtime;
+    };
+
 private:
-    // The merged view for one canonical project root, built on first use and
-    // cached. GUARDED by cache->mu; callers get the reference only under it.
+    struct View {
+        std::vector<SkillMeta> skills;  // sorted by name
+        std::vector<Stamp> stamps;
+        std::string scan_error;         // global view only
+    };
     // Heap-held through Load()'s by-value return: a mutex is neither movable
     // nor copyable, so a direct member would delete the move Load() needs.
-    struct OverlayCache {
+    struct Cache {
         std::mutex mu;
-        // Keyed on the canonical root's STRING, not the path: hashing a
+        View global;
+        // Overlays keyed on the canonical root's STRING, not the path: hashing a
         // std::filesystem::path relies on the std::hash<path> specialization
         // added by LWG 3657, which not every standard library shipped when
         // marked; a string key needs nothing beyond the base standard.
-        std::unordered_map<std::string, std::vector<SkillMeta>> merged;
+        std::unordered_map<std::string, View> overlays;
     };
-    const std::vector<SkillMeta>& MergedFor(const std::filesystem::path& project_root) const;
+
+    // Both under cache_->mu: refresh a stale view, then use it.
+    const View& GlobalLocked() const;
+    const View& OverlayLocked(const std::filesystem::path& project_root) const;
 
     // True when `project_root` has a project scope AND it may be loaded.
     bool ProjectScoped(const std::filesystem::path& project_root) const;
 
+    std::filesystem::path config_dir_;
     const config::ProjectTrustQuery* trust_ = nullptr;
-    std::vector<SkillMeta> skills_;
-    std::string scan_error_;
-    mutable std::unique_ptr<OverlayCache> cache_ = std::make_unique<OverlayCache>();
+    mutable std::unique_ptr<Cache> cache_ = std::make_unique<Cache>();
 };
 
 }  // namespace minimal::skills

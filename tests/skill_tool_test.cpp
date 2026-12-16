@@ -34,9 +34,8 @@ struct TempConfigDir {
     }
 };
 
-// Two healthy skills and one broken one -- enough surface to exercise every
-// branch of the error ladder. Written BEFORE Load: the registry is a snapshot
-// taken at construction, so order matters here.
+// Two healthy skills, one learned one and one broken one -- enough surface to
+// exercise every branch of the error ladder and the `@learned` selector.
 void WriteDefaultSkills(const std::filesystem::path& config_dir) {
     auto write = [&config_dir](const std::string& relative, const std::string& contents) {
         const auto path = config_dir / relative;
@@ -47,6 +46,8 @@ void WriteDefaultSkills(const std::filesystem::path& config_dir) {
           "---\nname: alpha\ndescription: First skill.\n---\nAlpha body.\n");
     write("skills/beta/SKILL.md",
           "---\nname: beta\ndescription: Second skill.\n---\nBeta body.\n");
+    write("skills/taught/SKILL.md",
+          "---\nname: taught\ndescription: Learned skill.\nlearned: true\n---\nTaught body.\n");
     // Missing description -> not loaded, with a reason.
     write("skills/broken/SKILL.md", "---\nname: broken\n---\nBody.\n");
 }
@@ -206,6 +207,36 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     CHECK_THROWS(model->BuildLayer(nullptr, {{"alpha", "sometimes"}}, true));
 }
 
+TEST_CASE("@learned covers learned skills only, between a name entry and *",
+          "[skill_tool][skills_model]") {
+    SkillFixture fixture;
+    const auto model = MakeSkillsPermissionModel(&fixture.registry);
+    const ToolContext ctx = fixture.MakeContext();
+
+    // The operator default every preset inherits: learned skills load, curated
+    // ones stay denied unless a preset grants them.
+    const auto learned_only = model->BuildLayer({{"@learned", "allow"}}, nullptr, true);
+    CHECK(Gate(*model, learned_only.get(), "taught", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysAllow);
+    CHECK(Gate(*model, learned_only.get(), "alpha", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
+
+    // A name entry beats the class; the class beats "*".
+    const auto layered = model->BuildLayer({{"*", "deny"}, {"@learned", "ask"}},
+                                           {{"taught", "allow"}}, true);
+    CHECK(Gate(*model, layered.get(), "taught", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysAllow);
+    const auto classed = model->BuildLayer({{"*", "deny"}, {"@learned", "ask"}}, nullptr, true);
+    CHECK(Gate(*model, classed.get(), "taught", ctx, fixture.tool).mode == PermissionMode::Ask);
+
+    // Resolution against the loaded skills expands the class the same way.
+    const auto merged = fixture.registry.AllFor(fixture.config.dir);
+    CHECK(ResolveForRoot({{"@learned", SkillMode::Allow}}, merged) ==
+          SkillAccess{{"taught", SkillMode::Allow}});
+    // Not an unknown skill to the startup lint.
+    CHECK(model->LintSlices({{"@learned", "allow"}}, nullptr).empty());
+}
+
 TEST_CASE("skill access resolves against the loaded skills and clamps to a parent",
           "[skill_tool][skills_model]") {
     SkillFixture fixture;
@@ -214,14 +245,17 @@ TEST_CASE("skill access resolves against the loaded skills and clamps to a paren
     // "*" expands to the LOADED skills only; denies resolve out.
     const auto resolved =
         ResolveForRoot({{"*", SkillMode::Allow}, {"beta", SkillMode::Ask}}, merged);
-    CHECK(resolved == SkillAccess{{"alpha", SkillMode::Allow}, {"beta", SkillMode::Ask}});
+    CHECK(resolved == SkillAccess{{"alpha", SkillMode::Allow},
+                                  {"beta", SkillMode::Ask},
+                                  {"taught", SkillMode::Allow}});
 
     // The child keeps only what the parent has, at the stricter mode.
     const auto clamped = ClampToParent(resolved, {{"beta", SkillMode::Allow}});
     CHECK(clamped == SkillAccess{{"beta", SkillMode::Ask}});
 
     CHECK(RenderListing(resolved, merged) ==
-          "Available skills:\n- alpha: First skill.\n- beta: Second skill. (asks before loading)");
+          "Available skills:\n- alpha: First skill.\n- beta: Second skill. (asks before "
+          "loading)\n- taught: Learned skill.");
     CHECK(RenderListing({}, merged).empty());
 
     const std::string preloads =

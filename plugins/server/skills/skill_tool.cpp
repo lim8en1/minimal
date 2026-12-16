@@ -53,8 +53,8 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // project root scopes the lookup: a project's skills/ (and its
     // Claude-compatible overlays) shadow and extend the global library, the
     // same view the preset's system-prompt listing was built from.
-    const SkillMeta* meta = registry_.FindFor(ctx.project_root, name);
-    if (meta == nullptr) {
+    const auto meta = registry_.FindFor(ctx.project_root, name);
+    if (!meta) {
         return Error("unknown skill: " + name);
     }
     if (!meta->loaded) {

@@ -986,7 +986,14 @@ shows through.
   "always" covers later loads of that skill only), `deny` (hidden; the tool is
   refused), and `preload` (the full body ships in the system prompt and
   survives compaction like any constant section; not tool-callable). `"*"` is
-  legal in both forms and an explicit entry beats it for that name. Subagent
+  legal in both forms and an explicit entry beats it for that name.
+  `"@learned"` covers every **learned skill** (frontmatter `learned: true`, as
+  the `memory` plugin's `memory_save` writes them) and sits between the two:
+  name entry, then `@learned`, then `*`. The bundled `permissions.json` sets
+  `plugins.skills: {"@learned": "allow"}`, so every preset may load what the
+  model taught itself. Skills are rescanned when their files change, so a skill
+  saved mid-session loads at once (the tool's listing stays as the session
+  started). Deleting the `learned:` line makes a skill an ordinary one. Subagent
   clamping is elementwise most-restrictive over `preload < allow < ask <
   deny` — a child can never widen into its parent's preloads, and a preload
   under an allow-only parent demotes to plain allow.

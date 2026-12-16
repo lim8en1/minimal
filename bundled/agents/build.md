@@ -1,7 +1,7 @@
 ---
 name: build
 description: Reads, writes and runs things. The default preset.
-allowed_tools: ["ask_user", "checklist"]
+allowed_tools: ["ask_user", "checklist", "skill"]
 plugins: ["tools-fs", "tools-search", "tools-bash", "memory"]
 permission_mode:
   read_only: allow
