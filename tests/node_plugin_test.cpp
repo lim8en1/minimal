@@ -21,6 +21,7 @@
 
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/report_failure_tool.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "../plugins/server/node/submit_result_tool.hpp"
 
@@ -172,6 +173,54 @@ TEST_CASE("node: a broken contract fails the preset's resolution", "[node]") {
     CHECK_THROWS_AS(Build(typo, schemas), std::invalid_argument);
 }
 
+TEST_CASE("node: report_failure is offered exactly where submit_result is", "[node]") {
+    const std::string key = "node-key";
+    const agent::PresetToolEnv env;
+    const std::filesystem::path root;
+    const auto build = [&](const agent::AgentPreset& preset) {
+        return node::BuildReportFailureDefinition(
+            agent::PresetToolContext{preset, key, env, root, nullptr});
+    };
+    const auto offered = build(NodePreset());
+    CHECK(offered.name == "report_failure");
+    CHECK(offered.strict);
+    CHECK(build(agent::AgentPreset{}).name.empty());
+    CHECK(build(NodePreset(/*with_input=*/true, /*with_output=*/false)).name.empty());
+}
+
+TEST_CASE("node: submit_result names report_failure only when the preset grants it", "[node]") {
+    // Pointing at a tool the model does not have sends it calling one that
+    // does not exist, on the exact path where it already cannot succeed.
+    node::SchemaCache schemas;
+    auto granted = NodePreset();
+    granted.allowed_tools = {"submit_result", "report_failure"};
+    CHECK(Build(granted, schemas).description.find("report_failure") != std::string::npos);
+
+    auto withheld = NodePreset();
+    withheld.allowed_tools = {"submit_result"};
+    CHECK(Build(withheld, schemas).description.find("report_failure") == std::string::npos);
+}
+
+// --- report_failure: execution ------------------------------------------------
+
+TEST_CASE("node: report_failure ends the turn as failed with its reason", "[node]") {
+    auto tool = node::MakeReportFailureTool();
+    tools::ToolContext ctx(common::DefaultLogger());
+    const auto result = tool->execute(nlohmann::json{{"reason", "no grand total"}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK_FALSE(result.turn_result.has_value());
+    REQUIRE(result.turn_failure.has_value());
+    CHECK(*result.turn_failure == "no grand total");
+
+    // A failure with no reason tells whoever ran the node nothing.
+    for (const auto& bad : {nlohmann::json::object(), nlohmann::json{{"reason", "  "}},
+                            nlohmann::json{{"reason", 3}}}) {
+        const auto refused = tool->execute(bad, ctx);
+        CHECK(refused.is_error);
+        CHECK_FALSE(refused.turn_failure.has_value());
+    }
+}
+
 // --- submit_result: execution -------------------------------------------------
 
 TEST_CASE("node: a valid submission is accepted as the turn result", "[node]") {
@@ -277,10 +326,17 @@ struct NodeSessionFixture {
     NodeSessionFixture() : observers(common::DefaultLogger()), gates(common::DefaultLogger()) {
         auto schemas = std::make_shared<node::SchemaCache>();
         tools_registry.Register(node::MakeSubmitResultTool(schemas));
+        tools_registry.Register(node::MakeReportFailureTool());
         gates.Register(node::MakeInputGate(schemas));
         preset = NodePreset();
         preset.tool_definition_overrides["submit_result"] = Build(preset, *schemas);
+        preset.tool_definition_overrides["report_failure"] = node::BuildReportFailureDefinition(
+            agent::PresetToolContext{preset, preset_key, env, root, nullptr});
     }
+
+    const std::string preset_key = "node-key";
+    const agent::PresetToolEnv env;
+    const std::filesystem::path root;
 
     void Start() {
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
@@ -355,6 +411,22 @@ TEST_CASE("node e2e: an invalid submission is retried, the valid one is the wire
         REQUIRE(it != request.tools.end());
         CHECK(it->input_schema == OutputSchema());
     }
+}
+
+TEST_CASE("node e2e: a reported failure is the wire's failure, not a result",
+          "[node][session]") {
+    NodeSessionFixture f;
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "report_failure", {{"reason", "no grand total"}}));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "2x coffee, 1x cake"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK(completed->result_failure() == "no grand total");
+    CHECK(completed->result_json().empty());
+    CHECK(f.provider->call_count() == 1);
 }
 
 TEST_CASE("node e2e: input violating the contract is rejected before any provider call",

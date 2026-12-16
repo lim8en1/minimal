@@ -83,7 +83,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it applies to the resumed turn only (requires `-p`) |
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
-| `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one (`json` is a `--list-sessions` listing) |
+| `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one; a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
 | `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
 | `--no-autospawn` | never start a server; fail if none is reachable |
