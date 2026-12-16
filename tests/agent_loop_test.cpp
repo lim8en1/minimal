@@ -1143,6 +1143,53 @@ TEST_CASE("max_turns bounds a subagent", "[agent_loop][subagent]") {
 
     CHECK(result.hit_max_turns);
     CHECK(h.provider.call_count() == 3);
+    // The last round was asked for an answer, with tools off -- and the call
+    // the scripted backend made anyway neither ran nor counts as the answer.
+    const auto& last = h.provider.requests().back();
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    REQUIRE(!last.messages.empty());
+    CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
+    CHECK(h.provider.requests()[1].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(result.final_text.empty());
+}
+
+TEST_CASE("a bounded loop's final round answers in text", "[agent_loop][subagent]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushResponse(TextResponse("found two of three; the third is unverified"));
+    agent::AgentPreset preset;
+    preset.is_subagent = true;
+    h.Build(preset, agent::LoopConfig{.max_turns = 2});
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.hit_max_turns);
+    CHECK(result.final_text == "found two of three; the third is unverified");
+    CHECK(h.provider.call_count() == 2);
+}
+
+TEST_CASE("a tool_choice_required preset's last round still runs its tools",
+          "[agent_loop][subagent]") {
+    // Its only way to answer is a tool call (a node's submit_result), so a
+    // tool-less final round would leave it no answer at all.
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    agent::AgentPreset preset;
+    preset.is_subagent = true;
+    preset.tool_choice_required = true;
+    h.Build(preset, agent::LoopConfig{.max_turns = 2});
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.hit_max_turns);
+    CHECK(h.provider.call_count() == 2);
+    for (const auto& request : h.provider.requests()) {
+        CHECK(request.tool_choice.kind == llm::ToolChoiceKind::Required);
+        CHECK_FALSE(llm::TextOf(request.messages.back()).starts_with(llm::kFinalRoundTag));
+    }
 }
 
 TEST_CASE("compaction fires past the threshold and never touches the store",

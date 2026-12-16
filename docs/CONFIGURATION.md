@@ -929,8 +929,11 @@ shows through.
   `mode: all|primary|subagent` (subagent = spawnable but hidden from the agent
   picker; never gates spawnability), `disable: true` (refuses to resolve, not
   listed), `hidden: true` (not listed, still spawnable), `color: "#rrggbb"`
-  (agent picker), `steps: <int>` (ceiling on tool rounds when the preset runs
-  AS A SUBAGENT; a spawn request may lower it, never raise it), and a
+  (agent picker), `steps: <int>` (ceiling on rounds when the preset runs
+  AS A SUBAGENT; a spawn request may lower it, never raise it; the child is
+  told its budget; a child that reaches its last round gets it without tools,
+  to write its answer, which the parent receives labelled as possibly
+  incomplete), and a
   `permission:` block: `edit`/`write`→file_write, `external_directory`→
   out_of_workdir, and a key naming a loaded tool — its permission key, or a
   spelling the tool declares (tools-web: `webfetch`, `websearch`) — governs

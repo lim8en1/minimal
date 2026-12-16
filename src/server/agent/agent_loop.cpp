@@ -328,7 +328,9 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                     "compacting and retrying once",
                     session_.session_id, error.what());
                 if (Compact("overflow").has_value()) {
+                    const llm::ToolChoiceSpec tool_choice = chat_request.tool_choice;
                     chat_request = BuildChatRequest();
+                    chat_request.tool_choice = tool_choice;  // a final round stays tool-less
                     --attempt;  // the recovery does not spend a retry
                     continue;
                 }
@@ -389,11 +391,26 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             break;
         }
 
+        // Reached only by a preset whose last round ran tools (see below).
         if (config_.max_turns > 0 && turns >= config_.max_turns) {
             result.hit_max_turns = true;
             break;
         }
         ++turns;
+        // THE LAST ROUND REPORTS. A bounded loop (a subagent's `steps`) that
+        // stopped after its last tool round would end on tool results with no
+        // answer -- everything it had found, lost, and its parent told only
+        // that the limit was hit. So the final round runs with tools disabled,
+        // after a notice asking for the answer from what the loop already has.
+        // Except a preset that can only answer THROUGH a tool call
+        // (tool_choice_required: a node's submit_result): tools off would take
+        // its one way to answer, so its last round runs as any other.
+        const bool final_round = config_.max_turns > 0 && turns == config_.max_turns &&
+                                 !preset_.tool_choice_required;
+        if (final_round) {
+            result.hit_max_turns = true;
+            AppendAndPersist(llm::MakeFinalRoundMessage());
+        }
 
         MaybeCompact();
 
@@ -401,6 +418,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // across retries (nothing this loop does mutates preset or registry),
         // and rebuilding it re-serialized the whole history on every retry.
         llm::ChatRequest chat_request = BuildChatRequest();
+        if (final_round) chat_request.tool_choice.kind = llm::ToolChoiceKind::None;
         // Set before the call, not from the response: a turn that fails or is
         // cancelled before any response still reports the model it was aimed
         // at, and TurnSummary::model is populated on every exit path.
@@ -461,8 +479,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // results -- not across a cancel, a throw, a store fault or a crash --
         // and nothing (a steer, a rewind, a resume) can ever land between them.
         // There is nothing to repair afterwards because nothing is ever torn.
-        const bool tool_round =
-            response.stop_reason == llm::StopReason::ToolUse && !tool_uses.empty();
+        const bool tool_round = !final_round &&
+                                response.stop_reason == llm::StopReason::ToolUse &&
+                                !tool_uses.empty();
+        // A backend that ignored the disabled tools still gets no call run --
+        // and the text around that call is narration ("let me check one more
+        // thing"), not the answer the notice asked for, so it is not reported
+        // as one.
+        if (final_round && !tool_uses.empty()) result.final_text.clear();
         // The only per-message token count that exists: this response's output.
         const std::optional<int> assistant_output_tokens = response.usage.output_tokens;
         if (!tool_round) {

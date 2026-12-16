@@ -1240,6 +1240,43 @@ TEST_CASE(
     CHECK(TextOf(block).find("let me check one more thing") == std::string::npos);
 }
 
+TEST_CASE("a child that runs out of rounds still delivers its final-round report",
+          "[subagent][max_turns]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    fixture.tools.Register(
+        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "data"));
+
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "find all callers"}, {"agent_preset", "child"}, {"max_turns", 2}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+    child_script->Push(testing::ToolUseResponse("r1", "read"));
+    child_script->Push(testing::TextResponse("callers: a.cpp, b.cpp; c/ not searched"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    // Delivered, not discarded -- and labelled, so the parent does not read a
+    // budget-cut report as a finished task.
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    const auto& block =
+        std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
+    CHECK_FALSE(block.is_error);
+    CHECK(TextOf(block).find("callers: a.cpp, b.cpp; c/ not searched") != std::string::npos);
+    CHECK(TextOf(block).find("may be incomplete") != std::string::npos);
+
+    // The child was told its budget up front, in its first message.
+    std::lock_guard<std::mutex> lock(child_script->mu);
+    REQUIRE(!child_script->requests.empty());
+    const auto& first = child_script->requests.front().messages.front();
+    CHECK(llm::TextOf(first).find("Budget: 2 rounds") != std::string::npos);
+}
+
 TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does not",
           "[subagent][max_turns][compat]") {
     SubagentFixture fixture;

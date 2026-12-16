@@ -560,7 +560,7 @@ public:
 **Tool descriptions follow a four-category discipline** — every clause in a tool prompt must be one of these, and clauses that are not are filler:
 
 1. **In-distribution mechanics** — what models already know from post-training (bash semantics, what grep does, the text_editor vocabulary, "a subagent has its own context"). Say nothing here unless the sentence is ≤1 line of hedging; teaching the concept is wasted tokens re-sent on every request.
-2. **Project-specific semantics** — training cannot know these (cwd/env persist across bash calls, background results arrive at a turn boundary, `write` creates parent dirs, `search` needs a configured backend, `max_turns 0` = unbounded). This is the irreplaceable core; must be explicit.
+2. **Project-specific semantics** — training cannot know these (cwd/env persist across bash calls, background results arrive at a turn boundary, `write` creates parent dirs, `search` needs a configured backend, `max_turns 0` = the preset's `steps` bound, or none). This is the irreplaceable core; must be explicit.
 3. **Known-but-violated** — models know the rule in the abstract but violate it under load (subagent `task` must be self-contained, prefer piping over dumping logs, `ask_user` is not for facts you can look up). Keep despite being "taught": the failure is drift, not ignorance.
 4. **Contracts and numbers** — exact syntax (RE2's no-backreference limit), defaults, caps (1–4 questions, `head_limit` 200). Must be explicit; cheaper than the error round-trip.
 
@@ -1583,7 +1583,7 @@ Two requirements that are easy to miss and expensive to get wrong:
 - **Tools must be emitted in deterministic (sorted) order.** `tools` sits at the very front of the serialized prefix providers cache on, so non-deterministic ordering would silently destroy prompt-cache hits on every single turn, with no visible symptom other than cost and latency.
 - **`stop_reason == max_tokens` with no pending `tool_use` must be surfaced**, not treated as normal completion. Otherwise output is truncated mid-sentence and the turn looks successful.
 
-**The subagent loop is not a second loop.** A child session's entire life is one `RunTurn` seeded with the task message, plus a capture-final-assistant-text step when it stops, bounded by `max_turns`. There is one loop implementation, not two.
+**The subagent loop is not a second loop.** A child session's entire life is one `RunTurn` seeded with the task message, plus a capture-final-assistant-text step when it stops, bounded by `max_turns`. There is one loop implementation, not two. A bounded loop's **last round reports**: it runs with `tool_choice: none` after a tagged `<final-round>` notice (`llm::MakeFinalRoundMessage`), so the budget ends in an answer instead of tool results nobody reads; the parent gets that answer labelled as possibly incomplete (`hit_max_turns` stays set), and narration riding a call the backend made anyway is dropped, not reported. A `tool_choice_required` preset is exempt — its only way to answer is a tool call. The child sees its budget up front: a `(Budget: N rounds. …)` line appended to its first message.
 
 ## Context compaction — `src/server/agent/`
 

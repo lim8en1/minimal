@@ -18,33 +18,43 @@ tools::ToolSpec MakeSpec() {
     spec.category = tools::ToolCategory::Execute;
     spec.definition.name = kSpawnSubagentToolName;
     spec.definition.description =
-        "Run a task in a child agent session with its own context; only its final "
-        "message comes back to you. Use blocking when you need the result to "
-        "continue, non-blocking to keep working while it runs (you are told when it "
-        "finishes).";
+        "Run a task in a child agent with a fresh context; only its final message comes "
+        "back to you. Delegate work that is independent of yours, or that would fill your "
+        "context with material you only need the conclusion of. The report is the child's "
+        "claim: verify what you will act on.";
     spec.definition.input_schema = nlohmann::json{
         {"type", "object"},
         {"properties",
          {{"task",
            {{"type", "string"},
             {"description",
-             "The complete, self-contained task for the child. It sees nothing "
-             "else you have, so include every relevant path, name, and "
-             "constraint."}}},
+             "The child's whole brief; it sees nothing else of yours. Cover: GOAL -- why "
+             "you need this and what you will do with the result. TASK -- one deliverable, "
+             "what is in and out of scope, whether it may change files. CONTEXT -- the "
+             "paths, names and facts it needs, and what you already know or ruled out; "
+             "point to files rather than pasting them. OUTPUT -- the exact shape of its "
+             "final message (e.g. file:line list, verified kept apart from inferred). "
+             "DONE -- when to stop, and that \"not found\" or a partial answer is a valid "
+             "result."}}},
           {"agent_preset",
            {{"type", "string"},
-            {"description", "Agent preset for the child. Defaults to your own."}}},
+            {"description",
+             "Agent preset for the child: the narrowest one that can do the task (a "
+             "read-only one for searching). Defaults to your own."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",
-             "true (default): wait for the child and return its final message as "
-             "this tool's result. false: return immediately; the result arrives "
-             "later."}}},
+             "true (default): wait, and get the child's final message as this tool's "
+             "result. false: return at once; the result arrives later as a separate "
+             "<task-result> message, not as this call's result -- at your next turn if "
+             "this one has ended by then."}}},
           {"max_turns",
             {{"type", "integer"},
              {"description",
-              "Upper bound on the child's tool rounds. 0 (default) means no "
-              "bound."}}},
+              "Bound on the child's rounds. It can lower the preset's own bound, never "
+              "raise it; 0 (default) keeps the preset's bound, or none. The last round "
+              "runs without tools so the child writes its answer; a report cut short "
+              "by the bound is labelled as possibly incomplete."}}},
            {"model",
             {{"type", "string"},
              {"description",
@@ -171,8 +181,9 @@ tools::ToolResult SpawnSubagentTool::execute(const nlohmann::json& input,
             return {false, outcome.final_text};
         case SubagentOutcome::Kind::kStarted:
             return {false, "subagent " + outcome.child_session_id +
-                               " started; its result will be delivered when it "
-                               "finishes"};
+                               " started; when it finishes, its result arrives as a "
+                               "separate <task-result> message -- at your next turn if "
+                               "this one has ended by then."};
         case SubagentOutcome::Kind::kError:
             return {true, outcome.error};
     }
