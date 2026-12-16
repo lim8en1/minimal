@@ -46,8 +46,8 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     }
 
     config::Reader search = root.Object("search");
-    search.Describe("api_url", {"Search backend, queried as GET <url>?q=...&count=...; empty = "
-                                "web_search unconfigured. SearXNG: "
+    search.Describe("api_url", {"Search backend, queried as GET <url>?q=...&count=...; empty = no "
+                                "web_search tool. SearXNG: "
                                 "http://localhost:8888/search?format=json"});
     search.Describe("api_key", {"Key reference sent as Authorization: Bearer; unset = no header.",
                                 config::ApplyPolicy::kRestart, /*secret=*/true});
@@ -56,8 +56,8 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     search.Describe("max_results", {"Ceiling on the result count.", config::ApplyPolicy::kLive});
     search.Describe("timeout_ms", {"Hard wall-clock bound on one search.",
                                    config::ApplyPolicy::kLive});
-    // Without a backend, web_search answers "not configured": nothing else
-    // under search does anything.
+    // Without a backend there is no web_search tool: nothing else under
+    // search does anything.
     for (const char* key : {"api_key", "default_max_results", "max_results", "timeout_ms"}) {
         search.RelevantWhenSet(key, "api_url");
     }

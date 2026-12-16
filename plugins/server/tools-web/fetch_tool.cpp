@@ -90,7 +90,7 @@ public:
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
             "to readable text; other content types are returned as-is. Loopback, private, and "
             "link-local addresses are refused by default. Oversized responses are truncated "
-            "and the full text is saved to a file the read tool can page through.";
+            "and the full text is saved to a file the result footer names.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -100,10 +100,9 @@ public:
                 // No configured numbers: the definition must not change with
                 // the config. The truncation footer states the limit applied.
                 {"description",
-                 "Maximum bytes of text to return; omitted, a default applies, and a larger "
-                 "request is capped (0 = the cap). Anything over the limit is saved to a file "
-                 "you can read with the read tool -- the result footer names it and the "
-                 "limits."}}}}},
+                 "Maximum bytes of text to return; a default applies when omitted, and a "
+                 "larger request is capped (0 = the cap). The footer of a truncated result "
+                 "states the limit applied."}}}}},
             {"required", nlohmann::json::array({"url"})}};
     }
 
@@ -240,8 +239,8 @@ private:
                                   std::to_string(max_bytes) + " of " + std::to_string(total) +
                                   " bytes" + limit_note +
                                   ". The full response is saved at " + spill.RelativePath() +
-                                  " -- use the read tool (offset/limit) to page through "
-                                  "the rest.]"};
+                                  " -- grep it for what you need, or read (offset/limit) "
+                                  "the part you need.]"};
         }
         // The spill failed: truncate anyway, and say the pointer is missing
         // rather than returning one that leads nowhere.

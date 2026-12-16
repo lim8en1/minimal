@@ -2,10 +2,12 @@
 //
 // One plugin, two tools: they share the HTTP client, the settings parsing,
 // the URL policy, and (for web_fetch) the truncation path -- splitting them
-// would duplicate all of it for a genuinely small feature. web_search is
-// inert and self-describing when its backend is unconfigured (its own
-// error message names the config key), which is what a separate optional
-// plugin would have bought anyway.
+// would duplicate all of it for a genuinely small feature. web_search
+// registers only when its backend is configured (search.api_url is
+// restart-only, so registration time decides it): a tool that can only
+// answer "not configured" spends the model's calls and tempts it to edit the
+// operator's config. The operator finds the gap in the config check
+// ("web search is off").
 //
 // Both tools are ReadOnly and declare network_access_required(): the
 // `network` dimension (permission.hpp, ARCHITECTURE.md's Permission model)
@@ -71,8 +73,10 @@ void minimal_plugin_register_tools(
 
     registry.Register(
         minimal::tools_web::MakeWebFetchTool(State().settings, minimal::net::HttpClient{}));
-    registry.Register(
-        minimal::tools_web::MakeWebSearchTool(State().settings, minimal::net::HttpClient{}));
+    if (!State().settings->Get()->search_api_url.empty()) {
+        registry.Register(
+            minimal::tools_web::MakeWebSearchTool(State().settings, minimal::net::HttpClient{}));
+    }
 }
 
 // Only "live" fields reach here (fetch.timeout_ms, fetch.max_redirects,

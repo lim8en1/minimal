@@ -12,9 +12,10 @@ client, settings parsing, URL policy, and truncation path.
   bash does not allow fetching URLs, and `network: allow` does not allow bash.
 - **A permission model** (per-host rules, below) that refines `network` for
   these two tools.
-- `web_search` is inert and self-describing when unconfigured: the tool still
-  registers and reports that it needs `search_api_url`, rather than failing as
-  misconfigured.
+- `web_search` registers only when `search.api_url` is set (a restart
+  field): without a backend the model never sees the tool, rather than
+  spending calls on one that can only say "not configured". The config check
+  reports "web search is off".
 
 ## Configuration
 
@@ -50,7 +51,7 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 | `fetch.default_max_bytes` | `65536` (64 KiB) | Text returned when the model supplies no `max_bytes`. |
 | `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below the default is raised, not honoured. |
 | `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. |
-| `search.api_url` | *(empty = unconfigured)* | Queried as `GET <url>?q=<query>&count=<n>` (`&q=` when the URL already has a query string); must return `{"results": [{"title", "url", "snippet"}, ...]}`, with `content` accepted in place of `snippet`. SearXNG works directly (below); a vendor whose API differs needs a thin adapter in front of it. |
+| `search.api_url` | *(empty = no `web_search` tool)* | Queried as `GET <url>?q=<query>&count=<n>` (`&q=` when the URL already has a query string); must return `{"results": [{"title", "url", "snippet"}, ...]}`, with `content` accepted in place of `snippet`. SearXNG works directly (below); a vendor whose API differs needs a thin adapter in front of it. |
 | `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `Authorization: Bearer <key>`. A stored secret is read per search; an `"env:"` variable that is UNSET is a fail-loud startup error. Unset = no header (a local SearXNG needs none). |
 | `search.default_max_results` | `5` | Result count when the model supplies none. |
 | `search.max_results` | `20` | Absolute ceiling. |
