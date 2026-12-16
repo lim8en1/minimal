@@ -169,8 +169,19 @@ TEST_CASE("OneLineSummary collapses a multi-line wire summary to one line",
     // text() -- which ftxui sizes as a single row regardless of embedded
     // '\n's, so heredocs and line continuations used to spill over every
     // row below them (frame_renderer.cpp's notice-path bug class).
+    // The first line and a count, not the lines joined by spaces: joined, a
+    // script read as a different one-line command ("cd src for d in ...").
     const auto summary = client::OneLineSummary("$ cat <<EOF\nhello\nworld\nEOF");
-    CHECK(summary == "$ cat <<EOF hello world EOF");
+    CHECK(summary == "$ cat <<EOF … +3 lines");
+}
+
+TEST_CASE("FirstLineSummary keeps one-liners and counts the lines a script hides",
+          "[chat_model][tool_summary]") {
+    CHECK(client::FirstLineSummary("make test") == "make test");
+    CHECK(client::FirstLineSummary("cd src\nls") == "cd src … +1 line");
+    // Blank lines around the script are not lines the reader is missing.
+    CHECK(client::FirstLineSummary("\ncd src\r\nls\n\n") == "cd src … +1 line");
+    CHECK(client::FirstLineSummary("\n \n").empty());
 }
 
 TEST_CASE("OneLineSummary truncates an overlong command mid-content",

@@ -63,6 +63,9 @@ Elements CodeLines(const std::vector<std::string>& lines, const std::string& lan
 
 // "▸ ✓ <name>" -- the default row's own headline (tool_status.hpp), so rows
 // read alike whoever draws them -- then per-kind detail. One line collapsed.
+// Exactly one detail element (the variable-width subject: a command, a path)
+// carries flex_shrink: with none, an overflowing row is cut proportionally
+// across every cell -- "bash" read "bas" and "12ms" read "12m".
 Element Header(const ToolResultView& result, Elements detail, const Theme& theme,
                const RowRenderContext& ctx) {
     using namespace ftxui;
@@ -102,7 +105,9 @@ public:
                                hunk.at("new_start").get<int>() + hunk.at("new_count").get<int>()});
         }
 
-        Elements detail{text(" " + path) | color(theme.ColorFor("assistant_message"))};
+        // The path is the one part allowed to shrink (see Header).
+        Elements detail{text(" " + path) | color(theme.ColorFor("assistant_message")) |
+                        flex_shrink};
         if (result.display.value("created", false)) {
             detail.push_back(text(" (new file)") | color(theme.ColorFor("diff_added")));
         }
@@ -193,7 +198,7 @@ public:
         const int end = display.at("end_line").get<int>();
         const auto total = display.at("total_lines").get<std::int64_t>();
 
-        Elements detail{text(" " + path) | color(theme.ColorFor("assistant_message")),
+        Elements detail{text(" " + path) | color(theme.ColorFor("assistant_message")) | flex_shrink,
                         text("  lines " + std::to_string(start) + "–" + std::to_string(end) +
                              " of " + std::to_string(total)) |
                             Muted(theme)};
@@ -232,17 +237,20 @@ public:
                    const RowRenderContext& ctx) const override {
         using namespace ftxui;
         const auto& display = result.display;
-        std::string command = display.at("command").get<std::string>();
-        const auto newline = command.find('\n');
-        const bool multiline = newline != std::string::npos;
-        if (multiline) command.resize(newline);
-        if (command.size() > kToolInputSummaryBytes) {
-            command = common::TruncateUtf8Bytes(command, kToolInputSummaryBytes) + "…";
-        } else if (multiline) {
-            command += " …";
+        const std::string full_command = display.at("command").get<std::string>();
+        const bool multiline = full_command.find('\n') != std::string::npos;
+        // Collapsed: the first line and how many follow. Expanded, a
+        // multi-line command is shown whole below the header instead -- it
+        // was never visible anywhere, the header kept only its first line.
+        Elements detail;
+        if (ctx.collapsed || !multiline) {
+            std::string command = FirstLineSummary(full_command);
+            if (command.size() > kToolInputSummaryBytes) {
+                command = common::TruncateUtf8Bytes(command, kToolInputSummaryBytes) + "…";
+            }
+            detail.push_back(text(" $ " + command) | color(theme.ColorFor("assistant_message")) |
+                             flex_shrink);
         }
-
-        Elements detail{text(" $ " + command) | color(theme.ColorFor("assistant_message"))};
         detail.push_back(Badge(display, theme));
         if (display.contains("duration_ms")) {
             detail.push_back(text("  " + FormatDuration(display.at("duration_ms").get<std::int64_t>())) |
@@ -250,6 +258,7 @@ public:
         }
         Elements parts{Header(result, std::move(detail), theme, ctx)};
         if (ctx.collapsed) return vbox(std::move(parts));
+        if (multiline) parts.push_back(CommandBlock(full_command, theme));
 
         std::string output = display.value("output", std::string{});
         bool cut = display.value("output_truncated", false);
@@ -275,6 +284,29 @@ public:
     }
 
 private:
+    // "$ " before the first line, its width of indent before the rest, so the
+    // command reads as one block apart from the output under it.
+    static Element CommandBlock(const std::string& command, const Theme& theme) {
+        using namespace ftxui;
+        Elements lines;
+        std::size_t start = 0;
+        while (start <= command.size()) {
+            auto end = command.find('\n', start);
+            if (end == std::string::npos) end = command.size();
+            std::string line = ExpandTabs(command.substr(start, end - start));
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (end == command.size() && line.empty() && !lines.empty()) break;   // trailing '\n'
+            // The indent rides a text() of its own: paragraph() splits on
+            // spaces and would drop it, and a loop body's indent is meaning.
+            const std::size_t indent = std::min(line.find_first_not_of(' '), line.size());
+            lines.push_back(hbox({text((lines.empty() ? "$ " : "  ") + line.substr(0, indent)),
+                                  paragraph(line.substr(indent))}) |
+                            color(theme.ColorFor("assistant_message")));
+            start = end + 1;
+        }
+        return vbox(std::move(lines));
+    }
+
     static Element Badge(const nlohmann::json& display, const Theme& theme) {
         using namespace ftxui;
         if (display.value("cancelled", false)) {

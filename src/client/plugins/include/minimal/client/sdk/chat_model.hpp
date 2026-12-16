@@ -18,6 +18,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -161,12 +162,17 @@ std::vector<bool> LabelContinuations(const std::vector<ChatRow>& rows);
 // (Tool::Summary on the server); the client never special-cases tool names.
 std::string InputSummary(const nlohmann::json& input);
 
+// A multi-line text's first non-blank line plus how many lines follow it
+// ("cd src … +4 lines"); a one-line text unchanged. Joining the lines with
+// spaces instead read as a different command ("cd src for d in ...").
+std::string FirstLineSummary(std::string_view text);
+
 // Collapses a tool summary to the single line the LIVE tool row and the
 // running-tools panel render it as. text() declares itself ONE row tall
 // regardless of embedded '\n's (the bug class frame_renderer.cpp's notice
 // path documents), so a multi-line bash command -- a heredoc, a `cd x && \`
 // continuation, a subagent's tool call -- spilled over every row below it.
-// Newlines collapse to spaces; overlong commands truncate.
+// FirstLineSummary, then overlong summaries truncate.
 std::string OneLineSummary(std::string summary);
 
 // InputSummary collapsed to one line. Shared by the persisted ToolActivity

@@ -751,6 +751,53 @@ TEST_CASE("chat view: the core diff and process renderers draw their payloads") 
         CHECK(frame.find("exit 2") != std::string::npos);
         CHECK(frame.find("1.5s") != std::string::npos);
     }
+    SECTION("process: a multi-line command reads as its first line collapsed and whole "
+            "(indent kept) expanded") {
+        const nlohmann::json display = {
+            {"kind", "process"},
+            {"command", "cd src\nfor d in a b; do\n  echo \"$d\"\ndone"},
+            {"exit_code", 0},
+            {"output", "a\nb\n"}};
+        auto page = StoredToolCallWithDisplay("bash", "a\nb\n", display);
+        minimal_test::ChatViewHarness view(h.theme, h.messages, h.tool_renderers,
+                                           h.display_renderers);
+        SessionState::Snapshot snap;
+        snap.session_id = "session-display";
+        snap.transcript_version = 1;
+        snap.scrollback_page =
+            std::make_shared<const std::vector<v1::StoredMessage>>(std::move(page));
+        const auto collapsed = RenderElement(view.Render(snap));
+        CHECK(collapsed.find("$ cd src … +3 lines") != std::string::npos);
+        CHECK(collapsed.find("cd src for d") == std::string::npos);
+
+        view.MoveRowFocus(0);
+        view.ToggleCollapseFocused();
+        const auto expanded = RenderElement(view.Render(snap));
+        CHECK(expanded.find("$ cd src") != std::string::npos);
+        CHECK(expanded.find("for d in a b; do") != std::string::npos);
+        CHECK(expanded.find("    echo \"$d\"") != std::string::npos);   // 2 + its own 2
+        CHECK(expanded.find("done") != std::string::npos);
+    }
+    SECTION("process: a command wider than the row shrinks; the name, the duration and "
+            "the gap before the stamp survive") {
+        const nlohmann::json display = {{"kind", "process"},
+                                        {"command", "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "
+                                                    "\"tick number $i of the long loop\"; done"},
+                                        {"exit_code", 0},
+                                        {"duration_ms", 12}};
+        auto page = StoredToolCallWithDisplay("bash", "ok", display);
+        for (auto& stored : page) stored.set_created_at_unix_ms(1700000000000LL);
+        minimal_test::ChatViewHarness view(h.theme, h.messages, h.tool_renderers,
+                                           h.display_renderers);
+        SessionState::Snapshot snap;
+        snap.session_id = "session-display";
+        snap.transcript_version = 1;
+        snap.scrollback_page =
+            std::make_shared<const std::vector<v1::StoredMessage>>(std::move(page));
+        const auto frame = RenderElement(view.Render(snap), /*width=*/60);
+        CHECK(frame.find("✓ bash") != std::string::npos);
+        CHECK(frame.find("12ms ") != std::string::npos);   // whole, then a gap before the stamp
+    }
 }
 
 TEST_CASE("chat view: a completed tool call with no name-specific renderer still renders "
