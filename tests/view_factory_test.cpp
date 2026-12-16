@@ -2403,3 +2403,58 @@ TEST_CASE("chat view: a cancelled turn is marked until the next one starts",
     frame.turn_busy = true;   // the next turn is under way: nothing to mark
     CHECK(RenderElement(view.Render(frame, {}), 60, 10).find("cancelled") == std::string::npos);
 }
+
+TEST_CASE("chat view: the row cursor walks into the running turn; a live tool opens on its output",
+          "[chat_view][live_focus]") {
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>();
+    frame.turn_busy = true;
+    plugins::ChatLiveSegment thinking;
+    thinking.kind = plugins::ChatLiveSegment::Kind::Thinking;
+    thinking.segment_id = 1;
+    thinking.text = std::make_shared<const std::string>("pondering");
+    plugins::ChatLiveSegment tool;
+    tool.kind = plugins::ChatLiveSegment::Kind::Tool;
+    tool.segment_id = 2;
+    plugins::ToolActivity activity;
+    activity.name = "bash";
+    activity.running = true;
+    std::string output;
+    for (int i = 0; i < 30; ++i) output += "out-" + std::to_string(i) + "\n";
+    activity.output = std::make_shared<const std::string>(output);
+    tool.tool = activity;
+    frame.live_segments = {thinking, tool};
+
+    const auto line_with = [](const std::string& out, const std::string& needle) {
+        const auto at = out.find(needle);
+        if (at == std::string::npos) return std::string();
+        const auto begin = out.rfind('\n', at);
+        return out.substr(begin == std::string::npos ? 0 : begin + 1,
+                          at - (begin == std::string::npos ? 0 : begin + 1));
+    };
+    RenderElement(view.Render(frame, {}), 60, 30);   // records the live rows
+    view.MoveRowFocus(0);                            // the newest: the running tool
+    auto out = RenderElement(view.Render(frame, {}), 60, 30);
+    CHECK(line_with(out, "bash").find("┃") != std::string::npos);
+    CHECK(out.find("out-29") == std::string::npos);   // collapsed
+
+    view.ToggleCollapseFocused();
+    out = RenderElement(view.Render(frame, {}), 60, 30);
+    CHECK(out.find("out-29") != std::string::npos);    // its output's tail
+    CHECK(out.find("out-0\n") == std::string::npos);
+
+    view.MoveRowFocus(1);                              // one older: still in the turn
+    out = RenderElement(view.Render(frame, {}), 60, 30);
+    CHECK(line_with(out, "thinking").find("┃") != std::string::npos);
+    CHECK(line_with(out, "bash").find("┃") == std::string::npos);
+}

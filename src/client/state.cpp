@@ -124,12 +124,11 @@ SessionState::Snapshot SessionState::TakeSnapshot() {
     s.pending_permission = prompts_.permission();
     s.pending_confirmation = prompts_.confirmation();
     s.pending_prompt = prompts_.plugin_prompt();
-    // LIGHT tool copy: ChatView::RenderLiveToolRow (the only deep-snapshot
-    // tool reader) never reads buffered_output -- the running-tools panel is what
-    // renders that, off TakeLightSnapshot(true) instead. This used to copy
-    // every tool's full (up to 64 KiB) live buffer on every focused-tab deep
-    // snapshot for a consumer that ignores it.
-    s.tools = tools_.Copy(/*include_output=*/false);
+    // With output: the chat view shows a focused live tool row's output tail.
+    // Cheap -- buffered_output is a shared immutable view republished once
+    // per change (ToolRunTracker::Copy), so a snapshot costs a refcount bump
+    // per tool, not a copy of its buffer.
+    s.tools = tools_.Copy(/*include_output=*/true);
     s.transcript_version = transcript_version_;
     s.fetch_generation = fetch_generation_;
     s.rewind_epoch = window_.rewind_epoch();
