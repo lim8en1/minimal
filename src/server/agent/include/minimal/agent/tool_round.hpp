@@ -58,9 +58,11 @@ public:
         // "Deny and stop": the operator is done with this turn; no provider call
         // follows the round.
         bool stop_requested = false;
-        // A call finished the turn (tools::ToolResult::turn_result): the
-        // round is answered, then the turn ends with EndTurn carrying this.
+        // A call finished the turn (tools::ToolResult::turn_result /
+        // turn_failure): the round is answered, then the turn ends with
+        // EndTurn carrying this. At most one of the two is set.
         std::optional<nlohmann::json> turn_result;
+        std::optional<std::string> turn_failure;
     };
 
     // Gates and runs `tool_uses` (pointers into the assistant message, which must

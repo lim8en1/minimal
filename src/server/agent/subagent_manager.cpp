@@ -22,6 +22,14 @@ ChildResult ResultOf(const TurnResult& result) {
     if (result.stop_reason == llm::StopReason::Cancelled) {
         return {true, "subagent was terminated before it finished"};
     }
+    // A child that ended its turn through a tool (a node preset's
+    // submit_result / report_failure) has no final text: the tool's outcome is
+    // its answer. A failure is an error the parent sees with its reason; a
+    // result is the value itself.
+    if (result.turn_failure) {
+        return {true, "subagent reported that the task failed: " + *result.turn_failure};
+    }
+    if (result.turn_result) return {false, result.turn_result->dump()};
     // A child that used its whole budget answered on a final round with tools
     // off (agent_loop.cpp); the loop clears narration that rode a call it
     // refused to run, so text here is that wrap-up report. It is delivered,

@@ -176,6 +176,10 @@ nlohmann::json ServerEventToJsonLine(const minimal::v1::ServerEvent& event) {
             line["result"] = nlohmann::json::parse(result, nullptr, /*allow_exceptions=*/false);
             if (line["result"].is_discarded()) line["result"] = result;
         }
+        if (const std::string& failure = event.turn_completed().result_failure();
+            !failure.empty()) {
+            line["failure"] = failure;
+        }
     } else if (event.has_session_ended()) {
         line["type"] = "session_ended";
     } else if (event.has_compaction()) {
@@ -332,6 +336,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // --output-format result: the turn's structured result, printed alone
     // once the run is over (nullopt = the turn produced none).
     std::optional<std::string> turn_result;
+    // The reason the model reported the task failed (nullopt = it did not).
+    std::optional<std::string> turn_failure;
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
         if (options.jsonl) {
             // One JSON value per line, so the stream stays parseable
@@ -369,6 +375,9 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             if (event.turn_completed().hit_max_turns()) exit_code = kTruncated;
             if (!event.turn_completed().result_json().empty()) {
                 turn_result = event.turn_completed().result_json();
+            }
+            if (!event.turn_completed().result_failure().empty()) {
+                turn_failure = event.turn_completed().result_failure();
             }
         }
         if (event.has_error()) saw_error = true;
@@ -562,6 +571,13 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // rejection is the more specific outcome, so it outranks saw_error.
     if (exit_code == kRejected) return kRejected;
     if (saw_error) return kModelError;
+    // A reported failure is the run's answer, in every output format: the
+    // task could not be done, said so, and that is neither "no result" nor
+    // success. The reason goes where errors go (jsonl carries it in band).
+    if (turn_failure) {
+        if (!options.jsonl) std::fprintf(stderr, "failed: %s\n", turn_failure->c_str());
+        return kFailed;
+    }
     if (options.result_only) {
         // The result is the whole output, and its absence is a failure of the
         // run's contract even when the turn itself ended cleanly (a preset

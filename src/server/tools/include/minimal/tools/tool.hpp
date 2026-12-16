@@ -42,6 +42,13 @@ struct ToolResult {
     // interprets the value; the tool that sets it owns its shape (the node
     // plugin's submit_result validates it against the preset's output schema).
     std::optional<nlohmann::json> turn_result;
+    // Set = this call FINISHES THE TURN as FAILED, with this reason (wire:
+    // TurnCompletedEvent.result_failure). The failure counterpart of
+    // turn_result: a contract-bound tool (the node plugin's report_failure)
+    // reports "the task cannot be done" as a failure, never as a value shaped
+    // to pass the contract. Ignored on an error result; a call sets one of
+    // the two at most.
+    std::optional<std::string> turn_failure;
 };
 
 struct ToolContext {

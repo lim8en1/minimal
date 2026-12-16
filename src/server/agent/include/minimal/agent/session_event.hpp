@@ -92,6 +92,9 @@ struct TurnCompleted {
     // A tool's structured turn result (tools::ToolResult::turn_result),
     // serialized; empty = the turn produced none.
     std::string result_json;
+    // The reason a tool finished the turn as failed
+    // (tools::ToolResult::turn_failure); empty = it did not.
+    std::string result_failure;
 };
 
 // The ad-hoc refusal/error sites (backlog full, malformed rewind, hook veto,

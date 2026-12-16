@@ -487,6 +487,13 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     with_result.stop_reason = llm::StopReason::EndTurn;
     with_result.result_json = R"({"total":12.5})";
     CHECK(trip(with_result).turn_completed().result_json() == R"({"total":12.5})");
+    CHECK(trip(with_result).turn_completed().result_failure().empty());
+
+    agent::TurnCompleted failed;
+    failed.stop_reason = llm::StopReason::EndTurn;
+    failed.result_failure = "no grand total";
+    CHECK(trip(failed).turn_completed().result_failure() == "no grand total");
+    CHECK(trip(failed).turn_completed().result_json().empty());
 
     agent::TurnCompleted rejected;
     rejected.stop_reason = llm::StopReason::Rejected;
