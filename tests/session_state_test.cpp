@@ -2396,3 +2396,18 @@ TEST_CASE("token occupancy says when it is an estimate", "[session_state]") {
     CHECK(snap.tokens_estimated);
     CHECK(snap.input_tokens == 300);
 }
+
+TEST_CASE("a cancelled turn is remembered until the next turn starts",
+          "[session_state][cancelled]") {
+    SessionState state("s-1");
+    v1::TurnCompletedEvent done;
+    done.set_stop_reason(v1::STOP_REASON_CANCELLED);
+    state.OnChatSubmitted("hi");
+    state.OnTurnCompleted(done);
+    CHECK(state.TakeSnapshot().last_turn_cancelled);
+    state.OnChatSubmitted("again");
+    CHECK_FALSE(state.TakeSnapshot().last_turn_cancelled);
+    done.set_stop_reason(v1::STOP_REASON_END_TURN);
+    state.OnTurnCompleted(done);
+    CHECK_FALSE(state.TakeSnapshot().last_turn_cancelled);
+}

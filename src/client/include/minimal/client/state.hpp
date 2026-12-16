@@ -217,6 +217,10 @@ public:
         std::uint64_t turns_started = 0;
         std::uint64_t turns_ended = 0;
         bool last_turn_completed = true;
+        // The newest turn ended STOP_REASON_CANCELLED; cleared when the next
+        // starts. Its partial reply is persisted like a finished one, so
+        // only this tells the two apart.
+        bool last_turn_cancelled = false;
 
         // --- Session metadata (the E5 emission, one per attach + on change) ---
         // The wire source for the status bar's {model} {agent}
@@ -674,6 +678,7 @@ private:
     std::uint64_t turns_started_ = 0;
     std::uint64_t turns_ended_ = 0;
     bool last_turn_completed_ = true;
+    bool last_turn_cancelled_ = false;
     // Request ids of /-commands sent and not yet answered (OnCommandSent /
     // OnCommandResult); cleared with turn_in_flight_ by the stream-terminal
     // events. Folded into Snapshot::turn_in_flight.

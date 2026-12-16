@@ -72,6 +72,9 @@ struct ChatFrame {
     // reparsed authoritatively (MarkdownEngine::Stream::Finalize).
     bool streaming_finalized = false;
     bool turn_busy = false;   // thinking, working or waiting
+    // The newest turn was cancelled: its partial reply is persisted like a
+    // finished one, so the surface marks it. Cleared when the next starts.
+    bool last_turn_cancelled = false;
 };
 
 // What core gives a chat pane. UI thread.

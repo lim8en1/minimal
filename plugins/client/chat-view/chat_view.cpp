@@ -1147,6 +1147,13 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         }
     }
 
+    // A cancelled turn's partial reply persists like a finished one: without
+    // this it read as the complete answer.
+    if (snapshot.last_turn_cancelled && !snapshot.turn_busy) {
+        column.push_back(WithGutter(text("cancelled") | color(theme_.ColorFor("system_message")),
+                                    GutterColor(ChatRowKind::AgentMarkdown, theme_)));
+        column.push_back(text(" "));
+    }
     render_pending(/*running_pass=*/false);
 
     // Scroll position: ScrollRegion (the wrapper this returns) applies an
