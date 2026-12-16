@@ -42,6 +42,26 @@ ToolResult Error(std::string message) { return ToolResult{true, std::move(messag
 // tail anyway, and a full copy would blow tools.max_display_bytes (dropping
 // the payload) for exactly the long runs where the exit badge matters most.
 
+// `pwd -P` reports the physical path while project_root (and the seeded cwd)
+// may be a logical one (/tmp vs /private/tmp): compare resolved forms.
+std::filesystem::path Resolved(const std::filesystem::path& path) {
+    std::error_code error;
+    auto resolved = std::filesystem::weakly_canonical(path, error);
+    return error ? path.lexically_normal() : resolved;
+}
+
+// "[cwd: X; project_root: Y]" while the shell is away from the project root,
+// and on the call that brings it back (so the model sees the return land);
+// empty at the root otherwise.
+std::string CwdNote(const std::filesystem::path& before, const std::filesystem::path& after,
+                    const std::filesystem::path& project_root) {
+    const bool moved = Resolved(before) != Resolved(after);
+    if (project_root.empty()) return moved ? "[cwd: " + after.string() + "]" : std::string();
+    const bool away = Resolved(after) != Resolved(project_root);
+    if (!away && !moved) return {};
+    return "[cwd: " + after.string() + "; project_root: " + project_root.string() + "]";
+}
+
 nlohmann::json ProcessDisplay(const std::string& command, const std::filesystem::path& cwd,
                               std::int64_t duration_ms, const std::string& output) {
     const std::size_t start = common::Utf8CeilToBoundary(
@@ -250,9 +270,10 @@ public:
             "Run a shell command. Prefer piping to a filter (`| tail -50`, `| grep -i error`) "
             "over returning a huge log, since everything returned enters the context. The "
             "working directory and environment PERSIST across calls: use `cd` and `export` "
-            "normally, and pass restart=true to reset both. When a command changes directory, "
-            "the result reports the new cwd -- no need to `cd` back into a directory you're "
-            "already confirmed to be in. stdout and stderr are returned "
+            "normally, and pass restart=true to reset both. While the shell is anywhere but the "
+            "project root (and on the call that moves it back), the result ends with "
+            "`[cwd: ...; project_root: ...]`; no such line means you are at the project "
+            "root. stdout and stderr are returned "
             "together; very long output is truncated in the middle; a non-zero exit status is "
             "an error. For long-running commands (servers, builds, watchers) pass "
             "detach=true -- never nohup/&: a backgrounded child that keeps stdout open wedges "
@@ -604,14 +625,18 @@ public:
         // Told to the model (not just the UI) so it has real grounding for
         // "am I already there" instead of defensively re-`cd`-ing every call:
         // ToolResult::display is UI-only and never reaches content_text.
-        std::string cwd_note;
+        // Every call while the shell is away from the project root, not just
+        // the one that moved it: a `cd` many calls back is out of the
+        // model's view, and later commands silently ran somewhere else.
+        std::filesystem::path final_cwd = state.cwd;
         if (outcome.state_overflow) {
             ctx.logger.warn("bash[{}] fd-9 state payload exceeded {} bytes; cwd and environment "
                             "left unchanged",
                             ctx.session_id, kMaxStatePayloadBytes);
         } else if (const auto new_cwd = AdoptShellState(ctx, outcome.state_payload)) {
-            if (*new_cwd != state.cwd) cwd_note = "[cwd is now " + new_cwd->string() + "]";
+            final_cwd = *new_cwd;
         }
+        const std::string cwd_note = CwdNote(state.cwd, final_cwd, ctx.project_root);
         // Combines the grandchild teaching note with the cwd note: both are
         // bracketed one-liners appended after the output, same join rule
         // ComposeResult already uses for footer+note.

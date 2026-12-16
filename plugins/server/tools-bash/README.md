@@ -34,6 +34,10 @@ that shape — once the shell exits, a pipe still open with no data for
 carries a note pointing at `detach` or full redirection
 (`cmd > log 2>&1 < /dev/null &`, the deliberate escape hatch that releases
 the pipe and outlives the session).
+- **Where the shell is**: cwd and env persist across calls. While the cwd is
+  anywhere but the project root (and on the call that returns to it), every
+  result ends with `[cwd: <path>; project_root: <path>]`, so a `cd` many calls
+  back never leaves the model running commands somewhere it forgot about.
 - **Commands**: `/restart-shell` (resets the session's cwd/env), `/tasks`
   (lists background tasks).
 - **Hook point**: `tools-bash.before_command` — a veto-capable point fired
