@@ -22,14 +22,19 @@ ChildResult ResultOf(const TurnResult& result) {
     if (result.stop_reason == llm::StopReason::Cancelled) {
         return {true, "subagent was terminated before it finished"};
     }
-    // Checked BEFORE final_text.empty(): a subagent can hit max_turns on a
-    // round that still produced narration text alongside its (final)
-    // tool_use, so final_text is non-empty even though the task never
-    // actually completed. Checking emptiness first let that narration read
-    // as a successful answer, silently truncating an incomplete task with no
-    // error signal to the parent.
+    // A child that used its whole budget answered on a final round with tools
+    // off (agent_loop.cpp); the loop clears narration that rode a call it
+    // refused to run, so text here is that wrap-up report. It is delivered,
+    // not discarded -- a partial result is still a result -- but labelled, so
+    // the parent does not take it for a finished task. No text is an error.
     if (result.hit_max_turns) {
-        return {true, "subagent reached its max_turns limit without producing a result"};
+        if (result.final_text.empty()) {
+            return {true, "subagent reached its max_turns limit without producing a result"};
+        }
+        return {false,
+                "[The subagent used all of its tool rounds (max_turns) and wrote this on its "
+                "final round with tools disabled; the work may be incomplete.]\n\n" +
+                    result.final_text};
     }
     if (result.final_text.empty()) {
         // A paused child's one-turn life ended at the tool-call return; there
@@ -379,6 +384,7 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     };
 
     std::shared_ptr<Session> child;
+    std::optional<int> child_turns;
     try {
         // The preset's `steps` is a ceiling on the child's tool rounds: a spawn
         // request may lower it, never raise it (and an unbounded request under
@@ -390,6 +396,7 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
             (!turns.has_value() || *turns > *child_preset.steps)) {
             turns = *child_preset.steps;
         }
+        child_turns = turns;
         child = sessions_.CreateResolved(std::move(params), std::move(child_preset),
                                          std::move(turns));
     } catch (const std::exception& e) {
@@ -437,7 +444,14 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                                          {"task", request.task}});
     }
 
-    child->SubmitTurn(request.task);
+    // The child's budget rides its first message: a child that cannot see its
+    // limit cannot pace itself, and reaches its tool-less final round
+    // (agent_loop.cpp) with half the task unexplored.
+    child->SubmitTurn(child_turns.has_value()
+                          ? request.task + "\n\n(Budget: " + std::to_string(*child_turns) +
+                                (*child_turns == 1 ? " round" : " rounds") +
+                                ". The last one runs without tools, for your answer.)"
+                          : request.task);
     logger_.info("session {}: spawned {} subagent {} (preset '{}')", parent_id,
                  blocking ? "blocking" : "non-blocking", child_id, preset_name);
 

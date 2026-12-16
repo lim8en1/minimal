@@ -93,6 +93,23 @@ inline llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool i
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
+// The last round of a bounded loop (a subagent's `steps`). Stopping after the
+// final tool round instead would end the turn on tool results with no answer,
+// and every finding the loop had made would be lost; this round runs with
+// tools disabled and this notice, so the budget ends in a report. Tagged, like
+// a task result, so it is never mistaken for something the user typed.
+inline constexpr std::string_view kFinalRoundTag = "<final-round>";
+
+inline llm::Message MakeFinalRoundMessage() {
+    std::string body = std::string(kFinalRoundTag) +
+                       "\nYour tool-round budget is used up: this is your last reply, and tools "
+                       "are disabled for it. Write your final answer now from what you already "
+                       "have -- what you found, what you did not get to, and what is "
+                       "unverified. A partial answer is a valid result; an empty one is not.\n"
+                       "</final-round>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
 // A real human prompt (a steering submission, a rewind target, a turn ending
 // with something still awaiting a reply) vs. a User-role message that only
 // carries the model's own tool answers arriving late (a non-blocking
