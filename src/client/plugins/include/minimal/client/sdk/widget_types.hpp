@@ -198,6 +198,8 @@ struct ModelSelectorSpec {
     // provider is sent, and what a per-model setting is keyed by) instead of
     // its `<provider>/<model>` ref; a typed custom value is taken as a name.
     bool choose_model_name = false;
+    // The ref in use now: its row says "(current)". Empty: none marked.
+    std::string current_ref;
 };
 
 struct ModelSelectorCallbacks {

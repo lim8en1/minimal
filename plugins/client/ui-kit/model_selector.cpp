@@ -124,6 +124,7 @@ private:
             .custom_is_name = spec_.choose_model_name,
             .window_title = spec_.window_title,
             .select_hint = spec_.select_hint,
+            .current_ref = spec_.current_ref,
         };
         if (shown_) DetachAllChildren();
         shown_ = MakeModelPicker(models, theme_, std::move(picker), std::move(status));

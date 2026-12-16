@@ -119,6 +119,8 @@ TEST_CASE("agent rows: name and description, filtered on either, in the preset's
     REQUIRE(selection_view::BuildAgentRows(presets, "BUI").size() == 1);
     REQUIRE(selection_view::BuildAgentRows(presets, "runs").size() == 1);
     CHECK(selection_view::BuildAgentRows(presets, "zzz").empty());
+    // The focused tab's preset is marked.
+    CHECK(selection_view::BuildAgentRows(presets, "", "plan")[1].label == "plan  (current)");
 }
 
 TEST_CASE("the agents view lists the project's presets and chooses through the host",

@@ -12,6 +12,8 @@ The choosers for what a session runs with.
   the list lacks is offered too), with a `default (<ref>)` row when the
   server names a default. Enter chooses (`ChooseModel` /
   `ChooseDefaultModel`).
+- In both, the focused tab's current agent or model is marked `(current)`
+  (from the `FocusProvider`'s `TabInfo`).
 - **View** `subagent-models` (modal): the same list for the focused session's
   subagent model, with a `same as parent` row (`SetSubagentModel`).
 

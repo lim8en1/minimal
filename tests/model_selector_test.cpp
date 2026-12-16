@@ -120,6 +120,31 @@ TEST_CASE("the model selector loads the list itself, then picks a model or the l
     CHECK(picked[1] == "main/alpha");
 }
 
+TEST_CASE("the model selector marks the model in use; its hints keep off the border",
+          "[model_selector]") {
+    Source source;
+    client::plugins::TaskWorker worker("test");  // after `source`: joined first
+    const auto theme = TestTheme();
+    auto spec = SpecOver(source, worker);
+    spec.current_ref = "main/alpha";
+    auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
+    source.Release();
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+    }));
+    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    CHECK(frame.find("alpha  (current)") != std::string::npos);
+    CHECK(frame.find("gamma  (current)") == std::string::npos);
+
+    // Narrow enough to wrap the hint line: every line keeps a blank column
+    // inside each border.
+    const std::string narrow = minimal_test::RenderFrame(selector, 30, 24);
+    INFO(narrow);
+    CHECK(narrow.find("│r") == std::string::npos);
+    CHECK(narrow.find("│c") == std::string::npos);
+    CHECK(narrow.find("e│") == std::string::npos);
+}
+
 TEST_CASE("the model selector shows why the list failed, and ctrl+r refreshes discovery",
           "[model_selector]") {
     Source source;
