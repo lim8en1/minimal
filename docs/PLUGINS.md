@@ -395,7 +395,7 @@ on it instead of forking process code again:
 | Header | What it gives you |
 |---|---|
 | `minimal/sidecar/process.hpp` | `fork`+`execve` launcher with pipe plans (which pipe end lands on which child fd, incl. `>2` passthrough fds), rlimits, `setsid` + `killpg`, the process-global pgid set with the atexit sweep |
-| `minimal/sidecar/drain.hpp` | `DrainAndReap`: sliced poll of the launched pipes into per-pipe sinks (`kCapped` head+tail with an optional live emit tap, `kBounded` all-or-nothing accumulate, `kDiscard`), deadline + cancellation, bounded post-kill reap |
+| `minimal/sidecar/drain.hpp` | `DrainAndReap`: sliced poll of the launched pipes into per-pipe sinks (`kCapped` head+tail with an optional live emit tap, `kBounded` all-or-nothing accumulate, `kDiscard`), deadline + cancellation, bounded post-kill reap; `DrainOptions::handoff` stops draining without killing and returns the live process for a later drain |
 | `minimal/sidecar/capped_buffer.hpp` | The head+tail capped output buffer |
 | `minimal/sidecar/task_registry.hpp` | The generic background-task registry: id minting, per-session records/limits, `STARTED`-before-watch ordering, lifecycle events, result injection at a turn boundary, terminal-state-stored-last quiescence, watcher containment |
 
@@ -405,7 +405,16 @@ deferred-completion handles on `ToolContext` (`emit_output`,
 acknowledges immediately, output streams to the operator live, the result
 reaches the model as an injected message at the next turn boundary, session
 death terminates the work, and cancelling the turn that started it does not.
-`tools-bash` (background tasks) is the worked example. A resource that lives
+`tools-bash` (background tasks) is the worked example.
+
+A tool whose call can run long may also let the operator move a running call
+to the background (alt+b): override `Tool::backgroundable()` to return true
+and poll `ToolContext::BackgroundRequested()` while waiting -- true means a
+`BackgroundToolCalls` landed after this call started. Stop waiting, hand the
+work to a background task (the same registry and handles as above), and return
+an acknowledgment. Never kill on it: if the work cannot move, keep waiting.
+`tools-bash` (`DrainOptions::handoff` + `BackgroundTaskRegistry::Adopt`) and
+`tools-python` (a demoted sync wait) are the examples. A resource that lives
 outside this process is torn down the same way: the watcher thread that owns
 it polls `session_lifetime`, and `SessionObserver::OnSessionEnded` releases the
 per-session bookkeeping.

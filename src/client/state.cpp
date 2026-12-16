@@ -700,6 +700,11 @@ void SessionState::OnToolStarted(const v1::ToolExecutionEvent& evt) {
     }
 }
 
+std::size_t SessionState::BackgroundableToolsRunning() const {
+    std::lock_guard lk(mtx_);
+    return tools_.CountBackgroundable();
+}
+
 void SessionState::OnToolOutputDelta(const std::string& tool_use_id, const std::string& chunk) {
     if (chunk.empty()) return;   // ignore empty writes to avoid a spurious space
     std::lock_guard lk(mtx_);
@@ -2210,6 +2215,21 @@ void AppState::SendSetPaused(const std::string& session_id, bool paused) {
         ev.mutable_set_paused()->set_paused(paused);
         return true;
     });
+}
+
+std::size_t AppState::SendBackgroundTools(const std::string& session_id) {
+    const auto state = GetState(session_id);
+    const std::size_t running = state ? state->BackgroundableToolsRunning() : 0;
+    if (running == 0) return 0;
+    // No local state change: each call that moves answers with its own
+    // BackgroundTaskEvent{started}, which promotes its row.
+    if (!SendOnStream(session_id, "move tool calls to the background", [](v1::ClientEvent& ev) {
+            ev.mutable_background_tools();
+            return true;
+        })) {
+        return 0;
+    }
+    return running;
 }
 
 void AppState::SendRewind(const std::string& session_id, std::optional<int64_t> target_seq,

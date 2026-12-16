@@ -126,6 +126,7 @@ void ToolRunTracker::Start(const v1::ToolExecutionEvent& evt) {
     tool.summary = evt.summary();
     tool.input = std::make_shared<const nlohmann::json>(proto::StructToJson(evt.input()));
     tool.started_at_unix_ms = std::chrono::milliseconds(evt.started_at_unix_ms());
+    tool.backgroundable = evt.backgroundable();
     tool.started = true;
     rows_.push_back(std::move(tool));
     BumpVersion();   // a new row the panel must show
@@ -232,6 +233,13 @@ bool ToolRunTracker::AnyForegroundRunning() const {
     return std::any_of(rows_.begin(), rows_.end(), [](const ToolExecutionState& row) {
         return row.started && !row.is_background;
     });
+}
+
+std::size_t ToolRunTracker::CountBackgroundable() const {
+    return static_cast<std::size_t>(
+        std::count_if(rows_.begin(), rows_.end(), [](const ToolExecutionState& row) {
+            return row.started && !row.is_background && row.backgroundable;
+        }));
 }
 
 bool ToolRunTracker::AnyRunning() const {

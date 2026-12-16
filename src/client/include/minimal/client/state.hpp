@@ -437,6 +437,10 @@ public:
     // the next bump's rebuild picks the change up.
     uint64_t ToolsVersion() const { return tools_.Version(); }
 
+    // alt+b's precondition: running foreground calls that can move to the
+    // background (their started event said backgroundable).
+    std::size_t BackgroundableToolsRunning() const;
+
     // The user asked to interrupt the in-flight turn. A no-op unless the tab
     // is actually mid-turn (Thinking / Working / Waiting -- Waiting counts:
     // the server's Cancel answers a parked permission/confirmation prompt
@@ -938,6 +942,13 @@ public:
     // state marker: the confirming SessionMetadataEvent lands within
     // milliseconds and the status bar's paused segment refreshes from it.
     void SendSetPaused(const std::string& session_id, bool paused);
+
+    // turn.background (alt+b): asks the server to move the session's running
+    // backgroundable tool calls to the background (BackgroundToolCalls, a
+    // reader-side event like pause). Sends only when this tab shows at least
+    // one such call; returns how many it shows (0 = nothing sent), so the
+    // caller can say what happened instead of swallowing the press.
+    std::size_t SendBackgroundTools(const std::string& session_id);
 
     // What RequestPaused did with the focused tab's pause state.
     enum class PauseToggle {

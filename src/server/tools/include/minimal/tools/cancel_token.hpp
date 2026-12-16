@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -48,12 +49,27 @@ public:
         cv_.notify_all();
     }
 
+    // The operator's "move to background" (BackgroundToolCalls / alt+b): a
+    // GENERATION, not a flag. A flag would stay set for the rest of the turn,
+    // so every later tool call of the turn would background itself the moment
+    // it started; a tool instead snapshots the generation when it starts
+    // (ToolContext::background_base) and reacts only to a bump after that --
+    // the press applies to the calls running when it lands, nothing else.
+    void RequestBackground() {
+        background_gen_.fetch_add(1, std::memory_order_acq_rel);
+        Notify();
+    }
+    std::uint64_t BackgroundGeneration() const {
+        return background_gen_.load(std::memory_order_acquire);
+    }
+
     // Waiter-side access. The waiter holds Mu() across its predicate checks
     // and its wait, so Notify/Cancel are serialized against them.
     std::mutex& Mu() { return mu_; }
     std::condition_variable& Cv() { return cv_; }
 
 private:
+    std::atomic<std::uint64_t> background_gen_{0};
     std::atomic<bool> cancelled_{false};
     std::mutex mu_;
     std::condition_variable cv_;
@@ -93,6 +109,15 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         for (const auto& weak : tokens_) {
             if (auto token = weak.lock()) token->Cancel();
+        }
+    }
+
+    // Asks every live token's running tool calls to move to the background.
+    // Under mu_ for the same reason as CancelAll.
+    void BackgroundAll() {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const auto& weak : tokens_) {
+            if (auto token = weak.lock()) token->RequestBackground();
         }
     }
 

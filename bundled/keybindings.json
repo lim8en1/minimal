@@ -24,6 +24,7 @@
   "tab.close": "ctrl+w",
   "chat.load_older": "pageup",
   "turn.cancel": "escape",
+  "turn.background": "alt+b",
   "session.pause": "alt+p",
   "app.quit": "ctrl+q"
 }

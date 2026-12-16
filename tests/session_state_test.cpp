@@ -604,6 +604,23 @@ TEST_CASE("a background task promotes its ToolExecutionEvent row rather than dup
     CHECK(snap.tools[0].summary == "make -j8");
 }
 
+TEST_CASE("alt+b counts only running foreground calls whose tool is backgroundable",
+          "[session_state][background]") {
+    SessionState state("s-1");
+    auto bash = StartTool("t-1");
+    bash.set_backgroundable(true);
+    state.OnToolStarted(bash);
+    state.OnToolStarted(StartTool("t-2", "read"));   // not backgroundable
+    CHECK(state.BackgroundableToolsRunning() == 1);
+
+    // Moved: the BackgroundTaskEvent promotes the row, so a second press has
+    // nothing left to move.
+    state.OnBackgroundTask(
+        BackgroundEvent("t-1", v1::BackgroundTaskEvent::STARTED, "make -j8"));
+    state.OnToolFinished("t-1", FinishTool());
+    CHECK(state.BackgroundableToolsRunning() == 0);
+}
+
 TEST_CASE("OnTurnCompleted keeps a LIVE background row but sweeps a finished one",
           "[session_state][background]") {
     SessionState state("s-1");

@@ -841,3 +841,55 @@ TEST_CASE("Child::TerminateAfter waits for a graceful exit, then escalates", "[s
         CHECK(errno == ECHILD);
     }
 }
+
+TEST_CASE("A handoff stops the drain without killing, and a second drain finishes the child",
+          "[sidecar][process][handoff]") {
+    // alt+b's mechanism: the first drain returns the live process with what
+    // it read so far; a later drain on the SAME Launched (here, as bash's
+    // watcher does) collects the rest and the real exit status.
+    auto launched = Launch(SimpleSpec("echo before; sleep 0.3; echo after; exit 7"));
+    REQUIRE(launched.ok);
+    std::vector<PipeSink> sinks(1);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 64 * 1024;
+    std::string seen;
+    sinks[0].emit = [&seen](std::string_view chunk) { seen.append(chunk); };
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    options.handoff = [&seen] { return seen.find("before") != std::string::npos; };
+    auto first = DrainAndReap(std::move(launched), std::move(sinks), options, {});
+    REQUIRE(first.handed_off);
+    CHECK_FALSE(first.cancelled);
+    CHECK_FALSE(first.timed_out);
+    CHECK(first.sinks[0].text == "before\n");
+    REQUIRE(first.proc.pid > 0);
+    // Still ours and still running: the handoff neither reaped nor killed it.
+    CHECK(kill(first.proc.pid, 0) == 0);
+
+    std::vector<PipeSink> rest(1);
+    rest[0].mode = PipeSink::Mode::kCapped;
+    rest[0].cap = 64 * 1024;
+    DrainOptions rest_options;
+    rest_options.timeout_ms = 10000;
+    const auto second = DrainAndReap(std::move(first.proc), std::move(rest), rest_options, {});
+    CHECK_FALSE(second.handed_off);
+    CHECK_FALSE(second.timed_out);
+    CHECK(second.sinks[0].text == "after\n");
+    REQUIRE(WIFEXITED(second.wait_status));
+    CHECK(WEXITSTATUS(second.wait_status) == 7);
+}
+
+TEST_CASE("A cancel in the same slice as a handoff wins", "[sidecar][process][handoff]") {
+    auto launched = Launch(SimpleSpec("sleep 30"));
+    REQUIRE(launched.ok);
+    std::vector<PipeSink> sinks(1);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 1024;
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    options.handoff = [] { return true; };
+    const auto outcome =
+        DrainAndReap(std::move(launched), std::move(sinks), options, [] { return true; });
+    CHECK(outcome.cancelled);
+    CHECK_FALSE(outcome.handed_off);
+}

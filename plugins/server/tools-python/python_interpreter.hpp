@@ -165,7 +165,7 @@ public:
                                       std::int64_t max_runtime_seconds = 0,
                                       std::size_t* queued_ahead = nullptr);
 
-    enum class WaitOutcome { kCompleted, kDemoted, kDead, kCancelled };
+    enum class WaitOutcome { kCompleted, kDemoted, kDead, kCancelled, kBackgrounded };
 
     // Blocks a sync request up to `deadline`, also waking on cancellation.
     // NEVER kills anything:
@@ -175,8 +175,11 @@ public:
     //   kDead       -- the interpreter died while waiting;
     //   kCancelled  -- the turn was cancelled; identical to kDemoted for the
     //                  interpreter, but the caller words its result honestly.
+    //   kBackgrounded -- `background` returned true (the operator's alt+b);
+    //                  identical to kDemoted, worded as the user's choice.
     WaitOutcome WaitSync(const std::string& id, const tools::CancelTokenPtr& cancel,
-                         std::chrono::steady_clock::time_point deadline, RequestOutcome* out);
+                         std::chrono::steady_clock::time_point deadline, RequestOutcome* out,
+                         const std::function<bool()>& background = {});
 
     // Soft interrupt: SIGINT to the process group. The running request fails
     // with KeyboardInterrupt (the driver catches per-request) and replies; the

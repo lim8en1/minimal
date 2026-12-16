@@ -26,6 +26,7 @@
 //     process and their setsid'd children would otherwise be orphaned.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -58,6 +59,17 @@ public:
                                      std::int64_t timeout_ms, WatchHandles handles,
                                      std::string* error);
 
+    // A FOREGROUND command the operator moved to the background (alt+b): the
+    // process is already running, handed back by a DrainAndReap handoff, and
+    // its watcher takes over from here under `timeout_ms`. On refusal (the
+    // task limit, or no watcher thread) nullopt with *error set and
+    // `launched` left untouched -- never killed: the caller resumes waiting
+    // on it in the foreground.
+    std::optional<StartedTask> Adopt(const std::string& session_id, const std::string& command,
+                                     minimal::sidecar::Launched& launched,
+                                     const BashSettings& settings, std::int64_t timeout_ms,
+                                     WatchHandles handles, std::string* error);
+
     struct TaskInfo {
         std::string id, command;
         int pid = 0;
@@ -79,6 +91,15 @@ public:
     void EraseSession(const std::string& session_id);
 
 private:
+    // Start and Adopt's shared tail: register the task and hand the process
+    // to its watcher. `give_back` = a refusal must not kill the process (it
+    // stays in *box for the caller); otherwise refusal kills it, as a task
+    // that never started must not leave a live group behind.
+    std::optional<StartedTask> Watch(const std::string& session_id, const std::string& command,
+                                     std::shared_ptr<minimal::sidecar::Launched> box,
+                                     const BashSettings& settings, std::int64_t timeout_ms,
+                                     WatchHandles handles, bool give_back, std::string* error);
+
     minimal::sidecar::TaskRegistry registry_;
 };
 

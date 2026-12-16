@@ -261,6 +261,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 *execution->mutable_input() = proto::JsonToStruct(value.input);
                 execution->set_summary(Clean(value.summary));
                 execution->set_started(value.started);
+                if (value.started) execution->set_backgroundable(value.backgroundable);
                 if (!value.started) {
                     execution->set_is_error(value.is_error);
                     execution->set_duration_ms(value.duration.count());

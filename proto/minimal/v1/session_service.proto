@@ -198,8 +198,20 @@ message ClientEvent {
     // mutating command would only land at a turn boundary and could never
     // stop a running turn. See ARCHITECTURE.md "Pause".
     SetPausedEvent set_paused = 13;
+    // Alt+b: move the session's running tool calls to the background. Set
+    // on the reader thread, like CancelTurn, because it must reach a call
+    // that is running NOW. Only calls whose started event said
+    // backgroundable react; the rest finish as usual.
+    BackgroundToolCalls background_tools = 15;
   }
 }
+
+// Moves every backgroundable tool call running at the moment this lands to
+// the background: the call returns an acknowledgment to the model at once
+// and the turn continues; the work keeps running as a background task whose
+// lifecycle rides BackgroundTaskEvent and whose result is injected at a turn
+// boundary. Never kills anything; calls started after it are unaffected.
+message BackgroundToolCalls {}
 
 // A client-driven pause toggle (session.paused). While paused, the agent
 // stops at the earliest clean boundary: the tool round in flight when the

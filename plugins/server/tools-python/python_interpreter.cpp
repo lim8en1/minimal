@@ -653,7 +653,8 @@ std::optional<std::string> Interpreter::Submit(const std::string& code, bool asy
 Interpreter::WaitOutcome Interpreter::WaitSync(const std::string& id,
                                                const tools::CancelTokenPtr& cancel,
                                                std::chrono::steady_clock::time_point deadline,
-                                               RequestOutcome* out) {
+                                               RequestOutcome* out,
+                                               const std::function<bool()>& background) {
     std::shared_ptr<Pending> p;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -678,7 +679,8 @@ Interpreter::WaitOutcome Interpreter::WaitSync(const std::string& id,
         const auto now = std::chrono::steady_clock::now();
         const bool expired = now >= deadline;
         const bool cancelled = !expired && cancel && cancel->IsCancelled();
-        if (expired || cancelled) {
+        const bool backgrounded = !expired && !cancelled && background && background();
+        if (expired || cancelled || backgrounded) {
             // THE DEMOTION: the deadline (or CancelTurn, which never kills
             // background work) converts the request to async delivery -- the
             // interpreter and its state are untouched, and the reader injects
@@ -687,6 +689,7 @@ Interpreter::WaitOutcome Interpreter::WaitSync(const std::string& id,
             // async; it is now a background task, announced as one.
             p->async = true;
             EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kStarted);
+            if (backgrounded) return WaitOutcome::kBackgrounded;
             return expired ? WaitOutcome::kDemoted : WaitOutcome::kCancelled;
         }
         cv_.wait_until(lock, std::min(deadline, now + common::kCancelPollSlice));

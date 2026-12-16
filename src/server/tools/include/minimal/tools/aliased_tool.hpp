@@ -36,6 +36,7 @@ public:
     bool default_dotenv_protected() const override;
     std::string_view config_namespace() const override;
     bool parallel_safe() const override;
+    bool backgroundable() const override { return inner_->backgroundable(); }
     std::optional<ToolCategory> category_for(const nlohmann::json& input) const override;
     std::optional<PermissionMode> mode_override_for(const nlohmann::json& input,
                                                     const ToolContext& ctx) const override;

@@ -2052,3 +2052,40 @@ TEST_CASE("TabActivityFeed: a new snapshot only when something in it changed",
     CHECK(opened->tabs[0].state == "idle");
     CHECK(feed.Get(app) == opened);
 }
+
+TEST_CASE("HandleGlobalKey: alt+b with nothing that can move says so on the notice line",
+          "[app_state][keybinding_dispatch][notice]") {
+    // A press that silently does nothing reads as a broken key: with no
+    // running backgroundable tool call the key is still claimed, nothing is
+    // sent, and the tab says why.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("first"));
+
+    const auto keys = minimal::client::Keybindings::Parse(R"({"turn.background": "alt+b"})");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    REQUIRE(keymap.Unmapped().empty());
+
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {},
+        [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr, nullptr,
+        [](const ftxui::Event&) { return false; }};
+
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special("\x1b" "b")));
+    const auto details = app.GetDetails(tab);
+    REQUIRE(details.latest_notice.has_value());
+    CHECK(details.latest_notice->message == "no running tool call can move to the background");
+}

@@ -21,6 +21,11 @@ registering `bash`.
   (`run_in_background` stays as an accepted alias). Tasks are killable
   (`kill -- -PID` from a later call) and killed when the session ends; a
   process-global SIGKILL sweep at server exit is the last-resort backstop.
+- **alt+b**: the operator can move a running FOREGROUND command to the
+  background. The model gets the output so far plus the same acknowledgment
+  `detach` gives; the live process continues as a task under the background
+  ceiling (minus the time already run). At the task limit the command keeps
+  running in the foreground and its row says why.
 
 ### Long-running tasks
 

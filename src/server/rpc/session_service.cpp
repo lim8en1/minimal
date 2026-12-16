@@ -397,6 +397,14 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             session.SetPaused(event.set_paused().paused());
             return;
 
+        case v1::ClientEvent::kBackgroundTools:
+            // Reader thread, like Cancel: the request must reach a tool call
+            // that is running now, and the worker is the thread parked in it.
+            // Session::BackgroundTools bumps a token generation; nothing
+            // here blocks.
+            session.BackgroundTools();
+            return;
+
         case v1::ClientEvent::kEndSession:
             // Never reached: OpenSession's read loop intercepts has_end_session()
             // before calling Dispatch, for both the first event and every
