@@ -110,7 +110,9 @@ TEST_CASE("message_session: self-address is refused with the reason", "[signals]
                                                      {"content", "note to self"}},
                                       ctx);
     REQUIRE(result.is_error);
-    CHECK(result.content_text.find("timer") != std::string::npos);
+    CHECK(result.content_text.find("calling session itself") != std::string::npos);
+    // No pointer at a mechanism that does not exist (there is no timer tool).
+    CHECK(result.content_text.find("timer") == std::string::npos);
 
     // A kInvalid that is NOT self-address (e.g. empty content that slipped
     // past validation) degrades to the generic message.
@@ -118,7 +120,7 @@ TEST_CASE("message_session: self-address is refused with the reason", "[signals]
                                                     {"content", "x"}},
                                      ctx);
     CHECK(other.is_error);
-    CHECK(other.content_text.find("timer") == std::string::npos);
+    CHECK(other.content_text.find("calling session itself") == std::string::npos);
 }
 
 TEST_CASE("message_session: input validation and the degraded host", "[signals][message_session]") {
