@@ -20,7 +20,7 @@ aliased `ask_user` keeps them):
 | 1-9 | Pick (single) or toggle (checkbox) that row |
 | Space | Pick or toggle the highlighted row |
 | Tab | Skip to the next question, leaving this one as it is |
-| Esc | In the text line: back to its list. Elsewhere: dismiss. Once anything is answered, a second Esc is needed |
+| Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
 
 In the review list, Enter submits and Esc returns to editing. Ctrl+C always
 reaches the host's turn-cancel.

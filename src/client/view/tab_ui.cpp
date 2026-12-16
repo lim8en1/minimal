@@ -268,12 +268,15 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             const auto request_id = request.request_id;
             AppState& app = deps_.app;
             const auto reply = [&app, session_id, request_id](plugins::PromptReply answer) {
+                const bool answered = answer.outcome == v1::PROMPT_OUTCOME_ANSWERED;
                 app.AnswerPluginPrompt(
                     session_id, request_id, answer.outcome,
-                    answer.outcome == v1::PROMPT_OUTCOME_ANSWERED
-                        ? answer.answer.dump(-1, ' ', false,
-                                             nlohmann::json::error_handler_t::replace)
-                        : std::string{});
+                    answered ? answer.answer.dump(-1, ' ', false,
+                                                  nlohmann::json::error_handler_t::replace)
+                             : std::string{});
+                // After the dismissal, on the same stream: the tool gets its
+                // "dismissed" result first, then the turn unwinds.
+                if (answer.stop_turn && !answered) app.SendCancel(session_id);
             };
             ftxui::Component modal;
             if (const auto* renderer = deps_.prompt_registry.Find(request.kind)) {

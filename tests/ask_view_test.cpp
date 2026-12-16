@@ -303,6 +303,55 @@ TEST_CASE("ask modal: Escape dismisses at once when nothing is answered, and nee
     }
 }
 
+TEST_CASE("ask modal: moving the highlight is not an answer -- Escape still dismisses at once",
+          "[ask_view]") {
+    // FTXUI fires the radiobox's on_change for every highlight move, not just
+    // for a pick; counted as a touch, one arrow key turned the next Escape
+    // into "esc again: discard your answers" with nothing answered.
+    const auto theme = TestTheme();
+    for (const auto& key : {ftx::Event::ArrowDown, ftx::Event::ArrowUp}) {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"red", "green", "blue"})}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink());
+        RenderFrame(modal);
+        SendEvent(modal, key);
+        REQUIRE(SendEvent(modal, ftx::Event::Escape));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.sent[0].outcome == v1::PROMPT_OUTCOME_DISMISSED);
+    }
+}
+
+TEST_CASE("ask modal: an Escape dismissal asks the host to stop the turn; an answer never does",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink());
+        REQUIRE(SendEvent(modal, ftx::Event::Escape));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.sent[0].stop_turn);
+    }
+    {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink());
+        REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.sent[0].outcome == v1::PROMPT_OUTCOME_ANSWERED);
+        CHECK_FALSE(replies.sent[0].stop_turn);
+    }
+}
+
+TEST_CASE("ask modal: the detached free-text slot draws nothing", "[ask_view]") {
+    // An empty FTXUI container renders as the literal text "Empty container".
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    CHECK(RenderFrame(modal).find("Empty container") == std::string::npos);
+}
+
 TEST_CASE("ask modal: only one reply is ever sent", "[ask_view]") {
     const auto theme = TestTheme();
     Replies replies;

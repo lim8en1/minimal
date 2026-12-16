@@ -345,10 +345,10 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             RadioboxOption radio_state;
             radio_state.entries = ConstStringListRef(&qs.entries);
             radio_state.selected = &qs.radio;
-            radio_state.on_change = [state, i, sync_other] {
-                state->qs[i].radio_touched = true;
-                sync_other();
-            };
+            // Not a pick: FTXUI fires on_change for every highlight move too,
+            // so it only keeps the free-text line in step. A pick is touched
+            // where it is made -- commit() below (keys) and the left click.
+            radio_state.on_change = [sync_other] { sync_other(); };
             radio_state.transform = [state, i, other_index, selection,
                                      muted](const EntryState& s) {
                 const std::string description =
@@ -377,8 +377,20 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 }
             };
             const int rows = static_cast<int>(qs.entries.size());
-            list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move,
-                                      advance](const Event& event) {
+            list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move, advance,
+                                      sync_other](Event event) {
+                if (event.is_mouse()) {
+                    // A left press on a row picks it -- even the row FTXUI's
+                    // clamp already "selected", which fires no on_change.
+                    const bool press = event.mouse().button == Mouse::Left &&
+                                       event.mouse().motion == Mouse::Pressed;
+                    const bool handled = radio->OnEvent(event);
+                    if (handled && press) {
+                        state->qs[i].radio_touched = true;
+                        sync_other();
+                    }
+                    return handled;
+                }
                 if (event == Event::Tab) {   // skip ahead without picking
                     advance(i);
                     return true;
@@ -405,7 +417,14 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         qs.list = list;
 
         Components block{list};
-        if (other_allowed) block.push_back(other_container);
+        // FTXUI draws an empty container as the text "Empty container":
+        // render nothing until the free-text line is attached.
+        if (other_allowed) {
+            block.push_back(Renderer(other_container, [other_container] {
+                return other_container->ChildCount() == 0 ? emptyElement()
+                                                          : other_container->Render();
+            }));
+        }
         // ONE container child per question: the renderer addresses children
         // as ChildAt(question index).
         question_components.push_back(Container::Vertical(std::move(block)));
@@ -462,7 +481,12 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                                   client::ModalAccent::Attention);
     });
 
-    const auto dismiss = [reply] { reply({v1::PROMPT_OUTCOME_DISMISSED, nullptr}); };
+    // Escape is the turn-cancel key everywhere else: closing the questions
+    // with it stops the turn too, instead of letting the model carry on
+    // without the answers.
+    const auto dismiss = [reply] {
+        reply({v1::PROMPT_OUTCOME_DISMISSED, nullptr, /*stop_turn=*/true});
+    };
     // Runs BEFORE the widgets (CatchEvent's handler sees events first), so
     // Enter/Escape are offered to the focused widget explicitly and only
     // their unclaimed remainder is handled here.
