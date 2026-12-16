@@ -14,6 +14,10 @@
 #include <string>
 #include <thread>
 
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/tools/tool_registry.hpp"
+
 #include "fetch_tool.hpp"
 #include "html_text.hpp"
 #include "loopback_http_server.hpp"
@@ -548,12 +552,17 @@ TEST_CASE("web_fetch: declares network_access_required", "[tools_web][fetch]") {
 // web_search
 // ---------------------------------------------------------------------------
 
-TEST_CASE("web_search: reports plainly when unconfigured", "[tools_web][search]") {
+TEST_CASE("web_search: unconfigured, it points the model elsewhere, not at the config",
+          "[tools_web][search]") {
+    // The plugin withholds the tool without a backend; this is the guard
+    // behind that, and it must not invite the model to edit plugins.d.
     auto tool = MakeWebSearchTool(WebSettings{}, net::HttpClient{});
     auto ctx = Context();
     const auto result = tool->execute({{"query", "test"}}, ctx);
     CHECK(result.is_error);
-    CHECK(result.content_text.find("not configured") != std::string::npos);
+    CHECK(result.content_text.find("not available") != std::string::npos);
+    CHECK(result.content_text.find("api_url") == std::string::npos);
+    CHECK(tool->spec().definition.description.find("api_url") == std::string::npos);
 }
 
 TEST_CASE("web_search: a configured backend's results are formatted", "[tools_web][search]") {
@@ -747,4 +756,30 @@ TEST_CASE("ParseWebSettings: a fractional or absurdly large value is refused, ne
     CHECK_THROWS_WITH(
         ParseWebSettings(nlohmann::json{{"fetch", {{"max_redirects", 4294967297LL}}}}),
         ContainsSubstring("fetch.max_redirects: must be at most"));
+}
+
+TEST_CASE("tools-web: web_search is registered only with a search backend",
+          "[tools_web][search][plugin]") {
+    // Offered unconfigured, it could only fail -- and its error named the
+    // operator's config file, which invited the model to edit it.
+    const auto registered = [](const nlohmann::json& config) {
+        tools::ToolRegistry tools;
+        llm::ProviderFactoryRegistry providers;
+        plugins::PluginLoader loader{plugins::HostRegistries{.tools = &tools, .providers = &providers}};
+        common::PluginFileCandidate candidate;
+        candidate.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / "tools-web" /
+                         "tools-web.so";
+        candidate.provenance = common::PluginProvenance::Bundled;
+        candidate.enabled = true;
+        candidate.config = config;
+        const auto records = loader.LoadAll({candidate});
+        REQUIRE(records.size() == 1);
+        INFO(records.front().error);
+        REQUIRE(records.front().error.empty());
+        return std::make_pair(tools.Find("web_fetch") != nullptr,
+                              tools.Find("web_search") != nullptr);
+    };
+    CHECK(registered(nlohmann::json::object()) == std::make_pair(true, false));
+    CHECK(registered(nlohmann::json{{"search", {{"api_url", "http://127.0.0.1:9/search"}}}}) ==
+          std::make_pair(true, true));
 }

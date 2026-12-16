@@ -62,9 +62,8 @@ public:
         spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Search the web and return a list of results (title, URL, snippet). Requires a "
-            "search backend to be configured (tools-web plugin config: search.api_url); "
-            "reports plainly when it is not.";
+            "Search the web; returns numbered results (title, URL, snippet). If a couple of "
+            "reworded queries find nothing relevant, say so rather than citing weak results.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -74,7 +73,7 @@ public:
                  // No configured numbers: the definition must not change
                  // with the config. A capped request says so in the result.
                  {"description",
-                  "How many results to return; omitted, a default applies, and a larger "
+                  "How many results to return; a default applies when omitted, and a larger "
                   "request is capped (the result says so)."}}}}},
             {"required", nlohmann::json::array({"query"})}};
     }
@@ -86,10 +85,13 @@ public:
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
         const auto settings = live_->Get();
+        // The plugin registers this tool only with a backend (search.api_url
+        // is restart-only), so this is a guard, not a path the model should
+        // meet -- and if it does, the operator's config is none of its business.
         if (settings->search_api_url.empty()) {
             return Error(
-                "web_search: not configured -- set search.api_url in "
-                "plugins.d/tools-web.json (see plugins/server/tools-web/README.md)");
+                "web_search is not available in this setup; use web_fetch on a known URL or "
+                "tell the user.");
         }
         if (!input.contains("query") || !input.at("query").is_string()) {
             return Error("web_search: 'query' is required");
