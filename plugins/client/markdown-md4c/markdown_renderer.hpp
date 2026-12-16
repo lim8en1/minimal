@@ -5,6 +5,7 @@
 #include <ftxui/dom/elements.hpp>
 
 #include "minimal/client/sdk/highlighter.hpp"
+#include "minimal/client/sdk/render.hpp"
 #include "minimal/client/sdk/theme.hpp"
 
 namespace minimal::client::markdown_md4c {
@@ -26,7 +27,10 @@ public:
 
     // Parses with MD_DIALECT_GITHUB (tables, strikethrough, tasklists, and the
     // permissive autolink rules chat text actually contains).
-    ftxui::Element Render(std::string_view markdown_text) const;
+    // `options` (sdk/render.hpp): math spans off and/or paragraph-line
+    // indentation kept, for a user's typed message.
+    ftxui::Element Render(std::string_view markdown_text,
+                          const plugins::MarkdownOptions& options = {}) const;
 
 private:
     const Theme* theme_;

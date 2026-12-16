@@ -319,6 +319,28 @@ TEST_CASE("chat view: a sent user message renders as markdown, typed lines kept"
     CHECK(ScreenLineOf(frame, "second line") == ScreenLineOf(frame, "bold") + 1);
 }
 
+TEST_CASE("chat view: a sent user message keeps its $ signs and its indentation",
+          "[chat_view][user_markdown]") {
+    // Math spans ate `$d: $(` (a span from one `$` to the next) and
+    // CommonMark stripped a continuation line's leading spaces -- the
+    // transcript showed a command the user never typed.
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+
+    const auto frame = RenderElement(view.Render(SnapshotWithText(
+        "s", 1, "run **this**:\nfor d in a b; do\n  echo \"$d: $(find $d)\"\ndone")));
+    INFO(frame);
+    CHECK(frame.find("**") == std::string::npos);                       // still markdown
+    CHECK(frame.find("  echo \"$d: $(find $d)\"") != std::string::npos);
+    CHECK(ScreenLineOf(frame, "echo") == ScreenLineOf(frame, "for d in") + 1);
+}
+
 TEST_CASE("chat view: with the plain engine a user message reads as typed",
           "[chat_view][user_markdown]") {
     const auto theme = TestTheme();

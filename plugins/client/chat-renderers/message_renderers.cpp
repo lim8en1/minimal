@@ -446,14 +446,16 @@ private:
 // (rendered once it is sent -- the finished row is cached by the chat view,
 // and its raw text is what rewind, editing and history read). The engine
 // keeps typed line breaks as line breaks; CommonMark leaves intra-word `_`
-// alone, so snake_case stays snake_case.
+// alone, so snake_case stays snake_case. `options` reads the user's own text
+// as typed: no math spans, indentation kept (MarkdownOptions).
 class CoreMarkdownMessageRenderer final : public MessageRenderer {
 public:
     // `label` names the speaker above the first chunk; `role` is the theme
     // role of the label and the prose's base color.
     using Label = std::function<std::string(const ChatRow&)>;
-    CoreMarkdownMessageRenderer(const MarkdownEngine& engine, std::string role, Label label)
-        : engine_(engine), role_(std::move(role)), label_(std::move(label)) {}
+    CoreMarkdownMessageRenderer(const MarkdownEngine& engine, std::string role, Label label,
+                                MarkdownOptions options = {})
+        : engine_(engine), role_(std::move(role)), label_(std::move(label)), options_(options) {}
 
     Element Render(const ChatRow& row, const Theme& theme,
                    const RowRenderContext& ctx) const override {
@@ -461,7 +463,7 @@ public:
         const Color base = theme.ColorFor(role_);
         // The base color: markdown only styles spans, so without it the prose
         // fell through to the terminal's own foreground.
-        Element body = engine_.Render(row.text, theme) | color(base);
+        Element body = engine_.RenderWith(row.text, theme, options_) | color(base);
         // Later text of the same turn: the label already sits above it.
         if (ctx.continuation) return body;
         // Every message carries its speaker -- a row with no role marker
@@ -486,7 +488,7 @@ public:
             if (block.starts_in_fence) source += block.fence_open_line + "\n";
             source += block.text;
             if (block.ends_in_fence) source += "\n" + block.fence_close_line;
-            Element body = engine_.Render(source, theme) | color(base);
+            Element body = engine_.RenderWith(source, theme, options_) | color(base);
             if (!label.empty() && blocks.empty()) {
                 body = vbox({text(label) | color(base) | bold, std::move(body)});
             }
@@ -502,6 +504,7 @@ private:
     const MarkdownEngine& engine_;
     std::string role_;
     Label label_;
+    MarkdownOptions options_;
 };
 
 }  // namespace
@@ -523,8 +526,9 @@ void RegisterMessageRenderers(MessageRendererRegistry& registry, const MarkdownE
              engine, "assistant_message",
              [](const ChatRow& row) { return AssistantLabel(row.agent, row.model); }));
     fill(ChatRowKind::UserText,
-         std::make_unique<CoreMarkdownMessageRenderer>(engine, "user_message",
-                                                       [](const ChatRow&) { return "you"; }));
+         std::make_unique<CoreMarkdownMessageRenderer>(
+             engine, "user_message", [](const ChatRow&) { return "you"; },
+             MarkdownOptions{.math_spans = false, .keep_indent = true}));
 }
 
 }  // namespace minimal::client::chat_renderers

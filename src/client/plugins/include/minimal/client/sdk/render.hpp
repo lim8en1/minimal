@@ -297,6 +297,15 @@ public:
 
 // --- Markdown engine (EXCLUSIVE) --------------------------------------------
 
+// How one complete render reads its source. The defaults are the assistant's
+// prose; the user's own typed message turns math off (`$d: $(` is a shell
+// line, not a formula) and keeps each paragraph line's leading spaces
+// (CommonMark strips them -- a typed snippet lost its indentation).
+struct MarkdownOptions {
+    bool math_spans = true;
+    bool keep_indent = false;
+};
+
 // The exclusive replacement slot for the whole markdown pipeline. The contract
 // carries the streaming semantics explicitly: complete-text render AND the
 // streaming lifecycle, whose debounce-and-finalize property ("partial input
@@ -309,6 +318,13 @@ public:
 
     // A persisted (complete) block.
     virtual ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const = 0;
+    // The same, read per `options`. An engine with no use for them renders
+    // as Render(markdown_text, theme).
+    virtual ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
+                                      const MarkdownOptions& options) const {
+        (void)options;
+        return Render(markdown_text, theme);
+    }
 
     // The in-flight block. The implementer owns debounce and finalize: Render
     // may reparse at the implementer's cadence, Finalize() must produce the
