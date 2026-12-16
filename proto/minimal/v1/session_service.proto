@@ -588,6 +588,9 @@ message ServerEvent {
     // event is the only live signal -- the same record also rides
     // GetMessagesResponse.compactions for scrollback and resume.
     CompactionEvent compaction = 20;
+    // A queued turn started running: the submitting client's echo of it is
+    // now the prompt the live output answers, no longer "queued".
+    TurnStartedEvent turn_started = 22;
   }
 }
 
@@ -622,6 +625,12 @@ message TurnQueuedEvent {
 message TurnCanceledEvent {
   uint64 turn_id = 1;
   bool removed = 2;
+}
+
+// A queued turn (TurnQueuedEvent.turn_id) left the work queue and started
+// running. Not sent for a steered message, which never occupies the queue.
+message TurnStartedEvent {
+  uint64 turn_id = 1;
 }
 
 // --- Scrollback (separate from the live bidi stream so paging through a

@@ -588,7 +588,9 @@ public:
     // per-session id to the OLDEST still-unassigned echo with the same text,
     // making it addressable by a per-message cancel. An event with no
     // matching echo (another client's submission) is ignored.
-    void OnTurnQueued(std::uint64_t turn_id, const std::string& text);
+    void OnTurnQueued(std::uint64_t turn_id, const std::string& text, bool steered);
+    // TurnStartedEvent: the queued turn with this id is running now.
+    void OnTurnStarted(std::uint64_t turn_id);
 
     // A queued turn left the server's work queue without running
     // (TurnCanceledEvent): removed=true drops the matching echo (its row will

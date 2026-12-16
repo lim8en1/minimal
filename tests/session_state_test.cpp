@@ -912,14 +912,35 @@ TEST_CASE("a submitted turn echoes optimistically until the persisted row lands"
     SECTION("a cancelled queued turn removes its echo") {
         // The server accepted the turn (TurnQueuedEvent), then it was
         // cancelled before it ran: the echo goes -- its row will never land.
-        state.OnTurnQueued(7, "hi @test.tar.gz");
+        state.OnTurnQueued(7, "hi @test.tar.gz", /*steered=*/false);
         REQUIRE(state.TakeSnapshot().pending_user_messages.front().turn_id == 7);
         state.OnTurnCanceled(7, /*removed=*/true);
         CHECK(state.TakeSnapshot().pending_user_messages.empty());
     }
 
+    SECTION("a queued turn that starts marks its echo running; steered is kept") {
+        state.OnTurnQueued(7, "hi @test.tar.gz", /*steered=*/false);
+        CHECK_FALSE(state.TakeSnapshot().pending_user_messages.front().started);
+        state.OnTurnStarted(7);
+        CHECK(state.TakeSnapshot().pending_user_messages.front().started);
+
+        state.OnChatSubmitted("steer me");
+        state.OnTurnQueued(8, "steer me", /*steered=*/true);
+        const auto snap_after = state.TakeSnapshot();
+        REQUIRE(snap_after.pending_user_messages.size() == 2);
+        CHECK(snap_after.pending_user_messages[1].steered);
+        CHECK_FALSE(snap_after.pending_user_messages[1].started);
+    }
+
+    SECTION("a start that beat its own ack still marks the echo running") {
+        // The server acks after the push; the worker can pop in between.
+        state.OnTurnStarted(7);
+        state.OnTurnQueued(7, "hi @test.tar.gz", /*steered=*/false);
+        CHECK(state.TakeSnapshot().pending_user_messages.front().started);
+    }
+
     SECTION("a cancel that lost the race keeps the echo and says so") {
-        state.OnTurnQueued(7, "hi @test.tar.gz");
+        state.OnTurnQueued(7, "hi @test.tar.gz", /*steered=*/false);
         state.OnTurnCanceled(7, /*removed=*/false);
         const auto snap_after = state.TakeSnapshot();
         REQUIRE(snap_after.pending_user_messages.size() == 1);

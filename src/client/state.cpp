@@ -800,9 +800,14 @@ void SessionState::OnChatSubmitted(const std::string& text) {
     ++notice_seq_;
 }
 
-void SessionState::OnTurnQueued(std::uint64_t turn_id, const std::string& text) {
+void SessionState::OnTurnQueued(std::uint64_t turn_id, const std::string& text, bool steered) {
     std::lock_guard lk(mtx_);
-    window_.EchoQueued(turn_id, text);
+    window_.EchoQueued(turn_id, text, steered);
+}
+
+void SessionState::OnTurnStarted(std::uint64_t turn_id) {
+    std::lock_guard lk(mtx_);
+    window_.EchoStarted(turn_id);
 }
 
 void SessionState::OnTurnCanceled(std::uint64_t turn_id, bool removed) {
@@ -1412,7 +1417,11 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         // A submitted turn was accepted onto the server's work queue: assign
         // its id to the matching optimistic echo, making that message
         // addressable by a per-message cancel while it waits.
-        target->OnTurnQueued(event.turn_queued().turn_id(), event.turn_queued().text());
+        target->OnTurnQueued(event.turn_queued().turn_id(), event.turn_queued().text(),
+                             event.turn_queued().steered());
+    } else if (event.has_turn_started()) {
+        // The queued turn popped: its echo is now the running turn's prompt.
+        target->OnTurnStarted(event.turn_started().turn_id());
     } else if (event.has_turn_canceled()) {
         target->OnTurnCanceled(event.turn_canceled().turn_id(), event.turn_canceled().removed());
     } else if (event.has_compaction()) {

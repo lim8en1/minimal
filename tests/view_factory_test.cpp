@@ -854,6 +854,53 @@ TEST_CASE("chat view: a completed tool call with no name-specific renderer still
     CHECK(expanded.find("total 0") != std::string::npos);
 }
 
+TEST_CASE("chat view: the running turn's prompt sits above its live output; waiting "
+          "messages sit below it",
+          "[chat_view][pending]") {
+    // A message sent mid-turn used to render ABOVE the live turn, where a
+    // growing thinking block pushed it out of view -- and the running
+    // turn's own prompt read "queued · click to cancel" the whole time.
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    view.SetCancelPendingHandler([](std::uint64_t) {});
+
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>();
+    frame.turn_busy = true;
+    frame.pending_user_messages = {
+        {.turn_id = 1, .text = "first prompt", .running = true},
+        {.turn_id = 2, .text = "second prompt"},
+        {.turn_id = 3, .text = "steer prompt", .steered = true}};
+    plugins::ChatLiveSegment thinking;
+    thinking.kind = plugins::ChatLiveSegment::Kind::Thinking;
+    thinking.segment_id = 1;
+    thinking.text = std::make_shared<const std::string>("pondering deeply");
+    frame.live_segments.push_back(thinking);
+
+    const auto out = RenderElement(view.Render(frame, {}), 80, 40);
+    INFO(out);
+    const int first = ScreenLineOf(out, "first prompt");
+    const int live = ScreenLineOf(out, "pondering deeply");
+    const int second = ScreenLineOf(out, "second prompt");
+    const int steer = ScreenLineOf(out, "steer prompt");
+    REQUIRE(first >= 0);
+    REQUIRE(live >= 0);
+    CHECK(first < live);
+    CHECK(live < second);
+    CHECK(second < steer);
+    CHECK(ScreenLineOf(out, "queued · click to cancel") == second + 1);   // only the queued one
+    CHECK(ScreenLineOf(out, "delivers at the next tool boundary") == steer + 1);
+    CHECK(out.find("queued · click to cancel", out.find("first prompt")) > out.find("pondering"));
+}
+
 TEST_CASE("chat view: a denied call's row reads as the server's summary, not its JSON",
           "[chat_view][tool_summary]") {
     const auto theme = TestTheme();
