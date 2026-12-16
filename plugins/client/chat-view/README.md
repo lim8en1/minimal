@@ -12,7 +12,10 @@ row folding, timestamps, and line-granular scrolling that holds still while
 you read. Its keys are rebindable in `keybindings.json`: `chat.scroll_up`,
 `chat.scroll_down`, `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`,
 `chat.toggle_collapse`, `chat.toggle_collapse_all`, `chat.toggle_timestamps`,
-`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`.
+`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`. The row cursor
+(`chat.row_up`/`chat.row_down`) runs through the turn in flight too: from the
+bottom it starts on the newest live row, and `chat.toggle_collapse` on a live
+tool row shows the tail of its output.
 
 Core keeps the data -- the transcript window, scrollback paging
 (`chat.load_older`), the live turn -- and hands each tab's pane a `ChatFrame`

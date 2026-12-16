@@ -122,6 +122,7 @@ public:
         scroll_from_bottom_lines_ = 0;
         unseen_below_ = false;
         focused_row_.reset();
+        focused_live_.reset();
         scroll_state_->anchor_applied = false;
         anchor_suspended_ = true;
     }
@@ -163,7 +164,10 @@ public:
     // Called alongside ScrollToBottom() (chat.scroll_bottom, turn submit) and
     // on a tab switch -- a cursor left over from a DIFFERENT session's rows
     // would address nothing meaningful here.
-    void ClearRowFocus() { focused_row_.reset(); }
+    void ClearRowFocus() {
+        focused_row_.reset();
+        focused_live_.reset();
+    }
 
     // chat.toggle_collapse: flips the FOCUSED row's collapse state; a no-op
     // if nothing is focused. chat.toggle_collapse_all: flips the global
@@ -237,6 +241,7 @@ private:
     // null -- core's own live rendering then draws it.
     ftxui::Element RenderLiveWithPlugin(const ChatRow& row) const;
     ftxui::Element RenderLiveToolRow(const plugins::ToolActivity& tool) const;
+    ftxui::Element LiveOutputTail(const std::string& output) const;
     // ONE live thinking segment's body. Replaces the old
     // paragraph(whole_accumulated_text) per changed frame: a long reasoning
     // block re-split into thousands of word Elements up to 20x/s was the
@@ -374,6 +379,15 @@ private:
     bool show_timestamps_ = true;
 
     std::optional<RowKey> focused_row_;
+    // The cursor on a segment of the turn in flight instead (never both):
+    // the live rows continue the persisted ones in the cursor's order, so
+    // moving up from the bottom stays in the running turn. live_order_ is
+    // the last frame's drawn segments, oldest first.
+    std::optional<std::uint64_t> focused_live_;
+    std::vector<std::uint64_t> live_order_;
+    // Live tool rows toggled open: they show the tail of their output.
+    std::set<std::uint64_t> live_expanded_;
+    bool HasRowCursor() const { return focused_row_.has_value() || focused_live_.has_value(); }
     std::map<RowKey, bool> collapse_overrides_;
     std::optional<bool> global_collapse_;
     // The configured fold defaults (SetFoldDefaults), consulted by IsCollapsed

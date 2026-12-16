@@ -519,14 +519,12 @@ TEST_CASE("tool tracking: start -> deltas -> finish, keyed by tool_use_id", "[se
 
     auto before_finish = state.TakeSnapshot();
     REQUIRE(before_finish.tools.size() == 1);
-    // TakeSnapshot (the DEEP, focused-tab snapshot) deliberately does NOT
-    // carry the tool output: its only tool consumer (ChatView::
-    // RenderLiveToolRow) reads name/started/is_error/summary, never the
-    // buffer -- the running-tools panel is what renders that, off
-    // TakeLightSnapshot(true) below (track B1: copying up to 64 KiB per tool
-    // on every deep snapshot for a consumer that ignores it was pure waste).
-    REQUIRE(before_finish.tools[0].buffered_output == nullptr);
+    // TakeSnapshot carries the output (a focused live tool row shows its
+    // tail) as the SAME shared view the light snapshot hands out: no copy.
+    REQUIRE(before_finish.tools[0].buffered_output != nullptr);
     REQUIRE(before_finish.tools[0].started);
+    CHECK(before_finish.tools[0].buffered_output ==
+          state.TakeLightSnapshot(/*include_tool_output=*/true).tools[0].buffered_output);
 
     auto light = state.TakeLightSnapshot(/*include_tool_output=*/true);
     REQUIRE(light.tools.size() == 1);

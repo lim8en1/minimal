@@ -181,6 +181,7 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
         row_cache_.clear();
         collapse_overrides_.clear();
         focused_row_.reset();
+        focused_live_.reset();
         materialized_page_.reset();   // a different session's page is a different key space
         materialized_compactions_.reset();
         row_box_slots_.clear();       // likewise the box slots, keyed by that key space
@@ -436,6 +437,27 @@ std::string TimingOf(const plugins::ToolActivity& tool) {
 }
 
 }  // namespace
+
+// The last kLiveToolOutputLines lines of a live tool's output, indented
+// under its row, tabs expanded.
+ftxui::Element ChatView::LiveOutputTail(const std::string& output) const {
+    using namespace ftxui;
+    std::string_view rest(output);
+    while (!rest.empty() && (rest.back() == '\n' || rest.back() == '\r')) rest.remove_suffix(1);
+    std::vector<std::string_view> lines;
+    while (!rest.empty() && lines.size() < kLiveToolOutputLines) {
+        const auto newline = rest.rfind('\n');
+        const std::size_t from = newline == std::string_view::npos ? 0 : newline + 1;
+        lines.push_back(rest.substr(from));
+        rest = newline == std::string_view::npos ? std::string_view() : rest.substr(0, newline);
+    }
+    Elements out;
+    if (!rest.empty()) out.push_back(text("    …") | Muted(theme_));
+    for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
+        out.push_back(text("    " + ExpandTabs(*it)) | Muted(theme_));
+    }
+    return vbox(std::move(out));
+}
 
 ftxui::Element ChatView::RenderLiveToolRow(const plugins::ToolActivity& tool) const {
     using namespace ftxui;
@@ -1050,6 +1072,17 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             [&](const plugins::ChatLiveSegment& segment) { return segment.segment_id == it->first; });
         it = live ? std::next(it) : live_box_slots_.erase(it);
     }
+    // The live rows join the row cursor: each drawn segment, in order, and
+    // the focused one wears the cursor's bar.
+    std::vector<std::uint64_t> live_order;
+    const auto live_gutter = [&](std::uint64_t segment_id, Element body) {
+        live_order.push_back(segment_id);
+        if (focused_live_ == segment_id) {
+            return WithGutter(std::move(body), theme_.ColorForOr("cursor", "row_focused"),
+                              kCursorGutterGlyph);
+        }
+        return WithGutter(std::move(body), assistant_gutter);
+    };
     for (std::size_t i = 0; i < snapshot.live_segments.size(); ++i) {
         const auto& segment = snapshot.live_segments[i];
         if (segment.kind == plugins::ChatLiveSegment::Kind::Text) {
@@ -1096,8 +1129,8 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     "markdown stream Render threw a non-standard exception");
                 block.push_back(text("(render failed)") | Muted(theme_));
             }
-            column.push_back(spy_live(segment.segment_id,
-                                      WithGutter(vbox(std::move(block)), assistant_gutter)));
+            column.push_back(
+                spy_live(segment.segment_id, live_gutter(segment.segment_id, vbox(std::move(block)))));
             column.push_back(text(" "));
         } else if (segment.kind == plugins::ChatLiveSegment::Kind::Thinking) {
             // Reasoning streams as plain quiet text, same look as the persisted
@@ -1113,16 +1146,16 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             ChatRow live_row{.kind = ChatRowKind::Thinking, .text = (*segment.text)};
             if (Element plugin_row = RenderLiveWithPlugin(live_row)) {
                 column.push_back(spy_live(segment.segment_id,
-                                          WithGutter(std::move(plugin_row), assistant_gutter)));
+                                          live_gutter(segment.segment_id, std::move(plugin_row))));
                 column.push_back(text(" "));
                 continue;
             }
             ftxui::Element thinking_body = RenderLiveThinking(segment);
             column.push_back(spy_live(
                 segment.segment_id,
-                WithGutter(
-                    vbox({text("thinking") | color(theme_.ColorFor("thinking")), thinking_body}),
-                    assistant_gutter)));
+                live_gutter(segment.segment_id,
+                            vbox({text("thinking") | color(theme_.ColorFor("thinking")),
+                                  thinking_body}))));
             column.push_back(text(" "));
         } else if (segment.kind == plugins::ChatLiveSegment::Kind::Tool) {
             // Core resolved the call: live, or its final state (ChatFrame).
@@ -1134,10 +1167,15 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                                  .tool_is_error = tool->failed,
                                  .tool_pending = tool->running};
                 Element plugin_row = RenderLiveWithPlugin(live_row);
+                Element tool_row = plugin_row ? std::move(plugin_row) : RenderLiveToolRow(*tool);
+                // Toggled open (chat.toggle_collapse on the focused row):
+                // what it is printing now, under the row.
+                if (live_expanded_.count(segment.segment_id) != 0 && tool->output &&
+                    !tool->output->empty()) {
+                    tool_row = vbox({std::move(tool_row), LiveOutputTail(*tool->output)});
+                }
                 column.push_back(spy_live(segment.segment_id,
-                                          WithGutter(plugin_row ? std::move(plugin_row)
-                                                                : RenderLiveToolRow(*tool),
-                                                     assistant_gutter)));
+                                          live_gutter(segment.segment_id, std::move(tool_row))));
                 // Consecutive calls stack as a list, like the settled rows.
                 const bool next_is_tool = i + 1 < snapshot.live_segments.size() &&
                                           snapshot.live_segments[i + 1].kind ==
@@ -1146,6 +1184,17 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             }
         }
     }
+
+    // A segment that left (the turn ended, the transcript took it over)
+    // takes the cursor with it: back to the bottom pin.
+    live_order_ = std::move(live_order);
+    if (focused_live_ &&
+        std::find(live_order_.begin(), live_order_.end(), *focused_live_) == live_order_.end()) {
+        focused_live_.reset();
+    }
+    std::erase_if(live_expanded_, [&](std::uint64_t id) {
+        return std::find(live_order_.begin(), live_order_.end(), id) == live_order_.end();
+    });
 
     // A cancelled turn's partial reply persists like a finished one: without
     // this it read as the complete answer.
@@ -1175,7 +1224,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // of scroll-ups past the top must not leave the offset ballooning past
     // what any render can use, or scrolling back down would burn through
     // that same overshoot before the viewport visibly moved again.
-    if (focused_row_.has_value()) {
+    if (HasRowCursor()) {
         if (const auto offset = RowCursorOffsetFromBottom()) {
             scroll_from_bottom_lines_ = *offset;
         }
@@ -1212,10 +1261,10 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
 
 void ChatView::PickScrollAnchor() {
     anchor_box_.reset();
-    if (scroll_from_bottom_lines_ <= 0 && !focused_row_.has_value()) unseen_below_ = false;
+    if (scroll_from_bottom_lines_ <= 0 && !HasRowCursor()) unseen_below_ = false;
     const bool suspended = anchor_suspended_;
     anchor_suspended_ = false;
-    if (suspended || focused_row_.has_value() || scroll_from_bottom_lines_ <= 0 ||
+    if (suspended || HasRowCursor() || scroll_from_bottom_lines_ <= 0 ||
         scroll_state_->viewport_height <= 0) {
         return;
     }
@@ -1276,23 +1325,34 @@ void ChatView::ScrollWheelBy(int delta_ticks) {
 }
 
 std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
-    if (!focused_row_.has_value() || scroll_state_->viewport_height <= 0) {
-        return std::nullopt;
-    }
-    const auto it = row_key_index_.find(*focused_row_);
-    if (it == row_key_index_.end()) return std::nullopt;
-    const std::size_t row_index = it->second;
-    if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
-        return std::nullopt;
-    }
-    // The row's full vertical extent, from the boxes the last layout pass
-    // recorded (screen coordinates -- RowBoxSpy runs under the scroll
-    // offset, exactly like the click hit-test's assumption).
-    int y_min = row_boxes_[row_index].front()->y_min;
-    int y_max = row_boxes_[row_index].front()->y_max;
-    for (const auto& box : row_boxes_[row_index]) {
-        y_min = std::min(y_min, box->y_min);
-        y_max = std::max(y_max, box->y_max);
+    if (!HasRowCursor() || scroll_state_->viewport_height <= 0) return std::nullopt;
+    int y_min = 0;
+    int y_max = 0;
+    if (focused_live_.has_value()) {
+        // A live segment's one box (spy_live); unset until laid out once.
+        const auto slot = live_box_slots_.find(*focused_live_);
+        if (slot == live_box_slots_.end() || !slot->second ||
+            (slot->second->x_max == 0 && slot->second->y_max == 0)) {
+            return std::nullopt;
+        }
+        y_min = slot->second->y_min;
+        y_max = slot->second->y_max;
+    } else {
+        const auto it = row_key_index_.find(*focused_row_);
+        if (it == row_key_index_.end()) return std::nullopt;
+        const std::size_t row_index = it->second;
+        if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
+            return std::nullopt;
+        }
+        // The row's full vertical extent, from the boxes the last layout
+        // pass recorded (screen coordinates -- RowBoxSpy runs under the
+        // scroll offset, exactly like the click hit-test's assumption).
+        y_min = row_boxes_[row_index].front()->y_min;
+        y_max = row_boxes_[row_index].front()->y_max;
+        for (const auto& box : row_boxes_[row_index]) {
+            y_min = std::min(y_min, box->y_min);
+            y_max = std::max(y_max, box->y_max);
+        }
     }
     // Screen -> viewport-relative coordinates: the row's edges as LAST laid
     // out, measured against the viewport's own top line. (Content
@@ -1329,31 +1389,49 @@ std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
 }
 
 void ChatView::RetireRowCursorToOffset() {
-    if (!focused_row_.has_value()) return;
+    if (!HasRowCursor()) return;
     if (const auto offset = RowCursorOffsetFromBottom()) {
         scroll_from_bottom_lines_ = *offset;
     }
     focused_row_.reset();
+    focused_live_.reset();
 }
 
 void ChatView::MoveRowFocus(int delta) {
-    if (row_keys_.empty()) return;
-    long index;
-    if (focused_row_.has_value()) {
+    // One order: the persisted rows, oldest first, then the turn in flight.
+    // Starting from the bottom therefore starts IN the running turn -- the
+    // cursor used to leap to the newest persisted row above it, away from
+    // what was happening.
+    const long rows = static_cast<long>(row_keys_.size());
+    const long total = rows + static_cast<long>(live_order_.size());
+    if (total == 0) return;
+    long index = total - 1;   // nothing focused: start at the newest
+    if (focused_live_.has_value()) {
+        const auto it = std::find(live_order_.begin(), live_order_.end(), *focused_live_);
+        if (it != live_order_.end()) index = rows + std::distance(live_order_.begin(), it);
+    } else if (focused_row_.has_value()) {
         const auto it = std::find(row_keys_.begin(), row_keys_.end(), *focused_row_);
-        index = (it != row_keys_.end())
-                    ? static_cast<long>(std::distance(row_keys_.begin(), it))
-                    : static_cast<long>(row_keys_.size()) - 1;
-    } else {
-        index = static_cast<long>(row_keys_.size()) - 1;   // start at the newest row
+        index = it != row_keys_.end() ? std::distance(row_keys_.begin(), it) : rows - 1;
     }
     // Same sign convention as ScrollBy: positive delta moves toward OLDER
-    // rows (lower index -- rows are oldest-first), negative toward newest.
-    index = std::clamp<long>(index - delta, 0, static_cast<long>(row_keys_.size()) - 1);
-    focused_row_ = row_keys_[static_cast<std::size_t>(index)];
+    // rows (lower index), negative toward newest.
+    index = std::clamp<long>(index - delta, 0, total - 1);
+    if (index < rows) {
+        focused_row_ = row_keys_[static_cast<std::size_t>(index)];
+        focused_live_.reset();
+    } else {
+        focused_live_ = live_order_[static_cast<std::size_t>(index - rows)];
+        focused_row_.reset();
+    }
 }
 
 void ChatView::ToggleCollapseFocused() {
+    if (focused_live_.has_value()) {
+        // A live tool row opens onto its output's tail; other live rows
+        // already show everything.
+        if (!live_expanded_.erase(*focused_live_)) live_expanded_.insert(*focused_live_);
+        return;
+    }
     if (!focused_row_.has_value()) return;
     const auto it = resolved_collapsed_.find(*focused_row_);
     const bool current = it != resolved_collapsed_.end() ? it->second : false;
