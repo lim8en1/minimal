@@ -29,8 +29,14 @@ std::unique_ptr<tools::Tool> MakeReadTool(FsSettings settings);
 std::unique_ptr<tools::Tool> MakeWriteTool(FsSettings settings);
 std::unique_ptr<tools::Tool> MakeEditTool(FsSettings settings);
 
+// The arguments the paging footer names: `read` pages with offset/limit,
+// `edit view` with view_range. A footer naming the other tool's argument
+// loops the model -- the unknown field is ignored and the same window comes
+// back.
+enum class PagingArgs { kOffsetLimit, kViewRange };
+
 // Rendered by `read` and `edit view`. Exposed so the format -- including the
 // truncation footer the model relies on to page -- is testable directly.
-std::string RenderWindow(const tools::FileWindow& window);
+std::string RenderWindow(const tools::FileWindow& window, PagingArgs paging);
 
 }  // namespace minimal::tools_fs

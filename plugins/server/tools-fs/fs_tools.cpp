@@ -32,6 +32,13 @@ nlohmann::json StringProperty(const char* description) {
     return nlohmann::json{{"type", "string"}, {"description", description}};
 }
 
+// confine() does not refuse a path outside the project: the executor's
+// out_of_workdir check decides it, so the model is told it may be asked or
+// refused rather than that such paths do not exist.
+constexpr const char* kPathDescription =
+    "File path, relative to the project root, or absolute. A path outside the project needs "
+    "permission and may be refused.";
+
 // Resolves the model-supplied path for OPERATION. ToolExecutor has already
 // resolved it once to CLASSIFY permission -- different question, and a tool must
 // not operate on a path it did not itself resolve.
@@ -174,7 +181,7 @@ std::optional<tools::GrantOffer> ProjectEditGrant(const ToolContext& ctx, const 
 // clip notice (the truncation footer still says how to page on).
 ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::path& path,
                             std::int64_t raw_offset, std::optional<std::int64_t> raw_limit,
-                            const FsSettings& settings) {
+                            PagingArgs paging, const FsSettings& settings) {
     if (raw_offset < 1 || raw_offset > std::numeric_limits<int>::max()) {
         return Error("offset must be a line number between 1 and " +
                      std::to_string(std::numeric_limits<int>::max()));
@@ -213,10 +220,13 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
             break;
         }
     }
-    std::string text = RenderWindow(window);
+    std::string text = RenderWindow(window, paging);
     if (budget_hit) {
         text += "\n[Stopped at the read byte budget (" + std::to_string(settings.read_max_bytes) +
-                " bytes); pass a smaller limit, or offset to continue.]";
+                " bytes); " +
+                (paging == PagingArgs::kOffsetLimit ? "pass a smaller limit, or the offset above"
+                                                    : "pass a narrower view_range, or the one above") +
+                " to continue.]";
     }
     if (clamped) {
         text += "\n[The requested window was clipped to the configured read ceiling (" +
@@ -234,14 +244,17 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
 // CreateParents: a rejected write must not leave empty directory debris
 // behind it (`new/deep/dir` created, then refused). `field` names the input
 // field in the error; `overwrite_verb` is what the result calls replacing an
-// existing file.
+// existing file. The error does not point at bash: that would route the
+// write around this tool's permission prompt and diff, and edit's own
+// commands are bounded by the same ceiling, so splitting is the honest step.
 ToolResult WriteWholeFile(const nlohmann::json& input, const std::filesystem::path& path,
                           const std::string& content, const char* field,
                           const char* overwrite_verb, const FsSettings& settings) {
     if (static_cast<std::int64_t>(content.size()) > settings.edit_max_editable_file_bytes) {
         return Error(std::string(field) + " is " + std::to_string(content.size()) +
                      " bytes, over the " + std::to_string(settings.edit_max_editable_file_bytes) +
-                     "-byte write limit; build the file with a shell command instead");
+                     "-byte limit on files write and edit handle; split the content across "
+                     "smaller files");
     }
     const auto parents = CreateParents(path);
     if (parents.is_error) return Error(parents.content_text);
@@ -265,14 +278,20 @@ public:
         spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Read a window of lines from a text file. Returns numbered lines; if the file is "
-            "longer than the window, the footer states the total and the offset to continue from.";
+            "Read a window of lines from a text file. Each line is `<number><TAB><text>`; the "
+            "number and tab are not file content -- strip them before using text in edit. Lines "
+            "over the length cap are cut and end with `... [line truncated]`, also not file "
+            "content. If the file is longer than the window, the footer gives the total and the "
+            "offset to continue from.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
-             {{"path", StringProperty("File path, relative to the project root or absolute within it")},
+             {{"path", StringProperty(kPathDescription)},
               {"offset", {{"type", "integer"}, {"description", "1-based first line (default 1)"}}},
-              {"limit", {{"type", "integer"}, {"description", "Maximum lines to return"}}}}},
+              {"limit",
+               {{"type", "integer"},
+                {"description", "Maximum lines to return. Omitted: a default applies. 0, or "
+                                "more than the cap: the cap (the result says when it clipped)."}}}}},
             {"required", nlohmann::json::array({"path"})}};
     }
 
@@ -328,7 +347,7 @@ public:
         if (input.contains("limit")) limit = input.at("limit").get<std::int64_t>();
         return ReadWindowResult(input, resolved.absolute_path,
                                 input.value("offset", static_cast<std::int64_t>(1)), limit,
-                                S());
+                                PagingArgs::kOffsetLimit, S());
     }
 
 private:
@@ -352,7 +371,7 @@ public:
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
-             {{"path", StringProperty("File path, relative to the project root or absolute within it")},
+             {{"path", StringProperty(kPathDescription)},
               {"content", StringProperty("Full file content")}}},
             {"required", nlohmann::json::array({"path", "content"})}};
     }
@@ -428,21 +447,22 @@ public:
         spec_.category = ToolCategory::FileWrite;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "View or modify a file. Commands: view (show lines), create (write a new file), "
-            "str_replace (replace one unique string), insert (insert text after a line). "
-            "For plain reading prefer read; for whole-file replacement prefer write.";
+            "View or modify a file. Commands: view (show lines, formatted as read's), create "
+            "(write the whole file; OVERWRITES an existing file), str_replace (replace one unique "
+            "string), insert (insert text after a line). For plain reading prefer read; for "
+            "whole-file replacement prefer write.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"command",
                {{"type", "string"},
                 {"enum", nlohmann::json::array({"view", "create", "str_replace", "insert"})}}},
-              {"path", StringProperty("File path, relative to the project root or absolute within it")},
+              {"path", StringProperty(kPathDescription)},
               {"view_range",
                {{"type", "array"},
                 {"items", {{"type", "integer"}}},
                 {"description", "[start, end] 1-based inclusive line range for view; end -1 = to the end"}}},
-              {"file_text", StringProperty("Full content, for create")},
+              {"file_text", StringProperty("Full content, for create; replaces the file if it exists")},
               {"old_str", StringProperty("Exact string to replace; must occur exactly once")},
               {"new_str", StringProperty("Replacement string")},
               {"insert_line", {{"type", "integer"}, {"description", "0 = before the first line"}}},
@@ -584,7 +604,7 @@ private:
                 raw_limit = end - raw_offset + 1;
             }
         }
-        return ReadWindowResult(input, path, raw_offset, raw_limit, S());
+        return ReadWindowResult(input, path, raw_offset, raw_limit, PagingArgs::kViewRange, S());
     }
 
     ToolResult Create(const nlohmann::json& input, const std::filesystem::path& path) {
@@ -651,7 +671,7 @@ private:
 
 }  // namespace
 
-std::string RenderWindow(const tools::FileWindow& window) {
+std::string RenderWindow(const tools::FileWindow& window, PagingArgs paging) {
     if (window.lines.empty()) {
         return "[File has " + std::to_string(window.total_lines) +
                 " line(s); the requested range is past the end.]";
@@ -667,7 +687,19 @@ std::string RenderWindow(const tools::FileWindow& window) {
     // there is no structured channel to signal "there is more" through.
     if (window.truncated) {
         out << "\n[Showing lines " << window.start_line << '-' << window.end_line << " of "
-            << window.total_lines << ". Pass offset=" << (window.end_line + 1) << " to continue.]";
+            << window.total_lines << ". Pass ";
+        if (paging == PagingArgs::kOffsetLimit) {
+            out << "offset=" << (window.end_line + 1);
+        } else {
+            // A window the same size as this one, not `[N, -1]`: -1 maps to
+            // the read ceiling, and following the hint would then report a
+            // clip the model never asked for.
+            const std::int64_t span = window.end_line - window.start_line + 1;
+            const std::int64_t next_end =
+                std::min<std::int64_t>(window.total_lines, window.end_line + span);
+            out << "view_range=[" << (window.end_line + 1) << ", " << next_end << ']';
+        }
+        out << " to continue.]";
     }
     return out.str();
 }

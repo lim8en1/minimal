@@ -206,6 +206,42 @@ TEST_CASE("edit view honours view_range", "[tools_fs][edit]") {
     CHECK(result.content_text.find("four") == std::string::npos);
 }
 
+TEST_CASE("edit view's footer pages with view_range, not read's offset", "[tools_fs][edit]") {
+    // edit ignores an unknown `offset`, so a footer naming it returned the
+    // same window again and the model looped.
+    Fixture f;
+    std::string content;
+    for (int i = 1; i <= 10; ++i) content += "line" + std::to_string(i) + "\n";
+    f.Write("a.txt", content);
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto first =
+        tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {1, 4}}}, ctx);
+    REQUIRE_FALSE(first.is_error);
+    CHECK(first.content_text.find("view_range=[5, 8]") != std::string::npos);
+    CHECK(first.content_text.find("offset") == std::string::npos);
+
+    // The next window is clipped to the file's end, never past it.
+    const auto last =
+        tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {5, 8}}}, ctx);
+    REQUIRE_FALSE(last.is_error);
+    CHECK(last.content_text.find("view_range=[9, 10]") != std::string::npos);
+}
+
+TEST_CASE("write over the byte cap does not steer the model to a shell", "[tools_fs][write]") {
+    // bash would land the same bytes without write's permission prompt and diff.
+    Fixture f;
+    f.settings.edit_max_editable_file_bytes = 16;
+    auto tool = tools_fs::MakeWriteTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto result = tool->execute({{"path", "big.txt"}, {"content", std::string(100, 'z')}}, ctx);
+    REQUIRE(result.is_error);
+    CHECK(result.content_text.find("16-byte limit") != std::string::npos);
+    CHECK(result.content_text.find("shell") == std::string::npos);
+}
+
 TEST_CASE("edit create writes a new file and overwrites an existing one",
           "[tools_fs][edit]") {
     // Overwrite matches text_editor_20250728's `create`; diverging would defeat
