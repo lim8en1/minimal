@@ -9,11 +9,19 @@
 namespace minimal::node {
 namespace {
 
+// What the model cannot infer: that prose is not the result (so it does not
+// answer in text and stop), that the schema's own absence values are the
+// honest way to report a missing input value (so it does not invent one to
+// pass validation), and that corrections are bounded (so a contract it cannot
+// meet ends in an explanation, not a retry loop).
 constexpr const char* kBaseDescription =
-    "Submit the final result of this task. The input must match the required "
-    "schema exactly. A valid submission ends the task -- call it once, when the "
-    "result is complete. An invalid one returns the schema violations; fix them "
-    "and call again.";
+    "Submit the final result of this task. The task's result is ONLY what you pass "
+    "here; a text reply is not the result. The input must match the required schema "
+    "exactly. A valid submission ends the task -- call it once, when the result is "
+    "complete. An invalid one returns the schema violations to fix. If the input lacks "
+    "a value, use what the schema allows for absence (null, empty, or a status field "
+    "it defines) -- never invent a value to satisfy the schema. If you cannot produce "
+    "a valid result after two corrections, stop and explain why in text.";
 
 std::string Description(const std::string& extra) {
     return extra.empty() ? std::string(kBaseDescription)
