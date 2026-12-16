@@ -103,6 +103,11 @@ minimal::sidecar::Launched LaunchProcess(const std::string& wrapped, const Sessi
 // Shared by the sync and background result paths.
 std::string SignalFooter(int sig, const BashSettings& settings, common::Logger& logger);
 
+// A deadline as the model reads it: "120 s", or "300 ms" for a duration that
+// is not whole seconds (tests). Shared by the sync and background timeout
+// footers so both speak the unit of the `timeout` input (seconds).
+std::string FormatDuration(std::int64_t ms);
+
 // Group kill / pgid tracking: the sidecar core's one implementation (and one
 // sweep, shared with every other spawning plugin).
 inline void KillProcessGroup(pid_t pid) { return minimal::sidecar::KillProcessGroup(pid); }

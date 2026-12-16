@@ -30,8 +30,10 @@ registering `bash`.
 ### Long-running tasks
 
 Pass `detach: true` (never `nohup ... &`): the call acks at once with a task
-id and pid, the result is injected at the next turn boundary. Inside a
-detached task, redirect output to a file to follow it mid-run. A bare
+id and pid; when the task finishes, its result is injected at the next turn
+boundary as a separate `<task-result>` message (not the call's tool result).
+The model is told not to poll for it. Inside a detached task, redirect output
+to a file to follow it mid-run. A bare
 `nohup cmd &` in a FOREGROUND call is the one trap: the grandchild inherits
 the output pipe, so the call wedges to its deadline. The drain fails fast on
 that shape — once the shell exits, a pipe still open with no data for

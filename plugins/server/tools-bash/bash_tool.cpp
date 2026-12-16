@@ -222,26 +222,37 @@ std::optional<std::filesystem::path> ResolveOnPath(const SessionShellState& stat
 // What a timed-out foreground result adds after "timed out after N s": which
 // limit applied and the ceiling -- the definition carries no numbers (see the
 // tool's `timeout` description), so this is where the model learns them.
-// "120 s", or "300 ms" for a duration that is not whole seconds (tests).
-std::string Duration(std::int64_t ms) {
-    const std::chrono::milliseconds duration(ms);
-    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
-    return seconds == duration ? std::to_string(seconds.count()) + " s"
-                               : std::to_string(ms) + " ms";
-}
-
 std::string TimeoutLimits(const BashSettings& settings, bool timeout_supplied,
                           std::int64_t requested_ms) {
-    const std::string ceiling = Duration(settings.max_timeout_ms);
+    const std::string ceiling = FormatDuration(settings.max_timeout_ms);
     if (!timeout_supplied) {
         return " (the default; pass timeout for longer, up to " + ceiling + ")";
     }
     if (requested_ms > settings.max_timeout_ms) {
-        return " (asked for " + Duration(requested_ms) + "; capped at the " + ceiling +
+        return " (asked for " + FormatDuration(requested_ms) + "; capped at the " + ceiling +
                " ceiling -- for longer, use detach=true)";
     }
     return "";
 }
+
+// How a detached task's result reaches the model, worded once for the `detach`
+// description and the ack: it is a separate User-role <task-result> message
+// (llm::MakeTaskResultMessage), never a second tool_result, so a model told
+// "tool result" waits for something that never comes. When the session is
+// idle it lands in the next turn -- the one background_wake starts, or the
+// next user prompt. `tool_use_id` empty = the description's placeholder.
+std::string ResultDelivery(const std::string& tool_use_id) {
+    return "When it finishes, the result arrives as a separate <task-result tool_use_id=\"" +
+           (tool_use_id.empty() ? std::string("...") : tool_use_id) +
+           "\" status=\"ok|error\"> message -- not a user message, and not this call's "
+           "result; if you end your turn first, it arrives in the next turn.";
+}
+
+// A model with nothing else to do burns rounds re-checking a task whose
+// result is delivered anyway.
+constexpr char kNoPolling[] =
+    "Do not poll in a loop: do other work or end your turn; check progress only when you "
+    "need a mid-run value.";
 
 // --- The tool ------------------------------------------------------------------------
 
@@ -257,17 +268,21 @@ public:
         spec_.name = "bash";
         spec_.category = ToolCategory::Execute;
         spec_.definition.name = spec_.name;
+        // The file-tool steer names no tools: a preset may grant bash without
+        // them (explore has read/grep/glob but no edit/write), and tools-fs
+        // can be disabled.
         spec_.definition.description =
-            "Run a shell command. Prefer piping to a filter (`| tail -50`, `| grep -i error`) "
-            "over returning a huge log, since everything returned enters the context. The "
-            "working directory and environment PERSIST across calls: use `cd` and `export` "
-            "normally, and pass restart=true to reset both. When a command changes directory, "
-            "the result reports the new cwd -- no need to `cd` back into a directory you're "
-            "already confirmed to be in. stdout and stderr are returned "
-            "together; very long output is truncated in the middle; a non-zero exit status is "
-            "an error. For long-running commands (servers, builds, watchers) pass "
-            "detach=true -- never nohup/&: a backgrounded child that keeps stdout open wedges "
-            "the call until its deadline, then the whole group is killed.";
+            "Run a shell command. stdout and stderr are returned together; very long output "
+            "is truncated in the middle; a non-zero exit status is an error. Everything "
+            "returned enters the context: pipe to a filter (`| tail -50`, `| grep -i error`) "
+            "rather than returning a huge log. To read, search or edit files, prefer dedicated "
+            "file tools when you have them over cat/grep/find/sed/echo-redirects; use bash to "
+            "run programs. The working directory and environment PERSIST across calls: use "
+            "`cd` and `export` normally; restart=true resets both. A result reports the new "
+            "cwd when a command changed it, so do not `cd` again. For long-running commands "
+            "(servers, builds, watchers) pass detach=true -- never nohup/&: a backgrounded "
+            "child that keeps stdout open wedges the call until its deadline, then the whole "
+            "group is killed.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -279,20 +294,20 @@ public:
                 // timed-out result states the limit that applied and the
                 // ceiling -- the moment the model needs them.
                 {"description",
-                 "Wall-clock limit in seconds. Omitted, a default applies; a longer request is "
-                 "capped. A timed-out result states both. Foreground tasks are killed "
-                 "(process group) on timeout."}}},
+                 "Kill deadline in seconds: at it the command's process group is killed. "
+                 "Omitted, a default applies; a longer request is capped. A timed-out result "
+                 "states both."}}},
               {"restart",
                {{"type", "boolean"},
                 {"description", "Reset cwd and environment to their defaults before running"}}},
               {"detach",
                {{"type", "boolean"},
                 {"description",
-                 "Run without waiting and report at the next turn boundary. Returns a task id "
-                 "and pid immediately; the result arrives as an injected tool-result when it "
-                 "finishes. The task is killed when the session ends; kill it sooner with: "
-                 "kill -- -PID. To read output mid-run, redirect it to a file in the command "
-                 "itself."}}},
+                 "Run in the background: returns a task id and pid at once. " +
+                     ResultDelivery("") + " " + kNoPolling +
+                     " For mid-run output, redirect it to a file in the command and read that "
+                     "file. The task is killed when the session ends; stop it sooner with "
+                     "kill -- -PID."}}},
               {"run_in_background",
                {{"type", "boolean"},
                 {"description", "Alias of detach (same behavior). Prefer detach."}}}}},
@@ -633,7 +648,7 @@ public:
             ctx.logger.warn("bash[{}] timed out: '{}' ({} ms)", ctx.session_id, command,
                             duration_ms);
             return WithDisplay(
-                Error(with_output("[timed out after " + Duration(timeout_ms) +
+                Error(with_output("[timed out after " + FormatDuration(timeout_ms) +
                                   TimeoutLimits(*settings, timeout_supplied, requested_ms) +
                                   "; process group killed]")),
                 display({{"timed_out", true}}));
@@ -752,9 +767,10 @@ private:
 
         // The acknowledgment. pid == pgid (the child setsid()s), so `kill -- -pid`
         // reaches the whole tree -- the model can clean up its own task with an
-        // ordinary bash call. The polling hint steers toward the redirect-to-file
-        // pattern instead of a bespoke output tool: pipes and redirection are the
-        // reason this tool has no schema knobs, and detach changes nothing.
+        // ordinary bash call. Mid-run output is the command's own redirect-to-file,
+        // not a bespoke output tool: pipes and redirection are the reason this
+        // tool has no schema knobs, and detach changes nothing. The ack names
+        // this call's tool_use_id so the model can match the later <task-result>.
         return ToolResult{
             false,
             "running detached as task " + started_task->id + " (pid " +
@@ -763,10 +779,9 @@ private:
                 (timeout_supplied && timeout_ms > bg_timeout
                      ? " -- capped: the ceiling for detached tasks"
                      : "") +
-                "). The result will be reported "
-                "automatically at a turn boundary once it finishes; this session ends, so does "
-                "the task. To follow progress mid-run, redirect output to a file and read it "
-                "with later calls; to stop the task: kill -- -" +
+                "). " + ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
+                " Mid-run output is readable only if the command redirects it to a file. The "
+                "task is killed when this session ends; to stop it sooner: kill -- -" +
                 std::to_string(started_task->pid)};
     }
 
@@ -797,7 +812,7 @@ private:
         };
         if (remaining <= 0) {
             return refuse("it already ran past the background ceiling of " +
-                          Duration(settings.background_max_timeout_ms));
+                          FormatDuration(settings.background_max_timeout_ms));
         }
 
         BackgroundTaskRegistry::WatchHandles handles;
@@ -816,8 +831,8 @@ private:
                         ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
 
         const std::string footer =
-            "[moved to the background by the user after " + Duration(elapsed_ms) + " as task " +
-            task->id + " (pid " + std::to_string(task->pid) + ", " + Duration(remaining) +
+            "[moved to the background by the user after " + FormatDuration(elapsed_ms) + " as task " +
+            task->id + " (pid " + std::to_string(task->pid) + ", " + FormatDuration(remaining) +
             " left); the output above is what it printed so far. The rest of its output and "
             "its exit status will be reported automatically at a turn boundary once it "
             "finishes. To stop it: kill -- -" + std::to_string(task->pid) + "]";

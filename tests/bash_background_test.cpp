@@ -308,6 +308,14 @@ TEST_CASE("a background task honours its wall-clock ceiling and reports the time
     CHECK(errno == ESRCH);
 }
 
+TEST_CASE("a background timeout footer speaks seconds, the unit of the timeout input",
+          "[tools_bash][background]") {
+    // The watcher's footer used raw milliseconds while the model passes
+    // seconds; it now shares the foreground formatter.
+    CHECK(tools_bash::FormatDuration(600000) == "600 s");
+    CHECK(tools_bash::FormatDuration(300) == "300 ms");
+}
+
 TEST_CASE("a detached task whose shell exits but grandchild holds the pipe completes at idle",
           "[tools_bash][background]") {
     // The nohup/& trap inside a DETACHED task: `sleep 30 &` with no redirect
