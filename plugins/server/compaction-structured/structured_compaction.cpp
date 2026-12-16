@@ -33,8 +33,9 @@ constexpr std::string_view kRecordSummaryDescription =
 // One source of truth for the wire property order and the render order; the
 // parser walks the declared fields of StructuredSummary directly, so this is
 // documentation, not a lookup table.
-constexpr std::array<std::string_view, 7> kFields = {
-    "current_task", "done", "next_steps", "topics", "important", "lessons", "future_tasks"};
+constexpr std::array<std::string_view, 8> kFields = {
+    "current_task", "user_instructions", "done",    "next_steps",
+    "topics",       "important",         "lessons", "future_tasks"};
 
 nlohmann::json StringField() { return nlohmann::json{{"type", "string"}}; }
 
@@ -50,12 +51,14 @@ nlohmann::json StringArray() {
 const nlohmann::json& RecordSummarySchema() {
     static const nlohmann::json schema{
         {"type", "object"},
-        {"required", nlohmann::json::array({"current_task", "done", "next_steps", "topics",
-                                            "important", "lessons", "future_tasks"})},
+        {"required",
+         nlohmann::json::array({"current_task", "user_instructions", "done", "next_steps",
+                                "topics", "important", "lessons", "future_tasks"})},
         {"additionalProperties", false},
         {"properties",
          nlohmann::json{
              {"current_task", StringField()},
+             {"user_instructions", StringArray()},
              {"done", StringArray()},
              {"next_steps", StringArray()},
              {"topics", StringArray()},
@@ -104,6 +107,7 @@ std::string RenderStructuredSummary(const StructuredSummary& summary) {
     std::string out(kSummaryFraming);
     out += SectionHeader("Current task");
     out += OrMarker(summary.current_task) + "\n";
+    RenderStringList(out, "User instructions", summary.user_instructions);
     RenderStringList(out, "Done", summary.done);
     RenderStringList(out, "Next steps", summary.next_steps);
     RenderStringList(out, "Topics", summary.topics);
@@ -350,6 +354,7 @@ std::optional<CompactionResult> compact_messages_structured(
 
     StructuredSummary summary;
     summary.current_task = ParseStringField(input, "current_task", logger, where);
+    summary.user_instructions = ParseStringArray(input, "user_instructions", logger, where);
     summary.done = ParseStringArray(input, "done", logger, where);
     summary.next_steps = ParseStringArray(input, "next_steps", logger, where);
     summary.topics = ParseStringArray(input, "topics", logger, where);
@@ -361,12 +366,13 @@ std::optional<CompactionResult> compact_messages_structured(
     // The all-empty case: the call carried the tool name but nothing usable.
     // A keystone-less, content-less summary is not a summary -- refuse rather
     // than fold a header skeleton in place of half the conversation.
-    const bool all_empty = summary.current_task.empty() && summary.done.empty() &&
+    const bool all_empty = summary.current_task.empty() && summary.user_instructions.empty() &&
+                           summary.done.empty() &&
                            summary.next_steps.empty() && summary.topics.empty() &&
                            summary.important.empty() && summary.lessons.empty() &&
                            summary.future_tasks.empty();
     // NOLINTNEXTLINE(readability-magic-numbers): StructuredSummary's field count
-    static_assert(std::size(kFields) == 7,
+    static_assert(std::size(kFields) == 8,
                   "kFields must list every StructuredSummary field");
     if (all_empty) {
         logger.error("{}compaction: the summary tool call carried no usable fields; skipping",

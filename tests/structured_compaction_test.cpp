@@ -71,6 +71,7 @@ const llm::ChatRequest& SingleRequest(const FakeLlmProvider& provider) {
 TEST_CASE("RenderStructuredSummary: section order and byte shape", "[structured][render]") {
     StructuredSummary summary;
     summary.current_task = "refactoring the compactor";
+    summary.user_instructions.push_back("never commit");
     summary.done.push_back("wrote src/compactor.cpp");
     summary.next_steps.push_back("run the tests");
     summary.topics.push_back("compaction");
@@ -86,6 +87,7 @@ TEST_CASE("RenderStructuredSummary: section order and byte shape", "[structured]
     CHECK(rendered.starts_with(kSummaryFraming));
     const std::string body = rendered.substr(kSummaryFraming.size());
     CHECK(body.starts_with("## Current task\nrefactoring the compactor\n"));
+    CHECK(body.find("## User instructions\n- never commit\n") != std::string::npos);
     CHECK(body.find("## Done\n- wrote src/compactor.cpp\n") != std::string::npos);
     CHECK(body.find("## Next steps\n- run the tests\n") != std::string::npos);
     CHECK(body.find("## Topics\n- compaction\n") != std::string::npos);
@@ -96,13 +98,15 @@ TEST_CASE("RenderStructuredSummary: section order and byte shape", "[structured]
 
     // Sections appear exactly once, in declared order.
     const std::size_t task = body.find("## Current task");
+    const std::size_t instructions = body.find("## User instructions");
     const std::size_t done = body.find("## Done");
     const std::size_t next = body.find("## Next steps");
     const std::size_t topics = body.find("## Topics");
     const std::size_t important = body.find("## Important");
     const std::size_t lessons = body.find("## Lessons");
     const std::size_t future = body.find("## Future tasks");
-    CHECK(task < done);
+    CHECK(task < instructions);
+    CHECK(instructions < done);
     CHECK(done < next);
     CHECK(next < topics);
     CHECK(topics < important);
@@ -179,7 +183,7 @@ TEST_CASE("compact_messages_structured sends the session prefix plus an instruct
     CHECK(request.tools[1].name == "record_summary");
     CHECK(request.tools[1].strict);
     CHECK(request.tools[1].input_schema["properties"].contains("current_task"));
-    CHECK(request.tools[1].input_schema["required"].size() == 7);
+    CHECK(request.tools[1].input_schema["required"].size() == 8);
     // Offered, never forced: a forced tool_choice invalidates the messages
     // cache and is rejected outright by newer Claude models.
     CHECK(request.tool_choice.kind == llm::ToolChoiceKind::Auto);

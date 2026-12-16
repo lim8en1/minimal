@@ -43,6 +43,9 @@ struct ImportantItem {
 // "section absent" when empty, per the validation policy in the .cpp.
 struct StructuredSummary {
     std::string current_task;
+    // Kept apart from lessons: what the user told the agent to do is an
+    // instruction that must survive, not a finding it may weigh.
+    std::vector<std::string> user_instructions;
     std::vector<std::string> done;
     std::vector<std::string> next_steps;
     std::vector<std::string> topics;
