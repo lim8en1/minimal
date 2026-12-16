@@ -2,7 +2,7 @@
 
 The `structured` compaction strategy: when the context is compacted, the
 summarizer answers through a strict `record_summary` tool call whose fields
-become typed sections of the summary — `current_task`, `done`, `next_steps`,
+become typed sections of the summary — `current_task`, `user_instructions`, `done`, `next_steps`,
 `topics`, `important` (`{name, why, how?}`), `lessons`, `future_tasks`.
 
 ## What it adds

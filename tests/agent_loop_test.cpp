@@ -3396,7 +3396,10 @@ TEST_CASE("the record_summary definition stays small: it rides every request",
           "[agent_loop][compaction]") {
     const auto definition = compaction_structured::MakeRecordSummaryToolDefinition();
     const auto bytes = definition.description.size() + definition.input_schema.dump().size();
-    CHECK(bytes < 800);   // ~200 estimated tokens at most
+    // ~210 estimated tokens at most. Raised from 800 for user_instructions: a
+    // field is a deliberate cost; guidance creeping into the schema is not
+    // (it belongs in prompts/compression-structured.md, sent only at compaction).
+    CHECK(bytes < 850);
 }
 
 // ---------------------------------------------------------------------------

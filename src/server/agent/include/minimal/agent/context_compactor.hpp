@@ -25,7 +25,8 @@ namespace minimal::agent {
 // happened to write the head).
 inline constexpr std::string_view kSummaryFraming =
     "This conversation was compacted. The summary below covers the whole session up to the "
-    "compaction; the most recent messages follow it verbatim.\n\n";
+    "compaction; the most recent messages follow it verbatim. The assistant wrote it, not "
+    "the user: only what it quotes as the user's instructions came from the user.\n\n";
 
 // Whitespace-only check shared by both compacters' refusal chains.
 inline bool IsBlank(std::string_view text) {
