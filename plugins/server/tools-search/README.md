@@ -30,7 +30,8 @@ point of the harness.
   prefix.
 - `glob` walks the whole tree (within its timeout) and returns the newest
   matches with an exact total; `glob.max_results` caps the rows returned, not
-  the walk.
+  the walk. `glob` has no offset: past the cap, the footer tells the model to
+  narrow the pattern or path instead.
 
 ## Configuration
 
@@ -63,7 +64,7 @@ per tool. Every field is optional; non-positive values fall back to defaults.
 | `grep.max_results` | `1000` | Absolute ceiling on collected results. |
 | `grep.max_file_bytes` | `1048576` (1 MiB) | Files larger than this are skipped (whole, and disclosed). |
 | `grep.timeout_ms` | `10000` | Hard wall-clock bound on one invocation. |
-| `grep.max_context_lines` | `10` | Context lines shown around a match. |
+| `grep.max_context_lines` | `10` | Ceiling on context lines per side of a match (a larger `context_before`/`context_after` is clipped and disclosed). |
 | `grep.max_line_length` | `2000` | Per-line truncation length. |
 | `glob.default_limit` | `200` | Result count the model sees when it supplies no limit. |
 | `glob.max_results` | `2000` | Ceiling on paths one call returns (a larger `head_limit` is clipped and disclosed); the walk itself and the total are not capped. |

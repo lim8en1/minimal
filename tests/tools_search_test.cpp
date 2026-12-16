@@ -392,7 +392,10 @@ TEST_CASE("glob: head_limit truncates with a footer stating the total",
 
     const auto result = tool->execute({{"pattern", "*.txt"}, {"head_limit", 3}}, ctx);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("(10 total; showing newest 3)") != std::string::npos);
+    CHECK(result.content_text.find("(10 total; showing newest 3.") != std::string::npos);
+    // glob has no offset: the footer must not leave the model to rerun the
+    // same call hoping for a next page.
+    CHECK(result.content_text.find("No paging") != std::string::npos);
 }
 
 TEST_CASE("glob: max_results caps what is shown, never what is walked or counted",
@@ -414,13 +417,13 @@ TEST_CASE("glob: max_results caps what is shown, never what is walked or counted
     const auto result = tool->execute({{"pattern", "*.txt"}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.rfind("z_newest.txt\n", 0) == 0);  // first row
-    CHECK(result.content_text.find("(11 total; showing newest 3)") != std::string::npos);
+    CHECK(result.content_text.find("(11 total; showing newest 3.") != std::string::npos);
     // The configured default (200) over the ceiling is not the model's doing.
     CHECK(result.content_text.find("clipped") == std::string::npos);
 
     // A head_limit the model asked past the ceiling IS disclosed.
     const auto asked = tool->execute({{"pattern", "*.txt"}, {"head_limit", 1000}}, ctx);
-    CHECK(asked.content_text.find("(11 total; showing newest 3)") != std::string::npos);
+    CHECK(asked.content_text.find("(11 total; showing newest 3.") != std::string::npos);
     CHECK(asked.content_text.find("head_limit clipped") != std::string::npos);
 }
 
@@ -1097,6 +1100,29 @@ TEST_CASE("grep: out-of-int numeric fields are clamped, not wrapped",
                                {"context_after", 4294967297LL}},
                               ctx)
                     .is_error);
+}
+
+TEST_CASE("grep: a context request over the ceiling is clipped and says so",
+          "[tools_search][grep_tool]") {
+    // A silent clamp reads as "the file has no more lines around the match".
+    Fixture f;
+    f.Write("a.txt", "one\ntwo\nhit\nfour\nfive\n");
+    f.settings.grep_max_context_lines = 1;
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto clipped = tool->execute(
+        {{"pattern", "hit"}, {"output_mode", "content"}, {"context_before", 5}}, ctx);
+    REQUIRE_FALSE(clipped.is_error);
+    CHECK(clipped.content_text.find("a.txt-2:two") != std::string::npos);
+    CHECK(clipped.content_text.find("one") == std::string::npos);
+    CHECK(clipped.content_text.find("grep_max_context_lines=1") != std::string::npos);
+
+    // Within the ceiling: no note.
+    const auto within = tool->execute(
+        {{"pattern", "hit"}, {"output_mode", "content"}, {"context_after", 1}}, ctx);
+    REQUIRE_FALSE(within.is_error);
+    CHECK(within.content_text.find("clipped") == std::string::npos);
 }
 
 // --- permission rules per walked file (executor integration) ------------------
