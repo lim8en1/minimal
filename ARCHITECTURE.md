@@ -1303,7 +1303,12 @@ public:
     // URLs constantly -- and dim-styled $...$ math, which math-heavy models emit
     // without ever being renderable in a terminal).
     // enter_block/leave_block/enter_span/leave_span/text callbacks build ftxui::Elements.
-    ftxui::Element Render(std::string_view markdown_text) const;
+    // MarkdownOptions (sdk/render.hpp, via MarkdownEngine::RenderWith): the
+    // user's own typed message turns math spans off -- `$d: $(` is a shell
+    // line -- and keeps a top-level paragraph line's leading spaces, read back
+    // from the source through md4c's text pointers.
+    ftxui::Element Render(std::string_view markdown_text,
+                          const MarkdownOptions& options = {}) const;
 };
 ```
 

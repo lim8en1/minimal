@@ -23,6 +23,10 @@ public:
     Element Render(std::string_view markdown_text, const Theme& theme) const override {
         return RendererFor(theme).Render(markdown_text);
     }
+    Element RenderWith(std::string_view markdown_text, const Theme& theme,
+                       const plugins::MarkdownOptions& options) const override {
+        return RendererFor(theme).Render(markdown_text, options);
+    }
     std::unique_ptr<Stream> MakeStream() const override {
         return std::make_unique<Md4cStream>(*this);
     }

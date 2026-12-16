@@ -457,6 +457,10 @@ public:
     ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const override {
         return Engine().Render(markdown_text, theme);
     }
+    ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
+                              const MarkdownOptions& options) const override {
+        return Engine().RenderWith(markdown_text, theme, options);
+    }
     std::unique_ptr<Stream> MakeStream() const override { return Engine().MakeStream(); }
 
 private:

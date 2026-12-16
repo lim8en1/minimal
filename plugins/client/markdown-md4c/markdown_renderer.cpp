@@ -139,8 +139,12 @@ Element LinesToElement(std::vector<Elements> lines) {
 
 class Renderer {
 public:
-    Renderer(const Theme* theme, const CodeHighlighter* highlighter)
-        : theme_(theme), highlighter_(highlighter) {
+    // `indent_source`: the document being parsed, when a paragraph line's
+    // leading spaces are to be kept (MarkdownOptions::keep_indent); empty
+    // otherwise.
+    Renderer(const Theme* theme, const CodeHighlighter* highlighter,
+             std::string_view indent_source = {})
+        : theme_(theme), highlighter_(highlighter), indent_source_(indent_source) {
         Block doc{};
         doc.type = MD_BLOCK_DOC;
         stack_.push(std::move(doc));
@@ -149,6 +153,7 @@ public:
     Element Finish() { return std::move(finished_doc_); }
 
     int EnterBlock(MD_BLOCKTYPE type, void* detail) {
+        if (type == MD_BLOCK_LI || type == MD_BLOCK_QUOTE) ++in_container_;
         Block block{};
         block.type = type;
         switch (type) {
@@ -194,6 +199,7 @@ public:
     }
 
     int LeaveBlock(MD_BLOCKTYPE type, void* detail) {
+        if (type == MD_BLOCK_LI || type == MD_BLOCK_QUOTE) --in_container_;
         Block block = std::move(stack_.top());
         stack_.pop();
 
@@ -359,6 +365,7 @@ public:
     int Text(MD_TEXTTYPE type, const MD_CHAR* data, MD_SIZE size) {
         const std::string_view value(data, size);
         Block& top = stack_.top();
+        if (top.current_runs.empty()) KeepIndent(top, data);
         switch (type) {
             case MD_TEXT_SOFTBR:
                 // A terminal does not reflow an hbox, so a soft break rendered
@@ -478,6 +485,25 @@ private:
         block.last_run_open = text.back() != ' ';
     }
 
+    // A top-level paragraph line's leading spaces, which CommonMark strips,
+    // as a run of their own -- recovered from the source: md4c's text
+    // pointers point into it. Not inside a list item or a quote: there the
+    // leading spaces are the container's own syntax, drawn by its marker.
+    void KeepIndent(Block& top, const MD_CHAR* data) {
+        if (indent_source_.empty() || top.type != MD_BLOCK_P || in_container_ > 0) return;
+        const MD_CHAR* begin = indent_source_.data();
+        if (data < begin || data > begin + indent_source_.size()) return;
+        std::size_t width = 0;
+        for (const MD_CHAR* p = data; p > begin && p[-1] != '\n'; --p) {
+            if (p[-1] != ' ') return;   // something else opens the line: not an indent
+            ++width;
+        }
+        if (width > 0) {
+            top.current_runs.push_back(ftxui::text(std::string(width, ' ')));
+            top.last_run_open = false;
+        }
+    }
+
     // Secondary text in the theme's muted role -- never SGR dim, which
     // terminals render unreadably.
     ftxui::Decorator Mute() const {
@@ -593,6 +619,8 @@ private:
 
     const Theme* theme_;
     const CodeHighlighter* highlighter_;
+    std::string_view indent_source_;
+    int in_container_ = 0;   // open list items and quotes (KeepIndent)
     std::stack<Block> stack_;
     Element finished_doc_ = ftxui::text("");
     // Ordinal position of each code fence within this Render() call, so the
@@ -623,14 +651,17 @@ int TextCb(MD_TEXTTYPE type, const MD_CHAR* data, MD_SIZE size, void* userdata) 
 MarkdownRenderer::MarkdownRenderer(const Theme* theme, const CodeHighlighter* highlighter)
     : theme_(theme), highlighter_(highlighter) {}
 
-ftxui::Element MarkdownRenderer::Render(std::string_view markdown_text) const {
-    Renderer renderer(theme_, highlighter_);
+ftxui::Element MarkdownRenderer::Render(std::string_view markdown_text,
+                                       const plugins::MarkdownOptions& options) const {
+    Renderer renderer(theme_, highlighter_,
+                      options.keep_indent ? markdown_text : std::string_view{});
     const MD_PARSER parser = {
         0,  // abi_version
         // GITHUB plus LATEXMATHSPANS: $...$ from math-heavy models gets a dim
         // style rather than reading as ordinary text. Divergence from the
         // dialect presets is recorded in ARCHITECTURE.md ("TUI rendering").
-        MD_DIALECT_GITHUB | MD_FLAG_LATEXMATHSPANS,
+        // Off on request: a user's typed shell line is not math.
+        MD_DIALECT_GITHUB | (options.math_spans ? MD_FLAG_LATEXMATHSPANS : 0u),
         EnterBlockCb,
         LeaveBlockCb,
         EnterSpanCb,
