@@ -1110,6 +1110,45 @@ TEST_CASE("agent markdown: a long response renders as multiple scroll-anchor chu
     }
 }
 
+TEST_CASE("markdown chunks keep the blank line between paragraphs the whole render has",
+          "[chat_view][scroll_anchors]") {
+    // The live stream renders the whole message; the persisted row renders
+    // chunk by chunk. The gaps between paragraphs vanished on finalize and
+    // the whole reply jumped together.
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    const auto* markdown = messages.Find(ChatRowKind::AgentMarkdown);
+    REQUIRE(markdown != nullptr);
+    ChatRow row;
+    row.kind = ChatRowKind::AgentMarkdown;
+    row.text = "first paragraph\n\nsecond paragraph\n\n```\ncode\n```\n\n- item\n\nlast";
+    const plugins::RowRenderContext ctx;
+    // Each at its own height: what the chat column stacks.
+    const auto fit = [](ftxui::Element element) {
+        auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(40),
+                                            ftxui::Dimension::Fit(element));
+        ftxui::Render(screen, element);
+        return screen.ToString() + "\n";
+    };
+    const auto whole = fit(markdown->Render(row, theme, ctx));
+    std::string joined;
+    for (const auto& block : markdown->RenderBlocks(row, theme, ctx)) joined += fit(block);
+    const auto lines_of = [](const std::string& frame) {
+        std::vector<std::string> lines;
+        std::istringstream in(frame);
+        for (std::string line; std::getline(in, line);) {
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\r')) line.pop_back();
+            lines.push_back(line);
+        }
+        while (!lines.empty() && lines.back().empty()) lines.pop_back();
+        return lines;
+    };
+    CHECK(lines_of(joined) == lines_of(whole));
+}
+
 TEST_CASE("chat view: scrolling moves within one tall message, not just between messages",
           "[chat_view][scroll_anchors]") {
     const auto theme = TestTheme();

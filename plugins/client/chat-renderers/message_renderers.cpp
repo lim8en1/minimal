@@ -485,7 +485,15 @@ public:
         const Color base = theme.ColorFor(role_);
         const std::string label = ctx.continuation ? std::string() : label_(row);
         Elements blocks;
-        for (auto& block : SplitMarkdownBlocks(row.text)) {
+        auto split = SplitMarkdownBlocks(row.text);
+        for (std::size_t i = 0; i < split.size(); ++i) {
+            auto& block = split[i];
+            // A chunk of nothing but blank lines draws nothing: the chunk
+            // before it already carries the paragraph gap.
+            const bool all_blank = std::all_of(block.text.begin(), block.text.end(), [](char c) {
+                return c == '\n' || c == ' ' || c == '\t' || c == '\r';
+            });
+            if (all_blank && !block.starts_in_fence) continue;
             std::string source;
             if (block.starts_in_fence) source += block.fence_open_line + "\n";
             source += block.text;
@@ -494,6 +502,15 @@ public:
             if (!label.empty() && blocks.empty()) {
                 body = vbox({text(label) | color(base) | bold, std::move(body)});
             }
+            // Split at a paragraph break, the chunk lost the blank line the
+            // whole render puts between the two blocks: the engine drops a
+            // trailing blank. Put it back, or a reply's spacing collapsed
+            // the moment it finished streaming.
+            const auto last_newline = block.text.rfind('\n');
+            const bool ends_blank =
+                !block.ends_in_fence && last_newline != std::string::npos &&
+                IsBlankLine(std::string_view(block.text).substr(last_newline + 1));
+            if (ends_blank && i + 1 < split.size()) body = vbox({std::move(body), text("")});
             blocks.push_back(std::move(body));
         }
         // An empty row (or a splitter edge case producing nothing) keeps the
