@@ -247,6 +247,8 @@ std::vector<TabInfo> HostFocusProvider::Tabs() const {
         info.tab_id = tab.tab_id;
         info.session_id = tab.session_id;
         info.display_name = tab.display_name;
+        info.model = tab.model;
+        info.agent_preset = tab.agent_preset;
         if (tab.is_focused) {
             out.insert(out.begin(), std::move(info));
         } else {

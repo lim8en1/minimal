@@ -21,7 +21,7 @@ void minimal_client_plugin_register_views(plugins::ViewRegistry& registry,
         return;
     }
     const minimal::selection_view::Seams seams{context.ui, context.actions, context.widgets,
-                                               context.client_api};
+                                               context.client_api, context.focus};
     registry.Register(std::make_unique<minimal::selection_view::AgentsView>(seams));
     registry.Register(std::make_unique<minimal::selection_view::ModelsView>(seams, false));
     registry.Register(std::make_unique<minimal::selection_view::ModelsView>(seams, true));

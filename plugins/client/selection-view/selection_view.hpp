@@ -32,9 +32,10 @@ inline constexpr const char* kSubagentModelsViewId = "subagent-models";
 
 // The agent picker's rows: "name  ·  description", in the server's order,
 // those whose name or description contains `filter` (case-insensitively);
-// each in the preset's own color.
+// each in the preset's own color; `current`'s row says "(current)".
 std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSummary>& presets,
-                                            const std::string& filter);
+                                            const std::string& filter,
+                                            const std::string& current = {});
 
 // The host seams the views use (non-null; host-owned).
 struct Seams {
@@ -42,6 +43,9 @@ struct Seams {
     plugins::HostActions* actions;
     const plugins::WidgetKit* widgets;
     plugins::ClientApi* api;
+    // The focused tab's current model and preset, to mark in the lists.
+    // Null: nothing is marked.
+    const plugins::FocusProvider* focus = nullptr;
 };
 
 // What the agents view's fetch publishes (worker) and its menu reads (UI).

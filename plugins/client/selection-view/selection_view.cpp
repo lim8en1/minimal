@@ -14,16 +14,26 @@ namespace minimal::selection_view {
 namespace {
 constexpr const char* kDefaultRowId = "<default>";
 constexpr const char* kInheritRowId = "<inherit>";
+
+// The focused tab (Tabs() lists it first); empty when the host offers no
+// focus seam or no tab is open.
+plugins::TabInfo FocusedTab(const Seams& seams) {
+    if (seams.focus == nullptr) return {};
+    auto tabs = seams.focus->Tabs();
+    return tabs.empty() ? plugins::TabInfo{} : std::move(tabs.front());
+}
 }  // namespace
 
 std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSummary>& presets,
-                                            const std::string& filter) {
+                                            const std::string& filter,
+                                            const std::string& current) {
     const std::string needle = client::ToLower(filter);
     std::vector<client::MenuRow> rows;
     for (const auto& preset : presets) {
         if (!client::MatchesFilter(needle, {preset.name(), preset.description()})) continue;
         std::string label = preset.name();
         if (!preset.description().empty()) label += "  ·  " + preset.description();
+        if (!current.empty() && preset.name() == current) label += "  (current)";
         rows.push_back({std::move(label), preset.name(), /*header=*/false, preset.color()});
     }
     return rows;
@@ -92,8 +102,9 @@ ftxui::Component AgentsView::component() {
         }
         const auto close = [ui = seams.ui] { ui->CloseView(kAgentsViewId); };
         return seams.widgets->FilterableMenuModal(
-            [presets = std::move(presets)](const std::string& filter) {
-                return BuildAgentRows(presets, filter);
+            [presets = std::move(presets),
+             current = FocusedTab(seams).agent_preset](const std::string& filter) {
+                return BuildAgentRows(presets, filter, current);
             },
             spec,
             {.on_select =
@@ -149,6 +160,8 @@ ftxui::Component ModelsView::component() {
         spec.leading_row_id = subagents ? kInheritRowId : kDefaultRowId;
         spec.leading_row_is_default = !subagents;
         spec.allow_custom = true;
+        // The subagent model is no tab's model: nothing to mark there.
+        if (!subagents) spec.current_ref = FocusedTab(seams).model;
         const auto close = [ui = seams.ui, view_id] { ui->CloseView(view_id); };
         return seams.widgets->ModelSelector(
             std::move(spec),

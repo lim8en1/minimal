@@ -40,6 +40,7 @@ struct ModelPickerCallbacks {
     // The window's title and the Enter hint ("switch model" / "switch").
     std::string window_title = "switch model";
     std::string select_hint = "switch";
+    std::string current_ref;   // ModelSelectorSpec::current_ref
 };
 
 ftxui::Component MakeModelPicker(const std::vector<v1::ModelSummary>& models,

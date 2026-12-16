@@ -322,6 +322,10 @@ struct TabInfo {
     std::string tab_id;        // the UI's tab handle (AppState's tab id)
     std::string session_id;    // "" while the tab has no session
     std::string display_name;  // the tab bar's name for it
+    // What its session runs with -- "<provider>/<model>" and the preset's
+    // name, as last reported; "" while unknown. A chooser marks the current one.
+    std::string model;
+    std::string agent_preset;
 };
 
 class FocusProvider {

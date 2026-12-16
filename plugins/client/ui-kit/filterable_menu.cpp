@@ -329,7 +329,16 @@ ftxui::Component MakeFilterableMenuModal(
         // one place to look, whichever overlay is open. paragraph(): a long
         // hint line wraps rather than losing its tail.
         rows.push_back(separator() | color(theme.ColorFor("border_unfocused")));
-        rows.push_back(paragraph(spec.hint_line) | Muted(theme));
+        // A column of padding each side, not a leading space in the text:
+        // that indented only the first line, and the last word touched the
+        // border.
+        const auto hint_at = spec.hint_line.find_first_not_of(' ');
+        rows.push_back(hbox({text(" "),
+                             paragraph(hint_at == std::string::npos ? std::string()
+                                                                    : spec.hint_line.substr(hint_at)) |
+                                 flex,
+                             text(" ")}) |
+                       Muted(theme));
         // Padded with a space each side, matching consent-prompts' consent_modals.cpp's " permission "/
         // " confirm " -- window() draws the border flush against the title text
         // otherwise. The accent colors the FRAME and title; the rows inside
