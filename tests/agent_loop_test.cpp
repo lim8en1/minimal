@@ -3517,6 +3517,23 @@ TEST_CASE("a tool's turn result ends the turn after its round: EndTurn, result k
     CHECK(h.store.messages[2].content.size() == 2);
 }
 
+TEST_CASE("a tool's turn failure ends the turn the same way, carrying the reason",
+          "[agent_loop][turn_result]") {
+    Harness h;
+    auto& fail = h.AddTool("fail");
+    fail.set_turn_failure("the text has no grand total");
+    h.provider.PushResponse(ToolUseResponse("t1", "fail"));
+    h.Build();
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(result.provider_calls == 1);
+    CHECK_FALSE(result.turn_result.has_value());
+    REQUIRE(result.turn_failure.has_value());
+    CHECK(*result.turn_failure == "the text has no grand total");
+}
+
 TEST_CASE("an error result never finishes the turn, whatever turn_result it carries",
           "[agent_loop][turn_result]") {
     Harness h;

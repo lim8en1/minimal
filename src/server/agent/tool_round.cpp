@@ -29,6 +29,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         bool to_pool = false;
         // Written by whichever thread executes the call; read after Wait().
         std::optional<nlohmann::json> turn_result;
+        std::optional<std::string> turn_failure;
     };
     std::vector<PendingCall> calls;
     calls.reserve(tool_uses.size());
@@ -248,7 +249,8 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                 InToolScope() { g_in_tool_execution = true; }
                 ~InToolScope() { g_in_tool_execution = false; }
             } in_tool;
-            tool_result = executor_.Execute(call.prepared, call.ctx, &call.turn_result);
+            tool_result =
+                executor_.Execute(call.prepared, call.ctx, &call.turn_result, &call.turn_failure);
         } catch (const std::exception& error) {
             // Execute never throws by contract (tool_executor.hpp) -- but
             // this is the one seam whose failure mode is std::terminate
@@ -342,18 +344,21 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
     }
     pool_.Wait();
 
-    // The FIRST turn result in block order wins -- the model's order, not
-    // completion order, so a round with two submissions is deterministic.
-    // The other calls already ran and are answered normally.
+    // The FIRST turn end in block order wins, result or failure -- the
+    // model's order, not completion order, so a round with two submissions is
+    // deterministic. The other calls already ran and are answered normally.
     std::optional<nlohmann::json> turn_result;
+    std::optional<std::string> turn_failure;
     for (auto& call : calls) {
-        if (call.turn_result) {
+        if (call.turn_result || call.turn_failure) {
             turn_result = std::move(call.turn_result);
+            turn_failure = std::move(call.turn_failure);
             break;
         }
     }
 
-    return Outcome{std::move(results), stop_requested, std::move(turn_result)};
+    return Outcome{std::move(results), stop_requested, std::move(turn_result),
+                   std::move(turn_failure)};
 }
 
 }  // namespace minimal::agent

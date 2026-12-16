@@ -465,6 +465,11 @@ message TurnCompletedEvent {
   // JSON document. Empty = the turn produced none. stop_reason is END_TURN
   // whenever it is set.
   string result_json = 5;
+  // The reason a tool finished the turn as FAILED (a tool's
+  // ToolResult::turn_failure, e.g. the node plugin's report_failure). Empty =
+  // it did not. stop_reason is END_TURN whenever it is set; never set
+  // together with result_json.
+  string result_failure = 6;
 }
 
 // Lifecycle of a BACKGROUND task -- work (background bash) whose process

@@ -1435,7 +1435,8 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     try {
         EmitTurnCompleted(result.stop_reason, result.last_usage, result.hit_max_turns,
                           result.usage_estimated,
-                          result.turn_result ? result.turn_result->dump() : std::string());
+                          result.turn_result ? result.turn_result->dump() : std::string(),
+                          result.turn_failure.value_or(std::string()));
     } catch (...) {
         logger_.warn("session {}: emitting TurnCompletedEvent failed", params_.session_id);
     }
@@ -1497,14 +1498,14 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
 
 void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& usage,
                                 bool hit_max_turns, bool usage_estimated,
-                                std::string result_json) {
+                                std::string result_json, std::string result_failure) {
     // This is the turn's exit signal, and a headless client detects the end
     // of a turn by it alone. The sink never blocks and never refuses for
     // capacity -- a full subscriber drops its oldest to make room -- so the
     // terminator always lands on every attached stream unless the
     // broadcaster is already closed.
     EmitEvent(SessionEvent{TurnCompleted{stop_reason, usage, hit_max_turns, usage_estimated,
-                                         std::move(result_json)}});
+                                         std::move(result_json), std::move(result_failure)}});
 }
 
 void Session::EmitDefaultNameIfComputed(const std::string& candidate) {

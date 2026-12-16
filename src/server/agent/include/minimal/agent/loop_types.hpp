@@ -372,6 +372,10 @@ struct TurnResult {
     // (tools::ToolResult::turn_result); the turn then ends with EndTurn.
     // Wire: TurnCompletedEvent.result_json.
     std::optional<nlohmann::json> turn_result;
+    // Set when a tool finished the turn as failed (tools::ToolResult::
+    // turn_failure), with the reason; EndTurn as well. Wire:
+    // TurnCompletedEvent.result_failure.
+    std::optional<std::string> turn_failure;
 };
 
 // RESUME: the stored transcript, loaded without being re-appended -- the

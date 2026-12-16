@@ -607,7 +607,8 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
 
 llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
                                            ToolContext& ctx,
-                                           std::optional<nlohmann::json>* turn_result) {
+                                           std::optional<nlohmann::json>* turn_result,
+                                           std::optional<std::string>* turn_failure) {
     if (prepared.denial) {
         return *prepared.denial;
     }
@@ -680,6 +681,9 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
         block.display = std::move(result.display);
         if (turn_result != nullptr && !result.is_error && result.turn_result) {
             *turn_result = std::move(result.turn_result);
+        }
+        if (turn_failure != nullptr && !result.is_error && result.turn_failure) {
+            *turn_failure = std::move(result.turn_failure);
         }
         return block;
     } catch (const std::exception& error) {
