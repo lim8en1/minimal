@@ -2,6 +2,7 @@
 #include "policy.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -111,6 +112,29 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+
+    // The tool row's one-liner: what the call does to the list.
+    std::string Summary(const nlohmann::json& input) const override {
+        const auto op_field = input.find("op");
+        if (op_field == input.end() || !op_field->is_string()) return {};
+        const std::string op = op_field->get<std::string>();
+        if (op == "set") {
+            const auto items = input.find("items");
+            const std::size_t count = items != input.end() && items->is_array() ? items->size() : 0;
+            return "set " + std::to_string(count) + (count == 1 ? " item" : " items");
+        }
+        if (op == "update") {
+            std::string summary = "update";
+            if (const auto id = input.find("id"); id != input.end() && id->is_number_integer()) {
+                summary += " #" + std::to_string(id->get<std::int64_t>());
+            }
+            if (const auto status = input.find("status"); status != input.end() && status->is_string()) {
+                summary += " -> " + status->get<std::string>();
+            }
+            return summary;
+        }
+        return op;
+    }
 
     // op=update is a Load -> modify -> Save over the session's one row, and a
     // round that carries set + update must apply them in the order the model

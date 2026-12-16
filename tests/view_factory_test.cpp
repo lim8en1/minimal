@@ -38,6 +38,7 @@
 #include "chat_view_fixture.hpp"
 #include "prompt_editor_fixture.hpp"
 #include "minimal/client/view/prompt_host.hpp"
+#include "minimal/proto/struct_json.hpp"
 
 using namespace minimal::client;
 using namespace minimal_test;
@@ -851,6 +852,34 @@ TEST_CASE("chat view: a completed tool call with no name-specific renderer still
     view.ToggleCollapseFocused();
     const auto expanded = RenderElement(view.Render(snap));
     CHECK(expanded.find("total 0") != std::string::npos);
+}
+
+TEST_CASE("chat view: a denied call's row reads as the server's summary, not its JSON",
+          "[chat_view][tool_summary]") {
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+
+    auto page = StoredToolCallAndResult(1, "bash", "permission denied by tool: bash");
+    page[1].mutable_message()->mutable_content(0)->mutable_tool_use()->mutable_input()->MergeFrom(
+        minimal::proto::JsonToStruct({{"command", "sleep 30"}}));
+    auto* result = page[0].mutable_message()->mutable_content(0)->mutable_tool_result();
+    result->set_is_error(true);
+    result->set_summary("$ sleep 30");
+    SessionState::Snapshot snap;
+    snap.session_id = "session-denied";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(std::move(page));
+
+    const auto frame = RenderElement(view.Render(snap));
+    CHECK(frame.find("✗ bash") != std::string::npos);
+    CHECK(frame.find("$ sleep 30") != std::string::npos);
+    CHECK(frame.find("{\"command\"") == std::string::npos);
 }
 
 TEST_CASE("chat view: a tool result with one early newline and a long single-line tail "

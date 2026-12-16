@@ -55,6 +55,16 @@ nlohmann::json OneQuestion() {
 
 }  // namespace
 
+TEST_CASE("ask_user's row summary is the first question and how many follow",
+          "[tool_ask][tool_summary]") {
+    auto tool = tool_ask::MakeAskTool();
+    const nlohmann::json two = {{"questions",
+                                 {{{"question", "Which language?"}}, {{"question", "Why?"}}}}};
+    CHECK(tool->Summary(two) == "Which language? (+1 more)");
+    CHECK(tool->Summary(nlohmann::json::object()).empty());
+    CHECK(tool->Summary({{"questions", {{{"question", 7}}}}}).empty());   // never throws
+}
+
 TEST_CASE("ask_user reports unavailable, not an error, when no prompt broker is wired",
           "[tool_ask]") {
     auto tool = tool_ask::MakeAskTool();

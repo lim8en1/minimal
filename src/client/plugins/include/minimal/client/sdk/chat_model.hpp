@@ -78,6 +78,9 @@ struct ChatRow {
     // ToolActivity result rows only: the tool's display payload
     // ({"kind": ..., ...}), null when it sent none or sent a malformed one.
     nlohmann::json tool_display = nullptr;
+    // ToolActivity result rows only: the server's one-liner for the call
+    // (ToolResultBlock.summary, Tool::Summary), "" when the tool has none.
+    std::string tool_summary;
     std::string attachment_path;  // UserAttachment: the path="..." from the frame
     bool tool_is_error = false;   // ToolActivity only
     // ToolActivity only: true for a tool_use whose tool_result is NOT in the
@@ -179,6 +182,10 @@ std::string OneLineSummary(std::string summary);
 // renderer (core_registrations.cpp) and the LIVE tool row renderers
 // (ChatView::RenderLiveToolRow, RenderToolsPanel) when no wire summary came.
 std::string SummarizeToolInput(const nlohmann::json& input);
+
+// A tool row's one-line description: the server's summary when the result
+// carried one (a denied or failed call included), else SummarizeToolInput.
+std::string ToolRowSummary(const ChatRow& row);
 
 // ============================================================================
 // Scrollback row windowing (ChatView::Render). The chat column's Element

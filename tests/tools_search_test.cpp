@@ -79,6 +79,18 @@ struct Fixture {
 
 // --- glob matcher ------------------------------------------------------------
 
+TEST_CASE("glob and grep rows summarize as pattern, root and filter -- not JSON",
+          "[tools_search][tool_summary]") {
+    Fixture f;
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    CHECK(glob->Summary({{"pattern", "**/README.md"}}) == "**/README.md");
+    CHECK(glob->Summary({{"pattern", "*.cpp"}, {"path", "src"}}) == "*.cpp in src");
+    CHECK(grep->Summary({{"pattern", "TODO"}, {"path", "src"}, {"glob", "*.hpp"}}) ==
+          "TODO in src (*.hpp)");
+    CHECK(grep->Summary({{"path", "src"}}).empty());
+}
+
 TEST_CASE("glob translation: single-segment patterns stay within a segment",
           "[tools_search][glob_matcher]") {
     CHECK(Matches(*tools_search::GlobToRegex("*.cpp", GlobFlags::kNone), "main.cpp"));

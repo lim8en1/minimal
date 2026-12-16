@@ -144,6 +144,17 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK(converted.display == result.display);
         CHECK(converted.display.at("exit_code").is_number_integer());   // not a double
     }
+
+    SECTION("tool_result carrying the call's summary (a denied one has no display)") {
+        llm::ToolResultBlock result;
+        result.tool_use_id = "call_1";
+        result.is_error = true;
+        result.content.push_back(llm::TextBlock{"permission denied"});
+        result.summary = "$ sleep 30";
+        const auto& converted = std::get<llm::ToolResultBlock>(RoundTrip(llm::ContentBlock{result}));
+        CHECK(converted.summary == "$ sleep 30");
+        CHECK(converted.display.is_null());
+    }
 }
 
 TEST_CASE("a malformed display_json is dropped, the result text survives", "[proto_convert]") {

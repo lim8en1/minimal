@@ -295,6 +295,10 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         // input -- for a Write with a 1 MB payload that was a second
         // megabyte into the (now byte-bounded) outbound queue per call,
         // for data every consumer already had.
+        // The call's one-liner rides the persisted result too: a denied or
+        // failed result has no display payload, and without it the client's
+        // row could only show the raw input JSON.
+        tool_result.summary = lifecycle.summary;
         lifecycle.started = false;
         lifecycle.input = {};
         lifecycle.is_error = tool_result.is_error;

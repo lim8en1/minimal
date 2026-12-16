@@ -326,7 +326,7 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
                 if (text.empty()) {
                     text = "[" + std::string(ToString(row.kind)) + "]";
                     if (!row.tool_name.empty()) {
-                        text += " " + row.tool_name + " " + SummarizeToolInput(row.tool_input);
+                        text += " " + row.tool_name + " " + ToolRowSummary(row);
                     }
                 }
                 parts = {ftxui::paragraph(text) | color(theme_.ColorFor("system_message"))};

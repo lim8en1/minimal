@@ -66,6 +66,15 @@ public:
         return input.at("path").get<std::string>();
     }
 
+    // The tool row's one-liner: "src/**/*.cpp in lib" rather than the JSON.
+    std::string Summary(const nlohmann::json& input) const override {
+        const auto pattern = input.find("pattern");
+        if (pattern == input.end() || !pattern->is_string()) return {};
+        std::string summary = pattern->get<std::string>();
+        if (const auto path = ExtractPath(input)) summary += " in " + *path;
+        return summary;
+    }
+
     // The base default named only "glob" -- neither the pattern nor where it
     // searches. glob is ReadOnly (usually pre-allowed), but an out-of-workdir
     // `path` or a stricter fallback.read_only still raises this prompt, and

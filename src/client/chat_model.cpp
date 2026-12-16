@@ -124,6 +124,11 @@ std::string SummarizeToolInput(const nlohmann::json& input) {
     return OneLineSummary(InputSummary(input));
 }
 
+std::string ToolRowSummary(const ChatRow& row) {
+    return row.tool_summary.empty() ? SummarizeToolInput(row.tool_input)
+                                    : OneLineSummary(row.tool_summary);
+}
+
 RowWindowSelection SelectRowWindow(const std::vector<RowSpan>& spans,
                                    int visible_top, int visible_bottom,
                                    int margin_lines,
@@ -390,6 +395,7 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
                                 .tool_name = call != nullptr ? call->name : std::string{},
                                 .tool_input = call != nullptr ? call->input : nlohmann::json::object(),
                                 .tool_display = DisplayOf(block.tool_result()),
+                                .tool_summary = block.tool_result().summary(),
                                 .tool_is_error = block.tool_result().is_error()};
                     rows.push_back(std::move(row));
                 }

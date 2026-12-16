@@ -300,6 +300,31 @@ TEST_CASE("core stamps the invoking tool on its task events and carries its Summ
     CHECK(h.lifecycle_events[0].summary == "> build");
 }
 
+TEST_CASE("a failed call's persisted result carries the tool's Summary",
+          "[agent_loop][tool_summary]") {
+    // A failed (or denied) result has no display payload; without the
+    // summary the client's row could only show the raw input JSON.
+    Harness h;
+    auto tool = std::make_unique<BackgroundStarterTool>();
+    tool->set_is_error(true);
+    h.registry.Register(std::move(tool));
+    h.provider.PushResponse(ToolUseResponse("tu1", "starter", {{"what", "build"}}));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build();
+
+    h.loop->RunTurn(UserText("go"));
+
+    const llm::ToolResultBlock* result = nullptr;
+    for (const auto& message : h.store.messages) {
+        for (const auto& block : message.content) {
+            if (const auto* r = std::get_if<llm::ToolResultBlock>(&block)) result = r;
+        }
+    }
+    REQUIRE(result != nullptr);
+    CHECK(result->is_error);
+    CHECK(result->summary == "> build");
+}
+
 TEST_CASE("a single turn ends and persists user + assistant", "[agent_loop]") {
     Harness h;
     h.provider.PushResponse(TextResponse("hello"));

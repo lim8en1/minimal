@@ -112,6 +112,7 @@ inline std::optional<llm::ContentBlock> FromProto(const v1::ContentBlock& block)
                         result.tool_use_id);
                 }
             }
+            result.summary = block.tool_result().summary();
             return llm::ContentBlock{std::move(result)};
         }
         case v1::ContentBlock::BLOCK_NOT_SET:
