@@ -39,6 +39,9 @@ struct Block {
     // Inline state.
     std::vector<InlineStyle> style_stack;
     Elements current_runs;       // styled runs on the current line
+    // The last run in current_runs ended mid-word (no trailing space): the
+    // next text, if it starts without a space, continues that word.
+    bool last_run_open = false;
     std::vector<Elements> lines; // completed lines (hard breaks)
     // Container state.
     Elements children;
@@ -341,12 +344,12 @@ public:
             // renders its URL as the text already, and models emit bare URLs
             // constantly.
             if (block.link_text != block.link_href) {
-                PushStyledText(block, " <" + block.link_href + ">", InlineStyle{});
+                PushStyledText(block, " <" + block.link_href + ">", InlineStyle{}, /*glue=*/false);
                 MuteLast(block);
             }
             block.link_href.clear();
         } else if (type == MD_SPAN_IMG && !block.img_src.empty()) {
-            PushStyledText(block, "[image: " + block.img_src + "]", InlineStyle{});
+            PushStyledText(block, "[image: " + block.img_src + "]", InlineStyle{}, /*glue=*/false);
             MuteLast(block);
             block.img_src.clear();
         }
@@ -381,7 +384,7 @@ public:
                 }
                 break;
             case MD_TEXT_HTML:
-                PushStyledText(top, std::string(value), InlineStyle{});
+                PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
                 MuteLast(top);
                 break;
             case MD_TEXT_ENTITY:
@@ -392,7 +395,7 @@ public:
                 if (top.type == MD_BLOCK_CODE) {
                     top.code_text.append(value);
                 } else if (top.type == MD_BLOCK_HTML) {
-                    PushStyledText(top, std::string(value), InlineStyle{});
+                    PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
                     MuteLast(top);
                 } else {
                     PushStyledText(top, DecodeEntity(value), CurrentStyle());
@@ -421,7 +424,7 @@ public:
                     // Raw HTML renders dimmed (see MD_BLOCK_HTML) -- accumulating
                     // into code_text here was a dead write: HTML blocks render
                     // via RenderInlineBlock, which never reads code_text.
-                    PushStyledText(top, std::string(value), InlineStyle{});
+                    PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
                     MuteLast(top);
                 } else {
                     PushStyledText(top, std::string(value), CurrentStyle());
@@ -437,7 +440,9 @@ private:
         return block.style_stack.empty() ? InlineStyle{} : block.style_stack.back();
     }
 
-    void PushStyledText(Block& block, std::string text, InlineStyle style) {
+    // `glue` false: the text is an annotation the caller mutes as ONE run
+    // (MuteLast) -- an HTML tag, a link target -- never part of a word.
+    void PushStyledText(Block& block, std::string text, InlineStyle style, bool glue = true) {
         if (!block.link_href.empty()) block.link_text += text;
         if (text.empty()) {
             block.current_runs.push_back(ApplyStyle(ftxui::text(""), style, theme_));
@@ -448,14 +453,29 @@ private:
         // it up): RunsToElement's flexbox only wraps between runs, so a
         // whole phrase pushed as a single run -- the old behavior -- could
         // never break mid-phrase and just clipped at the terminal edge.
+        //
+        // A word split across md4c callbacks (`code`, -- **bold**. --
+        // (`x`)) is still ONE word: its first piece of this text is glued
+        // onto the previous run, or flexbox was free to wrap the "," or "."
+        // onto a line of its own.
+        const bool continues = glue && block.last_run_open && !block.current_runs.empty() &&
+                               text.front() != ' ';
         std::size_t start = 0;
         while (start < text.size()) {
             const std::size_t space = text.find(' ', start);
             const std::size_t end = (space == std::string::npos) ? text.size() : space + 1;
-            block.current_runs.push_back(
-                ApplyStyle(ftxui::text(text.substr(start, end - start)), style, theme_));
+            Element run = ApplyStyle(ftxui::text(text.substr(start, end - start)), style, theme_);
+            if (start == 0 && continues) {
+                block.current_runs.back() =
+                    ftxui::hbox({std::move(block.current_runs.back()), std::move(run)});
+            } else {
+                block.current_runs.push_back(std::move(run));
+            }
             start = end;
         }
+        // Even an annotation can be followed by its sentence's "." -- which
+        // then glues onto it (after MuteLast styled it; the "." stays plain).
+        block.last_run_open = text.back() != ' ';
     }
 
     // Secondary text in the theme's muted role -- never SGR dim, which
