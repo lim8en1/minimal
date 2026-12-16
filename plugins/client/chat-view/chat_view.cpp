@@ -1197,7 +1197,10 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // transcript is not laid out, and the region ignores it).
     scroll_state_->anchor = anchor_box_;
     scroll_state_->anchor_line = anchor_line_;
-    return ScrollRegion(vscroll_indicator(vbox(std::move(column))), scroll_state_);
+    // One blank column between the rows and the scroll indicator: rows fill
+    // their width, and text flush against the bar read as running into it.
+    return ScrollRegion(vscroll_indicator(hbox({vbox(std::move(column)) | flex, text(" ")})),
+                        scroll_state_);
 }
 
 void ChatView::PickScrollAnchor() {

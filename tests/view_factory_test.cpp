@@ -2308,3 +2308,38 @@ TEST_CASE("chat view: windowing survives resize while scrolled up") {
     const auto back = RenderElement(view.Render(snapshot), 80, 16);
     CHECK(back.find("row-39") != std::string::npos);
 }
+
+TEST_CASE("chat view: rows keep one blank column before the scroll indicator",
+          "[chat_view][scrollbar]") {
+    // Text filled up to the indicator and read as running into it.
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>();
+    frame.turn_busy = true;
+    plugins::ChatLiveSegment thinking;
+    thinking.kind = plugins::ChatLiveSegment::Kind::Thinking;
+    thinking.segment_id = 1;
+    std::string body;
+    for (int i = 0; i < 200; ++i) body += std::string(static_cast<std::size_t>(1 + i % 8), 'x') + " ";
+    thinking.text = std::make_shared<const std::string>(body);
+    frame.live_segments.push_back(thinking);
+
+    constexpr int kWidth = 40;
+    ftxui::Screen screen(kWidth, 20);
+    ftxui::Render(screen, view.Render(frame, {}));
+    for (int y = 0; y < 20; ++y) {
+        INFO("line " << y);
+        const auto& margin = screen.PixelAt(kWidth - 2, y).character;
+        CHECK((margin.empty() || margin == " "));   // the margin
+    }
+    CHECK(screen.PixelAt(kWidth - 1, 19).character != " ");       // the indicator
+}
