@@ -57,6 +57,10 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"tab.close", "ctrl+w"},
         {"chat.load_older", "pageup"},
         {"turn.cancel", "escape"},
+        // Move the running tool calls to the background (bash, python_exec):
+        // the turn continues, their results arrive later. alt+b is unclaimed
+        // by the prompt editor (no word-motion bindings).
+        {"turn.background", "alt+b"},
         {"app.quit", "ctrl+q"},
     };
     return kDefaults;

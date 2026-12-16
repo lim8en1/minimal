@@ -133,11 +133,38 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         return budgeted && std::chrono::steady_clock::now() >= deadline;
     };
 
+    const auto render_sinks = [&] {
+        for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
+            if (outcome.sinks[i].mode == PipeSink::Mode::kCapped) {
+                outcome.sinks[i].text = capped[i].Render();
+                outcome.sinks[i].total = capped[i].total();
+            }
+        }
+    };
+
     // --- Drain: poll every open parent fd, feed its sink --------------------
-    std::vector<bool> open(outcome.sinks.size(), true);
+    // A pipe already closed by an earlier, handed-off drain stays closed.
+    std::vector<bool> open(outcome.sinks.size(), false);
+    for (std::size_t i = 0; i < outcome.sinks.size() && i < proc.parent_fds.size(); ++i) {
+        open[i] = proc.parent_fds[i].get() >= 0;
+    }
     std::vector<std::size_t> written(outcome.sinks.size(), 0);
+    // The handoff return: the child keeps running, the caller owns it again.
+    const auto hand_off = [&] {
+        outcome.handed_off = true;
+        for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
+            // A pipe that hit EOF here is done: closed, so the next drain
+            // starts with exactly the pipes still worth polling.
+            if (!open[i] && i < proc.parent_fds.size()) proc.parent_fds[i].reset();
+            if (outcome.sinks[i].mode == PipeSink::Mode::kSource) {
+                outcome.sinks[i].payload.erase(0, written[i]);
+            }
+        }
+        render_sinks();
+        outcome.proc = std::move(proc);
+    };
     for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
-        if (outcome.sinks[i].mode != PipeSink::Mode::kSource) continue;
+        if (!open[i] || outcome.sinks[i].mode != PipeSink::Mode::kSource) continue;
         if (outcome.sinks[i].payload.empty()) {
             // Closed now, so a child reading stdin sees EOF instead of
             // blocking until the deadline.
@@ -168,6 +195,10 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         if (expired()) {
             outcome.timed_out = true;
             break;
+        }
+        if (options.handoff && options.handoff()) {
+            hand_off();
+            return outcome;
         }
 
         // Sized to the actual sink count, not a fixed cap: this module is
@@ -324,6 +355,12 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                 outcome.timed_out = true;
                 break;
             }
+            // Every pipe is at EOF but the child lives on (it closed its
+            // stdio): still a running process, still handed off whole.
+            if (options.handoff && options.handoff()) {
+                hand_off();
+                return outcome;
+            }
             poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
         }
     }
@@ -363,12 +400,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     ForgetPgid(proc.pid);
 
     outcome.wait_status = status;
-    for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
-        if (outcome.sinks[i].mode == PipeSink::Mode::kCapped) {
-            outcome.sinks[i].text = capped[i].Render();
-            outcome.sinks[i].total = capped[i].total();
-        }
-    }
+    render_sinks();
     return outcome;
 }
 

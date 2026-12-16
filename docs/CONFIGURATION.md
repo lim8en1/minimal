@@ -678,7 +678,8 @@ renames it). Bundled actions (see `bundled/keybindings.json`):
 number the tab bar shows), `group.previous`, `group.next`, `jump.attention`,
 `session.picker`, `agent.picker`, `model.picker`,
 `permission.cycle`, `panel.focus.next`, `panel.focus.prev`,
-`tab.close`, `chat.load_older`, `turn.cancel`, `session.pause`, `app.quit`.
+`tab.close`, `chat.load_older`, `turn.cancel`, `turn.background`, `session.pause`,
+`app.quit`.
 The prompt editor and the chat view declare their own actions, bound the same
 way -- the bundled editor: `prompt.newline`, `prompt.undo`, `prompt.redo`,
 `prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,

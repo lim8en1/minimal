@@ -178,6 +178,10 @@ message ToolExecutionEvent {
   // (both events echo it), but the server already measured it on a steady
   // clock -- sending it is one field, not a second, drift-prone stopwatch.
   int64 duration_ms = 8;
+  // Set only when started == true: the call honours BackgroundToolCalls
+  // (alt+b) -- it can move to the background mid-run, its result injected
+  // later like a detached task's.
+  bool backgroundable = 9;
 }
 
 // Live tool output (currently bash stdout/stderr), produced via

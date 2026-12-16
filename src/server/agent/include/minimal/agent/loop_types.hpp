@@ -230,6 +230,9 @@ struct ToolLifecycleEvent {
     bool is_error = false;  // meaningful only when started == false
     std::string summary;    // Tool::Summary; empty = client summarizes the input
     std::int64_t started_at_unix_ms = 0;
+    // Tool::backgroundable, on the STARTED event: alt+b can move this call
+    // to the background.
+    bool backgroundable = false;
     // Wall time the call took, set on the FINISH event only. SessionObserver's
     // ToolInvocation carries a duration and this is the only place that knows
     // it; the wire event derives its own from the start timestamp.

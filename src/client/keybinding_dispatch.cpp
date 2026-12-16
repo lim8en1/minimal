@@ -571,6 +571,24 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         }
         return true;
     }
+    if (ctx.keymap.Matches("turn.background", event)) {
+        // alt+b: stop WAITING on the running tool calls without stopping
+        // them -- each backgroundable one acks to the model at once and
+        // reports its result later, the turn carries on. A direct wire event
+        // like pause (no confirmation: nothing is lost). Answered on the
+        // notice line either way: a press that silently did nothing (no
+        // running call can move) reads as a broken key.
+        if (!sid.empty()) {
+            const std::string session = ctx.app.FocusedSessionId();
+            const std::size_t moved = session.empty() ? 0 : ctx.app.SendBackgroundTools(session);
+            ctx.app.TabNotice(sid, moved == 0
+                                       ? "no running tool call can move to the background"
+                                       : "moving " + std::to_string(moved) +
+                                             (moved == 1 ? " tool call" : " tool calls") +
+                                             " to the background");
+        }
+        return true;
+    }
     if (ctx.keymap.Matches("session.pause", event)) {
         // alt+p toggles the session's pause state as a DIRECT wire event
         // (SendSetPaused) -- no command, no confirmation modal: the

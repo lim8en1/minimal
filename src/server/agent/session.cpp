@@ -766,6 +766,12 @@ bool Session::QueueInjectedMessage(llm::Message message, std::optional<Injection
     return staged;
 }
 
+void Session::BackgroundTools() {
+    // The turn's token carries the request to every call of the round; each
+    // backgroundable tool notices on its next poll slice (or cv wake).
+    cancel_source_.BackgroundAll();
+}
+
 void Session::Cancel() {
     // The advisor's abandoned thread: a slow Advise polling past this cancel
     // observes it and returns per its contract, instead of polling a stale

@@ -444,3 +444,118 @@ TEST_CASE("background tasks are tracked per session and erased with it",
     CHECK(h.background.List("session-a").empty());
     (void)ack;
 }
+
+namespace {
+
+// A FOREGROUND invocation the "operator" moves to the background (alt+b)
+// once `marker` shows up on the live channel -- a content trigger, not a
+// sleep, so the press provably lands mid-run.
+ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
+                                 const std::string& marker) {
+    auto tool = tools_bash::MakeBashTool(h.settings, h.store, h.background);
+    ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = h.dir.path();
+    ctx.tool_use_id = "tu-bg";
+    ctx.cancel_token = std::make_shared<tools::CancelToken>();
+    ctx.background_base = ctx.cancel_token->BackgroundGeneration();
+    ctx.schedule_injection = [&h](llm::Message message) {
+        std::lock_guard<std::mutex> lock(h.injected_mu);
+        h.injected.push_back(std::move(message));
+        return true;
+    };
+    ctx.session_lifetime = h.lifetime;
+    ctx.emit_task_event = [&h](const BackgroundTaskEvent& event) {
+        std::lock_guard<std::mutex> lock(h.events_mu);
+        h.events.push_back(event);
+    };
+    ctx.emit_output = [&h](std::string_view chunk) { h.AppendStreamed(chunk); };
+
+    const auto token = ctx.cancel_token;
+    std::thread presser([&h, token, marker] {
+        if (WaitFor([&] { return h.Streamed().find(marker) != std::string::npos; })) {
+            token->RequestBackground();
+        }
+    });
+    auto result = tool->execute({{"command", command}}, ctx);
+    presser.join();
+    return result;
+}
+
+}  // namespace
+
+TEST_CASE("alt+b moves a running foreground command to the background",
+          "[tools_bash][background][handoff]") {
+    Harness h;
+    const auto started = std::chrono::steady_clock::now();
+    const auto ack =
+        RunForegroundAndPress(h, "echo before-press; sleep 1; echo after-press; exit 4",
+                              "before-press");
+    // The call returned at the press, not at the command's end.
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(900));
+    INFO(ack.content_text);
+    CHECK_FALSE(ack.is_error);
+    CHECK(ack.content_text.find("before-press") != std::string::npos);  // output so far
+    CHECK(ack.content_text.find("after-press") == std::string::npos);
+    CHECK(ack.content_text.find("moved to the background by the user") != std::string::npos);
+    CHECK(ack.display.value("background_task", "").starts_with("bg-"));
+
+    // The rest arrives the way a detached task's result does, keyed to the
+    // original invocation, with the command's real exit status.
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    const auto completion = SingleCompletion(h);
+    CHECK(completion.is_error);
+    CHECK(completion.text.find("after-press") != std::string::npos);
+    CHECK(completion.text.find("[exit status: 4]") != std::string::npos);
+
+    const auto events = h.Events();
+    REQUIRE(events.size() == 2);
+    CHECK(events.front().state == BackgroundTaskEvent::State::kStarted);
+    CHECK(events.back().state == BackgroundTaskEvent::State::kFailed);
+}
+
+TEST_CASE("alt+b at the task limit keeps the command in the foreground",
+          "[tools_bash][background][handoff]") {
+    Harness h;
+    h.settings.max_background_tasks = 1;
+    const auto blocker = h.Start("sleep 30");
+    REQUIRE(h.background.CountRunning("s1") == 1);
+
+    const auto result =
+        RunForegroundAndPress(h, "echo first-half; sleep 0.3; echo second-half", "first-half");
+    INFO(result.content_text);
+    // Refused, never killed: the command ran to its end in the foreground,
+    // and its whole output (both sides of the refused press) is the result.
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("first-half") != std::string::npos);
+    CHECK(result.content_text.find("second-half") != std::string::npos);
+    CHECK(result.content_text.find("moved to the background") == std::string::npos);
+    // The operator watching the row is told why nothing moved.
+    CHECK(h.Streamed().find("not moved to the background: background task limit reached") !=
+          std::string::npos);
+
+    h.lifetime.reset();
+    REQUIRE(WaitFor([&] { return h.background.CountRunning("s1") == 0; },
+                    std::chrono::seconds(10)));
+    (void)blocker;
+}
+
+TEST_CASE("a background request from before the call started does not move it",
+          "[tools_bash][background][handoff]") {
+    Harness h;
+    auto tool = tools_bash::MakeBashTool(h.settings, h.store, h.background);
+    ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = h.dir.path();
+    ctx.schedule_injection = [](llm::Message) { return true; };
+    ctx.session_lifetime = h.lifetime;
+    ctx.cancel_token = std::make_shared<tools::CancelToken>();
+    // A press for an EARLIER call of the turn: the executor snapshots the
+    // generation after it, so this call must not see it.
+    ctx.cancel_token->RequestBackground();
+    ctx.background_base = ctx.cancel_token->BackgroundGeneration();
+    const auto result = tool->execute({{"command", "sleep 0.2; echo ran-in-foreground"}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("ran-in-foreground") != std::string::npos);
+    CHECK(h.background.CountRunning("s1") == 0);
+}

@@ -87,6 +87,14 @@ struct DrainOptions {
     // a live shell that goes quiet (slow build, test pause) is normal and
     // must never be killed by an idle rule.
     std::int64_t idle_after_reap_ms = 0;
+    // Returns true to stop draining WITHOUT killing: the live process and its
+    // still-open parent fds come back in DrainOutcome::proc (pipes already at
+    // EOF are closed there), the sinks hold what was read so far, and nothing
+    // is reaped or forgotten -- the caller now owns the child and passes it
+    // to another DrainAndReap (bash's alt+b: a foreground command continues
+    // as a background task). Polled where `stop` is, after it: a cancel that
+    // lands in the same slice wins. Empty = never.
+    std::function<bool()> handoff;
 };
 
 struct DrainOutcome {
@@ -104,6 +112,12 @@ struct DrainOutcome {
     bool detached_grandchild = false;
     int wait_status = 0;
     std::vector<PipeSink> sinks;  // the sinks, filled
+    // DrainOptions::handoff fired. `proc` is the still-running child, NOT
+    // reaped; every other status field is unset. A kSource sink's `payload`
+    // has its already-written prefix removed, so a resumed drain continues
+    // the feed instead of repeating it.
+    bool handed_off = false;
+    Launched proc;
 };
 
 // Returns true to stop draining (and kill the group). Polled at the top of
@@ -113,7 +127,10 @@ using StopCheck = std::function<bool()>;
 
 // Takes the Launched by value: it owns the ScopedFds, and after this call
 // they have been drained and closed. Always reaps (or flags reap_error) and
-// calls ForgetPgid before returning.
+// calls ForgetPgid before returning -- unless DrainOptions::handoff fired, in
+// which case the Launched comes back in DrainOutcome::proc untouched. A
+// Launched whose fds are partly closed (a handed-off one) drains only the
+// open ones.
 DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                           const DrainOptions& options, const StopCheck& stop);
 

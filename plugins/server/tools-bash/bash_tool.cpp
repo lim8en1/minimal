@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -87,10 +88,17 @@ struct RunOutcome {
     std::string output;    // the capped, rendered stdout+stderr captured so far
     std::string state_payload;
     bool state_overflow = false;  // fd-9 payload exceeded the cap; state untouched
+    // The operator moved the command to the background (alt+b) mid-drain:
+    // `proc` is the still-running shell, `output` what it printed so far.
+    bool handed_off = false;
+    minimal::sidecar::Launched proc;
 };
 
+// `handoff` (may be empty): DrainOptions::handoff -- true stops waiting
+// without killing, and the outcome carries the live process back.
 RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& settings,
-                      std::int64_t timeout_ms, ToolContext& ctx) {
+                      std::int64_t timeout_ms, ToolContext& ctx,
+                      std::function<bool()> handoff = {}) {
     // `launched` arrives as the real sidecar::Launched LaunchProcess got back
     // from Launch() -- DrainAndReap takes it by value and closes it, so it
     // just moves straight through. The previous shape released real ScopedFds
@@ -121,10 +129,11 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     // (the `nohup cmd &` trap): idle-after-reap ends the run in ~2 s with a
     // teaching note instead of the full deadline.
     options.idle_after_reap_ms = kIdleAfterReap.count();
+    options.handoff = std::move(handoff);
 
     // Sliced inside the runner so cancellation is noticed within a slice,
     // not at the deadline.
-    const auto drained = minimal::sidecar::DrainAndReap(
+    auto drained = minimal::sidecar::DrainAndReap(
         std::move(launched), std::move(sinks), options,
         [&] { return ctx.is_cancelled && ctx.is_cancelled(); });
 
@@ -144,6 +153,8 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     }
     outcome.state_payload = std::move(drained.sinks[1].text);
     outcome.state_overflow = drained.sinks[1].overflow;
+    outcome.handed_off = drained.handed_off;
+    outcome.proc = std::move(drained.proc);
     return outcome;
 }
 
@@ -295,6 +306,9 @@ public:
     // race the adopt step (`cd A` in one call landing under another call's
     // result). Serialized per session by the agent loop; see Tool::parallel_safe.
     bool parallel_safe() const override { return false; }
+
+    // alt+b: a running foreground command can become a background task.
+    bool backgroundable() const override { return true; }
 
     // Pattern rules match the raw command line (trimmed): the one subject bash
     // has. The executor matches with the command flavor -- '/' is an ordinary
@@ -527,7 +541,17 @@ public:
         timeout_ms = std::min(timeout_ms, settings->max_timeout_ms);
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
 
-        auto proc = LaunchProcess(WrapCommand(command), state, *settings, timeout_ms, ctx.logger);
+        // The RLIMIT_CPU backstop is fixed at launch and cannot be raised on
+        // a running process portably, so a command that may still move to the
+        // background (alt+b) is launched with the background ceiling's
+        // backstop -- otherwise a CPU-bound command handed off after the sync
+        // budget would die of SIGXCPU instead of finishing. The wall-clock
+        // deadline below still bounds the foreground wait.
+        const std::int64_t backstop_ms =
+            ctx.schedule_injection ? std::max(timeout_ms, settings->background_max_timeout_ms)
+                                   : timeout_ms;
+        auto proc =
+            LaunchProcess(WrapCommand(command), state, *settings, backstop_ms, ctx.logger);
         if (!proc.ok) {
             const auto duration_ms = ElapsedMs(started);
             ctx.logger.warn("bash[{}] spawn failed: {} ({} ms)", ctx.session_id, proc.spawn_error,
@@ -541,7 +565,30 @@ public:
                             proc.warnings);
         }
 
-        const auto outcome = RunProcess(std::move(proc), *settings, timeout_ms, ctx);
+        // alt+b (BackgroundToolCalls): stop waiting, keep the process. Only
+        // when the result can be collected later at all, and only for a
+        // request that landed while THIS call runs (ToolContext::
+        // background_base) -- a refused attempt rebases, so one press is one
+        // attempt.
+        const auto handoff = [&ctx] {
+            return ctx.schedule_injection && ctx.BackgroundRequested();
+        };
+        auto outcome = RunProcess(std::move(proc), *settings, timeout_ms, ctx, handoff);
+        while (outcome.handed_off) {
+            if (auto ack = HandOff(ctx, *settings, command, state, started, outcome)) {
+                return std::move(*ack);
+            }
+            // Refused: the process is back in outcome.proc, untouched. Keep
+            // waiting in the foreground on the remaining budget; what was
+            // read so far leads what comes next.
+            ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
+            const std::int64_t remaining = std::max<std::int64_t>(1, timeout_ms - ElapsedMs(started));
+            auto rest = RunProcess(std::move(outcome.proc), *settings, remaining, ctx, handoff);
+            rest.output = outcome.output + rest.output;
+            rest.state_payload = outcome.state_payload + rest.state_payload;
+            rest.state_overflow = rest.state_overflow || outcome.state_overflow;
+            outcome = std::move(rest);
+        }
         const auto duration_ms = ElapsedMs(started);
 
         if (outcome.io_error) {
@@ -721,6 +768,62 @@ private:
                 "the task. To follow progress mid-run, redirect output to a file and read it "
                 "with later calls; to stop the task: kill -- -" +
                 std::to_string(started_task->pid)};
+    }
+
+    // alt+b's handoff: the foreground command's live process becomes a
+    // background task (BackgroundTaskRegistry::Adopt), and the model gets the
+    // output so far plus the same acknowledgment `detach` gives. nullopt =
+    // refused (limit, budget spent, no watcher): the process stays in
+    // outcome.proc and the caller keeps waiting on it. Session state is not
+    // adopted, as for any background command -- it reports after the fact.
+    std::optional<ToolResult> HandOff(ToolContext& ctx, const BashSettings& settings,
+                                      const std::string& command,
+                                      const SessionShellState& state,
+                                      std::chrono::steady_clock::time_point started,
+                                      RunOutcome& outcome) {
+        const std::int64_t elapsed_ms = ElapsedMs(started);
+        // The background ceiling bounds the WHOLE run, the foreground part
+        // included: alt+b must not become a way to run past it.
+        const std::int64_t remaining = settings.background_max_timeout_ms - elapsed_ms;
+        const auto refuse = [&](const std::string& reason) -> std::optional<ToolResult> {
+            ctx.logger.info("bash[{}] background handoff refused for '{}': {}", ctx.session_id,
+                            command, reason);
+            // The operator pressed a key and is watching this row: say why
+            // nothing happened, on the row itself.
+            if (ctx.emit_output) {
+                ctx.emit_output("\n[not moved to the background: " + reason + "]\n");
+            }
+            return std::nullopt;
+        };
+        if (remaining <= 0) {
+            return refuse("it already ran past the background ceiling of " +
+                          Duration(settings.background_max_timeout_ms));
+        }
+
+        BackgroundTaskRegistry::WatchHandles handles;
+        handles.emit_output = ctx.emit_output;
+        handles.schedule_injection = ctx.schedule_injection;
+        handles.emit_task_event = ctx.emit_task_event;
+        handles.session_lifetime = ctx.session_lifetime;
+        handles.tool_use_id = ctx.tool_use_id;
+        handles.logger = &ctx.logger;
+
+        std::string error;
+        const auto task = background_.Adopt(ctx.session_id, command, outcome.proc, settings,
+                                            remaining, std::move(handles), &error);
+        if (!task) return refuse(error);
+        ctx.logger.info("bash[{}] moved to background as {} after {} ms: '{}' (pid {}, {} ms left)",
+                        ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
+
+        const std::string footer =
+            "[moved to the background by the user after " + Duration(elapsed_ms) + " as task " +
+            task->id + " (pid " + std::to_string(task->pid) + ", " + Duration(remaining) +
+            " left); the output above is what it printed so far. The rest of its output and "
+            "its exit status will be reported automatically at a turn boundary once it "
+            "finishes. To stop it: kill -- -" + std::to_string(task->pid) + "]";
+        auto display = ProcessDisplay(command, state.cwd, elapsed_ms, outcome.output);
+        display["background_task"] = task->id;
+        return ToolResult{false, ComposeResult(outcome.output, footer, ""), std::move(display)};
     }
 
     // Returns the newly adopted cwd on success, so the caller can tell the

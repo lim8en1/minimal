@@ -395,6 +395,12 @@ public:
     // and able to accept the next one.
     void Cancel();
 
+    // Reader thread. BackgroundToolCalls (alt+b): asks the running turn's
+    // backgroundable tool calls to move to the background. Unlike Cancel it
+    // ends nothing -- the turn continues with each call's acknowledgment --
+    // and a session with no such call running ignores it.
+    void BackgroundTools();
+
     // Reader thread. Sets the pause state (SetPausedEvent / alt+p). Pause is
     // a FENCE on new work, not an interruption: the turn in flight runs to
     // its next tool-call-return boundary and ends STOP_REASON_PAUSED with its

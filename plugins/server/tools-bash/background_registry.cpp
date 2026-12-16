@@ -192,7 +192,6 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
         *error = "failed to start shell: " + launched.spawn_error;
         return std::nullopt;
     }
-    const int pid = launched.pid;
     // Degraded backstops (host caps RLIMIT_* below the request) still start:
     // say so, or a capped host's background tasks run silently weaker than
     // asked. The handles' logger mirrors the watcher's resolution below.
@@ -200,7 +199,28 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
         handles.logger->warn("bash[{}]: rlimit backstops clamped by the host: {}", session_id,
                              launched.warnings);
     }
+    return Watch(session_id, command,
+                 std::make_shared<minimal::sidecar::Launched>(std::move(launched)), settings,
+                 timeout_ms, std::move(handles), /*give_back=*/false, error);
+}
 
+std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Adopt(
+    const std::string& session_id, const std::string& command,
+    minimal::sidecar::Launched& launched, const BashSettings& settings, std::int64_t timeout_ms,
+    WatchHandles handles, std::string* error) {
+    auto box = std::make_shared<minimal::sidecar::Launched>(std::move(launched));
+    auto started = Watch(session_id, command, box, settings, timeout_ms, std::move(handles),
+                         /*give_back=*/true, error);
+    // Refused: the body never ran, so the process is still in the box.
+    if (!started) launched = std::move(*box);
+    return started;
+}
+
+std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Watch(
+    const std::string& session_id, const std::string& command,
+    std::shared_ptr<minimal::sidecar::Launched> box, const BashSettings& settings,
+    std::int64_t timeout_ms, WatchHandles handles, bool give_back, std::string* error) {
+    const int pid = box->pid;
     TaskRegistry::StartArgs args;
     args.session_id = session_id;
     args.label = command;
@@ -211,14 +231,14 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
     // the registry's Body is a std::function (copyable callable). Wrap them:
     // the shared_ptr IS the watcher's ownership of the process handles, the
     // same lifetime story the registry uses for its TaskState.
-    auto handles_box =
-        std::make_shared<minimal::sidecar::Launched>(std::move(launched));
     auto reaped = std::make_shared<std::atomic<bool>>(false);
-    args.body = [handles_box, settings, timeout_ms, reaped](
+    auto body_ran = std::make_shared<std::atomic<bool>>(false);
+    args.body = [box, settings, timeout_ms, reaped, body_ran](
                     TaskRegistry::TaskState& task,
                     const TaskRegistry::WatchHandles& watch_handles) {
-        WatchBackgroundTask(task, std::move(*handles_box), settings, timeout_ms,
-                            watch_handles, *reaped);
+        body_ran->store(true, std::memory_order_release);
+        WatchBackgroundTask(task, std::move(*box), settings, timeout_ms, watch_handles,
+                            *reaped);
     };
     // Covers two teardown paths that never reach the body: a REFUSAL, where
     // `args` is destroyed with its body never run (nobody drains, kills,
@@ -230,7 +250,14 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
     // best-effort, idempotent cleanup covers both. Not once the watcher's own
     // reap ran: a throw AFTER it would otherwise kill a pid that may already
     // belong to an unrelated process.
-    args.cleanup = [pid, reaped] {
+    //
+    // give_back (Adopt): a refusal or a failed watcher creation never ran the
+    // body, and the process belongs to the caller again -- a foreground
+    // command the operator only asked to stop WAITING on must not die because
+    // the background had no room for it. Once the body ran, the watcher owns
+    // it and the abnormal-exit kill applies as for any task.
+    args.cleanup = [pid, reaped, body_ran, give_back] {
+        if (give_back && !body_ran->load(std::memory_order_acquire)) return;
         if (reaped->load(std::memory_order_acquire)) return;
         try {
             sidecar::TerminateGroup(pid);  // kill, bounded reap, forget the pgid

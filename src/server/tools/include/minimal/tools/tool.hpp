@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -77,6 +78,16 @@ struct ToolContext {
     // slice. Null is legal and means "no cancellation path": call sites and
     // tests that never cancel need not mint one. See cancel_token.hpp.
     CancelTokenPtr cancel_token;
+
+    // The operator's "move to background" (alt+b), for a tool that can hand a
+    // running call off to background delivery (Tool::backgroundable). The
+    // base is cancel_token's generation snapshotted by ToolExecutor::Execute
+    // right before execute(), so only a press landing WHILE this call runs
+    // counts. Polled like is_cancelled; the token's cv is also notified.
+    std::uint64_t background_base = 0;
+    bool BackgroundRequested() const {
+        return cancel_token && cancel_token->BackgroundGeneration() != background_base;
+    }
 
     // Read-only access to the transcript this tool runs inside (session::HistoryWindow,
     // a bound, windowed slice of SessionReader). Set by the agent loop per
@@ -263,6 +274,13 @@ public:
     // semantic ambiguity -- flipping this to true is safe once the plugin
     // serializes adoption internally.
     virtual bool parallel_safe() const { return true; }
+
+    // True = a running call honours ToolContext::BackgroundRequested: it
+    // stops waiting, keeps the work alive as a background task whose result
+    // is injected later, and returns an acknowledgment now (bash hands its
+    // live process to a watcher; python_exec demotes its wait). Rides the
+    // started event so a client offers alt+b only where it does something.
+    virtual bool backgroundable() const { return false; }
 
     // Overridden only where one tool spans categories -- e.g. Edit's `view`
     // reports ReadOnly though the tool's static category is FileWrite.

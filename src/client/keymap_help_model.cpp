@@ -53,6 +53,7 @@ constexpr KnownAction kKnown[] = {
     {"jump.attention", "jump to the tab that needs you"},
     {"chat.load_older", "load earlier messages"},
     {"turn.cancel", "interrupt the turn"},
+    {"turn.background", "move running tool calls to the background"},
     {"permission.cycle", "cycle the permission mode"},
     {"session.pause", "pause / resume the agent (stops at the next tool boundary)"},
     {"session.picker", "open or resume a session"},

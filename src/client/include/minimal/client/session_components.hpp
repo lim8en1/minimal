@@ -85,6 +85,8 @@ public:
     // MaybeGoIdle's question: a foreground row still running.
     bool AnyForegroundRunning() const;
     bool AnyRunning() const;
+    // Running FOREGROUND rows whose tool can move to the background (alt+b).
+    std::size_t CountBackgroundable() const;
     // Absent (swept) or no longer running.
     bool Done(std::string_view tool_use_id) const;
     std::optional<std::chrono::milliseconds> FastestRunningElapsed() const;

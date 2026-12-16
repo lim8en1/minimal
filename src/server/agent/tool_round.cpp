@@ -232,6 +232,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             } catch (...) {
                 // A display nicety: a throwing Summary just leaves it empty.
             }
+            lifecycle.backgroundable = call.prepared.tool->backgroundable();
         }
         lifecycle.started = true;
         lifecycle.started_at_unix_ms =

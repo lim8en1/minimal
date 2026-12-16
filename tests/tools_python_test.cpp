@@ -1543,6 +1543,34 @@ TEST_CASE("python_exec demotes a timed-out sync wait without destroying state",
     WaitFor([&] { return builder.injected->Has("late result"); }, std::chrono::seconds(15));
 }
 
+TEST_CASE("python_exec moves a sync wait to the background on alt+b",
+          "[tools_python][tool][handoff]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    builder.ctx.cancel_token = std::make_shared<tools::CancelToken>();
+    builder.ctx.background_base = builder.ctx.cancel_token->BackgroundGeneration();
+
+    // The press lands while the code runs; the wait (30 s) is nowhere near
+    // its deadline, so only the press can end it early.
+    const auto token = builder.ctx.cancel_token;
+    std::thread presser([token] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        token->RequestBackground();
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = f.Exec(builder, nlohmann::json{{"code", "import time; time.sleep(2); 'moved result'"},
+                                                    {"timeout", 30}});
+    presser.join();
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(1800));
+    REQUIRE_FALSE(run.result.is_error);
+    CHECK(run.result.content_text.find("moved to the background by the user") != std::string::npos);
+    // Announced as a background task, and its result still arrives.
+    CHECK_FALSE(run.events.empty());
+    WaitFor([&] { return builder.injected->Has("moved result"); }, std::chrono::seconds(15));
+    CHECK(builder.injected->Has("moved result"));
+}
+
 TEST_CASE("python_interrupt kill=true replaces the interpreter; the next exec starts fresh",
           "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");

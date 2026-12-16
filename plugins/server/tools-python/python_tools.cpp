@@ -122,6 +122,9 @@ public:
     std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
+    // alt+b: a sync wait demotes to async delivery, exactly like its deadline.
+    bool backgroundable() const override { return true; }
+
     std::string Summary(const nlohmann::json& input) const override {
         return ">>> " + FirstLine(StringField(input, "code"), kSummaryChars);
     }
@@ -216,7 +219,8 @@ public:
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
         RequestOutcome outcome;
-        switch (interp->WaitSync(*id, ctx.cancel_token, deadline, &outcome)) {
+        switch (interp->WaitSync(*id, ctx.cancel_token, deadline, &outcome,
+                                 [&ctx] { return ctx.BackgroundRequested(); })) {
             case Interpreter::WaitOutcome::kCompleted: {
                 ToolResult result;
                 result.is_error = !outcome.ok;
@@ -229,6 +233,12 @@ public:
                 return Ok(*id + " is still running after " + std::to_string(wait) +
                           "s; its result arrives as a tool result before your next reply. "
                           "python_output polls progress; python_interrupt stops it." + queued +
+                          advisory);
+            case Interpreter::WaitOutcome::kBackgrounded:
+                return Ok(*id + " was moved to the background by the user; it continues in the "
+                                "interpreter and its result arrives as a tool result before your "
+                                "next reply. python_output polls progress; python_interrupt "
+                                "stops it." +
                           advisory);
             case Interpreter::WaitOutcome::kCancelled:
                 return Ok(*id + " was cancelled while waiting; it continues in the interpreter "

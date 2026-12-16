@@ -654,6 +654,9 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
         ~PathPermittedScope() { ctx.path_permitted = nullptr; }
     } path_permitted_scope{ctx};
     ctx.path_permitted = prepared.path_permitted;
+    // Only a background request landing from here on applies to this call
+    // (see CancelToken::RequestBackground).
+    ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
 
     try {
         ToolResult result = prepared.tool->execute(prepared.input, ctx);
