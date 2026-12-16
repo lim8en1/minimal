@@ -40,8 +40,11 @@ SkillAccess ParseSkillAccess(const nlohmann::json& slice, const std::string& whe
     return out;
 }
 
-SkillMode ModeFor(const SkillAccess& access, const std::string& name) {
+SkillMode ModeFor(const SkillAccess& access, const std::string& name, bool learned) {
     if (const auto it = access.find(name); it != access.end()) return it->second;
+    if (learned) {
+        if (const auto it = access.find(kLearnedSelector); it != access.end()) return it->second;
+    }
     if (const auto star = access.find("*"); star != access.end()) return star->second;
     return SkillMode::Deny;
 }
@@ -50,7 +53,7 @@ SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMet
     SkillAccess out;
     for (const auto& meta : merged) {
         if (!meta.loaded) continue;
-        const SkillMode mode = ModeFor(access, meta.name);
+        const SkillMode mode = ModeFor(access, meta.name, meta.learned);
         if (mode != SkillMode::Deny) out[meta.name] = mode;
     }
     return out;

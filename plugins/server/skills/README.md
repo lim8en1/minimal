@@ -39,6 +39,17 @@ plugin_permissions:
 `permissions.json` `plugins.skills` (same shape) is the operator default; a
 preset's entry for a name replaces it. Absent everywhere = no skills.
 
+`"@learned"` addresses every learned skill (frontmatter `learned: true`,
+written by the memory plugin) as a class: a skill's own entry wins, then
+`@learned`, then `*`. The bundled default is `{"@learned": "allow"}`.
+
+## Rescans
+
+Every scan records the mtimes of the `skills/` directories and `SKILL.md`
+files it read; a lookup re-stats them and rescans on a change. A skill saved
+mid-session is loadable at once, though the tool's listing (frozen in the
+session's cached prefix) shows it only from the next session.
+
 ## Disabled
 
 No `skill` tool, no listing, no preloads; a preset's `plugin_permissions.skills`

@@ -135,6 +135,17 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
         meta.load_error = "missing required frontmatter field: description";
         return meta;
     }
+
+    // A malformed flag is an error, not "false": a learned skill read as
+    // curated would leave the memory budget and escape `@learned` policy.
+    if (const YAML::Node learned = node["learned"]) {
+        bool value = false;
+        if (!learned.IsScalar() || !YAML::convert<bool>::decode(learned, value)) {
+            meta.load_error = "frontmatter field 'learned' must be true or false";
+            return meta;
+        }
+        meta.learned = value;
+    }
     meta.loaded = true;
     return meta;
 }
@@ -143,8 +154,28 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
 // throws; a directory that cannot be read reports false with the reason -- the
 // caller decides whether that is a startup scan_error_ (global) or a logged
 // warning (project overlay).
+std::optional<std::filesystem::file_time_type> MTime(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(path, ec);
+    if (ec) return std::nullopt;
+    return time;
+}
+
+void AddStamp(const std::filesystem::path& path, std::vector<SkillRegistry::Stamp>& stamps) {
+    stamps.push_back({path, MTime(path)});
+}
+
+bool Fresh(const std::vector<SkillRegistry::Stamp>& stamps) {
+    return std::all_of(stamps.begin(), stamps.end(), [](const SkillRegistry::Stamp& stamp) {
+        return MTime(stamp.path) == stamp.mtime;
+    });
+}
+
+// The caller has already stamped `skills_dir` itself; this stamps each
+// candidate's SKILL.md, so an edited skill (a re-saved description, a dropped
+// `learned:` line) is a rescan too.
 bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMeta>& out,
-                   std::string& error) {
+                   std::vector<SkillRegistry::Stamp>& stamps, std::string& error) {
     std::error_code ec;
     std::filesystem::directory_iterator it(skills_dir, ec);
     if (ec) {
@@ -166,59 +197,46 @@ bool ScanSkillsDir(const std::filesystem::path& skills_dir, std::vector<SkillMet
         if (!name.empty() && name.front() == '.') continue;
 
         out.push_back(LoadCandidate(it->path()));
+        AddStamp(it->path() / "SKILL.md", stamps);
     }
     return true;
 }
 
 }  // namespace
 
-SkillRegistry SkillRegistry::Load(std::filesystem::path config_dir) {
-    SkillRegistry registry;
-    const std::filesystem::path skills_dir = config_dir / "skills";
+namespace {
 
-    // An absent skills/ is normal and silent. One that exists but cannot be
-    // stat'd or read is not: without this distinction a permissions problem
-    // produces an empty registry indistinguishable from "no skills configured",
-    // and the operator gets no signal at all.
-    // is_directory() reports ENOENT through `ec` rather than a clean false, so
-    // "absent" must be filtered out explicitly -- otherwise the common, correct
-    // case of having no skills at all raises a warning, which is the same false
-    // alarm the dotfile skip exists to prevent.
+bool ByName(const SkillMeta& a, const SkillMeta& b) { return a.name < b.name; }
+
+// config_dir/skills/. An absent skills/ is normal and silent. One that exists
+// but cannot be stat'd or read is not: without this distinction a permissions
+// problem produces an empty registry indistinguishable from "no skills
+// configured", and the operator gets no signal at all. is_directory() reports
+// ENOENT through `ec` rather than a clean false, so "absent" is filtered out
+// explicitly -- otherwise the common, correct case of having no skills at all
+// raises a warning, the same false alarm the dotfile skip exists to prevent.
+void ScanGlobal(const std::filesystem::path& config_dir, std::vector<SkillMeta>& skills,
+                std::vector<SkillRegistry::Stamp>& stamps, std::string& scan_error) {
+    const std::filesystem::path skills_dir = config_dir / "skills";
+    AddStamp(skills_dir, stamps);
     std::error_code ec;
     const bool is_dir = std::filesystem::is_directory(skills_dir, ec);
-    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory) {
-        return registry;
-    }
+    if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory) return;
     if (ec) {
-        registry.scan_error_ = "cannot stat " + skills_dir.string() + ": " + ec.message();
-        return registry;
+        scan_error = "cannot stat " + skills_dir.string() + ": " + ec.message();
+        return;
     }
-    if (!is_dir) return registry;
-
+    if (!is_dir) return;
     std::string error;
-    if (!ScanSkillsDir(skills_dir, registry.skills_, error)) {
-        registry.scan_error_ = error;
-    }
-
-    std::sort(registry.skills_.begin(), registry.skills_.end(),
-              [](const SkillMeta& a, const SkillMeta& b) { return a.name < b.name; });
-    return registry;
+    if (!ScanSkillsDir(skills_dir, skills, stamps, error)) scan_error = error;
+    std::sort(skills.begin(), skills.end(), ByName);
 }
-
-const SkillMeta* SkillRegistry::Find(std::string_view name) const {
-    for (const auto& meta : skills_) {
-        if (meta.name == name) return &meta;
-    }
-    return nullptr;
-}
-
-namespace {
 
 // The body of a loaded skill, frontmatter stripped. A read or parse failure
 // is nullopt, never an empty body: that would hand the model a
 // successful-looking skill with no instructions in it.
-std::optional<std::string> ReadSkillBody(const SkillMeta* meta) {
-    if (meta == nullptr || !meta->loaded) return std::nullopt;
+std::optional<std::string> ReadSkillBody(const std::optional<SkillMeta>& meta) {
+    if (!meta || !meta->loaded) return std::nullopt;
     const std::optional<std::string> contents = ReadFile(meta->body_path);
     if (!contents) return std::nullopt;
     try {
@@ -228,16 +246,12 @@ std::optional<std::string> ReadSkillBody(const SkillMeta* meta) {
     }
 }
 
-}  // namespace
-
-std::optional<std::string> SkillRegistry::LoadBody(std::string_view name) const {
-    const SkillMeta* meta = Find(name);
-    return ReadSkillBody(meta);
+std::optional<SkillMeta> FindIn(const std::vector<SkillMeta>& skills, std::string_view name) {
+    for (const auto& meta : skills) {
+        if (meta.name == name) return meta;
+    }
+    return std::nullopt;
 }
-
-// --- project-local overlay -----------------------------------------------------
-
-namespace {
 
 // Subdirectory names scanned for skills within one project directory, in
 // preference order. "skills" is minimal's own convention; the dot-prefixed
@@ -255,22 +269,25 @@ std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
 
 // Every project skill the walk finds, nearest directory winning: the first
 // occurrence of a name in walk order survives, and a shadowed duplicate is
-// logged. This builder runs at most once per canonical root (the caller
-// caches), so the warnings are once per root, not once per call.
-std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs) {
+// logged. Runs once per root and again only when a stamp changed, so the
+// warnings are once per change, not once per call. Every candidate directory
+// is stamped, present or not: the first saved skill CREATES .agents/skills/.
+std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
+                                    std::vector<SkillRegistry::Stamp>& stamps) {
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
     for (const auto& dir : dirs.dirs()) {
         for (const char* sub : kProjectSkillSubdirs) {
             const std::filesystem::path skills_dir = dir / sub;
+            AddStamp(skills_dir, stamps);
             std::error_code ec;
             if (!std::filesystem::is_directory(skills_dir, ec) || ec) continue;
 
             std::vector<SkillMeta> found;
             std::string error;
-            if (!ScanSkillsDir(skills_dir, found, error)) {
+            if (!ScanSkillsDir(skills_dir, found, stamps, error)) {
                 // A project directory that cannot be read is a warning, not a
-                // fatal scan_error_: the session must still start, and the
+                // fatal scan error: the session must still start, and the
                 // operator gets the reason either way.
                 common::DefaultLogger().warn("project skills scan failed: {}", error);
                 continue;
@@ -287,35 +304,57 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs) {
             }
         }
     }
-    std::sort(overlay.begin(), overlay.end(),
-              [](const SkillMeta& a, const SkillMeta& b) { return a.name < b.name; });
+    std::sort(overlay.begin(), overlay.end(), ByName);
     return overlay;
 }
 
 }  // namespace
 
-const std::vector<SkillMeta>& SkillRegistry::MergedFor(
+SkillRegistry SkillRegistry::Load(std::filesystem::path config_dir) {
+    SkillRegistry registry;
+    registry.config_dir_ = std::move(config_dir);
+    View& global = registry.cache_->global;
+    ScanGlobal(registry.config_dir_, global.skills, global.stamps, global.scan_error);
+    return registry;
+}
+
+const SkillRegistry::View& SkillRegistry::GlobalLocked() const {
+    View& global = cache_->global;
+    if (!Fresh(global.stamps)) {
+        global = View{};
+        ScanGlobal(config_dir_, global.skills, global.stamps, global.scan_error);
+    }
+    return global;
+}
+
+const SkillRegistry::View& SkillRegistry::OverlayLocked(
     const std::filesystem::path& project_root) const {
-    std::lock_guard<std::mutex> lock(cache_->mu);
-    auto [it, inserted] = cache_->merged.try_emplace(CanonicalPath(project_root).string());
-    if (inserted) {
-        std::vector<SkillMeta> merged = skills_;
-        for (auto& meta : BuildOverlay(config::ProjectDirs(project_root))) {
-            auto found = std::find_if(merged.begin(), merged.end(),
-                                      [&meta](const SkillMeta& global) {
-                                          return global.name == meta.name;
-                                      });
-            if (found != merged.end()) {
-                *found = std::move(meta);  // project shadows global
-            } else {
-                merged.push_back(std::move(meta));
-            }
-        }
-        std::sort(merged.begin(), merged.end(),
-                  [](const SkillMeta& a, const SkillMeta& b) { return a.name < b.name; });
-        it->second = std::move(merged);
+    auto [it, inserted] = cache_->overlays.try_emplace(CanonicalPath(project_root).string());
+    if (inserted || !Fresh(it->second.stamps)) {
+        View view;
+        view.skills = BuildOverlay(config::ProjectDirs(project_root), view.stamps);
+        it->second = std::move(view);
     }
     return it->second;
+}
+
+std::vector<SkillMeta> SkillRegistry::All() const {
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    return GlobalLocked().skills;
+}
+
+std::string SkillRegistry::scan_error() const {
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    return GlobalLocked().scan_error;
+}
+
+std::optional<SkillMeta> SkillRegistry::Find(std::string_view name) const {
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    return FindIn(GlobalLocked().skills, name);
+}
+
+std::optional<std::string> SkillRegistry::LoadBody(std::string_view name) const {
+    return ReadSkillBody(Find(name));
 }
 
 bool SkillRegistry::ProjectScoped(const std::filesystem::path& project_root) const {
@@ -323,24 +362,34 @@ bool SkillRegistry::ProjectScoped(const std::filesystem::path& project_root) con
 }
 
 std::vector<SkillMeta> SkillRegistry::AllFor(const std::filesystem::path& project_root) const {
-    if (!ProjectScoped(project_root)) return skills_;
-    return MergedFor(project_root);
+    if (!ProjectScoped(project_root)) return All();
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    std::vector<SkillMeta> merged = GlobalLocked().skills;
+    for (const auto& meta : OverlayLocked(project_root).skills) {
+        auto found = std::find_if(merged.begin(), merged.end(), [&meta](const SkillMeta& global) {
+            return global.name == meta.name;
+        });
+        if (found != merged.end()) {
+            *found = meta;  // project shadows global
+        } else {
+            merged.push_back(meta);
+        }
+    }
+    std::sort(merged.begin(), merged.end(), ByName);
+    return merged;
 }
 
-const SkillMeta* SkillRegistry::FindFor(const std::filesystem::path& project_root,
-                                        std::string_view name) const {
+std::optional<SkillMeta> SkillRegistry::FindFor(const std::filesystem::path& project_root,
+                                                std::string_view name) const {
     if (!ProjectScoped(project_root)) return Find(name);
-    const std::vector<SkillMeta>& merged = MergedFor(project_root);
-    for (const auto& meta : merged) {
-        if (meta.name == name) return &meta;
-    }
-    return nullptr;
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    if (auto meta = FindIn(OverlayLocked(project_root).skills, name)) return meta;
+    return FindIn(GlobalLocked().skills, name);
 }
 
 std::optional<std::string> SkillRegistry::LoadBodyFor(const std::filesystem::path& project_root,
                                                       std::string_view name) const {
-    const SkillMeta* meta = FindFor(project_root, name);
-    return ReadSkillBody(meta);
+    return ReadSkillBody(FindFor(project_root, name));
 }
 
 }  // namespace minimal::skills

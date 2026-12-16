@@ -3,9 +3,13 @@
 // Per-preset skill access: what the operator's permissions.json `plugins.skills`
 // slice and a preset's `plugin_permissions.skills` slice say about each skill.
 //
-//   {"*": "allow", "style": "preload", "internal": "ask", "secret": "deny"}
+//   {"*": "allow", "@learned": "allow", "style": "preload", "secret": "deny"}
 //
 // A list (["a", "b"]) is shorthand for every entry = allow. Absent = deny.
+// A skill's mode is its own entry, else `@learned` when it is a learned skill
+// (frontmatter `learned: true`, written by the memory plugin), else `*`. The
+// class selector is what lets a learned skill pass at all: a preset cannot name
+// a skill that did not exist when it was written.
 
 #include <filesystem>
 #include <map>
@@ -34,10 +38,15 @@ using SkillAccess = std::map<std::string, SkillMode>;
 // Parses one slice (null -> empty). Throws std::runtime_error naming `where`.
 SkillAccess ParseSkillAccess(const nlohmann::json& slice, const std::string& where);
 
-// The mode one name gets: its own entry, else "*", else Deny.
-SkillMode ModeFor(const SkillAccess& access, const std::string& name);
+// The selector covering every learned skill. '@' cannot start a skill name the
+// memory plugin writes (kebab-case), so it cannot shadow a real skill.
+inline constexpr const char* kLearnedSelector = "@learned";
 
-// `access` against the root's loaded skills: "*" expanded, unknown and
+// The mode one skill gets: its own entry, else kLearnedSelector for a learned
+// skill, else "*", else Deny.
+SkillMode ModeFor(const SkillAccess& access, const std::string& name, bool learned);
+
+// `access` against the root's loaded skills: "*" and "@learned" expanded, unknown and
 // not-loaded names dropped, Deny entries dropped (absence IS deny). Sorted,
 // so every rendering of it is deterministic (it sits in the cached prefix).
 SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMeta>& merged);

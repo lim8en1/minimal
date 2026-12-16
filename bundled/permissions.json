@@ -12,6 +12,7 @@
   "per_tool_overrides": {},
 
   "plugins": {
-    "mcp": { "default": "ask" }
+    "mcp": { "default": "ask" },
+    "skills": { "@learned": "allow" }
   }
 }
