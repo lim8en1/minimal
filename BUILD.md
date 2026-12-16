@@ -243,7 +243,7 @@ sudo ldconfig                          # Linux only
 
 At install time, `cmake/SeedConfig.cmake` copies `bundled/` — default
 `settings.json`, `permissions.json`, `providers.json` + example, `hooks.json` +
-example, `keybindings.json`, `ui.json`, `themes/`, `agents/`, `prompts/`,
+example, `keybindings.json`, `ui.json`, `themes/`, `agents/`, `prompts/`, `skills/`,
 `cost-rates.json` — into the user's config dir, resolved in the same order the
 server uses at runtime:
 

@@ -3,6 +3,8 @@ name: review
 description: Investigates and QAs code.
 allowed_tools: ["ask_user", "checklist", "memory_read", "skill"]
 plugins: ["tools-fs", "tools-search", "tools-bash"]
+plugin_permissions:
+  skills: ["prompt-writing-and-qa"]
 tool_sources: {}
 permission_mode:
   read_only: allow
