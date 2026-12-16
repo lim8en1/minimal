@@ -729,7 +729,7 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
                     if (entry.name.rfind(command_prefix, 0) != 0) continue;
                     std::string display = "/" + entry.name + "  ·  " + entry.summary;
                     if (entry.submits_prompt) display += "  (submits a prompt as your turn)";
-                    if (entry.read_only) display += "  (read-only)";
+                    if (entry.read_only) display += "  (runs during a turn)";   // see help_view
                     suggestions.push_back(std::move(display));
                     completions.push_back("/" + entry.name + " ");
                 }

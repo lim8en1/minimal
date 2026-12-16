@@ -49,7 +49,9 @@ std::vector<client::MenuRow> BuildCommandRows(const std::vector<client::CommandC
     for (const auto& entry : entries) {
         std::string label = "/" + entry.name + "  " + entry.summary;
         if (entry.submits_prompt) label += "  (submits a prompt as your turn)";
-        if (entry.read_only) label += "  (read-only)";
+        // Command::ReadOnly: touches no session state, so it answers at once
+        // instead of waiting for the turn -- not "changes nothing" (/secret).
+        if (entry.read_only) label += "  (runs during a turn)";
         if (!client::MatchesFilter(needle, {label})) continue;
         rows.push_back({std::move(label), entry.name, /*header=*/false});
     }

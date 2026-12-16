@@ -133,7 +133,7 @@ TEST_CASE("command rows: every entry, with what kind it is, filtered case-insens
     const auto rows = BuildCommandRows(entries, "");
     REQUIRE(rows.size() == 17);
     CHECK(rows[15].label == "/review  review the diff  (submits a prompt as your turn)");
-    CHECK(rows[16].label == "/cost  spend so far  (read-only)");
+    CHECK(rows[16].label == "/cost  spend so far  (runs during a turn)");
     CHECK(rows[16].id == "cost");
     REQUIRE(BuildCommandRows(entries, "SPEND").size() == 1);
 }
