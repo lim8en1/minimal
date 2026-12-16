@@ -61,6 +61,7 @@ void SessionState::FillCommonLocked(Snapshot& s) const {
     s.turns_started = turns_started_;
     s.turns_ended = turns_ended_;
     s.last_turn_completed = last_turn_completed_;
+    s.last_turn_cancelled = last_turn_cancelled_;
     s.live_view_truncated = live_.view_truncated();
     s.model = model_;
     s.agent_preset = agent_preset_;
@@ -261,6 +262,7 @@ void SessionState::BeginTurnLocked() {
     if (turn_in_flight_) return;
     turn_in_flight_ = true;
     ++turns_started_;
+    last_turn_cancelled_ = false;
 }
 
 void SessionState::EndTurnLocked(bool completed) {
@@ -355,6 +357,7 @@ void SessionState::OnTurnCompleted(const v1::TurnCompletedEvent& evt) {
     live_.EndTurn();
     EndTurnLocked(/*completed=*/true);   // the turn ended, whatever the stop reason
     cancel_requested_ = false;   // the interrupted turn ended -- whatever the stop reason
+    last_turn_cancelled_ = evt.stop_reason() == v1::STOP_REASON_CANCELLED;
     input_tokens_ = evt.usage().input_tokens();
     output_tokens_ = evt.usage().output_tokens();
     cache_read_tokens_ = evt.usage().cache_read_input_tokens();
@@ -607,6 +610,7 @@ void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_las
     // and a pending cancel belongs to the discarded turn.
     window_.Rewind(truncated_to_seq, active_last_seq);
     live_.Clear();
+    last_turn_cancelled_ = false;   // its rows may be the ones just cut
     cancel_requested_ = false;
     // The version bump is the mismatch the refresh state machine refetches.
     ++transcript_version_;

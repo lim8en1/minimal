@@ -65,6 +65,7 @@ plugins::ChatFrame ChatFrameFrom(const SessionState::Snapshot& snapshot) {
         frame.live_segments.push_back(std::move(out));
     }
     frame.streaming_finalized = snapshot.is_streaming_finalized;
+    frame.last_turn_cancelled = snapshot.last_turn_cancelled;
     frame.turn_busy = snapshot.state == SessionStateKind::Thinking ||
                       snapshot.state == SessionStateKind::Working ||
                       snapshot.state == SessionStateKind::Waiting;

@@ -2343,3 +2343,24 @@ TEST_CASE("chat view: rows keep one blank column before the scroll indicator",
     }
     CHECK(screen.PixelAt(kWidth - 1, 19).character != " ");       // the indicator
 }
+
+TEST_CASE("chat view: a cancelled turn is marked until the next one starts",
+          "[chat_view][cancelled]") {
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>();
+    CHECK(RenderElement(view.Render(frame, {}), 60, 10).find("cancelled") == std::string::npos);
+    frame.last_turn_cancelled = true;
+    CHECK(RenderElement(view.Render(frame, {}), 60, 10).find("cancelled") != std::string::npos);
+    frame.turn_busy = true;   // the next turn is under way: nothing to mark
+    CHECK(RenderElement(view.Render(frame, {}), 60, 10).find("cancelled") == std::string::npos);
+}
