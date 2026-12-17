@@ -70,7 +70,8 @@ std::string DefaultServerTarget() {
 
 std::string UsageText() {
     return "usage: minimal [options] [-p PROMPT]\n"
-           "       minimal plugin [...]      plugin configuration (minimal plugin --help)\n"
+           "       minimal plugin [...]      plugin configuration, and calls into a plugin\n"
+           "                                 (minimal plugin --help)\n"
            "       minimal status-bar [...]  the status bar's layout, a sample, and a\n"
            "                                 ui.json block to edit (minimal status-bar --help)\n"
            "\n"

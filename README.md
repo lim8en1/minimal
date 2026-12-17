@@ -97,11 +97,19 @@ id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .s
 minimal --resume "$id"    # attach to the session (and its live subagents)
 ```
 
-`minimal-server` — the server: `--listen <path>`, `--plugin-call <plugin>
-<method> [<json-args>]` (call a plugin's `.rpc` handler once and exit, printing
-the reply — e.g. `--plugin-call cost-tracker refresh_rates` refreshes the cached
-price snapshots), `--check` (validate config and plugins, then exit: 0 when the
-server would start) and `--version`. Normally spawned for you by the first client
+`minimal plugin call <plugin> <method> [<json>]` calls a plugin through the
+running server (spawning one if none runs) and prints its JSON answer;
+`minimal plugin subscribe ...` prints its pushes, one line each. The cost of a
+`-p` run, live and final:
+
+```sh
+minimal plugin subscribe cost-tracker totals | jq -c --arg id "$id" 'select(.session_id == $id)'
+minimal plugin call cost-tracker totals "{\"session_id\": \"$id\"}"
+minimal plugin call cost-tracker refresh_rates    # fetch fresh prices now
+```
+
+`minimal-server` — the server: `--listen <path>`, `--check` (validate config
+and plugins, then exit: 0 when the server would start) and `--version`. Normally spawned for you by the first client
 that needs it; it exits on its own once nothing has used it for a while
 (sessions stay resumable for `sessions.detached_idle_ttl_seconds`, default 30 min).
 

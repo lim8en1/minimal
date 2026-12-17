@@ -53,8 +53,8 @@ std::vector<RateSourceSettings> DefaultRateSources();
 // the RateTable's config tier (ParseRateTable owns the entry schema).
 struct CostSettings {
     // The pricing snapshots the plugin fetches (at server start when a cached
-    // snapshot is stale, from --plugin-call cost-tracker refresh_rates, and
-    // through the .rpc service's refresh_rates), highest priority first: a
+    // snapshot is stale, and through the .rpc service's refresh_rates --
+    // `minimal plugin call cost-tracker refresh_rates`), highest priority first: a
     // model priced by several resolves to the earliest. Replacing the list
     // replaces it whole; an empty list fetches nothing.
     std::vector<RateSourceSettings> rate_sources = DefaultRateSources();
@@ -62,8 +62,8 @@ struct CostSettings {
     // the transfer stalls.
     int rates_fetch_timeout_ms = static_cast<int>(kDefaultRatesFetchTimeout.count());
     // How stale the cached snapshot may be before a server start fetches
-    // again: 7 by default, 0 to fetch on every start. The CLI's
-    // --plugin-call cost-tracker refresh_rates ignores this gate -- it always fetches.
+    // again: 7 by default, 0 to fetch on every start. The .rpc refresh_rates
+    // method ignores this gate -- it always fetches.
     int rates_refresh_days = kDefaultRatesRefreshDays;
     // The operator's own price table ({"<model>": {...}}), highest precedence
     // over the bundled and fetched ones; parsed by the rate table itself.

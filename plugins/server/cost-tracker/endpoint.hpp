@@ -9,8 +9,8 @@
 //     the caller sees the same failed call ".rpc" gave it.
 //   - Subscribe("totals", _) attaches the stream to the push hub
 //     (totals_hub.hpp); anything else is refused (NOT_FOUND).
-// ".rpc" stays Provided too: the server's --plugin-call flag resolves
-// it directly (src/server/main.cpp).
+// ".rpc" stays Provided too: the convention's handler for a server-side
+// caller that resolves it directly.
 
 #include <memory>
 #include <string>

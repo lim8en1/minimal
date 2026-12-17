@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -488,13 +489,15 @@ public:
     // pair; the server dispatches through the ServiceRegistry.
 
     // One call, one JSON answer. status not-ok covers unknown plugin / refused
-    // method / endpoint throw -- the message names which.
+    // method / endpoint throw -- the message names which. `deadline` is the
+    // UI's bound by default; a shell caller waiting on real work passes its own.
     struct PluginCallResult {
         std::string json_payload;
         grpc::Status status;
     };
     PluginCallResult PluginCall(const std::string& plugin_name, const std::string& method,
-                                const std::string& json_payload);
+                                const std::string& json_payload,
+                                std::chrono::milliseconds deadline = kPluginCallDeadline);
 
     SubscribeOutcome PluginSubscribe(const std::string& plugin_name, const std::string& method,
                                      const std::string& json_payload,

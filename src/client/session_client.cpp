@@ -276,9 +276,10 @@ grpc::Status SessionClient::DeleteSession(const std::string& session_id) {
 
 SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plugin_name,
                                                           const std::string& method,
-                                                          const std::string& json_payload) {
+                                                          const std::string& json_payload,
+                                                          std::chrono::milliseconds deadline) {
     grpc::ClientContext context;
-    context.set_deadline(In(kPluginCallDeadline));
+    context.set_deadline(In(deadline));
     v1::PluginCallRequest request;
     request.set_plugin_name(plugin_name);
     request.set_method(method);
