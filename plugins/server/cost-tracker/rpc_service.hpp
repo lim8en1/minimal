@@ -18,8 +18,9 @@
 //   list   {}                    -> {"sessions": [totals...]}   every session
 //                                   (per-session, no roll-up)
 //   refresh_rates {}             -> fetches every rate source's snapshot now;
-//                                   same path as the startup auto-refresh and
-//                                   the server's --plugin-call flag.
+//                                   same path as the startup auto-refresh;
+//                                   `minimal plugin call cost-tracker
+//                                   refresh_rates` from a shell.
 //                                   Returns {"updated": N, "sources": [{"name",
 //                                   "updated": N, "error"?}...], "fetched_at":
 //                                   "...", "warning": "..."} or !ok with the

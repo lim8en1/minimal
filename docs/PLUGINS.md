@@ -28,7 +28,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir, project, and `.opencode/commands/`; opencode-syntax desugaring — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
 | `checklist` | Tool `checklist` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to |
 | `signals-message` | Tool `message_session` (cross-session messaging on the core `signals` service) |
-| `cost-tracker` | Command `/cost`; startup auto-refresh of pricing snapshots (also `--plugin-call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to |
+| `cost-tracker` | Command `/cost`; startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to |
 | `session-titler` | Session observer that auto-titles sessions (~100 tokens/session spend). **Ships disabled** |
 | `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugin_permissions.skills`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
 | `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.agents/memory/`, learned `SKILL.md`s) under one token budget; every saved entry is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. See its README |
@@ -227,6 +227,20 @@ key removes the file. The work runs in `minimal-server plugin ...`,
 which opens plugins for their config symbols only — no registration, no
 storage — so it is safe beside a running server. A secret field's literal
 value is shown as `****`; a `secret:`/`env:` reference is shown as written.
+
+### Calling a plugin from a shell: `minimal plugin call|subscribe`
+
+```
+minimal plugin call <plugin> <method> [<json>]       # one PluginCall; prints the JSON answer
+minimal plugin subscribe <plugin> <method> [<json>]  # one PluginSubscribe; a JSON line per push
+```
+
+Both reach the plugin's endpoint (or `.rpc` handler) through the running
+server — spawned if none runs, like `minimal -p` — so they work beside live
+sessions and see their state. The payload defaults to `{}`. `subscribe` runs
+until the server ends the stream or stdout closes; the `{"type":"heartbeat"}`
+keep-alive is not printed. A refused call exits 1, no server 69. Example: the
+cost of a running `-p` session (cost-tracker's README, "From a shell").
 
 ## Writing a third-party plugin
 

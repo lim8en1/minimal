@@ -164,13 +164,6 @@ static int RunServer(int argc, char** argv) {
     std::signal(SIGTERM, OnShutdownSignal);
 
     std::filesystem::path socket_path = minimal::common::DefaultSocketPath();
-    // --plugin-call <plugin> <method> [<json-args>]: a one-shot call into a
-    // plugin's "<plugin>.rpc" handler (plugin_rpc.hpp), run after plugins load
-    // and before listening -- e.g. `--plugin-call cost-tracker refresh_rates`.
-    struct PluginCall {
-        std::string plugin, method, args = "{}";
-    };
-    std::optional<PluginCall> plugin_call;
     // --check: start up through config, plugin load, the sanity check and the
     // preset registry, then exit -- 0 when the server would serve, 1 when not.
     bool check_only = false;
@@ -187,15 +180,6 @@ static int RunServer(int argc, char** argv) {
             // server or a plugin spawns keeps it open past our exit.
             const int fd = std::atoi(argv[++i]);
             if (fd > STDERR_FILENO) ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) | FD_CLOEXEC);
-        } else if (std::strcmp(argv[i], "--plugin-call") == 0) {
-            if (i + 2 >= argc) {
-                std::fprintf(stderr,
-                             "minimal-server: --plugin-call needs <plugin> <method> [<json-args>]\n");
-                return 2;
-            }
-            plugin_call = PluginCall{argv[i + 1], argv[i + 2]};
-            i += 2;
-            if (i + 1 < argc && argv[i + 1][0] != '-') plugin_call->args = argv[++i];
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("minimal-server %s\n", minimal::common::Version());
             return 0;
@@ -206,8 +190,8 @@ static int RunServer(int argc, char** argv) {
             // A typo'd flag must not silently start the server on the default
             // socket (--listen mistyped means a second server nobody addressed).
             std::fprintf(stderr,
-                         "minimal-server: unknown argument '%s' (known: --listen <path>, "
-                         "--plugin-call <plugin> <method> [<json-args>], --check, --version)\n",
+                         "minimal-server: unknown argument '%s' (known: --listen <path>, --check, "
+                         "--version)\n",
                          argv[i]);
             return 2;
         }
@@ -575,32 +559,6 @@ static int RunServer(int argc, char** argv) {
     // is what makes unguarded Find from session workers and the command pool
     // safe. A runtime Provide is logged and ignored (the registry's own rule).
     services.Seal();
-
-    // --plugin-call: load plugins exactly as a normal start does, call the
-    // named plugin's .rpc handler once, print the reply, and exit before
-    // listening. Reached through the same sealed registry the PluginCall RPC
-    // dispatches through, so core names no plugin: a disabled or failed one
-    // is an error, not a link dependency.
-    if (plugin_call) {
-        void* raw = services.Find(minimal::plugins::PluginRpcServiceName(plugin_call->plugin));
-        if (raw == nullptr) {
-            std::fprintf(stderr, "%s: not loaded, disabled, or has no .rpc handler\n",
-                         plugin_call->plugin.c_str());
-            return 1;
-        }
-        // The .rpc convention's handler type (see plugin_rpc.hpp): the name
-        // registry guarantees what sits under "<plugin>.rpc" is one.
-        const auto reply = static_cast<minimal::plugins::PluginRpcHandler*>(raw)->Handle(
-            plugin_call->method, plugin_call->args);
-        if (!reply.ok) {
-            std::fprintf(stderr, "%s\n", reply.error.c_str());
-            return 1;
-        }
-        std::printf("%s\n", reply.payload.c_str());
-        return 0;
-        // The exit cascade joins any plugin worker (e.g. an observer-owned
-        // startup task) with plugin storage still alive.
-    }
 
     // The project-scoped half of the /-command catalog (docs/COMMANDS_HOWTO.md
     // §2): unlike `commands` above, this is never populated here -- there is

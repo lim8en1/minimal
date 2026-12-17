@@ -9,9 +9,8 @@
 //   - "cost-tracker.tracking" exposes read-only totals to other server-side
 //     plugins through the §2.2 service channel;
 //   - "cost-tracker.rpc" serves the same state as JSON over the generic
-//     PluginCall channel -- the data path the future UI view consumes -- and
-//     its refresh_rates method is what the server's --plugin-call
-//     flag drives;
+//     PluginCall channel -- the data path cost-view and `minimal plugin
+//     call` consume -- including the on-demand refresh_rates;
 //   - the startup auto-refresh (rates_refresh.hpp) fetches the configured
 //     rate_sources' pricing snapshots when the cached ones are older than
 //     CostSettings::rates_refresh_days -- the opt-in network rule's
@@ -29,8 +28,7 @@
 // PRICING. config > each fetched rate source in list order > bundled: the
 // user's "rates" slice in plugins.json, the snapshots of rate_sources
 // (OpenRouter then LiteLLM by default, each cached by the startup
-// auto-refresh, the --plugin-call cost-tracker refresh_rates flag, or the
-// .rpc service's refresh_rates), and the seeded cost-rates.json in the
+// auto-refresh or the .rpc service's refresh_rates), and the seeded cost-rates.json in the
 // config dir (bundled/ treatment: user-editable text, never overwritten,
 // never compiled in). Keys are model ids -- the ccusage convention. A model with no rate
 // anywhere, and a turn whose usage the backend reported as all zeros (the
@@ -251,8 +249,7 @@ void minimal_plugin_register_services(
     registry.Provide(minimal::cost_tracker::kCostTrackingServiceName, &tracking);
 
     // The PluginCall dispatch target, under the "<plugin_name>.rpc" convention
-    // (see minimal/plugins/plugin_rpc.hpp). The server's --plugin-call
-    // flag resolves this one directly.
+    // (see minimal/plugins/plugin_rpc.hpp).
     registry.Provide(minimal::plugins::PluginRpcServiceName(minimal::cost_tracker::kPluginName),
                      SharedRpc().get());
 

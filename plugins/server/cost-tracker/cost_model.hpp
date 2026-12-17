@@ -9,8 +9,9 @@
 //   2. the fetched snapshots, one tier per entry of CostSettings::rate_sources
 //      in list order, each cached in this plugin's storage under its own key
 //      by the startup auto-refresh (a server start fetches when a cached
-//      snapshot is older than rates_refresh_days; --plugin-call cost-tracker
-//      refresh_rates and the .rpc refresh_rates method fetch on demand);
+//      snapshot is older than rates_refresh_days; the .rpc refresh_rates
+//      method -- `minimal plugin call cost-tracker refresh_rates` -- fetches
+//      on demand);
 //   3. the seeded bundled snapshot (cost-rates.json in the config dir).
 //
 // The default list puts OpenRouter above LiteLLM because the wire ids an
@@ -204,7 +205,7 @@ public:
 
     // Re-reads every fetched snapshot from storage and swaps them in. Called
     // at registration and after every fetch (the startup auto-refresh, the
-    // --plugin-call cost-tracker refresh_rates one-shot, the .rpc refresh_rates method). A
+    // .rpc refresh_rates method). A
     // missing or corrupt blob clears only THAT tier -- one corrupt snapshot
     // must not lose the others.
     void RefreshFetched();

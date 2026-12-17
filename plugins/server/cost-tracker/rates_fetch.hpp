@@ -1,8 +1,7 @@
 #pragma once
 
 // The one implementation of the snapshot fetch, shared by the startup
-// auto-refresh, the server's --plugin-call one-shot, and the .rpc
-// service's refresh_rates method. Every source in CostSettings::rate_sources
+// auto-refresh and the .rpc service's refresh_rates method. Every source in CostSettings::rate_sources
 // is fetched, each cached under its own storage key. The fetches are bounded
 // (rates_fetch_timeout_ms per source) and run beside a turn at worst -- never
 // inside one.
@@ -12,8 +11,7 @@
 // price. Only when EVERY source fails does the outcome carry an error.
 //
 // Runs on a plugin-owned background thread (the startup auto-refresh) or a
-// gRPC handler thread (--plugin-call cost-tracker refresh_rates / refresh_rates) -- blocking is
-// acceptable there.
+// gRPC handler thread (refresh_rates) -- blocking is acceptable there.
 
 #include <functional>
 #include <string>

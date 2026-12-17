@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/session_client.hpp"
@@ -47,6 +48,12 @@ SessionClient::CreateOptions DefaultCreateOptions();
 // after printing the one shared diagnostic.
 std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool autospawn,
                                                bool allow_version_mismatch);
+
+// `minimal plugin call|subscribe ...` (plugin_rpc_command.cpp): `args` is
+// everything after "plugin". The rest of `minimal plugin` is configuration
+// (RunPluginCommand).
+bool IsPluginRpcCommand(const std::vector<std::string>& args);
+int RunPluginRpcCommand(const std::vector<std::string>& args);
 
 int RunHeadless(const HeadlessOptions& options);
 int RunListSessions(const HeadlessOptions& options);

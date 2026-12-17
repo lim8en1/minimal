@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <string>
+#include <vector>
 
 #include "client_entry.hpp"
 #include "minimal/client/cli_args.hpp"
@@ -33,7 +35,7 @@ int main(int argc, char** argv) {
     std::signal(SIGPIPE, SIG_IGN);
 
     // `minimal plugin ...` / `minimal status-bar`: subcommands, not flags
-    // (plugin_command.hpp, status_bar_command.hpp). Their stdout is their
+    // (plugin_command.hpp, plugin_rpc_command.cpp, status_bar_command.hpp). Their stdout is their
     // output, so logging goes to the client log and stderr -- configured
     // first, like everything else, and inside the same safety net: a throw
     // (no $HOME, a broken file) is a message and an exit code, not SIGABRT.
@@ -48,8 +50,10 @@ int main(int argc, char** argv) {
             if (!logging_error.empty()) {
                 minimal::common::DefaultLogger().warn("logging: {}", logging_error);
             }
-            return plugin_command ? minimal::client::RunPluginCommand({argv + 2, argv + argc})
-                                  : minimal::client::RunStatusBarCommand({argv + 2, argv + argc});
+            const std::vector<std::string> args(argv + 2, argv + argc);
+            if (!plugin_command) return minimal::client::RunStatusBarCommand(args);
+            return IsPluginRpcCommand(args) ? RunPluginRpcCommand(args)
+                                            : minimal::client::RunPluginCommand(args);
         } catch (const std::exception& error) {
             std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
             return kInternalError;

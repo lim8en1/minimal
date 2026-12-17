@@ -23,7 +23,11 @@ constexpr const char* kUsage =
     "       minimal plugin <name> [--json]               show a plugin's config\n"
     "       minimal plugin get <name> <key> [--json]     one value\n"
     "       minimal plugin set <name> <key> <value>      set a value\n"
-    "       minimal plugin unset <name> <key>            back to the default\n";
+    "       minimal plugin unset <name> <key>            back to the default\n"
+    "       minimal plugin call <name> <method> [<json>] one call to the running server's\n"
+    "                                                    plugin (spawned if none runs)\n"
+    "       minimal plugin subscribe <name> <method> [<json>]\n"
+    "                                                    its pushes, one JSON line each\n";
 
 struct Located {
     std::string name;  // the module's stem: plugins.d/<name>.json

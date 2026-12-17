@@ -97,8 +97,8 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
     // shared state between the calls), so running them one after the other
     // would sum worst-case latency for no reason. This matters most on the
     // paths that block a human or the whole process on the result: startup
-    // auto-refresh, `--plugin-call cost-tracker refresh_rates`, and the `.rpc
-    // refresh_rates` handler thread all run through here.
+    // auto-refresh and the `.rpc refresh_rates` handler thread (`minimal
+    // plugin call cost-tracker refresh_rates`) both run through here.
     std::vector<std::map<std::string, Rate>> fetched(sources.size());
     outcome.sources.resize(sources.size());
     {

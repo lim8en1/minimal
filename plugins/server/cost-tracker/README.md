@@ -22,13 +22,10 @@ only writer).
   A source added to `rate_sources` has no snapshot yet, so the next start
   fetches; one removed or renamed has its cached snapshot deleted at that
   start (`dropped the cached prices of …`) -- its prices no longer count.
-- **Server flag**: `minimal-server --plugin-call cost-tracker refresh_rates` — fetch every pricing
-  snapshot now and exit (bypasses the staleness gate). The manual escape
-  hatch the old `/cost-update-rates` command was; there is no TUI command for
-  refreshing prices.
 - **RPC service**: `cost-tracker.rpc` — serves the same state as JSON over the
-  generic PluginCall channel; its `refresh_rates` method is what the server
-  flag drives.
+  generic PluginCall channel: `totals {"session_id"}`, `list {}`, and
+  `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
+  staleness gate; there is no TUI command for refreshing prices).
 - **Endpoint**: `cost-tracker.endpoint` — the UI data path
   ([cost-view](../../client/cost-view/)). `PluginCall` answers the `.rpc`
   methods; `PluginSubscribe("totals")` streams `{"type":"totals", ...}` for
@@ -41,6 +38,26 @@ only writer).
   never overwritten, never compiled into the plugin.
 - The model has no tool here: cost is the operator's business.
 
+## From a shell
+
+`minimal plugin call|subscribe` reach the endpoint through the running server
+(spawned if none runs), so they work beside a live session -- a headless
+`minimal -p` run included:
+
+```sh
+# live: a line per change (each provider round, each turn), subagents rolled up
+minimal plugin subscribe cost-tracker totals | jq -c --arg id "$id" 'select(.session_id == $id)'
+# now, or after the run: the session's totals
+minimal plugin call cost-tracker totals '{"session_id": "<id>"}'
+# fetch fresh prices now
+minimal plugin call cost-tracker refresh_rates
+```
+
+`totals` merges the running turn's finished provider rounds (`"in_flight":
+true`), so it moves during a turn; a round still streaming has no usage yet.
+`$id` is the `session_id` of `-p --output-format jsonl`'s first line (or the
+`[session ...]` line text mode prints on stderr).
+
 ## Pricing
 
 Tiers, config > each fetched source in `rate_sources` order > bundled, all
@@ -48,9 +65,8 @@ resolved through ONE RateTable so a report can never disagree with itself:
 
 1. The user's `rates` in `plugins.d/cost-tracker.json` (below).
 2. One fetched snapshot per `rate_sources` entry, first entry first, each
-   cached under its own name by the startup auto-refresh, the
-   `--plugin-call cost-tracker refresh_rates` flag, or the `.rpc` service's
-   `refresh_rates` method (keys are model ids — the ccusage convention; a
+   cached under its own name by the startup auto-refresh or the `.rpc`
+   service's `refresh_rates` method (keys are model ids — the ccusage convention; a
    cached snapshot from an earlier run is picked up at startup). The default
    list is OpenRouter, then LiteLLM: the wire ids an OpenRouter-shaped
    provider sends ARE OpenRouter slugs, so OpenRouter's own price for that
@@ -97,7 +113,7 @@ optional; an absent or partial config object is normal rather than an error.
 | `rates` | *(none)* | Per-model rate overrides, the RateTable's config tier. Keys are model ids -- the name the provider sends, not `<provider>/<model>`; each entry takes `input`, `output`, `cache_read`, `cache_write` in $ per million tokens, all optional. A negative or non-number price is refused, naming the entry. Applied live. In `/config` each model is its own row; its id is picked from the server's models. |
 | `rate_sources` | OpenRouter `/api/v1/models`, then LiteLLM's catalog on GitHub | What the fetch (startup auto-refresh, the flag, the `.rpc` method) reads, highest priority first. Setting it replaces the whole list; `[]` fetches nothing. Each entry: `format` (required, above), `url` (required), `name` (defaults to `format`; must be unique — it keys the cached snapshot, so two sources of one format need names), `api_key` (optional key reference — `"secret:NAME"`, `"env:NAME"`, `"secret:<plugin>:NAME"` or a literal, docs/CONFIGURATION.md § Secrets — sent as `Authorization: Bearer`; a stored secret is read per fetch). Restart to apply. |
 | `rates_fetch_timeout_ms` | `30000` | Every fetch — the startup auto-refresh included — is bounded even when the transfer stalls. |
-| `rates_refresh_days` | `7` | How stale a cached snapshot may be before a server start fetches again. `0` fetches on every start; the `--plugin-call cost-tracker refresh_rates` flag always fetches regardless. |
+| `rates_refresh_days` | `7` | How stale a cached snapshot may be before a server start fetches again. `0` fetches on every start; `refresh_rates` always fetches regardless. |
 
 ## Notes
 
