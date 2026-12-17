@@ -13,11 +13,13 @@
 // each TEST_CASE as its own process, so the env writes stay contained.
 
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -347,4 +349,51 @@ TEST_CASE("a spawned server that fails at startup is reported at once, with its 
     for (const auto& line : progress) all += line + "\n";
     CHECK(all.find("exited during startup") != std::string::npos);
     CHECK(all.find("settings.json: memory: must be an object") != std::string::npos);
+}
+
+TEST_CASE("two clients finding no server at once spawn one, and both reach it",
+          "[server_spawn][e2e]") {
+    // Unserialized, both spawned: the second server died on plugins.db's lock
+    // and its client reported a failed start beside a server coming up.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    const auto socket_path = minimal::common::DataDir() / "spawn-race.sock";
+    const std::string target = "unix://" + socket_path.string();
+
+    struct Outcome {
+        bool up = false;
+        bool spawned = false;
+        std::vector<std::string> progress;
+    };
+    Outcome first, second;
+    const auto run = [&target](Outcome& out) {
+        out.up = EnsureServerRunning(
+            target, SpawnOptions{},
+            [&out](const std::string& line) { out.progress.push_back(line); }, &out.spawned);
+    };
+    std::thread a(run, std::ref(first));
+    std::thread b(run, std::ref(second));
+    a.join();
+    b.join();
+    for (const auto& line : first.progress) UNSCOPED_INFO("first: " << line);
+    for (const auto& line : second.progress) UNSCOPED_INFO("second: " << line);
+
+    CHECK(first.up);
+    CHECK(second.up);
+    CHECK(first.spawned != second.spawned);
+
+    // Stop it rather than wait out its idle exit.
+    client::SessionClient client{target};
+    REQUIRE(client.WaitForConnected(5s));
+    const auto info = client.GetServerInfo();
+    REQUIRE(info.status.ok());
+    ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (std::filesystem::exists(socket_path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
 }

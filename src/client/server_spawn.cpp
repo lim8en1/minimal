@@ -4,6 +4,7 @@
 #include <limits>
 #include <poll.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -13,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <thread>
 
 #include <grpcpp/create_channel.h>
 
@@ -178,6 +180,42 @@ std::string NewLogTail(const std::string& log_path, std::uintmax_t offset) {
     return fatal.empty() ? rest : fatal;
 }
 
+// The cross-client spawn lock (server_spawn.hpp, EnsureServerRunning). flock,
+// not fcntl: an flock belongs to the open file description, so two clients in
+// one process exclude each other too, and it dies with its holder -- a client
+// killed mid-spawn never wedges the next. The file is never unlinked:
+// removing a lock file races the next opener onto a different inode.
+class SpawnLock {
+public:
+    explicit SpawnLock(const std::filesystem::path& socket_path)
+        : fd_(::open((socket_path.string() + ".spawn.lock").c_str(),
+                     O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR)) {}
+    ~SpawnLock() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+    SpawnLock(const SpawnLock&) = delete;
+    SpawnLock& operator=(const SpawnLock&) = delete;
+
+    // A lock that cannot be taken at all (the file would not open, the
+    // filesystem refuses flock) counts as held: it narrows a race, it must
+    // never be the reason a server does not start.
+    bool TryAcquire() {
+        if (fd_ < 0 || ::flock(fd_, LOCK_EX | LOCK_NB) == 0) return true;
+        return errno != EWOULDBLOCK && errno != EINTR;
+    }
+
+    bool AcquireBy(std::chrono::steady_clock::time_point deadline) {
+        while (!TryAcquire()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(kServerStartupPoll);
+        }
+        return true;
+    }
+
+private:
+    int fd_;
+};
+
 // A probe channel of our own: the caller's SessionClient may not exist yet, and
 // its channel would connect lazily anyway. Reachable == listening, which is
 // what "the server is up" means here (the bind happens after plugin load and
@@ -279,15 +317,39 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     const std::string binary = LocateServerBinary();
     if (binary.empty() || !socket_path) return false;
 
-    say("no server at " + target + "; starting " + binary);
-    // The log's parent has to exist before the grandchild's open(O_CREAT):
-    // DataDir() is where the server would create it anyway, but the redirect
-    // happens first -- a missing directory would silently swallow the child's
-    // diagnostics entirely.
+    // The log's parent has to exist before the grandchild's open(O_CREAT),
+    // and the socket's before the spawn lock beside it: the server would
+    // create both anyway, but these opens happen first -- a missing directory
+    // would silently swallow the child's diagnostics entirely.
     {
         std::error_code ec;
         std::filesystem::create_directories(common::DataDir(), ec);
+        std::filesystem::create_directories(socket_path->parent_path(), ec);
     }
+
+    SpawnLock spawn_lock(*socket_path);
+    if (!spawn_lock.TryAcquire()) {
+        say("another minimal client is starting a server at " + target + "; waiting for it");
+        if (!spawn_lock.AcquireBy(std::chrono::steady_clock::now() + options.startup_timeout)) {
+            say("the other client's server start did not finish within " +
+                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                   options.startup_timeout)
+                                   .count()) +
+                "s; see " + SpawnedServerLogPath());
+            return false;
+        }
+    }
+    // Re-probed under the lock: whoever held it may have just brought the
+    // server up. No socket file means nothing listens -- skip the probe's
+    // timeout on the common no-race path.
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(*socket_path, ec) && Reachable(target, kServerProbeTimeout)) {
+            return true;
+        }
+    }
+
+    say("no server at " + target + "; starting " + binary);
     const std::string log_path = SpawnedServerLogPath();
     std::error_code size_ec;
     const auto log_offset = std::filesystem::exists(log_path, size_ec)

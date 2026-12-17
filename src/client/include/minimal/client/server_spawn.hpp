@@ -51,6 +51,12 @@ std::string LocateServerBinary();
 // empty. Returns whether the target is reachable on return. `spawned`, when
 // given, is set to whether a server was started (a failure after a spawn has
 // already been explained through `progress`).
+//
+// Concurrent clients spawn ONE server: the spawn is serialized on
+// `<socket>.spawn.lock`, and a client that waited for it re-probes before
+// spawning. Unserialized, two runs that both found no server each started
+// one, and the loser died on plugins.db's lock while its client reported a
+// failed start beside a server that was coming up.
 bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                          const std::function<void(const std::string&)>& progress = {},
                          bool* spawned = nullptr);
