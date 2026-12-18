@@ -257,9 +257,8 @@ TEST_CASE("resume without -p opens the TUI on the stored session", "[client_args
 }
 
 TEST_CASE("TUI resume refuses the per-turn override flags", "[client_args][resume]") {
-    // The stored row's preset/model govern a resumed session, and a TUI
-    // resume has no single turn to borrow --agent/--model FOR -- a headless
-    // resume does (the two tests above/below its TurnOverrides path).
+    // A live session the TUI attaches to has no resume request to carry
+    // them; /agent and /model in the opened tab do the same job.
     SECTION("--agent") {
         const auto parsed = Parse({"--resume", "01ARZ3", "--agent", "plan"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
@@ -272,12 +271,9 @@ TEST_CASE("TUI resume refuses the per-turn override flags", "[client_args][resum
     }
 }
 
-TEST_CASE("resume and agent flags combine: the agent borrows the resumed turn only", "[client_args][resume]") {
-    // Used to be an error ("a resumed session keeps the preset it was stored
-    // with"); the per-turn override path made --agent on a resume meaningful
-    // without an identity change: the stored row's preset still governs the
-    // session, and the named preset applies to the one turn a headless resume
-    // runs (RunTurn's TurnOverrides).
+TEST_CASE("resume and agent flags combine headless: the agent replaces the stored preset", "[client_args][resume]") {
+    // The named preset rides the resume request and replaces the stored one
+    // durably -- the way back into a session whose preset was deleted.
     const auto parsed = Parse({"-p", "hi", "--resume", "01ARZ3", "--agent", "plan"});
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.resume_session_id == "01ARZ3");

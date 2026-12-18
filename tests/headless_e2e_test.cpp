@@ -651,6 +651,30 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
           "the answer is 42");
 }
 
+TEST_CASE("a headless resume naming a preset reopens a session whose preset was deleted",
+          "[headless][resume]") {
+    // `minimal --resume <id> --agent main -p ...`: the agent rides the resume
+    // request (it used to ride only the turn, which never ran -- the session
+    // could not even be built on its stored preset).
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("back"),
+                   TextStream("back", llm::StopReason::EndTurn));
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
+                                               (fixture.dir / "work").string(), "deleted");
+
+    client::SessionClient::CreateOptions resume;
+    resume.resume_session_id = row.session_id;
+    resume.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    CHECK_FALSE(fixture.client->CreateSession(resume).status.ok());
+
+    resume.agent_preset = "main";
+    const auto resumed = fixture.client->CreateSession(resume);
+    REQUIRE(resumed.status.ok());
+    CHECK(resumed.session_id == row.session_id);
+    CHECK(fixture.db->GetSession(row.session_id)->agent_preset == "main");
+}
+
 TEST_CASE("truncating a name at a byte limit never splits a UTF-8 character",
           "[client][utf8]") {
     // CreateSessionRequest.name is a proto3 string: the SERVER's parser rejects

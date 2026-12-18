@@ -82,7 +82,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | `--peek SESSION_ID` | watch a running session's events (`text` or `jsonl`) without taking part: no turn, no prompt answers, and leaving only detaches; stops at the next `turn_completed`, or with `--follow` when the session ends; never starts a server |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
-| `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it applies to the resumed turn only (requires `-p`) |
+| `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
 | `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one; a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
