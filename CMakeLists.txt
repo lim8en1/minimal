@@ -439,14 +439,17 @@ endif()
 # parser.c, so vendoring means compiling two C files, not running the
 # tree-sitter CLI/Node toolchain.
 #
-# Pinned to a tag: this repo publishes releases. SOURCE_SUBDIR
+# Pinned to the commit release tag v0.25.1 resolved to (2026-08; ABI 14/15,
+# loads into tree-sitter core >= 0.24), fetched as its source tarball and
+# checked against the SHA-256 -- cmake/TreeSitterGrammars.cmake says why not a
+# git clone. SOURCE_SUBDIR
 # points at a directory that does not exist, which stops MakeAvailable from
 # add_subdirectory-ing the grammar's own CMakeLists -- that file is written for
 # standalone distribution (BUILD_SHARED_LIBS ON, a tree-sitter-CLI regeneration
 # rule) and we want neither. We compile the two C files ourselves below.
 FetchContent_Declare(tree_sitter_bash
-    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-bash.git
-    GIT_TAG        v0.25.1  # 2026-08; ABI 14/15, loads into tree-sitter core >= 0.24
+    URL            https://github.com/tree-sitter/tree-sitter-bash/archive/a06c2e4415e9bc0346c6b86d401879ffb44058f7.tar.gz
+    URL_HASH       SHA256=879e8951ea2cc82455407e3eda0293319657ec53e83191e0fb5a67430d10d804
     SOURCE_SUBDIR  cmake/no-upstream-build)
 FetchContent_MakeAvailable(tree_sitter_bash)
 

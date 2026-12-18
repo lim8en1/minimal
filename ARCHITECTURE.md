@@ -1376,7 +1376,7 @@ public:
 };
 ```
 
-The grammars are pinned and compiled by `cmake/TreeSitterGrammars.cmake` (FetchContent, tag-pinned with the resolved commit recorded; each grammar is just its generated `parser.c` plus an optional external scanner, so the grammar repos' own CMake is deliberately not run). Note that keywords are *anonymous* nodes in tree-sitter grammars (`"return"`, `"if"` — string literals in the grammar), so the rule tables apply to anonymous node types as well; named-node-only matching would color no keyword at all.
+The grammars are pinned and compiled by `cmake/TreeSitterGrammars.cmake` (FetchContent, each pinned to the commit its release tag resolved to and fetched as that commit's tarball under a SHA-256; each grammar is just its generated `parser.c` plus an optional external scanner, so the grammar repos' own CMake is deliberately not run). Note that keywords are *anonymous* nodes in tree-sitter grammars (`"return"`, `"if"` — string literals in the grammar), so the rule tables apply to anonymous node types as well; named-node-only matching would color no keyword at all.
 
 The highlighter never hardcodes a color; the theme supplies one per `HighlightCategory`, keeping highlighting and theming separate.
 
