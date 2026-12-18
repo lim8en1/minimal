@@ -180,8 +180,8 @@ struct SessionParams {
     std::string signal_context;
     // Borrowed; outlives every session. Set by ApplySignals only when the request
     // declared selectors and a router is configured; null otherwise.
-    // CreateResolved adds the default "sessions" subscription on top
-    // (SessionRegistry::Options::session_messages), subagents included.
+    // CreateResolved adds the router's default subscriptions on top
+    // (SignalService::AddDefaultSubscription), subagents included.
     // CreateResolved uses this to register the session's subscriptions
     // atomically with making it findable (inside the same registry-mutex
     // critical section as the sessions_ insertion), closing the window

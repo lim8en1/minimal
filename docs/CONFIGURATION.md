@@ -94,7 +94,6 @@ Full example (`bundled/settings.json`):
 | `small_model` | string | `""` | opencode-compat: `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable → each session compacts on its own model. The summarizer reads the whole working history, so the small model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse |
 | `default_subagent_model` | string | `""` | `"<provider>/<model>"` for spawned subagents whose preset declares no `model:`; unset/unresolvable → children run on the parent's model |
 | `max_concurrent_subagents` | int | `4` | ≥ 0; `0` (subagents disabled) or `> 8` → warning |
-| `session_messages` | bool | `true` | every session -- top-level, resumed and subagent -- can be messaged by another through `message_session` (the internal `sessions` signal source), without `--signals sessions`; a message wakes an idle session. `false`: a session receives only the signals its creation declared |
 | `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume (`sessions.pause_auto_resume_on_submit`) |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |

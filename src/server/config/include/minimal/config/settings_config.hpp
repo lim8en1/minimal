@@ -174,12 +174,6 @@ struct SettingsConfig {
     // send. A wake is a real provider call, so an operator can turn it off.
     // Per-session, resolved at creation; never changes mid-life.
     bool background_wake = true;
-    // Whether every session -- top-level, resumed, subagent -- can be messaged
-    // by another (message_session, the internal "sessions" signal source)
-    // without declaring the subscription itself. On by default: parent and
-    // children talk, and an idle session wakes to answer. Off, a session
-    // receives only what its CreateSessionRequest.signals names.
-    bool session_messages = true;
     // Whether a user turn submitted while the session is PAUSED auto-resumes
     // it. On by default: the message IS the intent to continue. Per-session,
     // resolved at creation like background_wake.

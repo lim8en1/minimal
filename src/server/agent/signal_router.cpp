@@ -325,6 +325,21 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
     return any ? Delivery::kDelivered : Delivery::kDropped;
 }
 
+bool SignalRouter::AddDefaultSubscription(const std::string& selector, std::string& error) {
+    if (!CheckSelector(selector, error)) return false;
+    std::lock_guard<std::mutex> lock(mu_);
+    if (std::find(default_selectors_.begin(), default_selectors_.end(), selector) ==
+        default_selectors_.end()) {
+        default_selectors_.push_back(selector);
+    }
+    return true;
+}
+
+std::vector<std::string> SignalRouter::DefaultSelectors() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return default_selectors_;
+}
+
 bool SignalRouter::CheckSelector(const std::string& selector, std::string& error,
                                  std::string* channel) const {
     // Split on the FIRST '/': "ci/build.completed" is channel "ci", signal

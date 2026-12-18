@@ -49,6 +49,7 @@ public:
         delivered.push_back({channel, signal, content, meta});
         return agent::SignalDelivery::kDelivered;
     }
+    bool AddDefaultSubscription(const std::string&, std::string&) override { return true; }
 
     struct Delivery {
         std::string channel, signal, content;

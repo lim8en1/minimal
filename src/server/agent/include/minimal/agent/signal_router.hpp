@@ -63,6 +63,12 @@ public:
                                    const std::string& content,
                                    const std::map<std::string, std::string>& meta) override;
 
+    // Validated like a declared selector; a repeat is a no-op.
+    bool AddDefaultSubscription(const std::string& selector, std::string& error) override;
+    // What every session is subscribed to besides its own declaration, read
+    // by SessionRegistry::CreateResolved for each session it creates.
+    std::vector<std::string> DefaultSelectors() const;
+
     // Brings up the producer behind the selector's channel, for session
     // start (see CheckSelector). True for the internal source and for a
     // channel registered without a source (structural-only); false with
@@ -146,6 +152,7 @@ private:
     mutable std::mutex mu_;
     std::map<std::string, Channel> channels_;  // name -> registration
     std::map<std::string, std::string> instructions_;       // channel -> instructions
+    std::vector<std::string> default_selectors_;            // AddDefaultSubscription
     // session_id -> that session's subscriptions. Replacing a session's
     // subscriptions (re-subscribe on resume) overwrites wholesale: a resume
     // is a new stream's word on what it wants, not an accumulation.

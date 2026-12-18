@@ -48,7 +48,6 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       reaper_config_(options.reaper) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
-    session_messages_ = options.session_messages;
     if (!options.small_model.empty()) ApplySmallModel(options.small_model);
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
@@ -223,17 +222,19 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     SignalRouter* signal_router = params.signal_router;
     std::vector<std::string> signal_selectors = std::move(params.signal_selectors);
     const bool resume = params.resume;
-    // The default subscription (settings.json session_messages): here, in
-    // the one funnel, so a subagent -- whose spawn declares nothing -- can be
-    // messaged by its parent like any session. It does not force
-    // wake_on_injection the way a declared subscription does: a signal is
-    // user text, which wakes an idle worker on its own (wake_policy.hpp), so
-    // background_wake keeps governing background results.
-    if (session_messages_ && signal_router_ != nullptr) {
-        signal_router = signal_router_;
-        if (std::find(signal_selectors.begin(), signal_selectors.end(),
-                      kInternalSignalSource) == signal_selectors.end()) {
-            signal_selectors.emplace_back(kInternalSignalSource);
+    // The defaults plugins registered (SignalService::AddDefaultSubscription):
+    // here, in the one funnel, so a subagent -- whose spawn declares nothing
+    // -- receives them like any session. They do not force wake_on_injection
+    // the way a declared subscription does: a signal is user text, which
+    // wakes an idle worker on its own (wake_policy.hpp), so background_wake
+    // keeps governing background results.
+    if (signal_router_ != nullptr) {
+        for (const auto& selector : signal_router_->DefaultSelectors()) {
+            signal_router = signal_router_;
+            if (std::find(signal_selectors.begin(), signal_selectors.end(), selector) ==
+                signal_selectors.end()) {
+                signal_selectors.push_back(selector);
+            }
         }
     }
 

@@ -20,8 +20,8 @@ spawned, or any other live session.
   receive). At most 50 lines; narrow with a pattern past that.
 
 Gated twice: the sender by `message_session`'s permission (default Ask), the
-receiver by its `sessions` subscription -- which every session holds by default
-(settings.json `session_messages`, docs/CONFIGURATION.md). `search_sessions` is
+receiver by its `sessions` subscription -- which this plugin registers for every
+session (top-level, resumed, subagent) when it loads. `search_sessions` is
 read-only.
 
 A preset gets both tools by listing `"signals-message"` in its `plugins`; the
@@ -30,6 +30,6 @@ own list until you add it.
 
 ## Configuration
 
-None of its own. Ships ENABLED -- it spends no tokens unprompted. Turning
-`session_messages` off leaves only sessions that declared `--signals sessions`
-reachable.
+None. Ships ENABLED -- it spends no tokens unprompted. Disabling the plugin
+turns cross-session messages off: no session subscribes to `sessions` and
+nothing can send.

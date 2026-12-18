@@ -603,3 +603,18 @@ TEST_CASE("core.permission_gate denies before serving starts", "[permission]") {
                 tools::PermissionMode::AlwaysAllow});
     CHECK_FALSE(verdict.allowed);
 }
+
+TEST_CASE("AddDefaultSubscription: validated like a declared selector, a repeat is a no-op",
+          "[signals][router]") {
+    agent::SignalRouter router;
+    std::string error;
+    CHECK(router.DefaultSelectors().empty());
+    CHECK(router.AddDefaultSubscription("sessions", error));
+    CHECK(router.AddDefaultSubscription("sessions", error));
+    CHECK(router.DefaultSelectors() == std::vector<std::string>{"sessions"});
+
+    // A selector no session could declare is refused, with the reason.
+    CHECK_FALSE(router.AddDefaultSubscription("no-such-channel", error));
+    CHECK_FALSE(error.empty());
+    CHECK(router.DefaultSelectors() == std::vector<std::string>{"sessions"});
+}
