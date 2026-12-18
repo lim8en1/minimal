@@ -1663,6 +1663,19 @@ bool Session::idle() const {
     return work_.empty() && worker_activity_ == WorkerActivity::kIdle;
 }
 
+bool Session::settled() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!work_.empty() || worker_activity_ != WorkerActivity::kIdle) return false;
+    // A finished subagent and a paused session run nothing more on their own
+    // (WorkerShouldProceed drops every wake for them).
+    if (subagent_finished_.load(std::memory_order_acquire) || pause_.paused()) return true;
+    // The wake paths of WorkerShouldProceed that come from outside the worker.
+    // The history-based ones are worker-only reads and only ever hold for the
+    // instant between a turn's end and the worker's next wait.
+    if (params_.wake_on_injection && !channels_->injections.empty()) return false;
+    return !channels_->injections.HasUserText() && !pause_.continuation_pending();
+}
+
 bool Session::WaitForIdleForTesting(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mutex_);
     return turn_cv_.wait_for(lock, timeout, [this] {

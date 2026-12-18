@@ -537,6 +537,7 @@ void SessionRegistry::Terminate(const std::string& session_id) {
         // once per explicitly terminated session and is only otherwise
         // pruned for sessions the reaper itself collects.
         quiescent_since_.erase(session_id);
+        idle_marks_.erase(session_id);
         // Same reasoning for the signal router's subscription entry: absent
         // this, subs_ only ever shrank on a resume, so a session that
         // terminates normally leaked its entry for the life of the process.
@@ -558,6 +559,7 @@ void SessionRegistry::TerminateAll() {
         }
         sessions_.clear();
         quiescent_since_.clear();
+        idle_marks_.clear();
     }
     for (auto& session : doomed) session->Terminate();
 }
@@ -595,6 +597,13 @@ bool SessionRegistry::DetachedQuiescentLocked(
            live_child_counts.find(session_id) == live_child_counts.end();
 }
 
+bool SessionRegistry::SettledLocked(
+    const std::string& session_id, const Session& session,
+    const std::unordered_map<std::string, std::size_t>& live_child_counts) const {
+    return !session.terminated() && session.settled() && session.background_tasks_live() == 0 &&
+           live_child_counts.find(session_id) == live_child_counts.end();
+}
+
 bool SessionRegistry::AnySessionHolds() const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto live_child_counts = LiveChildCountsLocked();
@@ -618,6 +627,7 @@ std::chrono::milliseconds SessionRegistry::ReapInterval() const {
 
 void SessionRegistry::ReapOnce() {
     std::vector<std::shared_ptr<Session>> doomed;
+    std::vector<std::shared_ptr<Session>> settled;
     // Log lines are composed under the lock but emitted after it: the logger
     // sink can block on I/O, and every other registry operation would queue
     // behind the sweep.
@@ -630,6 +640,7 @@ void SessionRegistry::ReapOnce() {
             logs.push_back(std::move(message));
             doomed.push_back(it->second);
             quiescent_since_.erase(it->first);
+            idle_marks_.erase(it->first);
             if (signal_router_ != nullptr) signal_router_->Unsubscribe(it->first);
             it = sessions_.erase(it);
         };
@@ -651,6 +662,19 @@ void SessionRegistry::ReapOnce() {
                                        : ": no client attached within the guard period; "
                                          "terminating"));
                 continue;
+            }
+            // SessionIdleEvent, for whoever is attached. Only attached
+            // sessions: the mark resets on detach, so a client attaching
+            // later hears the next settle rather than none.
+            if (session->has_subscribers() &&
+                SettledLocked(it->first, *session, live_child_counts)) {
+                const auto [mark, first] = idle_marks_.try_emplace(it->first, IdleMark::kSeen);
+                if (!first && mark->second == IdleMark::kSeen) {
+                    mark->second = IdleMark::kReported;
+                    settled.push_back(session);
+                }
+            } else {
+                idle_marks_.erase(it->first);
             }
             if (!DetachedQuiescentLocked(it->first, *session, live_child_counts)) {
                 quiescent_since_.erase(it->first);
@@ -675,6 +699,9 @@ void SessionRegistry::ReapOnce() {
     }
     for (const auto& message : logs) logger_.warn("{}", message);
     for (auto& session : doomed) session->Terminate();
+    // Outside the lock like the rest; the sink never blocks, and refuses only
+    // a session terminating meanwhile, which says so with its own event.
+    for (auto& session : settled) session->EmitEvent(SessionEvent{SessionIdle{}});
 }
 
 std::size_t SessionRegistry::size() const {

@@ -566,6 +566,11 @@ target_compile_definitions(minimal_tests PRIVATE
 add_dependencies(minimal_tests minimal-server)
 target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_SPAWN_TEST_SERVER="$<TARGET_FILE:minimal-server>")
+# The headless E2E tests run the REAL `minimal -p` against an in-process
+# server: when it stays and what it exits with live in the binary.
+add_dependencies(minimal_tests minimal)
+target_compile_definitions(minimal_tests PRIVATE
+    MINIMAL_HEADLESS_CLIENT="$<TARGET_FILE:minimal>")
 
 # The tests load bundled plugins by path (the logo client plugin) and spawn a
 # server whose startup loads the bundled server plugins by directory -- all

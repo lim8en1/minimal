@@ -626,6 +626,11 @@ public:
         return subagent_finished_.load(std::memory_order_acquire);
     }
     bool idle() const;
+    // idle(), and nothing staged that the worker will wake for on its own: no
+    // background result while wake-on-injection is on, no steering text. What
+    // a SessionIdleEvent means, minus the live tasks and children the registry
+    // checks (it owns the child map).
+    bool settled() const;
 
     // Testing seam: blocks until the turn queue is empty and the worker is idle.
     // Production code never waits on a session -- the client is driven by the

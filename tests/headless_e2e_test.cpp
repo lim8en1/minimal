@@ -9,6 +9,8 @@
 // is argv parsing and stdout formatting, which the manual run in the milestone's
 // verification steps covers.
 
+#include <csignal>
+#include <cstdlib>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -20,10 +22,13 @@
 #include <vector>
 
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "minimal/config/policy.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
@@ -114,6 +119,11 @@ struct HeadlessFixture {
     // Set BEFORE Start() to load the session titler (a real observer, the real
     // plugin source, over a real core-provided SessionSupportService).
     bool title = false;
+    // The registry's sweep runs every quarter of this; SessionIdleEvent takes
+    // two sweeps. Set BEFORE Start() to make a test that waits on it quick.
+    std::chrono::milliseconds attach_guard = config::kDefaultInitialAttachGuard;
+    // The deployment settings sessions launch with (background_wake, ...).
+    config::SettingsConfig service_settings;
     plugins::ServiceRegistry services;
     agent::SessionSupport support{common::DefaultLogger()};
 
@@ -169,15 +179,14 @@ struct HeadlessFixture {
                                     .commands = &commands,
                                     .observers = observers.get(),
                                     .hooks = hook_dispatcher.get()},
-            *db, agent::LoopConfig{}, common::DefaultLogger());
+            *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
         if (title) {
             support.Wire(*sessions, *db, *presets);
             session_titler::TitlerConfig titler_config;
             observers->Register(std::make_shared<session_titler::TitlerObserver>(
                 titler_config, &services, common::DefaultLogger()));
         }
-        service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
-                                                             config::SettingsConfig{},
+        service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db, service_settings,
                                                              common::DefaultLogger());
         socket = dir / "headless.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
@@ -260,6 +269,116 @@ public:
         return commands::CommandResult::Ok("submitted 'ask'");
     }
 };
+
+// The real `minimal -p`, against the fixture's server: what RunHeadless does
+// with the stream (when it stays, when it leaves, its exit code) is only
+// observable from the binary. Killed and failed after `timeout`.
+struct ClientRun {
+    int exit_code = -1;
+    std::string out, err;
+};
+
+std::string Slurp(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::string>& extra,
+                    std::chrono::seconds timeout = 30s,
+                    const std::function<void(pid_t, const std::filesystem::path&)>& during = {}) {
+    const auto out_path = fixture.dir / "client.out";
+    const auto err_path = fixture.dir / "client.err";
+    std::vector<std::string> args = {MINIMAL_HEADLESS_CLIENT, "--server",
+                                     fixture.socket.string(), "--no-autospawn",
+                                     "--agent", "main"};
+    args.insert(args.end(), extra.begin(), extra.end());
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+
+    std::vector<std::string> env_strings = {
+        "MINIMAL_CONFIG_DIR=" + fixture.dir.string(),
+        "XDG_DATA_HOME=" + (fixture.dir / "xdg-data").string(),
+        "XDG_STATE_HOME=" + (fixture.dir / "xdg-state").string(),
+        "XDG_RUNTIME_DIR=" + (fixture.dir / "xdg-run").string(),
+        "HOME=" + fixture.dir.string()};
+    if (const char* path = std::getenv("PATH")) env_strings.push_back(std::string("PATH=") + path);
+    std::vector<char*> envp;
+    for (auto& entry : env_strings) envp.push_back(entry.data());
+    envp.push_back(nullptr);
+
+    // fork + exec, not posix_spawn: the client takes its project root from
+    // its cwd, and a portable spawn has no chdir. Only async-signal-safe calls
+    // run in the child; everything it needs is built above.
+    const std::string work = (fixture.dir / "work").string();
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        const int in = open("/dev/null", O_RDONLY);
+        const int out = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        const int err = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (in < 0 || out < 0 || err < 0 || chdir(work.c_str()) != 0) _exit(127);
+        dup2(in, STDIN_FILENO);
+        dup2(out, STDOUT_FILENO);
+        dup2(err, STDERR_FILENO);
+        execve(argv[0], argv.data(), envp.data());
+        _exit(127);
+    }
+
+    if (during) during(pid, out_path);
+    ClientRun run;
+    int status = 0;
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (waitpid(pid, &status, WNOHANG) == 0) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            FAIL("minimal -p did not exit within the timeout:\n" + Slurp(err_path));
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    run.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    run.out = Slurp(out_path);
+    run.err = Slurp(err_path);
+    return run;
+}
+
+// Text mode names the session on stderr: "[session <id>]".
+std::string SessionIdFrom(const ClientRun& run) {
+    const std::string marker = "[session ";
+    const auto at = run.err.find(marker);
+    if (at == std::string::npos) return {};
+    const auto start = at + marker.size();
+    return run.err.substr(start, run.err.find(']', start) - start);
+}
+
+// Waits until the client's stdout contains `needle` (or the timeout passes).
+bool WaitForOutput(const std::filesystem::path& out_path, const std::string& needle,
+                   std::chrono::seconds timeout = 20s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (Slurp(out_path).find(needle) != std::string::npos) return true;
+        std::this_thread::sleep_for(20ms);
+    }
+    return false;
+}
+
+// The detached-work script: a turn that starts `command` in the background,
+// says "launched", and -- once the result wakes the session -- answers again.
+void ScriptDetached(HeadlessFixture& fixture, const std::string& command) {
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand}}});
+    fixture.Script(testing::ToolUseResponse("call-1", "bash",
+                                            {{"command", command}, {"detach", true}}),
+                   {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                    llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.Script(testing::TextResponse("launched"),
+                   TextStream("launched", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse(" woken"), TextStream(" woken", llm::StopReason::EndTurn));
+    fixture.attach_guard = 1s;
+}
 
 }  // namespace
 
@@ -1264,4 +1383,120 @@ TEST_CASE("a prompt command's submitted turn is followed on the command's stream
     CHECK(submitted);
     CHECK(text == "the answer is 42");
     CHECK(completed_after_result);
+}
+
+TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
+          "[headless][background]") {
+    // `minimal -p` used to end with the first turn: a turn that detached work
+    // (a review-lead launching review-nodes) returned exit 0 and nothing,
+    // while the result woke the session for a turn nobody saw. An until-idle
+    // RunTurn receives that turn, then the server's SessionIdleEvent.
+    HeadlessFixture fixture;
+    ScriptDetached(fixture, "echo finished");
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+
+    int turns = 0;
+    int turns_at_idle = -1;
+    bool task_ended = false;
+    std::string text;
+    const auto status = fixture.client->RunTurn(
+        created.session_id, "run it in the background",
+        [&](const v1::ServerEvent& event) {
+            if (event.has_background_task() &&
+                event.background_task().state() != v1::BackgroundTaskEvent::STARTED) {
+                task_ended = true;
+            }
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                text += event.stream_event().text_delta().text();
+            }
+            if (event.has_turn_completed()) ++turns;
+            if (event.has_session_idle()) {
+                turns_at_idle = turns;
+                return false;
+            }
+            return true;
+        },
+        nullptr, /*until_idle=*/true);
+
+    CHECK(status.ok());
+    CHECK(task_ended);
+    CHECK(turns_at_idle == 2);  // idle only once the woken turn is done
+    CHECK(text == "launched woken");
+}
+
+TEST_CASE("minimal -p without detached work ends with its turn", "[headless][background]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = RunClient(fixture, {"-p", "hi"});
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("hello") != std::string::npos);
+    // No wait for the sweep: nothing could wake the session.
+    CHECK(std::chrono::steady_clock::now() - started < config::kDefaultInitialAttachGuard / 2);
+}
+
+TEST_CASE("minimal -p stays until the turn a detached result wakes is done",
+          "[headless][background]") {
+    HeadlessFixture fixture;
+    ScriptDetached(fixture, "sleep 1; echo finished");
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("launched woken") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 3);
+}
+
+TEST_CASE("minimal -p waits out a detached task whose result wakes nothing",
+          "[headless][background]") {
+    // background_wake off: the result is staged for a next turn that never
+    // comes. The run still ends -- once the task has -- instead of hanging on
+    // a wake turn, and makes no provider call for it.
+    HeadlessFixture fixture;
+    fixture.service_settings.background_wake = false;
+    ScriptDetached(fixture, "sleep 1; echo finished");
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("launched") != std::string::npos);
+    CHECK(run.out.find("woken") == std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 2);
+    CHECK(fixture.background_tasks.CountRunning(SessionIdFrom(run)) == 0);
+}
+
+TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
+          "[headless][background]") {
+    // Ctrl-C while the run waits on detached work: the session is terminated
+    // (not merely detached), so the task dies with it, and the exit is 4.
+    HeadlessFixture fixture;
+    ScriptDetached(fixture, "sleep 60");
+    fixture.Start();
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = RunClient(fixture, {"-p", "run it in the background"}, 30s,
+                               [](pid_t pid, const std::filesystem::path& out) {
+                                   REQUIRE(WaitForOutput(out, "launched"));
+                                   kill(pid, SIGINT);
+                               });
+    CHECK(run.exit_code == 4);
+    CHECK(std::chrono::steady_clock::now() - started < 20s);
+    CHECK(fixture.sessions->size() == 0);
+    const std::string session_id = SessionIdFrom(run);
+    REQUIRE_FALSE(session_id.empty());
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (fixture.background_tasks.CountRunning(session_id) > 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
 }

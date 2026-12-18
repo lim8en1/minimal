@@ -1,4 +1,5 @@
-// The non-interactive client: `minimal -p` (one turn, JSONL on stdout),
+// The non-interactive client: `minimal -p` (a prompt, run until the session is
+// idle; text, JSONL or the structured result on stdout),
 // `minimal --peek` (watch a running session) and `minimal --list-sessions`.
 
 #include "client_entry.hpp"
@@ -325,6 +326,20 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // the server's lifetime rules own the child from there).
     std::vector<std::thread> child_attaches;
 
+    // DETACHED WORK KEEPS THE RUN OPEN. A turn that started background tasks
+    // (bash `detach: true`, a review-lead's review-node launches) ends while
+    // they run; their results wake the session for more turns on its own. So
+    // a run that saw detached work start lasts until the server says the
+    // session is idle (SessionIdleEvent: no turn, no live task or child, no
+    // result waiting to wake it). The server decides, not this stream: it
+    // sees every task and child end, including ends this stream never hears
+    // about (a child stream that drops, a result that wakes nothing). A run
+    // that started no detached work ends with its turn, as it always did.
+    bool saw_detached = false;
+    // Ctrl-C ended the run: the session's end that follows is ours, and the
+    // outcome is a cancel, whatever the last turn reported.
+    std::atomic<bool> interrupted{false};
+
     // Shared by the ordinary turn path (RunTurn, below) and a command whose
     // CommandResult carries submitted_turn (right below): both need to print
     // events and derive an exit code the same way, and a queued turn's own
@@ -333,6 +348,17 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
         PrintTurnEvent(event, options.jsonl, options.result_only);
         outcome.Observe(event);
+
+        if (event.has_background_task() || event.has_subagent_started()) saw_detached = true;
+        if (event.has_turn_completed() && !saw_detached) return false;  // nothing can wake it
+        if (event.has_session_idle()) return false;
+        if (event.has_resync_required() && !options.jsonl) {
+            // Drop-oldest lost events on this stream. The run still ends on
+            // the newest (SessionIdleEvent), but output may have gaps.
+            std::fprintf(stderr, "warning: events were dropped (%s); output may be incomplete\n",
+                         event.resync_required().reason().c_str());
+        }
+
         // The server-side kill: stop reading and report the run as
         // unavailable. RunTurn's/Attach's read loop treats this event as
         // terminal exactly like turn_completed, so returning false here just
@@ -385,6 +411,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                          status.error_message().c_str());
             return kUnavailable;
         }
+        if (interrupted.load(std::memory_order_acquire)) return kCancelled;
         if (const auto verdict = outcome.Verdict(options.jsonl)) return *verdict;
         if (options.result_only) {
             // The result is the whole output, and its absence is a failure of
@@ -471,7 +498,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     std::thread cancel_watcher;
     if (cancel_wired) {
         InstallCancelHandlers();
-        cancel_watcher = std::thread([&turn_handle, &turn_handle_ready] {
+        cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted] {
             char byte = 0;
             ssize_t n;
             do {
@@ -486,25 +513,29 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                  waited += kHeadlessCancelPoll) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
             }
-            if (turn_handle_ready.load(std::memory_order_acquire)) turn_handle->Cancel();
+            if (turn_handle_ready.load(std::memory_order_acquire)) {
+                // Cancel the running turn, then end the session: detached
+                // work it still runs dies with it (SIGTERM first), rather
+                // than keeping this process waiting for results nobody
+                // wants. Terminate, not a bare close: closing the stream only
+                // detaches, and the session would run on unobserved.
+                interrupted.store(true, std::memory_order_release);
+                turn_handle->Cancel();
+                turn_handle->Terminate();
+            }
             // Cancelled, or no handle ever arrived (nothing to cancel). Either
             // way a second signal kills instead of deferring.
             RestoreDefaultHandlers();
         });
     }
-    std::function<void(const std::shared_ptr<minimal::client::SessionClient::TurnHandle>&)>
-        publish_turn_handle;
-    if (cancel_wired) {
-        publish_turn_handle = [&turn_handle, &turn_handle_ready](
-                                  const std::shared_ptr<
-                                      minimal::client::SessionClient::TurnHandle>& handle) {
+    const auto publish_turn_handle =
+        [&turn_handle, &turn_handle_ready](
+            const std::shared_ptr<minimal::client::SessionClient::TurnHandle>& handle) {
             turn_handle = handle;
             turn_handle_ready.store(true, std::memory_order_release);
         };
-    }
-
     const auto status = client.RunTurn(created.session_id, options.prompt, on_turn_event,
-                                       publish_turn_handle);
+                                       publish_turn_handle, /*until_idle=*/true);
 
     if (cancel_wired) {
         // Wake the watcher (it exits without cancelling on 'q') and take the
