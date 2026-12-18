@@ -9,6 +9,7 @@ target_link_libraries(minimal_test_support INTERFACE minimal::server_core)
 # `minimal_test_binaries` (below) builds them; `make test` does so before ctest.
 add_executable(minimal_tests EXCLUDE_FROM_ALL
     permission_test.cpp
+    permission_verdict_snapshot_test.cpp
     permission_advisor_test.cpp
     permission_chain_test.cpp
     pattern_match_test.cpp
@@ -514,6 +515,7 @@ target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_BUNDLED_SERVER_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins/server"
     MINIMAL_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples"
     MINIMAL_DOCS_DIR="${CMAKE_SOURCE_DIR}/docs"
+    MINIMAL_TESTS_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     MINIMAL_LOGO_PLUGIN="$<TARGET_FILE:minimal_logo>"
     MINIMAL_CONFIG_VIEW_PLUGIN="$<TARGET_FILE:minimal_config_view>"
     MINIMAL_HELP_VIEW_PLUGIN="$<TARGET_FILE:minimal_help_view>"
