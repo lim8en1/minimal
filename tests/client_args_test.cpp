@@ -89,6 +89,29 @@ TEST_CASE("the flag=value form works for every value-taking flag", "[client_args
     CHECK(parsed.headless.jsonl);
 }
 
+TEST_CASE("the workdir flag names the directory to run in, for every action but --resume",
+          "[client_args][workdir]") {
+    SECTION("with -p, either form") {
+        CHECK(Parse({"--workdir", "this/task", "-p", "hi"}).workdir == "this/task");
+        const auto parsed = Parse({"-p", "hi", "--workdir=this/task"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+        CHECK(parsed.workdir == "this/task");
+    }
+    SECTION("the TUI and --list-sessions take it too") {
+        CHECK(Parse({"--workdir", "x"}).action == ParsedArgs::Action::Tui);
+        CHECK(Parse({"--workdir", "x", "--list-sessions"}).action ==
+              ParsedArgs::Action::ListSessions);
+    }
+    SECTION("an empty value is refused") {
+        CHECK(Parse({"--workdir=", "-p", "hi"}).action == ParsedArgs::Action::Error);
+    }
+    SECTION("a resumed session keeps its own project root") {
+        const auto parsed = Parse({"--workdir", "x", "--resume", "01ABC", "-p", "hi"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("--resume") != std::string::npos);
+    }
+}
+
 TEST_CASE("a flag at the end of the line reports the missing value", "[client_args]") {
     const auto parsed = Parse({"-p"});
     REQUIRE(parsed.action == ParsedArgs::Action::Error);

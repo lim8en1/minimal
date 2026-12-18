@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,19 @@ int main(int argc, char** argv) {
         case minimal::client::ParsedArgs::Action::ListSessions:
         case minimal::client::ParsedArgs::Action::Tui:
             break;
+    }
+
+    // --workdir: into it before anything reads the current directory, so
+    // every later step -- the project root, trust, the command catalog --
+    // sees exactly what starting there would have shown.
+    if (!parsed.workdir.empty()) {
+        std::error_code ec;
+        std::filesystem::current_path(parsed.workdir, ec);
+        if (ec) {
+            std::fprintf(stderr, "minimal: --workdir %s: %s\n", parsed.workdir.c_str(),
+                         ec.message().c_str());
+            return kUsage;
+        }
     }
 
     // LOGGING BEFORE ANYTHING ELSE LOGS: until ConfigureLogging runs,

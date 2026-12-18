@@ -83,6 +83,9 @@ std::string UsageText() {
            "      --list-sessions       list stored sessions (id, name, messages, last\n"
            "                              activity) for the current project and exit\n"
            "      --all-dirs            with --list-sessions: list every project's sessions\n"
+           "      --workdir DIR         run as if started in DIR: the session's project\n"
+           "                              root (for a caller that cannot cd first);\n"
+           "                              other relative paths stay relative to here\n"
            "      --server TARGET       socket path or gRPC target\n"
            "                              (default: unix://<data dir>/server.sock;\n"
            "                               a bare path pairs with minimal-server --listen)\n"
@@ -242,6 +245,15 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 }
             }
             parsed.headless.all_dirs = flag_value;
+        } else if (name == "--workdir") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--workdir needs a directory";
+                return parsed;
+            }
+            parsed.workdir = ExpandTilde(*value);
         } else if (name == "--agent") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -339,6 +351,14 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         }
     }
 
+    // A resumed session keeps its stored project root: a --workdir beside
+    // --resume would be ignored without a word.
+    if (!parsed.workdir.empty() && !parsed.headless.resume_session_id.empty()) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--workdir cannot be combined with --resume: a resumed session keeps "
+                       "its stored project root";
+        return parsed;
+    }
     if (headless && prompt_set && !parsed.headless.prompt_from_stdin &&
         parsed.headless.prompt.empty()) {
         parsed.action = ParsedArgs::Action::Error;
