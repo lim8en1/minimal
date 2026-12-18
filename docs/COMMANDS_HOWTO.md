@@ -135,6 +135,7 @@ Every value the invocation has, by the time the body renders:
 | `{optname}` | an `optional:` entry (unfilled renders as nothing) |
 | `{sourcename}` | that source's stdout (trailing newlines stripped) |
 | `{output:src.field}` | declared field of a JSON source's stdout |
+| `{name\|json}` | any of the above as a JSON value (below) |
 
 JSON sources declare their expected fields, which are then addressable
 individually:
@@ -148,6 +149,35 @@ sources:
 
 A missing field, or stdout that is not valid JSON, is a hard error — nothing
 is submitted.
+
+### A JSON prompt: `{name|json}`
+
+`{name}` inserts a value as raw text, so a body that is itself JSON breaks as
+soon as a value holds a quote or a newline. Add `|json` and the value goes in
+as a **JSON value** instead: a JSON source (or one of its fields) as its own
+JSON, anything else as a quoted, escaped JSON string. That is how a command
+feeds a [node preset](PLUGINS.md), whose input must be JSON matching its
+schema:
+
+```markdown
+---
+description: Invoice file -> its grand total, via the node-extract preset
+args: [file]
+agent: node-extract                    # this command's turn runs as the node
+sources:
+  doc:
+    run: ["cat", "{file}"]
+---
+{"text": {doc|json}}
+```
+
+```sh
+minimal -p "/extract-total invoice.txt" --output-format result
+# {"currency":"EUR","total":12.5}
+```
+
+`|json` is the only form; `{name|anything-else}` stays literal text, like any
+unknown placeholder. (`examples/commands/extract-total.md` is this file.)
 
 ## 6. Optional arguments and the command line
 

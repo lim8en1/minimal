@@ -240,6 +240,10 @@ void CheckNames(const MdCommandSpec& spec) {
             throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
                                      "' may not contain ':' (the {output:...} namespace)");
         }
+        if (name.find('|') != std::string::npos) {
+            throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
+                                     "' may not contain '|' ({name|json} is the JSON form)");
+        }
         if (!seen.insert(name).second) {
             throw std::runtime_error("command '" + spec.name + "': the name '" + name +
                                      "' is declared more than once across args, optional "
