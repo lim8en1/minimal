@@ -117,17 +117,24 @@ TEST_CASE("peek text: the assistant's words in whole lines, notes for the rest",
 TEST_CASE("peek watch: refusals name what is wrong", "[peek]") {
     Fixture f;
     auto sink = std::make_shared<RecordingSink>();
+    // Every refusal is a PluginRefusal: the subscriber reads the reason, and
+    // nothing is logged as a plugin fault.
     CHECK_FALSE(f.endpoint.Subscribe("frobnicate", "{}", sink));
-    CHECK_THROWS(f.endpoint.Subscribe("watch", "{}", sink));
-    CHECK_THROWS(f.endpoint.Subscribe("watch", "not json", sink));
-    CHECK_THROWS(f.endpoint.Subscribe("watch", R"({"session_id": "live", "format": "xml"})", sink));
-    CHECK_THROWS(f.endpoint.Subscribe("watch", R"({"session_id": "live", "follow": "yes"})", sink));
+    CHECK_THROWS_AS(f.endpoint.Subscribe("watch", "{}", sink), plugins::PluginRefusal);
+    CHECK_THROWS_AS(f.endpoint.Subscribe("watch", "not json", sink), plugins::PluginRefusal);
+    CHECK_THROWS_AS(
+        f.endpoint.Subscribe("watch", R"({"session_id": "live", "format": "xml"})", sink),
+        plugins::PluginRefusal);
+    CHECK_THROWS_AS(
+        f.endpoint.Subscribe("watch", R"({"session_id": "live", "follow": "yes"})", sink),
+        plugins::PluginRefusal);
     CHECK_THROWS_WITH(f.endpoint.Subscribe("watch", R"({"session_id": "gone"})", sink),
                       "session gone is not running (peek watches live sessions)");
-    CHECK_THROWS(f.endpoint.Call("watch", "{}"));
+    CHECK_THROWS_AS(f.endpoint.Call("watch", "{}"), plugins::PluginRefusal);
 
     peek::PeekEndpoint hostless(nullptr);
-    CHECK_THROWS(hostless.Subscribe("watch", R"({"session_id": "live"})", sink));
+    CHECK_THROWS_AS(hostless.Subscribe("watch", R"({"session_id": "live"})", sink),
+                    plugins::PluginRefusal);
 }
 
 TEST_CASE("peek watch: JSON events as sent, ending with the turn", "[peek]") {

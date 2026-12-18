@@ -25,6 +25,15 @@ starts no turn, answers no prompt, cancels nothing, and does not keep the
 session alive; Ctrl-C only drops it. A session that is not running is refused
 with the reason. There is no `call`: every method is a subscription.
 
+`minimal plugin subscribe` exits 0 when the watch ends normally and 1 when it is
+refused; the watched turn's outcome is in the stream, not the exit code. A
+script reads it from the `turn_completed` event:
+
+```sh
+minimal plugin subscribe peek watch '{"session_id": "<id>"}' \
+  | jq -e 'select(.turn_completed) | .turn_completed.stop_reason == "STOP_REASON_END_TURN"'
+```
+
 Reads core's `core.session_events`. Ships enabled; disabled, nothing watches.
 
 ## Configuration

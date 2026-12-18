@@ -2015,6 +2015,10 @@ TEST_CASE("the generic plugin channel dispatches PluginCall to the named endpoin
     // service lives on (the next call answers normally).
     const auto boom = client.PluginCall("fixture-endpoint", "boom", "");
     CHECK(boom.status.error_code() == grpc::StatusCode::INTERNAL);
+    // A PluginRefusal is an answer, not a fault: its reason alone.
+    const auto refused = client.PluginCall("fixture-endpoint", "refuse", "no such thing");
+    CHECK(refused.status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(refused.status.error_message() == "no such thing");
     const auto after = client.PluginCall("fixture-endpoint", "ping", "2");
     REQUIRE(after.status.ok());
     CHECK(after.payload == "{\"pong\":2}");
@@ -2052,6 +2056,23 @@ TEST_CASE("the generic plugin channel streams PluginSubscribe payloads",
                                  &refused_status) ==
           minimal::client::SubscribeOutcome::kError);
     CHECK_FALSE(refused_status.ok());
+
+    // Refused with a reason: the reason alone reaches the subscriber.
+    grpc::Status reason_status;
+    CHECK(client.PluginSubscribe("fixture-endpoint", "refuse", "session gone", {},
+                                 &reason_status) == minimal::client::SubscribeOutcome::kError);
+    CHECK(reason_status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(reason_status.error_message() == "session gone");
+
+    // A producer that ends its stream (PluginSubscriptionSink::End): the
+    // subscriber sees a clean end after the payload, not a cancel or error.
+    std::vector<std::string> once;
+    CHECK(client.PluginSubscribe("fixture-endpoint", "once", "last",
+                                 [&](const std::string& payload) {
+                                     once.push_back(payload);
+                                     return true;
+                                 }) == minimal::client::SubscribeOutcome::kEnded);
+    CHECK(once == std::vector<std::string>{"last"});
 }
 
 TEST_CASE("a PluginSubscribe call outliving SessionClient's destruction doesn't use a "

@@ -7,8 +7,11 @@
 //   Call("ping", payload)           -> {"pong": <payload verbatim>}
 //   Call("echo.<suffix>", payload)  -> <payload> + "/" + <suffix>
 //   Call("boom", ...)               -> throws (the RPC answers INTERNAL)
+//   Call("refuse", reason)          -> PluginRefusal(reason) (FAILED_PRECONDITION)
 //   Subscribe("ticks", <count>)     -> pushes "tick-0".."tick-<count-1>",
 //                                      stopping early if the sink says stop
+//   Subscribe("refuse", reason)     -> PluginRefusal(reason)
+//   Subscribe("once", payload)      -> pushes payload, then ends the stream
 #include "minimal/plugins/plugin_abi.h"
 
 #include <atomic>
@@ -24,11 +27,20 @@ public:
         if (method == "ping") return "{\"pong\":" + json_payload + "}";
         if (method.rfind("echo.", 0) == 0) return json_payload + "/" + method.substr(5);
         if (method == "boom") throw std::runtime_error("fixture endpoint failure");
+        if (method == "refuse") throw plugins::PluginRefusal(json_payload);
         throw std::runtime_error("unknown method: " + method);
     }
 
     bool Subscribe(const std::string& method, const std::string& json_payload,
                    std::shared_ptr<plugins::PluginSubscriptionSink> sink) override {
+        if (method == "refuse") throw plugins::PluginRefusal(json_payload);
+        if (method == "once") {
+            std::thread([sink, json_payload] {
+                sink->Push(json_payload);
+                sink->End();
+            }).detach();
+            return true;
+        }
         if (method != "ticks") return false;
         // Pushed from a thread the endpoint owns; the shared sink makes the
         // subscriber's disconnect safe whenever it lands.

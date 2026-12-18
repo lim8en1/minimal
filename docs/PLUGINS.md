@@ -400,7 +400,7 @@ segments, syntax grammars, chat surface (exclusive), markdown engine
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
 - **`<name>.rpc`** — a `PluginRpcHandler` (`plugin_rpc.hpp`): unary request/response. `checklist` and `cost-tracker` ship `.rpc` handlers for cross-plugin callers.
-- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_abi.h`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects. `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker` and `mcp` ship one; their client views subscribe.
+- **`<name>.endpoint`** — a `PluginEndpoint` (`plugin_abi.h`): unary `Call` plus a `Subscribe` half that pushes to the subscriber until it disconnects or the plugin ends the stream (`PluginSubscriptionSink::End`). A request that cannot be served throws `PluginRefusal(reason)`: the caller gets `FAILED_PRECONDITION` with the reason alone, and nothing is logged; any other throw is a plugin fault (`INTERNAL`, logged). `PluginSubscribe` dispatches to `.endpoint` providers only. `checklist`, `cost-tracker` and `mcp` ship one; their client views subscribe.
 
 `PluginCall` tries `.endpoint` first, then falls back to `.rpc`.
 
