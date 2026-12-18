@@ -286,7 +286,6 @@ std::string AllowOnlyText(const ModeRule& rule, const std::string& subjects) {
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
                               const std::vector<std::string>& model_lines, bool narrowed) {
     std::string out =
-        "# Permissions\n\n"
         "No one can answer a permission prompt in this session, so every tool call is allowed "
         "or denied by the rules below. A denied call stays denied however it is rephrased: "
         "work within these rules, or say what they keep you from doing.\n\n";

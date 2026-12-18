@@ -115,9 +115,6 @@ private:
         SystemAndTools value;
         std::int64_t fixed_bytes = 0;
         std::uint64_t registry_generation = 0;
-        // What config_.permissions_note was given and answered.
-        std::vector<std::string> tool_names;
-        std::string permissions_note;
     };
     // Rebuilt on first use after an invalidation or a registry change.
     const Cache& EnsureCache() const;

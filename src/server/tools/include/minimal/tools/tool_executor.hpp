@@ -204,11 +204,6 @@ public:
     };
     HookLabels hook_labels(const std::string& tool_name, const nlohmann::json& input) const;
 
-    // DescribeAllowOnly for the tools the model sees (surface names): spec
-    // rules by permission key, one line per permission model that claims any
-    // of them. Session worker only, like SetPolicies.
-    std::string DescribeAllowOnly(const std::vector<std::string>& tool_names) const;
-
     // Session grants are copied into a subagent at spawn -- re-prompting for
     // every binary the parent already approved would make subagents unusable --
     // so the spawning side needs to read them. Sorted for deterministic tests.

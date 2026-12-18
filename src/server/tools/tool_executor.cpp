@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "minimal/tools/path_confinement.hpp"
-#include "minimal/tools/permission_spec.hpp"
 #include "minimal/tools/pattern_match.hpp"
 
 namespace minimal::tools {
@@ -603,24 +602,6 @@ ToolExecutor::HookLabels ToolExecutor::hook_labels(const std::string& tool_name,
     labels.permission_key = std::string(registry_.PermissionKeyFor(tool_name));
     labels.plugin = registry_.PluginOf(labels.permission_key);
     return labels;
-}
-
-std::string ToolExecutor::DescribeAllowOnly(const std::vector<std::string>& tool_names) const {
-    std::vector<std::string> keys;
-    std::vector<std::string> model_lines;
-    std::unordered_set<const BoundPermissionModel*> described;
-    for (const auto& name : tool_names) {
-        const std::string key(registry_.PermissionKeyFor(name));
-        if (const BoundPermissionModel* claimant = ClaimantFor(models_, key)) {
-            if (!described.insert(claimant).second) continue;
-            const std::string line = claimant->model->Describe(claimant->layer.get());
-            if (!line.empty()) model_lines.push_back(claimant->name + ": " + line);
-            continue;
-        }
-        keys.push_back(key);
-    }
-    return tools::DescribeAllowOnly(policy_, keys, model_lines,
-                                    policy_.operator_only != nullptr || policy_ceiling_.has_value());
 }
 
 bool ToolExecutor::SatisfiedByGrants(const PermissionDisclosure& disclosure) const {

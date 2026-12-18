@@ -157,6 +157,12 @@ using PermissionModels = std::vector<BoundPermissionModel>;
 const BoundPermissionModel* FindClaimant(const PermissionModels& models,
                                          std::string_view permission_key);
 
+// DescribeAllowOnly (permission_spec.hpp) over a session's whole binding:
+// a key a bound model claims is described by that model's line (its
+// Describe), once per model; every other key by its spec rule.
+std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
+                              const std::vector<std::string>& keys, bool narrowed);
+
 // The owner name core's own spec registrations (spawn_subagent) carry.
 inline constexpr std::string_view kCorePermissionOwner = "core";
 

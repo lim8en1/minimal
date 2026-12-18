@@ -1219,35 +1219,6 @@ TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
     CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
 }
 
-TEST_CASE("the permissions note follows the system prompt and its changes", "[agent_loop]") {
-    // Rendered per request: a run-mode change between turns shows in the
-    // next request, without a registry change to invalidate the cache.
-    Harness h;
-    h.AddTool("read");
-    h.provider.PushResponse(TextResponse("one"));
-    h.provider.PushResponse(TextResponse("two"));
-    std::string note = "# Permissions\n- `read`: allowed";
-    std::vector<std::string> offered;
-    agent::AgentPreset preset;
-    preset.system_prompt = "You help.";
-    agent::LoopConfig config;
-    config.permissions_note = [&](const std::vector<std::string>& tool_names) {
-        offered = tool_names;
-        return note;
-    };
-    h.Build(preset, config);
-
-    h.loop->RunTurn(UserText("a"));
-    note.clear();  // the session left allow-only
-    h.loop->RunTurn(UserText("b"));
-
-    const auto& requests = h.provider.requests();
-    REQUIRE(requests.size() == 2);
-    CHECK(*requests[0].system == "You help.\n\n# Permissions\n- `read`: allowed");
-    CHECK(*requests[1].system == "You help.");
-    CHECK(offered == std::vector<std::string>{"read"});
-}
-
 TEST_CASE("a cancelled final round reports the cancel, not the ceiling", "[agent_loop][cancel]") {
     // hit_max_turns was set before the final call, so a cancel landing in it
     // reported "hit the ceiling" -- a headless run exited 2, truncated,
