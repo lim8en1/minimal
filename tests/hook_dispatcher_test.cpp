@@ -2,7 +2,6 @@
 
 #include <csignal>
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -187,10 +186,14 @@ TEST_CASE("a hook writing past the filesize backstop fails open", "[hooks][shell
 
 TEST_CASE("a pipe-open failure degrades to fail-open without touching unrelated fds",
           "[hooks][shell]") {
-    // Cap the descriptor budget at exactly the number of fds this process has
-    // open, so the executor's first pipe() fails EMFILE. The cleanup path must
-    // read only initialized values: POSIX leaves the fd array undefined when
-    // pipe() fails, and a garbage close() could take out an unrelated live fd.
+    // Cap the descriptor budget at the lowest free fd number, so the
+    // executor's first pipe() fails EMFILE. RLIMIT_NOFILE bounds fd NUMBERS
+    // (one past the highest that may be opened), not how many are open: a cap
+    // at the open COUNT left a free slot below it whenever the open fds had a
+    // gap, and pipe() then succeeded. Below the lowest free number every fd
+    // is taken. The cleanup path must read only initialized values: POSIX
+    // leaves the fd array undefined when pipe() fails, and a garbage close()
+    // could take out an unrelated live fd.
     rlimit original{};
     REQUIRE(::getrlimit(RLIMIT_NOFILE, &original) == 0);
     struct Restore {
@@ -198,16 +201,12 @@ TEST_CASE("a pipe-open failure degrades to fail-open without touching unrelated 
         ~Restore() { ::setrlimit(RLIMIT_NOFILE, &saved); }
     } restore{original};
 
-    std::size_t listed = 0;
-    DIR* dir = ::opendir("/proc/self/fd");
-    if (dir == nullptr) dir = ::opendir("/dev/fd");
-    REQUIRE(dir != nullptr);
-    while (::readdir(dir) != nullptr) ++listed;  // includes "." and ".."
-    ::closedir(dir);
-    REQUIRE(listed >= 4);  // ".", "..", and at least two open descriptors
+    const int lowest_free = ::dup(STDIN_FILENO);  // dup takes the lowest free number
+    REQUIRE(lowest_free >= 0);
+    ::close(lowest_free);
 
     rlimit capped = original;
-    capped.rlim_cur = listed - 2;  // exactly the open fds: the next pipe fails
+    capped.rlim_cur = static_cast<rlim_t>(lowest_free);
     REQUIRE(::setrlimit(RLIMIT_NOFILE, &capped) == 0);
 
     const auto result =
