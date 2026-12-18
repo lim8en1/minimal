@@ -24,6 +24,9 @@ Usage:
                             [--named-only]
 """
 import argparse
+import concurrent.futures
+import hashlib
+import json
 import os
 import platform
 import re
@@ -77,21 +80,114 @@ def find_tool(name):
     sys.exit(f"{name} not found (install LLVM, e.g. `brew install llvm`)")
 
 
-def literal_pass(build_dir, unit, jobs):
-    runner, tidy = find_tool("run-clang-tidy"), find_tool("clang-tidy")
+# The tidy results are cached per translation unit under the build directory:
+# one file per TU, named by a hash of everything that decides its output (the
+# clang-tidy binary, .clang-tidy, the compile command, and the path and bytes
+# of every file the TU includes, from ninja's dependency log). An edit to any
+# of those files is a miss, so only the TUs a change can reach are re-run; a
+# full run otherwise costs a second compile of the tree. The include list is
+# the one the last build recorded -- the gate runs after a build (CI, `make
+# test`), when it is current. Delete the directory to force a full run.
+CACHE_DIR = "policy-constants-cache"
+TU_RE = re.compile(r"^" + re.escape(ROOT) + r"/(src|plugins)/.*\.(cpp|cc)$")
+
+
+def ninja_deps(build_dir):
+    """{absolute output path: [input paths]} from ninja's dependency log, or {}
+    when the build is not ninja's (every TU is then a miss)."""
+    ninja = shutil.which("ninja")
+    if not ninja:
+        return {}
+    run = subprocess.run([ninja, "-C", build_dir, "-t", "deps"],
+                         capture_output=True, text=True)
+    deps, current = {}, None
+    for line in run.stdout.splitlines():
+        if not line.strip():
+            current = None
+        elif not line[0].isspace():
+            current = os.path.normpath(os.path.join(build_dir, line.split(":", 1)[0]))
+            deps[current] = []
+        elif current:
+            deps[current].append(os.path.normpath(os.path.join(build_dir, line.strip())))
+    return deps
+
+
+def tu_keys(build_dir, entries, base):
+    """{TU file: cache key}; a TU with a command whose dependencies ninja has
+    not recorded gets no key."""
+    deps, digests = ninja_deps(build_dir), {}
+
+    def digest(path):
+        if path not in digests:
+            try:
+                with open(path, "rb") as handle:
+                    digests[path] = hashlib.sha256(handle.read()).hexdigest()
+            except OSError:
+                digests[path] = "missing"
+        return digests[path]
+
+    # A source built into two targets (a plugin and the test binary) has two
+    # compile commands, and clang-tidy checks it under both: one key covers all.
+    keys, unkeyed = {}, set()
+    for entry in sorted(entries, key=lambda e: (e["file"], e["command"])):
+        output = os.path.normpath(os.path.join(entry["directory"], entry.get("output", "")))
+        inputs = deps.get(output)
+        if not inputs:
+            unkeyed.add(entry["file"])
+            continue
+        key = keys.setdefault(entry["file"], hashlib.sha256(base))
+        key.update(entry["command"].encode())
+        for path in sorted(set(inputs) | {entry["file"]}):
+            key.update(f"\0{path}\0{digest(path)}".encode())
+    return {source: key.hexdigest() for source, key in keys.items() if source not in unkeyed}
+
+
+def literal_pass(build_dir, jobs):
+    tidy = find_tool("clang-tidy")
+    build_dir = os.path.abspath(build_dir)  # part of the key: one spelling
     # Every translation unit, whatever --unit says: a header's literals are
     # reported only from TUs that instantiate them, which may live elsewhere.
-    files = r"^" + re.escape(ROOT) + r"/(src|plugins)/.*\.(cpp|cc)$"
-    cmd = [sys.executable, runner, "-p", build_dir, "-quiet", "-j", str(jobs),
-           "-clang-tidy-binary", tidy, files]
+    with open(os.path.join(build_dir, "compile_commands.json")) as handle:
+        entries = [e for e in json.load(handle) if TU_RE.match(e["file"])]
+    cmd = [tidy, "-p", build_dir, "-quiet"]
     if platform.system() == "Darwin":
         sdk = subprocess.run(["xcrun", "--show-sdk-path"], capture_output=True,
                              text=True).stdout.strip()
         if sdk:
-            cmd.insert(2, "-extra-arg=-isysroot" + sdk)
-    output = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout
+            cmd.append("-extra-arg=-isysroot" + sdk)
+
+    version = subprocess.run([tidy, "--version"], capture_output=True, text=True).stdout
+    with open(os.path.join(ROOT, ".clang-tidy"), "rb") as handle:
+        base = b"\0".join([version.encode(), handle.read(), " ".join(cmd).encode()])
+    keys = tu_keys(build_dir, entries, base)
+    cache = os.path.join(build_dir, CACHE_DIR)
+    os.makedirs(cache, exist_ok=True)
+
+    def check(source):
+        key = keys.get(source)
+        stored = os.path.join(cache, key) if key else None
+        if stored and os.path.exists(stored):
+            with open(stored) as handle:
+                return handle.read()
+        run = subprocess.run(cmd + [source], cwd=ROOT, capture_output=True, text=True)
+        # A failed run (a TU that does not compile) is never cached.
+        if stored and run.returncode == 0:
+            with open(stored + ".tmp", "w") as handle:
+                handle.write(run.stdout)
+            os.replace(stored + ".tmp", stored)
+        return run.stdout
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        outputs = list(pool.map(check, sorted({e["file"] for e in entries})))
+    # Results no TU maps to any more are dropped: the directory holds one per
+    # TU, not every result ever computed.
+    live = set(keys.values())
+    for name in os.listdir(cache):
+        if name not in live:
+            os.remove(os.path.join(cache, name))
+
     hits = set()
-    for line in output.splitlines():
+    for line in "".join(outputs).splitlines():
         match = TIDY_RE.match(line)
         if not match:
             continue
@@ -201,7 +297,7 @@ def main():
     files = [f for f in source_files() if f.startswith(args.unit)]
     hits = named_pass(files)
     if not args.named_only:
-        hits |= {h for h in literal_pass(args.build_dir, args.unit, args.jobs)
+        hits |= {h for h in literal_pass(args.build_dir, args.jobs)
                  if h[0].startswith(args.unit)}
 
     if args.markdown:
