@@ -195,6 +195,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     view_factory_test.cpp
     chat_view_scroll_test.cpp
     tab_bar_test.cpp
+    notice_line_test.cpp
     status_bar_test.cpp
     utf8_test.cpp
     prompt_wrap_test.cpp
@@ -399,6 +400,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-renderers/display_renderers.cpp"
     # tab-bar: the row of tabs.
     "${CMAKE_SOURCE_DIR}/plugins/client/tab-bar/tab_bar.cpp"
+    # notice-line: the notice rows above the prompt.
+    "${CMAKE_SOURCE_DIR}/plugins/client/notice-line/notice_line.cpp"
     # tools-panel: every tab's tool calls.
     "${CMAKE_SOURCE_DIR}/plugins/client/tools-panel/tools_panel.cpp"
     tools_panel_test.cpp
@@ -455,6 +458,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/client/prompt-editor"
     "${CMAKE_SOURCE_DIR}/plugins/client/tools-panel"
     "${CMAKE_SOURCE_DIR}/plugins/client/tab-bar"
+    "${CMAKE_SOURCE_DIR}/plugins/client/notice-line"
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-renderers"
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-view"
     "${CMAKE_SOURCE_DIR}/plugins/client/syntax-grammars"

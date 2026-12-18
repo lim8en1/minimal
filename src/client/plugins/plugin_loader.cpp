@@ -149,6 +149,8 @@ std::vector<RegistryHook> RegistryHooks(ClientRegistries& r) {
              "exclusive slot", Policy::kSlot, /*required=*/true),
         Hook("tab_bar", "minimal_client_plugin_register_tab_bar", r.tab_bar, "exclusive slot",
              Policy::kSlot),
+        Hook("notice_line", "minimal_client_plugin_register_notice_line", r.notice_line,
+             "exclusive slot", Policy::kSlot),
     };
 }
 

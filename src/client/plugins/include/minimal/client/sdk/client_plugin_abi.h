@@ -224,4 +224,10 @@ void minimal_client_plugin_register_tab_bar(
     minimal::client::plugins::TabBarRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);
 
+// OPTIONAL, EXCLUSIVE: the notice line (render.hpp NoticeLine) -- the bundled
+// notice-line plugin's, or a replacement. None: no notice rows.
+void minimal_client_plugin_register_notice_line(
+    minimal::client::plugins::NoticeLineRegistry&,
+    const minimal::client::plugins::ClientPluginRegistrationContext&);
+
 }  // extern "C"

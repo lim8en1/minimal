@@ -28,6 +28,7 @@ struct ClientRegistries {
     WidgetKitRegistry widget_kit;
     PromptEditorRegistry prompt_editor;
     TabBarRegistry tab_bar;
+    NoticeLineRegistry notice_line;
 };
 
 }  // namespace minimal::client::plugins

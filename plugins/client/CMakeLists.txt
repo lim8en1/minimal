@@ -108,6 +108,9 @@ add_subdirectory(tools-panel)
 # tab-bar: the row of tabs above the chat (optional: none, no bar).
 add_subdirectory(tab-bar)
 
+# notice-line: the notice rows above the prompt (optional: none, no rows).
+add_subdirectory(notice-line)
+
 # chat-renderers: the default row renderers for every message kind and
 # display payload; any plugin's claim of a kind replaces its fallback.
 add_subdirectory(chat-renderers)

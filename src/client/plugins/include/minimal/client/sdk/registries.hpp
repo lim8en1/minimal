@@ -334,6 +334,10 @@ struct TabBarKey {
     std::string_view operator()(const TabBar&) const { return "tab_bar"; }
 };
 
+struct NoticeLineKey {
+    std::string_view operator()(const NoticeLine&) const { return "notice_line"; }
+};
+
 struct PromptEditorKey {
     std::string_view operator()(const PromptEditorFactory&) const { return "prompt_editor"; }
 };
@@ -377,6 +381,9 @@ using WidgetKitRegistry = ExclusiveSlot<WidgetKit, WidgetKitKey>;
 
 // Null get(): no tab bar.
 using TabBarRegistry = ExclusiveSlot<TabBar, TabBarKey>;
+
+// Null get(): no notice rows.
+using NoticeLineRegistry = ExclusiveSlot<NoticeLine, NoticeLineKey>;
 
 // Required: the TUI has no other way to take input.
 using PromptEditorRegistry = ExclusiveSlot<PromptEditorFactory, PromptEditorKey>;

@@ -64,6 +64,7 @@ public:
         plugins::StartViewRegistry& start_view_registry;
         plugins::StatusSegmentRegistry& status_registry;
         const plugins::TabBarRegistry& tab_bar_registry;   // empty: no tab bar
+        const plugins::NoticeLineRegistry& notice_line_registry;   // empty: no notice rows
 
         int panel_height;   // rows for a plugin panel's content (ui.json panel_height)
         ftxui::Component editor;   // shared_ptr: cheap to copy, same ComponentBase as RunTui's own
@@ -88,13 +89,10 @@ public:
     // a click on the tab bar focuses that tab.
     std::string TabAt(int x, int y) const { return tab_hits_.TabAt(x, y); }
 
-    // Whether screen (x, y) is on the persistent notice's [x] in the last
-    // laid-out frame: a click there closes it.
-    bool NoticeCloseAt(int x, int y) const {
-        return notice_close_drawn_ && x >= notice_close_box_->x_min &&
-               x <= notice_close_box_->x_max && y >= notice_close_box_->y_min &&
-               y <= notice_close_box_->y_max;
-    }
+    // Whether screen (x, y) is on the persistent notice's close target in the
+    // last laid-out frame, as the notice line reported it: a click there
+    // closes it.
+    bool NoticeCloseAt(int x, int y) const { return notice_hits_.CloseAt(x, y); }
 
     // A plugin object is gone (a closed tab's chat pane): its throw count
     // goes too, so an object later allocated at the same address starts
@@ -110,7 +108,6 @@ private:
     ftxui::Elements RenderStartViews(const std::string& session_id);
     // One notice line block; see the .cpp. Not const: a closable one records
     // where its [x] landed.
-    ftxui::Element RenderNotice(const CommandNotice& notice, bool closable);
 
     Dependencies deps_;
 
@@ -144,10 +141,7 @@ private:
                          std::string_view error);
     std::unordered_map<const void*, int> plugin_throws_;
     plugins::TabBarHits tab_hits_;   // the tab bar's cells, as last laid out
-    // The persistent notice's [x], as last laid out (reflect()ed into), and
-    // whether the last frame drew one at all.
-    std::shared_ptr<ftxui::Box> notice_close_box_ = std::make_shared<ftxui::Box>();
-    bool notice_close_drawn_ = false;
+    plugins::NoticeLineHits notice_hits_;   // the notice line's close target, as last laid out
 
 };
 

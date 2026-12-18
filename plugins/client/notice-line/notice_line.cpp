@@ -1,0 +1,59 @@
+#include "notice_line.hpp"
+
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "notice_line_policy.hpp"
+
+namespace minimal::client::notice_line {
+namespace {
+
+// One notice: a vbox of per-line rows in a capped, scrollable viewport.
+// `hits` (the persistent notice): its first line ends in an [x] reflected
+// into hits.close, which core hit-tests on the next click.
+ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
+                         plugins::NoticeLineHits* hits) {
+    using namespace ftxui;
+    Elements lines;
+    std::string_view remaining(notice.message);
+    std::size_t pos = 0;
+    while (pos < remaining.size()) {
+        const std::size_t newline = remaining.find('\n', pos);
+        const std::size_t end = newline == std::string_view::npos ? remaining.size() : newline;
+        // One row per line, not one text() over the whole message: text()
+        // declares itself ONE row tall regardless of embedded '\n's, so a
+        // multi-line notice drew past its row over whatever came below.
+        // paragraph(): a line wider than the terminal wraps inside the
+        // viewport instead of losing its tail -- an error's END is often the
+        // useful part.
+        Element line = paragraph(" " + std::string(remaining.substr(pos, end - pos)));
+        if (hits != nullptr && lines.empty()) {
+            line = hbox({std::move(line) | flex, text(" [x] ") | bold | reflect(*hits->close)});
+            hits->close_drawn = true;
+        }
+        lines.push_back(std::move(line));
+        if (newline == std::string_view::npos) break;
+        pos = newline + 1;
+    }
+    // size AFTER yframe (not the reverse): with size first the frame believes
+    // there is nothing to scroll and content below the cap is clipped;
+    // yframe-first keeps the whole height inside the frame, so the cap is a
+    // viewport.
+    return vbox(std::move(lines)) | yframe | size(HEIGHT, LESS_THAN, kNoticeMaxHeight) |
+           vscroll_indicator | bgcolor(theme.ColorFor("status_bar_bg")) |
+           color(notice.is_error ? theme.ColorFor("error") : theme.ColorFor("system_message"));
+}
+
+}  // namespace
+
+ftxui::Element Line::Render(const plugins::NoticeLineModel& model, const Theme& theme,
+                            plugins::NoticeLineHits& hits) const {
+    ftxui::Elements rows;
+    if (model.persistent) rows.push_back(RenderOne(*model.persistent, theme, &hits));
+    if (model.temporary) rows.push_back(RenderOne(*model.temporary, theme, nullptr));
+    if (rows.empty()) return nullptr;
+    return ftxui::vbox(std::move(rows));
+}
+
+}  // namespace minimal::client::notice_line
