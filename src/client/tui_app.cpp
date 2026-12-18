@@ -509,7 +509,8 @@ void TuiApp::BuildFrame() {
     frame_renderer_.emplace(FrameRenderer::Dependencies{
         *app_, theme, tab_maintenance_->Focused(), tab_maintenance_->FocusedDetails(),
         tab_maintenance_->FocusedChatFrame(), tab_ui_,
-        registries.start_views, registries.status_segments, registries.tab_bar, panel_height,
+        registries.start_views, registries.status_segments, registries.tab_bar,
+        registries.notice_line, panel_height,
         editor_, env_.status_bar.format, env_.status_segment_ids, env_.plugin_views,
         // The key the empty state names: the user's keymap decides it.
         env_.keybindings.KeyFor("session.picker", "ctrl+o"),

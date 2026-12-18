@@ -91,43 +91,6 @@ ftxui::Elements FrameRenderer::RenderStartViews(const std::string& session_id) {
     return out;
 }
 
-// One notice: a vbox of per-line rows in a capped, scrollable viewport.
-// `closable` (the persistent notice): its first line ends in an [x] whose box
-// NoticeCloseAt hit-tests on the next click.
-ftxui::Element FrameRenderer::RenderNotice(const CommandNotice& notice, bool closable) {
-    using namespace ftxui;
-    Elements notice_lines;
-    std::string_view remaining(notice.message);
-    std::size_t pos = 0;
-    while (pos < remaining.size()) {
-        const std::size_t newline = remaining.find('\n', pos);
-        const std::size_t end = newline == std::string_view::npos ? remaining.size() : newline;
-        // One row per line, not one text() over the whole message: text()
-        // declares itself ONE row tall regardless of embedded '\n's, so a
-        // multi-line notice (/help's listing) drew past its row over whatever
-        // the vbox placed below. paragraph(), not text(): a line wider than
-        // the terminal wraps inside the viewport instead of losing its tail
-        // -- an error message's END is often the useful part.
-        Element line = paragraph(" " + std::string(remaining.substr(pos, end - pos)));
-        if (closable && notice_lines.empty()) {
-            line = hbox({std::move(line) | flex, text(" [x] ") | bold | reflect(*notice_close_box_)});
-            notice_close_drawn_ = true;
-        }
-        notice_lines.push_back(std::move(line));
-        if (newline == std::string_view::npos) break;
-        pos = newline + 1;
-    }
-    // size AFTER yframe (not the reverse): Size::SetBox clamps the content box
-    // to the cap while the frame's requirement min_y shrinks to the cap, so
-    // with size FIRST the frame believes "nothing to scroll" and content below
-    // the cap is silently clipped. yframe-first keeps the full height inside
-    // the frame, so the cap is a viewport, not a guillotine.
-    return vbox(std::move(notice_lines)) | yframe | size(HEIGHT, LESS_THAN, kNoticeMaxHeight) |
-           vscroll_indicator | bgcolor(deps_.theme.ColorFor("status_bar_bg")) |
-           color(notice.is_error ? deps_.theme.ColorFor("error")
-                                 : deps_.theme.ColorFor("system_message"));
-}
-
 ftxui::Element FrameRenderer::Render() {
     using namespace ftxui;
 
@@ -165,7 +128,7 @@ ftxui::Element FrameRenderer::Render() {
     // for a lone tab unless a filter is on); core only takes the row away
     // when the terminal is too short. A throwing bar draws no row.
     tab_hits_.cells.clear();
-    notice_close_drawn_ = false;
+    notice_hits_.close_drawn = false;
     if (const plugins::TabBar* bar = deps_.tab_bar_registry.get(); bar != nullptr && !space_critical) {
         plugins::TabBarModel model;
         model.badge = badge;
@@ -251,18 +214,26 @@ ftxui::Element FrameRenderer::Render() {
         // property of CommandNotice. VIEW side-effects ran in TabMaintenance::
         // HandleNotice, once per notice; here a View notice renders nothing
         // (the view it opened is the surface). Two slots: the PERSISTENT
-        // notice (a failure, held until its [x] closes it) above the
-        // temporary one (counting down in TickNotice). A persistent notice's
-        // temporary copy is not drawn twice.
-        if (!space_critical) {
-            if (snap.persistent_notice.has_value()) {
-                rows.push_back(RenderNotice(*snap.persistent_notice, /*closable=*/true));
+        // notice (a failure, held until the user closes it) and the
+        // temporary one (counting down in TickNotice); a persistent notice's
+        // temporary copy is not offered twice. Drawing them is the notice
+        // line plugin's (render.hpp NoticeLine); none registered, none drawn.
+        if (const plugins::NoticeLine* line = deps_.notice_line_registry.get();
+            line != nullptr && !space_critical) {
+            plugins::NoticeLineModel model;
+            model.persistent = snap.persistent_notice;
+            if (snap.latest_notice.has_value() && !snap.latest_notice->persistent &&
+                snap.latest_notice->display != v1::COMMAND_DISPLAY_VIEW &&
+                snap.latest_notice->display != v1::COMMAND_DISPLAY_SILENT) {
+                model.temporary = snap.latest_notice;
             }
-            if (snap.latest_notice.has_value() && !snap.latest_notice->persistent) {
-                const auto& notice = *snap.latest_notice;
-                if (notice.display != v1::COMMAND_DISPLAY_VIEW &&
-                    notice.display != v1::COMMAND_DISPLAY_SILENT) {
-                    rows.push_back(RenderNotice(notice, /*closable=*/false));
+            if (model.persistent || model.temporary) {
+                Element notices;
+                if (GuardPluginCall(line, "the notice line", {}, [&] {
+                        notices = line->Render(model, deps_.theme, notice_hits_);
+                    }) &&
+                    notices != nullptr) {
+                    rows.push_back(std::move(notices));
                 }
             }
         }

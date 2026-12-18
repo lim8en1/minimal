@@ -148,8 +148,6 @@ inline constexpr int kCriticalTerminalHeight = 8;
 // The status bar's left and right groups never touch: at least this many
 // columns between them, or a full bar read "cr 17klocal/model".
 inline constexpr std::size_t kStatusGroupGap = 2;
-// The notice line's scrolling height.
-inline constexpr int kNoticeMaxHeight = 6;
 
 // --- plugins -------------------------------------------------------------------------
 

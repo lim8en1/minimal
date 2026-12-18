@@ -80,6 +80,41 @@ public:
                                   TabBarHits& hits) const = 0;
 };
 
+// --- Notice line (EXCLUSIVE, OPTIONAL) --------------------------------------
+
+// What the notice line shows for the focused tab, chosen by core: the
+// PERSISTENT notice (a failure, kept until the user closes it) and the
+// TEMPORARY one (counting down; core already left out a notice whose display
+// is a view or silent, and the temporary copy of the persistent one).
+struct NoticeLineModel {
+    std::optional<CommandNotice> persistent;
+    std::optional<CommandNotice> temporary;
+};
+
+// Where the persistent notice's close affordance landed: the line reflects
+// into `close` and sets `close_drawn`; core hit-tests the next click with it,
+// and the click -- like notice.dismiss -- closes the notice.
+struct NoticeLineHits {
+    std::shared_ptr<ftxui::Box> close = std::make_shared<ftxui::Box>();
+    bool close_drawn = false;
+    bool CloseAt(int x, int y) const {
+        return close_drawn && x >= close->x_min && x <= close->x_max && y >= close->y_min &&
+               y <= close->y_max;
+    }
+};
+
+// The notice rows above the prompt. Optional: with none registered there are
+// no notice rows (a failure still marks its tab). Render runs every frame, on
+// the render thread: cheap, no blocking. A null Element draws nothing.
+// Obligation: a persistent notice stays visible, and offers a click target
+// reported through `hits`, until core drops it.
+class NoticeLine {
+public:
+    virtual ~NoticeLine() = default;
+    virtual ftxui::Element Render(const NoticeLineModel& model, const Theme& theme,
+                                  NoticeLineHits& hits) const = 0;
+};
+
 // --- Row render context (collapse state) ------------------------------------
 //
 // Travels with every MessageRenderer/ToolResultRenderer call, same as `theme`
