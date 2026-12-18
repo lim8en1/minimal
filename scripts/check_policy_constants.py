@@ -30,6 +30,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -112,6 +113,19 @@ def ninja_deps(build_dir):
     return deps
 
 
+# A define whose value is a string literal: `-DMINIMAL_ABI_TAG="...-<git rev>"`.
+STRING_DEFINE = re.compile(r'^-D\w+=".*"$')
+
+
+def KeyedCommand(command):
+    """The compile command as the key sees it: without string-valued defines.
+    The ABI tag carries the git revision and rides every TU's command, so
+    keyed verbatim every commit missed every TU; a string literal cannot add
+    or remove a magic number (ccache's preprocessor mode drops -D the same
+    way). Every other argument stays."""
+    return " ".join(arg for arg in shlex.split(command) if not STRING_DEFINE.match(arg))
+
+
 def tu_keys(build_dir, entries, base):
     """{TU file: cache key}; a TU with a command whose dependencies ninja has
     not recorded gets no key."""
@@ -136,7 +150,7 @@ def tu_keys(build_dir, entries, base):
             unkeyed.add(entry["file"])
             continue
         key = keys.setdefault(entry["file"], hashlib.sha256(base))
-        key.update(entry["command"].encode())
+        key.update(KeyedCommand(entry["command"]).encode())
         for path in sorted(set(inputs) | {entry["file"]}):
             key.update(f"\0{path}\0{digest(path)}".encode())
     return {source: key.hexdigest() for source, key in keys.items() if source not in unkeyed}
