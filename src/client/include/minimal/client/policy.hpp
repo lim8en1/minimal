@@ -36,9 +36,8 @@ inline constexpr std::chrono::seconds kUnaryDeadline{2};
 // Session creation and plugin calls touch the database or plugin code:
 inline constexpr std::chrono::seconds kCreateDeadline{5};
 inline constexpr std::chrono::seconds kPluginCallDeadline{5};
-// `minimal plugin call` from a shell: a method may do real work (the
-// cost-tracker's refresh_rates fetches every pricing source in turn), and the
-// operator can always Ctrl+C.
+// `minimal plugin call` from a shell: a plugin method may do real work (fetch
+// over the network, scan a store), and the operator can always Ctrl+C.
 inline constexpr std::chrono::minutes kPluginCliCallDeadline{5};
 // The keep-alive: a missed beat costs nothing, so it gives up quickly.
 inline constexpr std::chrono::seconds kPingDeadline{1};
