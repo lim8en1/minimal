@@ -5,6 +5,7 @@
 // "Policy constants".
 
 #include <chrono>
+#include <cstddef>
 
 #include "minimal/common/units.hpp"
 
@@ -28,5 +29,16 @@ inline constexpr int kDefaultFetchMaxBytes = 256 * static_cast<int>(common::kKiB
 inline constexpr int kDefaultSearchDefaultMaxResults = 5;
 inline constexpr int kDefaultSearchMaxResults = 20;
 inline constexpr std::chrono::milliseconds kDefaultSearchTimeout = std::chrono::seconds(10);
+
+// --- web_search degraded note ---------------------------------------------------------
+
+// Engines a SearXNG backend reports as unresponsive, named in the result. A
+// handful tells the model the backend is degraded and why; an instance with
+// dozens of engines all timing out should not turn the note into the result.
+inline constexpr std::size_t kSearchDegradedMaxEngines = 5;
+// Each engine name and reason is backend-supplied text of no stated length; a
+// SearXNG reason is a short phrase ("timeout", "CAPTCHA"), so anything longer
+// is cut rather than carried whole into every result.
+inline constexpr std::size_t kSearchDegradedMaxFieldBytes = 80;
 
 }  // namespace minimal::tools_web

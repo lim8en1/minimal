@@ -696,6 +696,96 @@ TEST_CASE("web_search: 'query' is required", "[tools_web][search]") {
     CHECK(result.is_error);
 }
 
+namespace {
+
+// One web_search call against a backend answering `body`.
+tools::ToolResult SearchAgainst(const std::string& body) {
+    LoopbackServer server({HttpResponseOf(200, "OK", "application/json", body)});
+    WebSettings settings;
+    settings.search_api_url = server.url();
+    auto tool = MakeWebSearchTool(settings, net::HttpClient{});
+    auto ctx = Context();
+    return tool->execute({{"query", "q"}}, ctx);
+}
+
+}  // namespace
+
+TEST_CASE("web_search: SearXNG's unresponsive engines are named alongside the results",
+          "[tools_web][search]") {
+    const auto result = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","content":"a page"}],
+            "unresponsive_engines":[["duckduckgo","CAPTCHA"],["google","timeout"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("Example") != std::string::npos);
+    CHECK(result.content_text.find("[degraded: duckduckgo (CAPTCHA), google (timeout)]") !=
+          std::string::npos);
+}
+
+TEST_CASE("web_search: zero results from a degraded backend is not a bare 'no results'",
+          "[tools_web][search]") {
+    // A bare "no results" tells the model nothing exists; here the backend
+    // could not look.
+    const auto result = SearchAgainst(
+        R"({"results":[],"unresponsive_engines":[["duckduckgo","Suspended: CAPTCHA"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("degraded") != std::string::npos);
+    CHECK(result.content_text.find("duckduckgo (Suspended: CAPTCHA)") != std::string::npos);
+    CHECK(result.content_text.find("retry later") != std::string::npos);
+}
+
+TEST_CASE("web_search: malformed unresponsive_engines entries are skipped, not fatal",
+          "[tools_web][search]") {
+    const auto result = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com"}],
+            "unresponsive_engines":["bare", ["only-one"], [1, "x"], ["", "x"],
+                                    ["a","b","c"], ["brave", null], ["bing", "timeout"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("[degraded: bing (timeout)]") != std::string::npos);
+    CHECK(result.content_text.find("brave") == std::string::npos);
+
+    // Nothing usable at all: no note, and the empty case stays plain.
+    CHECK(SearchAgainst(R"({"results":[],"unresponsive_engines":[["x"]]})").content_text ==
+          "no results");
+    CHECK(SearchAgainst(R"({"results":[],"unresponsive_engines":"timeout"})").content_text ==
+          "no results");
+}
+
+TEST_CASE("web_search: without unresponsive_engines the output is unchanged",
+          "[tools_web][search]") {
+    // Other backends never send the field; an empty list is SearXNG's healthy answer.
+    const auto plain = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","snippet":"a page"}]})");
+    const auto healthy = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","snippet":"a page"}],
+            "unresponsive_engines":[]})");
+    CHECK(plain.content_text == "1. Example\nhttps://example.com\na page\n\n");
+    CHECK(healthy.content_text == plain.content_text);
+    CHECK(SearchAgainst(R"({"results":[]})").content_text == "no results");
+}
+
+TEST_CASE("web_search: the degraded note is bounded", "[tools_web][search]") {
+    nlohmann::json engines = nlohmann::json::array();
+    const std::size_t extra = 3;
+    for (std::size_t i = 0; i < kSearchDegradedMaxEngines + extra; ++i) {
+        engines.push_back({"engine" + std::to_string(i), "timeout"});
+    }
+    // A long reason is cut to the field cap.
+    engines[0][1] = std::string(kSearchDegradedMaxFieldBytes * 4, 'r');
+    const nlohmann::json body = {{"results", nlohmann::json::array()},
+                                 {"unresponsive_engines", engines}};
+    const auto result = SearchAgainst(body.dump());
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("engine" + std::to_string(kSearchDegradedMaxEngines - 1)) !=
+          std::string::npos);
+    CHECK(result.content_text.find("engine" + std::to_string(kSearchDegradedMaxEngines)) ==
+          std::string::npos);
+    CHECK(result.content_text.find("+" + std::to_string(extra) + " more") != std::string::npos);
+    CHECK(result.content_text.find(std::string(kSearchDegradedMaxFieldBytes, 'r') + ")") !=
+          std::string::npos);
+    CHECK(result.content_text.find(std::string(kSearchDegradedMaxFieldBytes + 1, 'r')) ==
+          std::string::npos);
+}
+
 // ---------------------------------------------------------------------------
 // web_settings
 // ---------------------------------------------------------------------------

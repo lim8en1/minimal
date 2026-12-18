@@ -5,11 +5,14 @@
 #include <chrono>
 #include <limits>
 #include <sstream>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "policy.hpp"
 #include "url_policy.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/common/utf8.hpp"
 
 namespace minimal::tools_web {
 namespace {
@@ -32,6 +35,42 @@ std::string SafeString(const nlohmann::json& j, const char* key, std::string fal
     const auto it = j.find(key);
     if (it == j.end() || !it->is_string()) return fallback;
     return it->get<std::string>();
+}
+
+// SearXNG's `unresponsive_engines`: [[engine, reason], ...] for every engine
+// that did not answer (timeout, CAPTCHA, suspended). Without it an all-engines
+// failure reads as a bare "no results", and the model concludes nothing exists
+// instead of that the backend could not look. Returns "" when the field is
+// absent or lists nothing usable -- other backends never send it. Malformed
+// entries are skipped, the same tolerance as a malformed result row.
+std::string DegradedEngines(const nlohmann::json& body) {
+    const auto it = body.find("unresponsive_engines");
+    if (it == body.end() || !it->is_array()) return "";
+    std::vector<std::string> listed;
+    std::size_t total = 0;
+    for (const auto& entry : *it) {
+        if (!entry.is_array() || entry.size() != 2 || !entry[0].is_string() ||
+            !entry[1].is_string()) {
+            continue;
+        }
+        const auto engine = entry[0].get<std::string>();
+        if (engine.empty()) continue;
+        ++total;
+        if (listed.size() >= kSearchDegradedMaxEngines) continue;
+        std::string item = common::TruncateUtf8Bytes(engine, kSearchDegradedMaxFieldBytes);
+        const auto reason = entry[1].get<std::string>();
+        if (!reason.empty()) {
+            item += " (" + common::TruncateUtf8Bytes(reason, kSearchDegradedMaxFieldBytes) + ")";
+        }
+        listed.push_back(std::move(item));
+    }
+    std::string out;
+    for (const auto& item : listed) {
+        if (!out.empty()) out += ", ";
+        out += item;
+    }
+    if (total > listed.size()) out += ", +" + std::to_string(total - listed.size()) + " more";
+    return out;
 }
 
 std::string PercentEncode(std::string_view text) {
@@ -190,8 +229,15 @@ public:
             out << "\n\n";
             ++count;
         }
-        if (count == 0) return ToolResult{false, "no results"};
-        return ToolResult{false, out.str() + capped_note};
+        const std::string degraded = DegradedEngines(body);
+        if (count == 0) {
+            if (degraded.empty()) return ToolResult{false, "no results"};
+            return ToolResult{false, "no results -- search backend degraded: " + degraded +
+                                         "; results may be missing, retry later"};
+        }
+        const std::string degraded_note =
+            degraded.empty() ? "" : "[degraded: " + degraded + "]\n";
+        return ToolResult{false, out.str() + capped_note + degraded_note};
     }
 
 private:

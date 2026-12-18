@@ -82,6 +82,13 @@ Then point `api_url` at it with `format=json` in the URL:
 
 SearXNG ignores `count`; the result list is capped on this side instead.
 
+When some of SearXNG's engines did not answer (timeout, CAPTCHA, suspended),
+its `unresponsive_engines` list is named in the result —
+`[degraded: duckduckgo (CAPTCHA), google (timeout)]` — and an empty result
+says the backend was degraded instead of a bare `no results`, so the model
+retries rather than concluding nothing exists. The list is capped
+(`policy.hpp`); a backend that does not send the field gets no note.
+
 ### Per-host permissions
 
 The plugin's permission model replaces core's single `network` mode for
