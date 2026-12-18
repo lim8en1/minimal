@@ -193,6 +193,7 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
         ToolRule rule;
         rule.call = Resolve(call, tool.mode, tool.deny, default_source);
         if (tool.patterns == PatternSubjectKind::kNone) rule.call.patterns.clear();
+        rule.staged = tool.patterns == PatternSubjectKind::kCommand;
         if (tool.path_confined) {
             // `out_of_workdir` is one key: the first layer that sets it wins whole.
             const RuleKeys* outside = nullptr;
@@ -251,6 +252,74 @@ nlohmann::json DescribeStandardSlice(const PermissionSpec& spec) {
                           {"default", std::move(defaults)},
                           {"doc", std::move(doc)},
                           {"apply", "restart"}};
+}
+
+namespace {
+
+// The patterns of one mode, as a list: `a`, `b`.
+std::string GlobList(const std::vector<PermissionPatternRule>& patterns, bool allowing) {
+    std::string out;
+    for (const auto& pattern : patterns) {
+        if ((pattern.mode == PermissionMode::AlwaysAllow) != allowing) continue;
+        if (!out.empty()) out += ", ";
+        out += "`" + pattern.glob + "`";
+    }
+    return out;
+}
+
+// One rule under AllowOnly: Ask is Deny, a matching deny wins, and an allow
+// pattern is the only way past a denying mode.
+std::string AllowOnlyText(const ModeRule& rule, const std::string& subjects) {
+    const std::string allowed = GlobList(rule.patterns, true);
+    const std::string denied = GlobList(rule.patterns, false);
+    if (rule.mode == PermissionMode::AlwaysAllow) {
+        return denied.empty() ? "allowed" : "allowed, except " + subjects + " matching " + denied;
+    }
+    if (allowed.empty()) return "denied";
+    std::string out = "only " + subjects + " matching " + allowed;
+    if (!denied.empty()) out += ", never " + denied;
+    return out;
+}
+
+}  // namespace
+
+std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
+                              const std::vector<std::string>& model_lines, bool narrowed) {
+    std::string out =
+        "# Permissions\n\n"
+        "No one can answer a permission prompt in this session, so every tool call is allowed "
+        "or denied by the rules below. A denied call stays denied however it is rephrased: "
+        "work within these rules, or say what they keep you from doing.\n\n";
+    bool any_staged = false;
+    std::vector<std::string> sorted = keys;
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+    for (const auto& key : sorted) {
+        const auto it = policy.tools.find(key);
+        if (it == policy.tools.end()) {
+            out += "- `" + key + "`: denied\n";
+            continue;
+        }
+        const ToolRule& rule = it->second;
+        any_staged = any_staged || rule.staged;
+        const std::string subjects = rule.outside ? "paths" : rule.staged ? "commands" : "inputs";
+        out += "- `" + key + "`: " + AllowOnlyText(rule.call, subjects);
+        if (rule.outside) out += "; outside the project: " + AllowOnlyText(*rule.outside, subjects);
+        out += "\n";
+    }
+    for (const auto& line : model_lines) out += "- " + line + " (ask counts as denied)\n";
+    if (any_staged) {
+        out += "\nA shell command is allowed only when every command in it matches an allowed "
+               "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
+               "`$(...)` or backtick substitution (backticks inside double quotes included). A "
+               "command that writes a file with `>`, or that cannot be read in full (`eval`, a "
+               "command held in a variable), is denied.\n";
+    }
+    if (narrowed) {
+        out += "\nRules set above this session (the operator's for a project preset, the parent "
+               "session's for a subagent) may deny more than these say.\n";
+    }
+    return out;
 }
 
 std::vector<std::string> DescribeRules(const std::unordered_map<std::string, ToolRule>& rules) {

@@ -289,6 +289,50 @@ TEST_CASE("resolved rules decide calls through PermissionPolicy", "[permission_s
           PermissionMode::Ask);
 }
 
+TEST_CASE("the allow-only section says what the rules decide", "[permission_spec]") {
+    // A headless session is told its rules up front; what the section says
+    // must be what the policy then answers.
+    const PermissionSpec bash = minimal::tools_bash::MakePermissionSpec();
+    const PermissionSpec fs = minimal::tools_fs::MakePermissionSpec();
+    const StandardSlice bash_slice = ParseStandardSlice(
+        bash, json{{"default", "deny"}, {"allow", {"git log *"}}, {"deny", {"git log *--output*"}}},
+        "preset");
+    const StandardSlice fs_slice = ParseStandardSlice(
+        fs, json{{"write", {{"default", "deny"}, {"allow", {"**/reviews/**"}}}}}, "preset");
+    PermissionPolicy policy;
+    policy.tools = ResolveSpec(bash, "tools-bash", nullptr, &bash_slice);
+    policy.tools.merge(ResolveSpec(fs, "tools-fs", nullptr, &fs_slice));
+
+    const std::string text = DescribeAllowOnly(policy, {"bash", "read", "write", "edit", "nobody"},
+                                               {"skills: review=allow"}, false);
+    CHECK_THAT(text, ContainsSubstring("- `bash`: only commands matching `git log *`, never "
+                                       "`git log *--output*`\n"));
+    CHECK_THAT(text, ContainsSubstring("- `read`: allowed, except paths matching `**/.env`, "
+                                       "`**/.env.*`; outside the project: denied\n"));
+    CHECK_THAT(text, ContainsSubstring("- `write`: only paths matching `**/reviews/**`, never "
+                                       "`**/.env`, `**/.env.*`; outside the project: denied\n"));
+    CHECK_THAT(text, ContainsSubstring("- `edit`: denied; outside the project: denied\n"));
+    CHECK_THAT(text, ContainsSubstring("- `nobody`: denied\n"));
+    CHECK_THAT(text, ContainsSubstring("- skills: review=allow (ask counts as denied)\n"));
+    CHECK_THAT(text, ContainsSubstring("each `$(...)` or backtick substitution"));
+    CHECK_THAT(text, !ContainsSubstring("may deny more"));
+
+    // And the policy agrees, once AllowOnly folds ask to deny.
+    const auto allow_only = [&](const std::string& tool, const PatternSubjects& subjects) {
+        return apply_run_mode(policy.mode_for(tool, subjects, tool != "bash", nullptr),
+                              PermissionRunMode::AllowOnly);
+    };
+    CHECK(allow_only("bash", Command("git log -1")) == PermissionMode::AlwaysAllow);
+    CHECK(allow_only("bash", Command("git log --output=x")) == PermissionMode::AlwaysDeny);
+    CHECK(allow_only("bash", Command("rm -rf x")) == PermissionMode::AlwaysDeny);
+    CHECK(allow_only("write", Path("/p/reviews/a.md")) == PermissionMode::AlwaysAllow);
+    CHECK(allow_only("edit", Path("/p/a.cpp")) == PermissionMode::AlwaysDeny);
+
+    // A shell rule is only explained where a shell tool is offered.
+    CHECK_THAT(DescribeAllowOnly(policy, {"read"}, {}, true),
+               !ContainsSubstring("substitution") && ContainsSubstring("may deny more"));
+}
+
 // --- PermissionModelRegistry: specs -------------------------------------------
 
 namespace {

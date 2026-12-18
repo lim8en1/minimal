@@ -173,6 +173,13 @@ Session::Session(SessionParams params, AgentPreset preset,
     loop_config.on_billed_call = [this](agent::BilledCall call) {
         observers_.NotifyBilledCall(InfoSnapshot(), std::move(call));
     };
+    // An allow-only session (every headless run) is told its rules up front:
+    // nobody can answer a prompt, so the edges are otherwise found by denial.
+    loop_config.permissions_note = [this](const std::vector<std::string>& tool_names) {
+        return executor_.run_mode() == tools::PermissionRunMode::AllowOnly
+                   ? executor_.DescribeAllowOnly(tool_names)
+                   : std::string();
+    };
     loop_ = std::make_unique<AgentLoop>(
         *provider_, executor_, registry, *store_, preset_, loop_config, std::move(context),
         [this] { return IsCancelled(); }, [this] { return paused(); },
