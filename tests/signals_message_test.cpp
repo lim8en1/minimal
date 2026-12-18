@@ -4,13 +4,16 @@
 // would reuse. Router-side delivery semantics live in signal_router_test.
 #include <catch2/catch_test_macros.hpp>
 
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/session_support_service.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/plugins/plugin_abi.h"
@@ -21,6 +24,7 @@
 // (the checklist pattern: the .so is exercised by the loader tests; here the
 // tool's BEHAVIOR is the subject).
 #include "message_tool.hpp"
+#include "session_search_tool.hpp"
 
 using namespace minimal;
 
@@ -148,4 +152,156 @@ TEST_CASE("message_session: input validation and the degraded host", "[signals][
                                          ctx);
     CHECK(absent.is_error);
     CHECK(absent.content_text.find("core.signals") != std::string::npos);
+}
+
+// --- search_sessions and the "parent" target ----------------------------------
+
+namespace {
+
+// A scripted session directory: the listing is the input, and the last query
+// is recorded so the tool's project/active mapping can be checked.
+class ScriptedSessionSupport final : public agent::SessionSupportService {
+public:
+    std::vector<agent::SessionListing> sessions;
+    agent::SessionListQuery last_query;
+
+    std::optional<agent::SessionLlm> LlmForSession(const std::string&) override { return {}; }
+    std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override { return {}; }
+    std::shared_ptr<const session::SessionReader> HistoryFor(const std::string&) override {
+        return nullptr;
+    }
+    bool RenameSession(const std::string&, const std::string&) override { return false; }
+
+    std::vector<agent::SessionListing> ListSessions(const agent::SessionListQuery& query) override {
+        last_query = query;
+        std::vector<agent::SessionListing> out;
+        for (const auto& s : sessions) {
+            if (query.live_only && !s.live) continue;
+            if (query.project_root && s.project_root != *query.project_root) continue;
+            out.push_back(s);
+        }
+        return out;
+    }
+};
+
+agent::SessionListing Listing(std::string id, std::string parent, std::string name,
+                              bool live = true, std::string root = "/proj") {
+    return {std::move(id), std::move(parent), std::move(name), std::move(root), "build", 0, live};
+}
+
+struct DirectoryFixture {
+    ScriptedSignalService signals;
+    ScriptedSessionSupport support;
+    plugins::ServiceRegistry services;
+
+    DirectoryFixture() {
+        services.Provide(agent::kSignalServiceName, &signals);
+        services.Provide(agent::kSessionSupportServiceName, &support);
+        // "me" is a child of "boss"; "kid" is mine; "peer" is my sibling.
+        support.sessions = {Listing("me", "boss", "refactor parser"),
+                            Listing("boss", "", "plan the release"),
+                            Listing("kid", "me", "write tests"),
+                            Listing("peer", "boss", "update docs"),
+                            Listing("stranger", "", "unrelated", true, "/elsewhere"),
+                            Listing("old", "", "last week's parser work", false)};
+    }
+
+    tools::ToolResult Search(const nlohmann::json& input) {
+        auto tool = signals_message::MakeSearchSessionsTool(&services);
+        tools::ToolContext ctx{common::DefaultLogger()};
+        ctx.session_id = "me";
+        return tool->execute(input, ctx);
+    }
+};
+
+bool HasLine(const std::string& text, const std::string& needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("search_sessions: live sessions in my project, each with its relation to me",
+          "[signals][search_sessions]") {
+    DirectoryFixture f;
+    const auto result = f.Search(nlohmann::json::object());
+    REQUIRE_FALSE(result.is_error);
+    CHECK(HasLine(result.content_text, "me  self  live"));
+    CHECK(HasLine(result.content_text, "boss  parent  live"));
+    CHECK(HasLine(result.content_text, "kid  child  live"));
+    CHECK(HasLine(result.content_text, "peer  sibling  live"));
+    // Other projects and stored sessions are out by default.
+    CHECK_FALSE(HasLine(result.content_text, "stranger"));
+    CHECK_FALSE(HasLine(result.content_text, "old"));
+    CHECK(f.support.last_query.live_only);
+    CHECK(f.support.last_query.project_root == std::optional<std::string>("/proj"));
+}
+
+TEST_CASE("search_sessions: project=false and active=false widen the listing",
+          "[signals][search_sessions]") {
+    DirectoryFixture f;
+    const auto everywhere = f.Search({{"project", false}});
+    CHECK(HasLine(everywhere.content_text, "stranger  other  live"));
+    CHECK(HasLine(everywhere.content_text, "(/elsewhere)"));
+    CHECK_FALSE(f.support.last_query.project_root.has_value());
+
+    const auto stored = f.Search({{"active", false}});
+    CHECK(HasLine(stored.content_text, "old  other  stored"));
+    CHECK_FALSE(f.support.last_query.live_only);
+    CHECK(f.support.last_query.limit > 0);
+}
+
+TEST_CASE("search_sessions: the pattern is a case-insensitive regex over name and id",
+          "[signals][search_sessions]") {
+    DirectoryFixture f;
+    const auto by_name = f.Search({{"pattern", "PARSER"}, {"active", false}});
+    CHECK(HasLine(by_name.content_text, "me  self"));
+    CHECK(HasLine(by_name.content_text, "old  other  stored"));
+    CHECK_FALSE(HasLine(by_name.content_text, "kid"));
+
+    const auto by_id = f.Search({{"pattern", "^ki"}});
+    CHECK(HasLine(by_id.content_text, "kid  child"));
+    CHECK_FALSE(HasLine(by_id.content_text, "boss"));
+
+    const auto none = f.Search({{"pattern", "nothing-like-this"}});
+    CHECK_FALSE(none.is_error);
+    CHECK(HasLine(none.content_text, "no live sessions match"));
+
+    CHECK(f.Search({{"pattern", "("}}).is_error);
+    CHECK(f.Search({{"project", "yes"}}).is_error);
+}
+
+TEST_CASE("search_sessions: a long listing is capped, a name stays on one line",
+          "[signals][search_sessions]") {
+    DirectoryFixture f;
+    for (int i = 0; i < 60; ++i) {
+        f.support.sessions.push_back(Listing("bulk-" + std::to_string(i), "", "line\nbreak"));
+    }
+    const auto result = f.Search(nlohmann::json::object());
+    CHECK(HasLine(result.content_text, "more not shown"));
+    CHECK_FALSE(HasLine(result.content_text, "line\nbreak"));
+    CHECK(HasLine(result.content_text, "line break"));
+}
+
+TEST_CASE("search_sessions: a host that cannot list says so", "[signals][search_sessions]") {
+    auto tool = signals_message::MakeSearchSessionsTool(nullptr);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "me";
+    CHECK(tool->execute(nlohmann::json::object(), ctx).is_error);
+}
+
+TEST_CASE("message_session: \"parent\" reaches the session that spawned the caller",
+          "[signals][message_session]") {
+    DirectoryFixture f;
+    auto tool = signals_message::MakeMessageSessionTool(&f.services);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "me";
+    const auto sent = tool->execute({{"target_session", "parent"}, {"content", "done"}}, ctx);
+    CHECK_FALSE(sent.is_error);
+    CHECK(f.signals.last_target == "boss");
+
+    // A top-level session has no parent: refused, naming why.
+    ctx.session_id = "boss";
+    const auto orphan = tool->execute({{"target_session", "parent"}, {"content", "hi"}}, ctx);
+    CHECK(orphan.is_error);
+    CHECK(HasLine(orphan.content_text, "no parent"));
 }

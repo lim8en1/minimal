@@ -39,6 +39,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/commands-md/commands_md_parse.cpp"
     commands_md_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/message_tool.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/session_search_tool.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/session_directory.cpp"
     token_accounting_test.cpp
     cancel_token_test.cpp
     sidecar_test.cpp

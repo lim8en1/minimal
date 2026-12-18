@@ -1,14 +1,19 @@
 #include "message_tool.hpp"
 
+#include <optional>
 #include <string>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/signal_service.hpp"
+#include "session_directory.hpp"
 
 namespace minimal::signals_message {
 namespace {
+
+// The one target name that is not a session id.
+constexpr const char* kParentTarget = "parent";
 
 tools::ToolResult Error(const std::string& message) {
     return tools::ToolResult{true, message};
@@ -28,17 +33,18 @@ public:
         spec_.category = tools::ToolCategory::FileWrite;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Signal another session on this server. Delivery: at the recipient's next turn "
-            "boundary, or immediately if it is idle and wakes on signals. A session that "
-            "did not subscribe to signals at startup drops the message; you are told. "
-            "target_session is a session id, not a name (children learn their parent's id "
-            "at spawn). A signal to your own id is refused.";
+            "Send a message to another live session on this server: your parent, a child you "
+            "spawned, or any session search_sessions lists. It arrives between the "
+            "recipient's model rounds, or wakes it if idle; its reply comes back the same way, "
+            "addressed from its id. target_session is a session id (a spawn returns its "
+            "child's; search_sessions lists the rest), or \"parent\" for the session that "
+            "spawned you. A subagent that has finished its task does not wake for it.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"target_session",
                {{"type", "string"},
-                {"description", "The recipient session's id (not its name)"}}},
+                {"description", "The recipient's session id, or \"parent\""}}},
               {"content",
                {{"type", "string"},
                 {"description", "The message body. Written as from one agent to another: "
@@ -61,8 +67,20 @@ public:
             content_it->get<std::string>().empty()) {
             return Error("message_session needs non-empty 'content'");
         }
-        const std::string target = target_it->get<std::string>();
+        std::string target = target_it->get<std::string>();
         const std::string content = content_it->get<std::string>();
+        if (target == kParentTarget) {
+            auto* support = FindSessionSupport(services_);
+            const auto self = support ? FindLive(*support, ctx.session_id) : std::nullopt;
+            if (!self) {
+                return Error("message_session could not look up this session's parent: the "
+                             "host cannot list sessions");
+            }
+            if (self->parent_session_id.empty()) {
+                return Error("this session has no parent: it was not spawned as a subagent");
+            }
+            target = self->parent_session_id;
+        }
 
         if (services_ == nullptr) {
             return Error("message_session is not available: this host offers no services");
@@ -85,8 +103,9 @@ public:
             case agent::SignalDelivery::kNoSubscriber:
                 return tools::ToolResult{
                     false, "NOT delivered: session " + target +
-                               " does not exist, is not running, or did not subscribe to "
-                               "\"sessions\" when it started (it is not accepting signals)"};
+                               " does not exist, is not running, or does not accept messages "
+                               "(session_messages is off and it did not subscribe to "
+                               "\"sessions\")"};
             case agent::SignalDelivery::kInvalid:
                 // The router refuses for: empty sender/target/content, or
                 // self-address. This tool has already validated its own

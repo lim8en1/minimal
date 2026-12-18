@@ -1,0 +1,135 @@
+#include "session_search_tool.hpp"
+
+#include <cctype>
+#include <optional>
+#include <regex>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/common/utf8.hpp"
+#include "signals_message_policy.hpp"
+#include "session_directory.hpp"
+
+namespace minimal::signals_message {
+namespace {
+
+tools::ToolResult Error(const std::string& message) { return tools::ToolResult{true, message}; }
+
+// One line per session: a name is untrusted display text (the first message,
+// or a generated title), so line breaks and control bytes become spaces.
+std::string OneLine(const std::string& name) {
+    std::string out = common::TruncateUtf8Bytes(name, kListedNameBytes);
+    for (char& c : out) {
+        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
+    }
+    return out.empty() ? "(unnamed)" : out;
+}
+
+class SearchSessionsTool final : public tools::Tool {
+public:
+    explicit SearchSessionsTool(const plugins::ServiceRegistry* services) : services_(services) {
+        spec_.name = "search_sessions";
+        spec_.category = tools::ToolCategory::ReadOnly;
+        spec_.definition.name = spec_.name;
+        spec_.definition.description =
+            "List sessions on this server with their ids, newest activity first: your parent, "
+            "your children, and other work. Each line: id, relation to you (self, parent, "
+            "child, sibling, other), live or stored, agent preset, name. Message a live one "
+            "with message_session; a stored one is not running and cannot receive.";
+        spec_.definition.input_schema = {
+            {"type", "object"},
+            {"properties",
+             {{"pattern",
+               {{"type", "string"},
+                {"description", "Case-insensitive regex matched against each session's name "
+                                "and id. Omit to list everything."}}},
+              {"project",
+               {{"type", "boolean"},
+                {"description", "Only sessions in your project (default true)."}}},
+              {"active",
+               {{"type", "boolean"},
+                {"description", "Only live sessions, the ones that can receive a message "
+                                "(default true). false also lists stored ones."}}}}}};
+    }
+
+    const tools::ToolSpec& spec() const override { return spec_; }
+
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        const auto& object = input.is_object() ? input : nlohmann::json::object();
+        const auto flag = [&object](const char* key, bool fallback) -> std::optional<bool> {
+            const auto it = object.find(key);
+            if (it == object.end() || it->is_null()) return fallback;
+            if (!it->is_boolean()) return std::nullopt;
+            return it->get<bool>();
+        };
+        const auto project = flag("project", true);
+        const auto active = flag("active", true);
+        if (!project || !active) return Error("'project' and 'active' must be true or false");
+
+        std::optional<std::regex> pattern;
+        if (const auto it = object.find("pattern"); it != object.end() && !it->is_null()) {
+            if (!it->is_string()) return Error("'pattern' must be a string");
+            try {
+                pattern.emplace(it->get<std::string>(),
+                                std::regex::ECMAScript | std::regex::icase);
+            } catch (const std::regex_error& error) {
+                return Error("'pattern' is not a valid regex: " + std::string(error.what()));
+            }
+        }
+
+        auto* support = FindSessionSupport(services_);
+        if (support == nullptr) {
+            return Error("search_sessions is not available: this host cannot list sessions");
+        }
+        const auto self = FindLive(*support, ctx.session_id);
+        if (!self) return Error("search_sessions could not find the calling session");
+
+        agent::SessionListQuery query;
+        query.live_only = *active;
+        if (*project) query.project_root = self->project_root;
+        if (!*active) query.limit = kStoredSessionScanLimit;
+
+        std::vector<std::string> lines;
+        std::size_t matched = 0;
+        for (const auto& session : support->ListSessions(query)) {
+            if (pattern && !std::regex_search(session.name, *pattern) &&
+                !std::regex_search(session.session_id, *pattern)) {
+                continue;
+            }
+            if (++matched > kMaxSessionsListed) continue;
+            std::string line = session.session_id + "  " + RelationTo(*self, session) + "  " +
+                               (session.live ? "live" : "stored") + "  " +
+                               (session.agent_preset.empty() ? "-" : session.agent_preset) +
+                               "  " + OneLine(session.name);
+            if (!*project) line += "  (" + session.project_root + ")";
+            lines.push_back(std::move(line));
+        }
+
+        if (lines.empty()) {
+            return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
+                                                "sessions match" +
+                                                (*project ? " in this project" : "")};
+        }
+        std::string out;
+        for (const auto& line : lines) out += line + "\n";
+        if (matched > lines.size()) {
+            out += "(" + std::to_string(matched - lines.size()) +
+                   " more not shown; narrow with a pattern)\n";
+        }
+        return tools::ToolResult{false, out};
+    }
+
+private:
+    tools::ToolSpec spec_;
+    const plugins::ServiceRegistry* services_;
+};
+
+}  // namespace
+
+std::unique_ptr<tools::Tool> MakeSearchSessionsTool(const plugins::ServiceRegistry* services) {
+    return std::make_unique<SearchSessionsTool>(services);
+}
+
+}  // namespace minimal::signals_message

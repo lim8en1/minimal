@@ -2,7 +2,7 @@
 name: helper
 description: Answers questions, writes code, helps with research.
 allowed_tools: ["ask_user", "checklist", "skill"]
-plugins: ["tools-fs", "tools-search", "tools-bash", "memory"]
+plugins: ["tools-fs", "tools-search", "tools-bash", "memory", "signals-message"]
 plugin_permissions:
   skills: ["prompt-writing-and-qa"]
 tool_sources: {}

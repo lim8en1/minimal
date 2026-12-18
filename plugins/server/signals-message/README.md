@@ -1,14 +1,35 @@
 # signals-message
 
-The bundled `message_session` tool: cross-session messaging over the core
-signals service — the v1 of agent-to-agent exchange.
+Cross-session talk over the core signals service: an agent can find the other
+sessions on its server and message them -- its parent, the children it
+spawned, or any other live session.
 
 ## What it adds
 
-- **Tool**: `message_session` — sends a message from one session to another.
-- Gated twice: the sender by this tool's permission mode (default Ask), the
-  receiver by its own "sessions" subscription at start.
+- **Tool `message_session(target_session, content)`**: sends a message to a
+  live session, by id or `"parent"` (the session that spawned the caller). It
+  arrives wrapped as `<signal source="sessions" from="<id>">`, between the
+  recipient's model rounds, or wakes it if idle; the recipient replies the same
+  way, to the `from` id. The result says honestly whether it was delivered. A
+  subagent that has finished its task does not wake for a message.
+- **Tool `search_sessions(pattern?, project = true, active = true)`**: lists
+  sessions, newest activity first, one line each: id, relation to the caller
+  (`self`, `parent`, `child`, `sibling`, `other`), live or stored, preset, name.
+  `pattern` is a case-insensitive regex over name and id; `project: false`
+  lists every project; `active: false` adds stored sessions (which cannot
+  receive). At most 50 lines; narrow with a pattern past that.
+
+Gated twice: the sender by `message_session`'s permission (default Ask), the
+receiver by its `sessions` subscription -- which every session holds by default
+(settings.json `session_messages`, docs/CONFIGURATION.md). `search_sessions` is
+read-only.
+
+A preset gets both tools by listing `"signals-message"` in its `plugins`; the
+bundled presets do. A preset seeded into your config dir before that keeps its
+own list until you add it.
 
 ## Configuration
 
-None. Ships ENABLED — unlike session-titler it spends no tokens unprompted.
+None of its own. Ships ENABLED -- it spends no tokens unprompted. Turning
+`session_messages` off leaves only sessions that declared `--signals sessions`
+reachable.
