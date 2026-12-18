@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 
 namespace minimal::tools {
@@ -256,11 +257,14 @@ nlohmann::json DescribeStandardSlice(const PermissionSpec& spec) {
 
 namespace {
 
-// The patterns of one mode, as a list: `a`, `b`.
-std::string GlobList(const std::vector<PermissionPatternRule>& patterns, bool allowing) {
+// The patterns of one mode, as a list: `a`, `b`. `allowing`: the allow
+// patterns, else the rest -- or, given `only`, the rest of that mode alone.
+std::string GlobList(const std::vector<PermissionPatternRule>& patterns, bool allowing,
+                     std::optional<PermissionMode> only = std::nullopt) {
     std::string out;
     for (const auto& pattern : patterns) {
         if ((pattern.mode == PermissionMode::AlwaysAllow) != allowing) continue;
+        if (only && pattern.mode != *only) continue;
         if (!out.empty()) out += ", ";
         out += "`" + pattern.glob + "`";
     }
@@ -313,6 +317,80 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
                "`$(...)` or backtick substitution (backticks inside double quotes included). A "
                "command that writes a file with `>`, or that cannot be read in full (`eval`, a "
                "command held in a variable), is denied.\n";
+    }
+    if (narrowed) {
+        out += "\nRules set above this session (the operator's for a project preset, the parent "
+               "session's for a subagent) may deny more than these say.\n";
+    }
+    return out;
+}
+
+namespace {
+
+// One rule where an ask reaches a human: only what no answer can approve.
+// A denying mode is denied but for its allow and ask patterns; any other
+// mode is denied only where a deny pattern wins. Nothing denied: nullopt.
+std::optional<std::string> DeniedText(const ModeRule& rule, const std::string& subjects) {
+    const std::string denied = GlobList(rule.patterns, false, PermissionMode::AlwaysDeny);
+    if (rule.mode == PermissionMode::AlwaysDeny) {
+        std::string excepted = GlobList(rule.patterns, true);
+        const std::string asked = GlobList(rule.patterns, false, PermissionMode::Ask);
+        if (!asked.empty()) excepted += (excepted.empty() ? "" : ", ") + asked;
+        if (excepted.empty()) return "denied";
+        std::string out = "denied, except " + subjects + " matching " + excepted;
+        if (!denied.empty()) out += " (never " + denied + ")";
+        return out;
+    }
+    if (denied.empty()) return std::nullopt;
+    return subjects + " matching " + denied;
+}
+
+}  // namespace
+
+std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std::string>& keys,
+                           const std::vector<std::string>& model_lines, bool narrowed) {
+    std::string lines;
+    bool any_staged = false;
+    std::vector<std::string> sorted = keys;
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+    for (const auto& key : sorted) {
+        const auto it = policy.tools.find(key);
+        if (it == policy.tools.end()) continue;  // no rule: it asks
+        const ToolRule& rule = it->second;
+        const std::string subjects = rule.outside ? "paths" : rule.staged ? "commands" : "inputs";
+        const auto call = DeniedText(rule.call, subjects);
+        const auto outside = rule.outside ? DeniedText(*rule.outside, subjects) : std::nullopt;
+        if (!call && !outside) continue;
+        any_staged = any_staged || rule.staged;
+        lines += "- `" + key + "`: ";
+        if (call) lines += *call;
+        if (call && outside) lines += "; ";
+        if (outside) lines += "outside the project: " + *outside;
+        lines += "\n";
+    }
+    // A model's line is its whole rule; only one that denies something
+    // belongs here (Describe lines use mode_name's words: `x=deny`).
+    std::vector<std::string> denying_models;
+    for (const auto& line : model_lines) {
+        if (line.find("=" + std::string(mode_name(PermissionMode::AlwaysDeny))) !=
+            std::string::npos) {
+            denying_models.push_back(line);
+        }
+    }
+    if (lines.empty() && denying_models.empty()) return {};
+
+    std::string out =
+        "These tool calls are denied by rule, and no prompt can approve them: a denied call "
+        "stays denied however it is rephrased. Work within them, or say what they keep you "
+        "from doing. Calls not listed may run or be put to the user.\n\n";
+    out += lines;
+    for (const auto& line : denying_models) out += "- " + line + "\n";
+    if (any_staged) {
+        out += "\nShell rules are checked against each command in a pipeline or a `&&`, `||` "
+               "or `;` list and each `$(...)` or backtick substitution: a denied pattern on any "
+               "part denies the whole command, and an exception holds only when every part "
+               "matches it.\n";
     }
     if (narrowed) {
         out += "\nRules set above this session (the operator's for a project preset, the parent "

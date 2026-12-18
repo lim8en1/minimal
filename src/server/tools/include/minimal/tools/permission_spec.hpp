@@ -118,4 +118,14 @@ std::vector<std::string> DescribeRules(const std::unordered_map<std::string, Too
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
                               const std::vector<std::string>& model_lines, bool narrowed);
 
+// The body of any other session's permissions section: only what no prompt
+// can approve -- a tool whose mode denies (and its exceptions), the patterns
+// that deny within a tool that otherwise runs or asks, the same outside the
+// project. A model told nothing found a deny by hitting it, and a bare
+// denial sent it probing variations instead of working. Tools with nothing
+// denied are left out, and so is a model's line (its whole rule) that
+// denies nothing. Empty when nothing is denied.
+std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std::string>& keys,
+                           const std::vector<std::string>& model_lines, bool narrowed);
+
 }  // namespace minimal::tools
