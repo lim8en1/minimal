@@ -1056,10 +1056,14 @@ Deploy {env} from {branch} per {output:summary.plan}.
   per render — that is how a typo surfaces); a truly empty composed prompt,
   a missing required argument, or a failed source is a hard error and
   nothing is submitted.
-- **Sources are flat**, evaluated in declaration order, no cross-references.
-  Substitution in argv/scripts is lenient (only known names substitute; JSON
-  and shell braces pass through). An unfilled optional renders empty in the
-  body and OMITS its argv entry; a script referencing one errors.
+- **Sources are flat**, evaluated in declaration order. A `run:` argv entry
+  sees every value so far -- the arguments and each EARLIER source's output
+  (`{name}`, `{output:src.field}`); a `sh:` string sees only the user's
+  arguments, never generator output. Substitution in argv/scripts is lenient
+  (only known names substitute; JSON and shell braces pass through). An
+  unfilled optional renders empty in the body and OMITS its argv entry (only
+  that entry: write `--max-count={n}`, not `"-n", "{n}"`); a script
+  referencing one errors.
 - **No body** → the prompt is the sole text source's stdout (a CLI util that
   computes the whole prompt).
 - **opencode syntax desugars at load**: `$ARGUMENTS`→`{args}`, `$1`..`$9`→

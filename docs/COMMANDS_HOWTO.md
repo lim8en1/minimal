@@ -157,6 +157,11 @@ optional is omitted **whole** — that is what "optional" means on a command
 line. In the example above, `/review x` runs `git diff --stat`; `/review x 2`
 runs `git diff --stat HEAD~2`.
 
+Only the entry holding the placeholder goes, so keep a flag and its value in
+ONE entry. `["git", "log", "-n", "{count}"]` with `count` unfilled runs
+`git log -n` and git takes the next argument as the count; write
+`"--max-count={count}"` (or `"-n{count}"`) instead.
+
 A `sh:` script cannot omit pieces — an optional it references that was not
 provided is an error, not a silent gap.
 
