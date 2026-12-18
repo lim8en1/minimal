@@ -2,6 +2,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -178,4 +179,65 @@ TEST_CASE("a contributor's own cap replaces the generic one", "[context_contribu
     REQUIRE(sections.size() == 2);
     CHECK(sections[0].text == std::string(100, 'x'));
     CHECK(sections[1].text.find("[... section truncated]") != std::string::npos);
+}
+
+namespace {
+
+// Three plugins' sections: memory, project-context, other.
+void RegisterThree(agent::ContextContributorRegistry& registry) {
+    for (const char* plugin : {"memory", "project-context", "other"}) {
+        registry.SetAttribution(plugin);
+        registry.Register(std::make_shared<FixedContributor>(plugin, "x"));
+        registry.ClearAttribution();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("context contributors: a preset's enable list is exactly the sections it gets",
+          "[context]") {
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    RegisterThree(registry);
+
+    agent::ContextContributorSelection selection;
+    selection.enable = std::vector<std::string>{"other"};
+    CHECK(registry.Render(Request(), selection) == "## other\nx");
+
+    // Closed: an empty list is no sections at all, not "the default".
+    selection.enable = std::vector<std::string>{};
+    CHECK(registry.Render(Request(), selection).empty());
+}
+
+TEST_CASE("context contributors: a preset's disable list drops from the default set",
+          "[context]") {
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    RegisterThree(registry);
+
+    agent::ContextContributorSelection selection;
+    selection.disable = {"memory", "project-context"};
+    CHECK(registry.Render(Request(), selection) == "## other\nx");
+    // No selection: every section.
+    CHECK(registry.Render(Request()) == "## memory\nx\n\n## project-context\nx\n\n## other\nx");
+}
+
+TEST_CASE("context contributors: a preset cannot re-enable what the operator disabled",
+          "[context]") {
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    RegisterThree(registry);
+    agent::ContextContributorSettings settings;
+    settings.disabled = {"memory"};
+    registry.Configure(settings);
+
+    agent::ContextContributorSelection selection;
+    selection.enable = std::vector<std::string>{"memory", "other"};
+    CHECK(registry.Render(Request(), selection) == "## other\nx");
+}
+
+TEST_CASE("context contributors: an unknown name in a preset's list is not fatal", "[context]") {
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    RegisterThree(registry);
+
+    agent::ContextContributorSelection selection;
+    selection.enable = std::vector<std::string>{"no-such-plugin", "other"};
+    CHECK(registry.Render(Request(), selection) == "## other\nx");
 }

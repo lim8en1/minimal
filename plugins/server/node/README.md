@@ -44,6 +44,7 @@ Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 ```yaml
 tool_choice: required          # core: the model cannot end a round in prose
 tools: [submit_result, report_failure] # plus whatever the node may use first
+context_contributors: {enable: [permissions-brief]} # core: no AGENTS.md, memory, ...
 tool_config:
   node:
     input_schema:  {...}       # optional: the prompt's contract
@@ -54,6 +55,12 @@ tool_config:
 A preset without `tool_config.node` is not a node, and the plugin does nothing
 for it. See `examples/agents/node-extract.md`.
 
+- `context_contributors: {enable: [permissions-brief]}` is core's preset key
+  too. Without it the node's prompt also carries every plugin's context
+  section: the `AGENTS.md` of a trusted directory it runs in, saved memory
+  entries. Those can change its behaviour from one directory or one day to
+  the next. `permissions-brief` stays: it describes the operator's own
+  permission rules, which a headless run is held to.
 - `tool_choice: required` is core's preset key, not this plugin's. Without it
   the model may answer in prose. `--output-format result` then exits 6 ("no
   structured result").

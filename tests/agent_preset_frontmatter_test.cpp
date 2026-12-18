@@ -380,6 +380,43 @@ TEST_CASE("ParseAgentPresetFrontmatter: the old permission fields point at the m
                           ContainsSubstring("--migrate-config"));
 }
 
+TEST_CASE("ParseAgentPresetFrontmatter: context_contributors is enable or disable",
+          "[agent_preset_frontmatter]") {
+    using Catch::Matchers::ContainsSubstring;
+    const auto absent = Parse("---\nname: a\n---\nb\n").context_contributors;
+    CHECK_FALSE(absent.enable.has_value());
+    CHECK(absent.disable.empty());
+
+    const auto none =
+        Parse("---\nname: a\ncontext_contributors: {enable: []}\n---\nb\n").context_contributors;
+    REQUIRE(none.enable.has_value());
+    CHECK(none.enable->empty());
+
+    const auto only = Parse(
+        "---\nname: a\ncontext_contributors: {enable: [project-context]}\n---\nb\n")
+                          .context_contributors;
+    REQUIRE(only.enable.has_value());
+    CHECK(*only.enable == std::vector<std::string>{"project-context"});
+
+    const auto minus =
+        Parse("---\nname: a\ncontext_contributors:\n  disable: [memory]\n---\nb\n")
+            .context_contributors;
+    CHECK_FALSE(minus.enable.has_value());
+    CHECK(minus.disable == std::vector<std::string>{"memory"});
+
+    CHECK_THROWS_WITH(
+        Parse("---\nname: a\ncontext_contributors: {enable: [a], disable: [b]}\n---\nb\n"),
+        ContainsSubstring("enable OR disable"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ncontext_contributors: {only: [a]}\n---\nb\n"),
+                      ContainsSubstring("unknown context_contributors field 'only'"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ncontext_contributors: [memory]\n---\nb\n"),
+                      ContainsSubstring("must be a map"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ncontext_contributors: {enable: memory}\n---\nb\n"),
+                      ContainsSubstring("context_contributors.enable must be a list"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ncontext_contributors: {disable: [\"\"]}\n---\nb\n"),
+                      ContainsSubstring("non-empty plugin names"));
+}
+
 TEST_CASE("ParseAgentPresetFrontmatter: tool_choice is auto or required", "[agent_preset_frontmatter]") {
     CHECK_FALSE(Parse("---\nname: a\n---\nb\n").tool_choice_required);
     CHECK_FALSE(Parse("---\nname: a\ntool_choice: auto\n---\nb\n").tool_choice_required);

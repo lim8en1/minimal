@@ -10,6 +10,10 @@ tool_choice: required
 # report_failure is the honest exit when the text holds no total: the run
 # fails with the reason (headless exit 7) instead of inventing a number.
 tools: [submit_result, report_failure]
+# The contract is the whole prompt plus the operator's own permission rules:
+# no AGENTS.md from the directory it runs in, no saved memory, no other
+# plugin's section.
+context_contributors: {enable: [permissions-brief]}
 tool_config:
   node:
     # The prompt must be JSON matching this; anything else is rejected before

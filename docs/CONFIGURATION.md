@@ -230,7 +230,8 @@ requirements paths), delivered to the tools per invocation. See
 ### `project_local.*`
 
 Whether a repository's own `.minimal/agents/`, `.minimal/skills/` and `.minimal/commands/` directories
-(the project-local discovery below) are loaded. They are content the repository's
+(the project-local discovery below), its instructions file (`AGENTS.md` /
+`CLAUDE.md`, the project-context plugin) and its saved memory entries are loaded. They are content the repository's
 author chose, so by default they are **ignored until you trust the directory**.
 
 | Field | Type | Default | Notes |
@@ -253,8 +254,9 @@ resolved afterwards (`/agent`, a new session, the next listing) — the running
 session's current preset is not swapped. A new session in an untrusted project
 that ships such content gets a one-line notice naming `/trust-directory`,
 unless you already answered no.
-The project-context plugin (AGENTS.md / CLAUDE.md) is not governed by this
-section. Presets in the config dir and bundled presets are always
+Headless runs (`minimal -p`) never ask: in an untrusted checkout they run
+without its `AGENTS.md`, so CI that relies on it sets `"mode": "all"`.
+Presets in the config dir and bundled presets are always
 trusted; a *trusted* project's presets are still only allowed to narrow, never
 widen, your permissions.
 
@@ -272,6 +274,9 @@ keep plugin load order. A contributor that declares its own size cap
 |---|---|---|---|
 | `disabled` | string array | `[]` | plugin names whose sections are skipped; non-empty strings |
 | `max_bytes_per_section` | int | `16384` | per-section body cap, cut at a UTF-8 boundary with a marker; `0` = unlimited; negative → **fatal** |
+
+A preset narrows this set for its own sessions with `context_contributors:`
+(see agents/ below); it cannot bring back a plugin listed in `disabled`.
 
 ### `logging.*`
 
@@ -1165,6 +1170,19 @@ shows through.
   wins on a clash). Request fields the harness owns (`tools`, `tool_choice`,
   `messages`, `stream`, `model`) are refused. Values keep their YAML type, and a
   quoted value stays a string (`"007"` is not 7).
+- **`context_contributors:`** — which plugins' context sections (the
+  project-context plugin's `AGENTS.md`, `memory`'s saved entries, ...) this
+  preset's sessions get, by plugin name. `{enable: [...]}` is exactly those
+  (`{enable: []}`: none). A pipeline node whose contract must not depend on
+  the directory it runs in or on what was saved to memory sets
+  `{enable: [permissions-brief]}`, keeping only its own permission rules;
+  `{disable: [...]}`
+  is every section but those. Absent = all of them. One or the other, not
+  both. It only narrows: a plugin in `settings.json`'s
+  `context_contributors.disabled` stays off. A name no running plugin
+  registered a section under warns per session. Applied when the session
+  starts (and on resume) with the preset it starts with: the context is
+  frozen for the prompt cache, so `/agent` mid-session does not re-filter it.
 - **Every other frontmatter key is an error.** A typo'd key (`allowed-tools`)
   used to ride to the provider as a request field. The fields of the earlier
   permission model — `allowed_tools`, `permission_mode`, `permission`,

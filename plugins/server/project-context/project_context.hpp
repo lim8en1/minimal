@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/context_contributor.hpp"
+#include "minimal/config/project_trust.hpp"
 #include "policy.hpp"
 
 namespace minimal::project_context {
@@ -47,8 +48,12 @@ struct ProjectContextSettings {
 
 // The context contributor: this project's instructions section, at priority
 // 0 (ahead of every other context section), sized by settings.max_bytes.
+// The file is the repository author's text, so it loads only where `trust`
+// allows the session's project root (project_local.mode) -- like the
+// project's presets, skills and commands. A null `trust` (no host service)
+// loads unconditionally.
 std::shared_ptr<agent::ContextContributor> MakeProjectContextContributor(
-    ProjectContextSettings settings);
+    ProjectContextSettings settings, const config::ProjectTrustQuery* trust);
 
 // The plugin's plugins.json `config`: {"files": [...], "max_bytes": N,
 // "search_ancestors": bool}; every key optional. Throws on a bad value.
