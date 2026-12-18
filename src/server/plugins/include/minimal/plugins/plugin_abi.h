@@ -30,6 +30,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -178,6 +179,17 @@ public:
     virtual void End() {}
 };
 
+// A refusal, with the reason for the caller: thrown from PluginEndpoint::Call
+// or ::Subscribe when the request cannot be served as asked -- bad arguments,
+// a session that is not running. The RPC answers FAILED_PRECONDITION with
+// what() alone (`minimal plugin` prints it), and nothing is logged: a refusal
+// is an answer, not a plugin fault. Any other exception is a fault --
+// answered INTERNAL and logged.
+class PluginRefusal : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // What a plugin Provides under PluginEndpointServiceName(its own name) to
 // serve the generic channel. Abstract, header-only, pure virtual: the RPC
 // layer static_casts ServiceRegistry::Find(...) to this and dispatches
@@ -186,9 +198,10 @@ class PluginEndpoint {
 public:
     virtual ~PluginEndpoint() = default;
 
-    // One call, one JSON answer. A throw is contained by the RPC layer and
-    // answered as an error to the caller -- plugin code is not trusted to
-    // return normally, like every other entry point.
+    // One call, one answer. A PluginRefusal is answered to the caller with
+    // its reason; any other throw is contained by the RPC layer and answered
+    // as an error -- plugin code is not trusted to return normally, like
+    // every other entry point.
     virtual std::string Call(const std::string& method, const std::string& json_payload) = 0;
 
     // Starts a subscription: the endpoint pushes payloads to `sink` (from any

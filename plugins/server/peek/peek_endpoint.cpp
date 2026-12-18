@@ -19,25 +19,27 @@ struct WatchRequest {
     bool text = false;
 };
 
-// Refusals throw: the RPC answers the subscriber with the message, which is
-// what `minimal plugin subscribe` prints.
+// Refusals throw PluginRefusal: the RPC answers the subscriber with the
+// reason alone, which is what `minimal plugin subscribe` prints.
 WatchRequest ParseWatch(const std::string& json_payload) {
     const auto args = nlohmann::json::parse(json_payload.empty() ? "{}" : json_payload, nullptr,
                                             /*allow_exceptions=*/false);
-    if (!args.is_object()) throw std::invalid_argument("peek watch: the arguments are not a JSON object");
+    if (!args.is_object()) throw plugins::PluginRefusal("the arguments are not a JSON object");
     WatchRequest request;
     const auto id = args.find("session_id");
     if (id == args.end() || !id->is_string() || id->get<std::string>().empty()) {
-        throw std::invalid_argument("peek watch needs \"session_id\"");
+        throw plugins::PluginRefusal("needs \"session_id\": the session to watch");
     }
     request.session_id = id->get<std::string>();
     if (const auto follow = args.find("follow"); follow != args.end()) {
-        if (!follow->is_boolean()) throw std::invalid_argument("peek watch: \"follow\" is true or false");
+        if (!follow->is_boolean()) {
+            throw plugins::PluginRefusal("\"follow\" is true or false");
+        }
         request.follow = follow->get<bool>();
     }
     if (const auto format = args.find("format"); format != args.end()) {
         if (!format->is_string() || (*format != "json" && *format != "text")) {
-            throw std::invalid_argument("peek watch: \"format\" is \"json\" or \"text\"");
+            throw plugins::PluginRefusal("\"format\" is \"json\" or \"text\"");
         }
         request.text = *format == "text";
     }
@@ -79,9 +81,9 @@ void Relay(std::unique_ptr<agent::SessionWatch> watch, WatchRequest request,
 }  // namespace
 
 std::string PeekEndpoint::Call(const std::string& method, const std::string&) {
-    throw std::invalid_argument("peek has no call '" + method +
-                                "': watch a session with `minimal plugin subscribe peek watch "
-                                "'{\"session_id\": \"...\"}'`");
+    throw plugins::PluginRefusal("no call '" + method +
+                                 "': peek's methods are subscriptions (minimal plugin subscribe "
+                                 "peek watch '{\"session_id\": \"...\"}')");
 }
 
 bool PeekEndpoint::Subscribe(const std::string& method, const std::string& json_payload,
@@ -93,11 +95,11 @@ bool PeekEndpoint::Subscribe(const std::string& method, const std::string& json_
                              services_->Find(agent::kSessionEventServiceName))
                        : nullptr;
     if (events == nullptr) {
-        throw std::runtime_error("peek: this server offers no session events to watch");
+        throw plugins::PluginRefusal("this server offers no session events to watch");
     }
     auto watch = events->Watch(request.session_id);
     if (!watch) {
-        throw std::runtime_error("session " + request.session_id +
+        throw plugins::PluginRefusal("session " + request.session_id +
                                  " is not running (peek watches live sessions)");
     }
     std::thread(Relay, std::move(watch), std::move(request), std::move(sink)).detach();

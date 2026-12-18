@@ -1081,6 +1081,8 @@ grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext* context,
         try {
             response->set_payload(endpoint->Call(request->method(), request->json_payload()));
             return grpc::Status::OK;
+        } catch (const plugins::PluginRefusal& refusal) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, refusal.what());
         } catch (const std::exception& e) {
             logger_.warn("plugin '{}' Call('{}') threw: {}", request->plugin_name(),
                         request->method(), e.what());
@@ -1369,6 +1371,11 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
                                 "plugin '" + request->plugin_name() +
                                     "' refused subscription to '" + request->method() + "'");
         }
+    } catch (const plugins::PluginRefusal& refusal) {
+        // Refused with a reason: nothing was set up worth closing, but the
+        // sink is closed like every other unwind so a straggler cannot push.
+        sink->Close();
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, refusal.what());
     } catch (const std::exception& e) {
         logger_.warn("plugin '{}' Subscribe('{}') threw: {}", request->plugin_name(),
                      request->method(), e.what());
