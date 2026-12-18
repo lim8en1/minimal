@@ -276,14 +276,23 @@ Permission rules moved out of `permissions.json` and into the plugins that own
 the tools (`plugins.d/<plugin>.json` `"permissions"`, and `tools:`/`plugins:`
 entries in agent presets — `docs/CONFIGURATION.md`, "Permissions"). A config
 dir written before that still has `permissions.json` (no longer read) and
-presets using `allowed_tools`/`permission_mode`, which no longer load. Convert
-it in this order:
+presets using `allowed_tools`/`permission_mode`, which no longer load.
+
+**`make install` converts it.** Seeding sees the `permissions.json`, refreshes
+the bundled files you never edited (as `update-config` would), and once the new
+binaries are in place the install runs `minimal-server --migrate-config` on
+that config dir, as its owner under `sudo` (`cmake/MigrateConfig.cmake`). A
+config dir that is not the installing user's -- another account, another
+`MINIMAL_CONFIG_DIR` -- is converted by hand, in this order:
 
 ```bash
 cmake --build build --target update-config   # first: refresh the bundled files you never edited
 minimal-server --migrate-config --dry-run      # show what would change
 minimal-server --migrate-config                # rewrite
 ```
+
+The migration never opens the data dir's stores, so a server already running
+does not block it.
 
 The migration rewrites the resolved config dir (run it with
 `MINIMAL_CONFIG_DIR` set for another one): `permissions.json` becomes

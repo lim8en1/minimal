@@ -445,10 +445,14 @@ static int RunServer(int argc, char** argv) {
     // rebuilt over -- and there is no degraded harness to serve anyway, since
     // bundled plugins may depend on the seam.
     const auto plugin_data_root = minimal::common::DataDir() / "plugins";
+    // --migrate-config rewrites config files and never touches plugin data:
+    // no store, so a server already running (it holds the store's lock) does
+    // not block an upgrade.
     try {
-        plugin_storage =
-            std::make_unique<minimal::plugins::PluginStorage>(minimal::common::DataDir() /
-                                                              "plugins.db");
+        if (!migrate_config) {
+            plugin_storage = std::make_unique<minimal::plugins::PluginStorage>(
+                minimal::common::DataDir() / "plugins.db");
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "\nplugin storage error: %s\n", e.what());
         return 1;
