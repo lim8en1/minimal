@@ -22,7 +22,8 @@ Read-only: stopping a task from here is not offered yet.
 
 ## How the data moves
 
-One background worker (`TasksFeed`) owns every call to the server plugin: the
+One background worker (`TasksFeed`, on the SDK's shared `SessionFeed` in
+`sdk/session_feed.hpp`) owns every call to the server plugin: the
 `changes` push stream, a cache per session, one filtered `list` call to seed
 open tabs the stream has not pushed yet. If the stream is unavailable, cached
 lists are marked stale and the open tabs are polled every 3 s; the stream is

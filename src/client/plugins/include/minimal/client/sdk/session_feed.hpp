@@ -1,0 +1,356 @@
+#pragma once
+
+// The data path every per-session plugin view shares (checklist-view's list,
+// tasks-view's tasks): a background worker holding ONE PluginSubscribe
+// "changes" stream to the paired server plugin and caching each session's
+// items, so status segments and panels only ever read a cache (the
+// StatusSegment "cheap, never block" contract) and a tab switch to a session
+// already seen shows its items in the same frame.
+//
+// Extracted from checklist-view once tasks-view needed the same machinery
+// verbatim; a plugin's own feed is now its wire description (Wire below) plus
+// whatever it derives from a snapshot.
+//
+// THE SERVER CONTRACT (what the plugin's endpoint must offer):
+//   subscribe "changes" -> {"type": <push_type>, "session_id": ..., <items>}
+//                          per change (an empty item list is authoritative),
+//                          and {"type": "heartbeat"} while idle -- the
+//                          heartbeat is load-bearing: the subscription can
+//                          only end from its payload callback.
+//   call "list" {"session_ids": [...]}
+//                       -> {<list_key>: [{"session_id": ..., <items>}, ...]}
+//                          sessions without items may be absent.
+// `parse` decodes <items> from a push or a list entry; nullopt = malformed
+// (the cache is left alone, like a transport failure).
+//
+// SEEDING: sessions the stream has not pushed since this client subscribed
+// (open tabs idle the whole time, the focus hint) are fetched with one
+// filtered `list` call from inside the payload callback. A failed seed is
+// retried no sooner than `poll_interval`.
+//
+// FALLBACK: a failed or ended stream marks every cached entry stale --
+// rendered with a marker, never passed off as current -- then polls the open
+// tabs' lists every `poll_interval` for the fallback period before
+// subscribing again. Consecutive stream failures double the period up to
+// `max_fallback_period`, and consecutive failed polls double the poll wait
+// up to the same cap, so a server without the plugin is not hammered.
+//
+// EVICTION: on each heartbeat, sessions no open tab shows are dropped (only
+// with a FocusProvider; without one entries are never evicted).
+//
+// TEARDOWN: Stop() waits for the next payload (bounded by the server's
+// heartbeat) or one in-flight PluginCall. Bounded either way; never detached
+// (background_poller.hpp).
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/sdk/background_poller.hpp"
+#include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/policy.hpp"
+#include "minimal/common/logger.hpp"
+
+namespace minimal::client::plugins {
+
+template <typename Item>
+class SessionFeed : private BackgroundPoller {
+public:
+    using Items = std::vector<Item>;
+    using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
+    struct Wire {
+        std::string plugin;     // the server plugin, e.g. "checklist"
+        std::string push_type;  // the change push's "type"
+        std::string list_key;   // the `list` answer's array member
+        std::function<std::optional<Items>(const nlohmann::json&)> parse;
+        std::string log_name;   // the client plugin, for log lines
+    };
+
+    struct Timing {
+        std::chrono::milliseconds poll_interval = kPluginFeedPollInterval;
+        std::chrono::milliseconds fallback_period = kPluginFeedFallbackPeriod;
+        std::chrono::milliseconds max_fallback_period = kPluginFeedMaxFallbackPeriod;
+        // Stamps each entry's arrival (Snapshot::received_at); injectable so
+        // a consumer advancing time-based values can be tested exactly.
+        Clock now = [] { return std::chrono::steady_clock::now(); };
+    };
+
+    struct Snapshot {
+        Items items;
+        std::chrono::steady_clock::time_point received_at{};
+        bool known = false;  // false: nothing fetched yet
+        bool stale = false;  // the stream is down; last-known items
+    };
+
+    // Borrowed; either may be null. No ClientApi: nothing ever fills. No
+    // FocusProvider: only the focus hint's session is seeded or polled.
+    SessionFeed(ClientApi* api, FocusProvider* focus, Wire wire, Timing timing)
+        : api_(api), focus_(focus), wire_(std::move(wire)), timing_(std::move(timing)) {
+        // Constructor BODY, not an initializer -- see background_poller.hpp.
+        Start([this] { RunLoop(); });
+    }
+
+    ~SessionFeed() {
+        // Explicit: RunLoop reads this class's members, which are gone by the
+        // time ~BackgroundPoller() runs.
+        Stop();
+    }
+
+    SessionFeed(const SessionFeed&) = delete;
+    SessionFeed& operator=(const SessionFeed&) = delete;
+
+    // The host's repaint request, called after new data lands -- outside the
+    // feed's lock. Optional: null means the data shows at the next frame
+    // something else causes.
+    void SetHostUi(HostUi* ui) { ui_.store(ui, std::memory_order_release); }
+
+    // The focus hint: a changed session id wakes the fallback poller at once.
+    // Render paths call it with the frame's own session id.
+    void SetFocus(const std::string& session_id) const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (session_id == focused_session_id_) return;
+        focused_session_id_ = session_id;
+        refresh_requested_ = true;
+        cv_.notify_all();
+    }
+
+    Snapshot Session(const std::string& session_id) const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        const auto it = cache_.find(session_id);
+        if (it == cache_.end()) return {};
+        return Snapshot{it->second.items, it->second.received_at, true, it->second.stale};
+    }
+
+private:
+    struct Entry {
+        Items items;
+        std::chrono::steady_clock::time_point received_at{};
+        bool stale = false;
+    };
+
+    void RequestRedraw() const {
+        if (auto* ui = ui_.load(std::memory_order_acquire)) ui->RequestRedraw();
+    }
+
+    void RunLoop() {
+        if (api_ == nullptr) return;  // nothing can ever fill; Stop() just joins
+        int stream_failures = 0;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_) return;
+            }
+            bool delivered = false;
+            api_->PluginSubscribe(wire_.plugin, "changes", "{}",
+                                  [this, &delivered](const std::string& payload) {
+                                      delivered = true;
+                                      return OnPayload(payload);
+                                  });
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_) return;
+                // Whatever ended the stream, nothing cached is kept current.
+                for (auto& [id, entry] : cache_) entry.stale = true;
+            }
+            // A stream that delivered anything was a live one: its loss starts
+            // a fresh outage. One that never delivered is the same outage
+            // going on, and backs off.
+            stream_failures = delivered ? 1 : stream_failures + 1;
+            if (stream_failures == 1) {
+                minimal::common::DefaultLogger().warn(
+                    "{}: change stream unavailable; polling instead", wire_.log_name);
+            }
+            auto period = timing_.fallback_period;
+            for (int i = 1; i < stream_failures && period < timing_.max_fallback_period; ++i) {
+                period *= 2;
+            }
+            PollFallback(std::min(period, timing_.max_fallback_period));
+        }
+    }
+
+    bool OnPayload(const std::string& json_payload) {
+        nlohmann::json message;
+        try {
+            message = nlohmann::json::parse(json_payload);
+        } catch (const std::exception&) {
+            // Malformed push: skip it, but still run the seed check below.
+        }
+        const std::string type = message.is_object() && message.contains("type") &&
+                                         message.at("type").is_string()
+                                     ? message.at("type").get<std::string>()
+                                     : std::string();
+
+        if (type == wire_.push_type && message.contains("session_id") &&
+            message.at("session_id").is_string()) {
+            if (auto items = wire_.parse(message); items.has_value()) {
+                const auto now = timing_.now();
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_) return false;
+                cache_[message.at("session_id").get<std::string>()] =
+                    Entry{std::move(*items), now, false};
+            }
+        }
+
+        if (type == "heartbeat" && focus_ != nullptr) {
+            // Evict closed tabs. The provider is host code: never call out
+            // under our own lock.
+            const auto wanted = WantedSessions();
+            std::lock_guard<std::mutex> lock(mtx_);
+            std::erase_if(cache_,
+                          [&wanted](const auto& item) { return !wanted.contains(item.first); });
+        }
+
+        Seed();
+        RequestRedraw();  // outside mtx_: the host's seam is host code
+
+        std::lock_guard<std::mutex> lock(mtx_);
+        refresh_requested_ = false;
+        return !stop_;
+    }
+
+    void Seed() {
+        const auto wanted = WantedSessions();
+        std::set<std::string> missing;
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            if (stop_ || std::chrono::steady_clock::now() < next_seed_at_) return;
+            for (const auto& id : wanted) {
+                // Stale entries too: after a reconnect, whatever changed while
+                // the stream was down is only visible by asking.
+                const auto it = cache_.find(id);
+                if (it == cache_.end() || it->second.stale) missing.insert(id);
+            }
+        }
+        if (missing.empty()) return;
+
+        auto lists = FetchLists(missing);
+        const auto now = timing_.now();
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!lists.has_value()) {
+            next_seed_at_ = std::chrono::steady_clock::now() + timing_.poll_interval;
+            return;
+        }
+        next_seed_at_ = {};
+        for (auto& [id, items] : *lists) {
+            // A push that landed while the call was in flight is newer than
+            // this answer: keep it.
+            const auto it = cache_.find(id);
+            if (it != cache_.end() && !it->second.stale) continue;
+            cache_[id] = Entry{std::move(items), now, false};
+        }
+    }
+
+    void PollFallback(std::chrono::milliseconds period) {
+        const auto deadline = std::chrono::steady_clock::now() + period;
+        int failures = 0;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_ || std::chrono::steady_clock::now() >= deadline) return;
+                refresh_requested_ = false;
+            }
+            const auto wanted = WantedSessions();
+            if (!wanted.empty()) {
+                auto lists = FetchLists(wanted);
+                const auto now = timing_.now();
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_) return;
+                if (lists.has_value()) {
+                    failures = 0;
+                    for (auto& [id, items] : *lists) cache_[id] = Entry{std::move(items), now, false};
+                } else {
+                    for (const auto& id : wanted) {
+                        if (const auto it = cache_.find(id); it != cache_.end()) {
+                            it->second.stale = true;
+                        }
+                    }
+                    if (++failures == 1 || failures % kPluginFeedLogEveryNthFailure == 0) {
+                        minimal::common::DefaultLogger().warn("{}: list failed {} time(s)",
+                                                              wire_.log_name, failures);
+                    }
+                }
+            }
+            RequestRedraw();  // outside mtx_
+
+            auto wait = timing_.poll_interval;
+            for (int i = 1; i < failures && wait < timing_.max_fallback_period; ++i) wait *= 2;
+            wait = std::min(wait, timing_.max_fallback_period);
+            std::unique_lock<std::mutex> lock(mtx_);
+            cv_.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + wait),
+                           [this] { return stop_ || refresh_requested_; });
+        }
+    }
+
+    // Every open tab's session plus the focus hint's. Calls the
+    // FocusProvider, so never under mtx_.
+    std::set<std::string> WantedSessions() const {
+        std::set<std::string> wanted;
+        if (focus_ != nullptr) {
+            for (const auto& tab : focus_->Tabs()) {
+                if (!tab.session_id.empty()) wanted.insert(tab.session_id);
+            }
+        }
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (!focused_session_id_.empty()) wanted.insert(focused_session_id_);
+        return wanted;
+    }
+
+    // One filtered `list` call. nullopt: the call failed or the answer is
+    // malformed. Otherwise every requested id maps to its items -- empty when
+    // the server had none.
+    std::optional<std::map<std::string, Items>> FetchLists(
+        const std::set<std::string>& session_ids) const {
+        const nlohmann::json payload{{"session_ids", session_ids}};
+        const auto response = api_->PluginCall(wire_.plugin, "list", payload.dump());
+        if (!response.has_value()) return std::nullopt;  // refused or transport
+        nlohmann::json body;
+        try {
+            body = nlohmann::json::parse(*response);
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+        if (!body.is_object()) return std::nullopt;
+        const auto entries = body.find(wire_.list_key);
+        if (entries == body.end() || !entries->is_array()) return std::nullopt;
+
+        std::map<std::string, Items> out;
+        for (const auto& id : session_ids) out[id];  // absent from the answer = none
+        for (const auto& entry : *entries) {
+            if (!entry.is_object() || !entry.contains("session_id") ||
+                !entry.at("session_id").is_string()) {
+                return std::nullopt;  // shape violation: trust none of it
+            }
+            auto items = wire_.parse(entry);
+            if (!items.has_value()) return std::nullopt;
+            // A server that ignores the filter answers every session: keep
+            // only what was asked for.
+            const auto it = out.find(entry.at("session_id").template get<std::string>());
+            if (it != out.end()) it->second = std::move(*items);
+        }
+        return out;
+    }
+
+    ClientApi* api_;
+    FocusProvider* focus_;
+    std::atomic<HostUi*> ui_{nullptr};
+    Wire wire_;
+    Timing timing_;
+
+    // mtx_/cv_/stop_ live in BackgroundPoller -- see background_poller.hpp.
+    mutable std::string focused_session_id_;
+    mutable bool refresh_requested_ = false;
+    std::map<std::string, Entry> cache_;
+    std::chrono::steady_clock::time_point next_seed_at_{};
+};
+
+}  // namespace minimal::client::plugins

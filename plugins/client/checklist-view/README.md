@@ -25,7 +25,8 @@ the `checklist` tool; a user edit here would race it.
 
 ## How the data moves
 
-One background worker (`ChecklistFeed`) owns every call to the server
+One background worker (`ChecklistFeed`, on the SDK's shared `SessionFeed` in
+`sdk/session_feed.hpp`) owns every call to the server
 plugin. It holds the `changes` push stream and caches each session's list;
 both surfaces read the cache and nothing ever calls out from a render path
 (the `StatusSegment::Render` cheap/never-block contract). Open tabs the

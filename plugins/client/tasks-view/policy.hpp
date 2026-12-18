@@ -8,10 +8,6 @@
 
 namespace minimal::tasks_view {
 
-// A failing list call is logged on the first failure and every this many
-// after: visible in the log, not a line per poll.
-inline constexpr int kLogEveryNthListFailure = 10;
-
 // {tasks}' place in the status bar: right after {todo} (left 50) -- work the
 // session has going reads with its plan.
 inline constexpr int kTasksOrder = 55;
