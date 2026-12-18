@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -8,8 +9,6 @@
 #include <vector>
 
 namespace minimal::tools {
-
-enum class ToolCategory { ReadOnly, FileWrite, Execute };
 
 // --- Consent scoping ---------------------------------------------------------
 //
@@ -42,12 +41,11 @@ struct PermissionDisclosure {
 // the lattice meet, and several composition rules depend on it.
 enum class PermissionMode { AlwaysDeny = 0, Ask = 1, AlwaysAllow = 2 };
 
-// Config spellings: "allow" | "ask" | "deny"; "read_only" | "file_write" |
-// "execute". One table per enum (permission.cpp) serves both directions; the
-// *_from_name lookups return nullopt for an unknown spelling, and config/'s
-// Parse* wrappers turn that into their user-facing error.
+// Config spellings: "allow" | "ask" | "deny". One table per enum
+// (permission.cpp) serves both directions; the *_from_name lookups return
+// nullopt for an unknown spelling, and callers turn that into their
+// user-facing error.
 std::string_view mode_name(PermissionMode mode);
-std::string_view category_name(ToolCategory category);
 std::optional<PermissionMode> mode_from_name(std::string_view name);
 // Every spelling, in table order -- a config form's choices.
 std::vector<std::string_view> mode_names();
@@ -62,8 +60,8 @@ enum class PermissionRunMode { AllowOnly, Normal, Bypass };
 
 // Bypass    -> base's Allow/Deny pass through; base's Ask becomes Allow. Bypass
 //              answers prompts on the operator's behalf; it never overrides a
-//              configured or preset Deny (a plan agent's `file_write: deny`, a
-//              dotenv pattern, a parent ceiling all still hold).
+//              configured or preset Deny (a plan agent's write deny, a dotenv
+//              pattern, a parent ceiling all still hold).
 // AllowOnly -> base's Allow/Deny pass through; base's Ask becomes Deny, so a
 //              non-interactive run auto-denies instead of blocking forever on a
 //              human who was never attached.
@@ -85,6 +83,11 @@ constexpr PermissionRunMode clamp_run_mode(PermissionRunMode parent, PermissionR
     return (static_cast<int>(child) < static_cast<int>(parent)) ? child : parent;
 }
 
+// "normal" | "bypass" | "allow-only".
+std::string_view run_mode_name(PermissionRunMode mode);
+std::optional<PermissionRunMode> run_mode_from_name(std::string_view name);
+std::vector<std::string_view> run_mode_names();
+
 // One glob pattern rule on one subject. The glob grammar and the two subject
 // flavors (paths vs command lines) live in pattern_match.hpp.
 struct PermissionPatternRule {
@@ -95,8 +98,8 @@ struct PermissionPatternRule {
 // The subject set an invocation presents to pattern rules: the tool's
 // whole-line subject (`bash: git status | wc -l`) plus, when the tool can
 // decompose it, its per-stage subjects (`git status`, `wc -l`). Default-
-// constructible: the "no stages" state reproduces the pre-stage semantics
-// exactly, which is what path tools and stage-free tests want.
+// constructible: the "no stages" state is what path tools and stage-free
+// tests want.
 struct PatternSubjects {
     std::optional<std::string> whole;
     std::vector<std::string> stages;  // empty = no staged matching
@@ -108,231 +111,74 @@ struct PatternSubjects {
     std::vector<std::string> restrict_only;
 };
 
-// --- Permission precedence chains (Config -- "Permission-mode precedence") ---
-//
-// Pure functions over already-parsed config layers -- no file/YAML reading here.
-// Unlike PermissionPolicy (whose fields are always concrete), a layer may leave
-// any field unset, meaning "fall through to the next layer".
-// How matching pattern rules for one tool combine.
-//   Restrictive (default) -- the most restrictive matching rule wins; a broad
-//     `"git *": ask` cannot be carved out by `"git status": allow`.
-//   Specific -- a matching deny still wins outright; otherwise the most
-//     SPECIFIC matching rule wins (most literal characters; ties go to the
-//     stricter rule), so the carve-out works. Normalized bash respellings
-//     (PatternSubjects::restrict_only) still only tighten.
-enum class PatternPrecedence { Restrictive, Specific };
-
-// "normal" | "bypass" | "allow-only"; "restrictive" | "specific".
-std::string_view run_mode_name(PermissionRunMode mode);
-std::optional<PermissionRunMode> run_mode_from_name(std::string_view name);
-std::string_view precedence_name(PatternPrecedence precedence);
-std::optional<PatternPrecedence> precedence_from_name(std::string_view name);
-std::vector<std::string_view> run_mode_names();
-std::vector<std::string_view> precedence_names();
-
-struct PermissionOverrideLayer {
-    std::optional<PermissionMode> read_only, file_write, execute, out_of_workdir, network;
-    // Unset = fall through to the next layer (preset -> permissions.json ->
-    // Restrictive). An UNTRUSTED preset's choice is ignored: Specific can let
-    // a specific allow beat a broad ask, i.e. widen.
-    std::optional<PatternPrecedence> pattern_precedence;
-    std::unordered_map<std::string, PermissionMode> per_tool_overrides;
-    // Pattern rules per permission key; a layer may carry none.
-    std::unordered_map<std::string, std::vector<PermissionPatternRule>> pattern_overrides;
-    // Pattern rules on the out_of_workdir dimension.
-    std::vector<PermissionPatternRule> out_of_workdir_patterns;
+// A mode plus the pattern rules that refine it. A matching rule replaces the
+// mode; among matching rules a deny wins outright, otherwise the most
+// SPECIFIC rule wins (most literal characters; ties go to the stricter), so
+// `default: deny` + `allow: ["git status"]` carves out exactly that command.
+struct ModeRule {
+    PermissionMode mode = PermissionMode::Ask;
+    std::vector<PermissionPatternRule> patterns;
+    // Where `mode` came from, for explanations: "tools-fs default",
+    // "plugins.d/tools-bash.json", "preset".
+    std::string source;
 };
 
-// The two config layers a tool's mode resolves from, kept (rather than
-// flattened) so resolution can run PER CALL with the tool's real category. A
-// flat merge had to pick one precedence for "global per-tool rule vs preset
-// category" without knowing the category, and picked the wrong one: a global
-// `bash: allow` beat plan's `execute: deny`.
-struct ToolModeLayers {
-    PermissionOverrideLayer preset;
-    PermissionOverrideLayer global;
-    // false for a project-local (repo-shipped) preset: it may only narrow.
-    bool preset_trusted = true;
+// One tool's resolved permission rule: its own mode and patterns, and -- for
+// a path-bearing tool -- the rule for paths that resolve outside the project.
+struct ToolRule {
+    ModeRule call;
+    // Set for tools whose plugin declared them path-confined. Its patterns
+    // match the canonical ABSOLUTE path. Folded most-restrictively over
+    // `call` when an invocation's path is outside the project root.
+    std::optional<ModeRule> outside;
 };
 
+// What ToolExecutor consults for every tool no plugin permission MODEL
+// claims: the per-tool rules the plugins' permission specs produced for one
+// preset (tools::PermissionSpec, permission_spec.hpp). A tool absent from the
+// map has no rule -- it asks.
 struct PermissionPolicy {
-    PermissionMode read_only = PermissionMode::AlwaysAllow;
-    PermissionMode file_write = PermissionMode::Ask;
-    PermissionMode execute = PermissionMode::Ask;
-    // A second dimension, not a category: folded in via most_restrictive() only
-    // when a path-bearing tool resolves outside project_root. Substituting it for
-    // the tool's category would invert the intent -- `file_write: deny` plus
-    // `out_of_workdir: allow` would permit /etc/foo while denying ./foo.cpp.
-    PermissionMode out_of_workdir = PermissionMode::Ask;
+    std::unordered_map<std::string, ToolRule> tools;  // by PERMISSION key
+    // Set for a project-local (untrusted) preset: the same rules WITHOUT the
+    // preset's own slices. Every answer folds with it most-restrictively, so
+    // such a preset may only narrow what the operator allowed.
+    std::shared_ptr<const PermissionPolicy> operator_only;
 
-    // A third, independent dimension for the same reason out_of_workdir is one:
-    // a tool that reaches the network (S3's web_fetch/web_search) is a
-    // different risk from "runs a subprocess" or "writes a file", and an
-    // operator who sets `execute: allow` for a sandboxed bash should not
-    // thereby also allow fetching arbitrary URLs. Folded in via
-    // most_restrictive() only for tools that declare
-    // Tool::network_access_required().
-    PermissionMode network = PermissionMode::Ask;
+    // The call's mode. `subjects` is what the tool's pattern rules match --
+    // a canonical path for confinement tools (`subject_is_path`), the
+    // command line and its stages for bash. Matching, per subject set:
+    //   Ask / Deny -- a winning ask/deny on the whole line OR any stage.
+    //   Allow -- every stage (or the whole subject, unstaged) must be won by
+    //     an allow rule, and the tool must vouch for the decomposition
+    //     (allow_eligible).
+    // No winner -> the rule's mode. `reason` receives the rule that decided,
+    // in the words the prompt and a denial show.
+    PermissionMode mode_for(std::string_view key, const PatternSubjects& subjects,
+                            bool subject_is_path, std::string* reason = nullptr) const;
 
-    std::unordered_map<std::string, PermissionMode> per_tool_overrides;
+    // The outside-the-project fold for a path-bearing tool: the tool's
+    // `outside` rule against `absolute` (nullopt = the path did not resolve:
+    // only the rule's mode applies). Ask when the tool has no such rule.
+    PermissionMode outside_mode_for(std::string_view key,
+                                    const std::optional<std::filesystem::path>& absolute,
+                                    std::string* reason = nullptr) const;
 
-    // Set by agent::BuildPermissionPolicy. When present, the tool/category
-    // half of resolution comes from here and the flat read_only/file_write/
-    // execute/per_tool_overrides fields above are only a category-level
-    // summary (display, direct-construction tests). Precedence, per call:
-    //   preset per-tool > {preset category, global per-tool} > global category
-    //   > hard-coded default
-    // where a preset category and a global per-tool rule that BOTH speak fold
-    // most-restrictively: a blanket preset category cannot widen a specific
-    // global rule (`bash: deny` stays deny under `execute: allow`), and a
-    // specific global rule cannot widen a preset's blanket narrowing (plan's
-    // `execute: deny` holds under a global `bash: allow`). A preset per-tool
-    // rule is the most specific statement and wins outright. An untrusted
-    // preset only narrows: its per-tool/category opinion clamps the
-    // global-only result via most_restrictive.
-    std::shared_ptr<const ToolModeLayers> layers;
-
-    // Pattern rules, keyed by PERMISSION key (never an alias -- the same rule
-    // per_tool_overrides obeys). Semantics: an exact per_tool_overrides entry
-    // and the most_restrictive MATCHING pattern for the tool's subject FOLD --
-    // exact does not short-circuit past the pattern layer (a short-circuit let
-    // an AlwaysAllow exact override silently defeat a built-in pattern denial,
-    // e.g. the dotenv rule, for every input, since the pattern layer was never
-    // even consulted). No pattern match -> the exact entry wins as before
-    // (folding with nullopt is a no-op); any match -> most_restrictive of the
-    // two, so a matching deny pattern is undefeatable by a scalar allow.
-    // Patterns are operator intent at tool granularity, the same standing
-    // per_tool_overrides has -- everything downstream (out_of_workdir, network,
-    // ceilings, run modes) still folds on top, so a pattern can never bypass
-    // the substrate. The one shape this folding cannot express: a strict
-    // default pattern plus a more-specific ALLOW ("git *": "ask" + "git
-    // status": "allow" stays ask) -- the remedy is to write the broad rule
-    // narrower, not to layer an override on top.
-    std::unordered_map<std::string, std::vector<PermissionPatternRule>> pattern_overrides;
-
-    // Path patterns on the out_of_workdir dimension: when an invocation
-    // resolves outside project_root, the most_restrictive matching pattern
-    // replaces the scalar `out_of_workdir` for that invocation (no match ->
-    // the scalar). Matched against the canonical absolute path, so these are
-    // the one pattern set that is anchored at "/" by construction.
-    std::vector<PermissionPatternRule> out_of_workdir_patterns;
-
-    // How matching pattern rules combine (see PatternPrecedence).
-    PatternPrecedence pattern_precedence = PatternPrecedence::Restrictive;
-
-    PermissionMode mode_for(std::string_view tool_name, ToolCategory category) const;
-    // Subject-ful overload: `subject` is the tool's PatternSubject -- a
-    // canonical path for confinement tools, the raw command line for bash.
-    // nullopt = no subject for this input; patterns cannot match.
-    // `subject_is_path` selects the glob flavor: paths keep '*' and '?'
-    // within one component ('**' crosses); command lines are not paths, so
-    // '/' is ordinary there. The caller knows which it handed over.
-    PermissionMode mode_for(std::string_view tool_name, ToolCategory category,
-                            const std::optional<std::string>& subject,
-                            bool subject_is_path) const;
-    // Staged overload. Matching per mode:
-    //   Ask / Deny -- the MOST RESTRICTIVE rule matching the whole line OR any
-    //     stage. Deny coverage only grows ("rm *" catches `ls | rm -rf /`).
-    //   Allow -- requires stages, and EVERY stage must match some allow rule
-    //     (the grant conjunction: a compound runs unprompted only when each
-    //     named program is covered). An allow rule matching only the whole
-    //     line no longer allows -- "git diff *" once allowed `git diff; make
-    //     install`, because the subject was the raw line. No stages (or no
-    //     allow match) -> the fold below decides as usual.
-    // `reason` (optional) receives the rule that decided, in the words the
-    // permission prompt and a denial show: "preset: execute=deny",
-    // "pattern `git push *`=ask", "permissions.json: bash=allow".
-    PermissionMode mode_for(std::string_view tool_name, ToolCategory category,
-                            const PatternSubjects& subjects, bool subject_is_path,
-                            std::string* reason = nullptr) const;
-
-    // True when an `ask`-mode pattern rule for this tool matches the whole
+    // True when an `ask` pattern rule for this tool matches the whole
     // subject or any stage. An operator-written ask is a demand to be asked
     // about THAT invocation, so the executor never lets a session grant
     // satisfy it: a blanket grant on /usr/bin/git (minted from a `git status`
-    // prompt) must not carry `git push --force` past `"git push *": ask`.
-    bool ask_pattern_matches(std::string_view tool_name, const PatternSubjects& subjects,
+    // prompt) must not carry `git push --force` past `ask: ["git push *"]`.
+    bool ask_pattern_matches(std::string_view key, const PatternSubjects& subjects,
                              bool subject_is_path) const;
 
-    // The tool/category half of resolution, before patterns:
-    //   base  -- the mode when no pattern matches;
-    //   exact -- the per-tool rule a matching pattern folds with (a per-tool
-    //            deny is a kill switch no pattern allow can lift);
-    //   clamp -- an untrusted preset's narrowing, folded over everything.
-    struct ToolResolution {
-        PermissionMode base;
-        std::optional<PermissionMode> exact;
-        std::optional<PermissionMode> clamp;
-        std::string source;  // which rule produced `base`, for explanations
-    };
-    ToolResolution resolve_tool(std::string_view tool_name, ToolCategory category) const;
-
-    // True when an operator per-tool rule on `tool_name` resolves to Deny --
-    // the preset's rule when a trusted preset speaks, else permissions.json's;
-    // an untrusted preset's deny counts too (it may always narrow). The kill
-    // switch ToolExecutor folds over a plugin permission model's answer:
-    // categories and patterns are the core model's business, but a per-tool
-    // deny governs every tool, whoever models it.
-    bool per_tool_denies(std::string_view tool_name) const;
-
-    // The operator's per-tool rules on `tool_name`, layer by layer -- for a
-    // plugin permission model that refines its own mode by the generic
-    // per-tool rules (the MCP model: a server's mode refined by a rule on the
-    // full mcp__ name). `layered` false: a flat (directly constructed)
-    // policy, whose single rule is in `flat`.
-    struct PerToolRules {
-        bool layered = false;
-        bool preset_trusted = true;
-        std::optional<PermissionMode> preset;
-        std::optional<PermissionMode> global;
-        std::optional<PermissionMode> flat;
-    };
-    PerToolRules per_tool_rules(std::string_view tool_name) const;
+    // True when the tool's call rule carries pattern rules (here or in
+    // operator_only) -- only then is a pattern subject worth computing.
+    bool has_patterns(std::string_view key) const;
 };
 
 // "<where>: <key>=<mode>" -- the one shape every rule is named in, for
 // explanations. Exposed so plugin permission models name their rules the
 // same way core does.
 std::string rule_text(std::string_view where, std::string_view key, PermissionMode mode);
-
-// preset per-tool override -> {preset category, global per_tool_overrides}
-// (most_restrictive when both speak) -> global fallback.<category> ->
-// hard-coded default (read_only=Allow, others=Ask). See PermissionPolicy::layers.
-PermissionMode resolve_permission_chain(const std::string& tool_name, ToolCategory category,
-                                         const PermissionOverrideLayer& preset,
-                                         const PermissionOverrideLayer& global);
-
-// out_of_workdir is a dimension, not a ToolCategory (see PermissionPolicy above),
-// so it gets its own two-layer chain rather than flowing through mode_for().
-// preset.out_of_workdir -> global.out_of_workdir -> hard-coded default (Ask).
-PermissionMode resolve_out_of_workdir_chain(const PermissionOverrideLayer& preset,
-                                             const PermissionOverrideLayer& global);
-
-// Same two-layer shape as resolve_out_of_workdir_chain, for the `network`
-// dimension. preset.network -> global.network -> hard-coded default (Ask).
-PermissionMode resolve_network_chain(const PermissionOverrideLayer& preset,
-                                      const PermissionOverrideLayer& global);
-
-// Merges the two config layers' pattern rules into one resolved set: the
-// preset entry REPLACES the global entry for an identical (tool, glob) pair --
-// the same preset-wins rule per_tool_overrides follows -- and distinct globs
-// from both layers coexist (evaluation folds them most-restrictively at
-// resolve time). Same shape for the out_of_workdir dimension's flat list.
-void merge_pattern_layers(
-    const PermissionOverrideLayer& preset, const PermissionOverrideLayer& global,
-    std::unordered_map<std::string, std::vector<PermissionPatternRule>>& out_patterns,
-    std::vector<PermissionPatternRule>& out_ood_patterns);
-
-// The built-in default pattern set, consulted only for tools neither config
-// layer gave patterns for: dotenv files are denied for every tool in
-// `dotenv_protected_permission_keys` (Tool::default_dotenv_protected() --
-// ToolRegistry::DotenvProtectedPermissionKeys() -- structural, not a
-// hardcoded read/write/edit literal, so a renamed or third-party file tool
-// that opts in is covered too). Living in the DEFAULT layer (not a hard
-// floor) is what keeps it overridable: it merges under config patterns per
-// (tool, glob), so a config rule on the same glob replaces it and unrelated
-// rules leave it in force.
-std::unordered_map<std::string, std::vector<PermissionPatternRule>> default_pattern_rules(
-    const std::vector<std::string>& dotenv_protected_permission_keys);
 
 }  // namespace minimal::tools

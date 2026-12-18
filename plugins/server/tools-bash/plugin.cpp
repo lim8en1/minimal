@@ -44,6 +44,9 @@
 // waiting differs -- so disclosure needs no background-specific path.
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include "background_registry.hpp"
 #include "bash_session_state.hpp"
@@ -202,6 +205,13 @@ void minimal_plugin_check_config(const nlohmann::json& config,
         report.Ok("shell", settings.shell + " runs");
     }
     out = report.rows();
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::tools_bash::MakePermissionSpec());
 }
 
 }  // extern "C"

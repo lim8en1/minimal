@@ -30,7 +30,6 @@ public:
     explicit MessageSessionTool(const plugins::ServiceRegistry* services)
         : services_(services) {
         spec_.name = "message_session";
-        spec_.category = tools::ToolCategory::FileWrite;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Send a message to another live session on this server: your parent, a child you "

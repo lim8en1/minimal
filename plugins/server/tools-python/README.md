@@ -7,7 +7,7 @@ session-lifecycle observer.
 ## What it adds
 
 - **Tool**: `python_exec` — code runs in a PERSISTENT per-session interpreter
-  (state survives across calls). Category Execute, Ask by default; executed
+  (state survives across calls). Ask by default; executed
   code runs with the full privileges of the local user, and disclosure names
   the resolved interpreter binary. Same "model error, not malice" threat model
   as bash: against an adversarial model, only a container helps.
@@ -103,6 +103,24 @@ Agent presets (agents/*.md) may declare a package contract in their
 
 - `packages`: package specs, verbatim.
 - `requirements`: requirements files, project_root-relative paths.
+
+## Permissions
+
+Running code asks; reading what a run printed does not. No tool takes
+patterns, so each rule is a mode only:
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `python_exec` | `ask` |
+| `python_interrupt` | `ask` |
+| `python_input` | `ask` |
+| `python_output` | `allow` |
+
+Set by the operator in `plugins.d/tools-python.json` `"permissions"`, or per
+preset (`plugins: - tools-python: {...}`, or `tools: - python_exec: allow`).
+Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Config check
 

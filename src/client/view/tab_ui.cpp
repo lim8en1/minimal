@@ -106,7 +106,7 @@ nlohmann::json PermissionPayload(const PendingPermission& request) {
         grants.push_back({{"key", grant.key()}, {"label", grant.label()}});
     }
     return {{"tool_name", request.tool_name},
-            {"category", v1::ToolCategory_Name(request.category)},
+            {"plugin", request.plugin},
             {"summary", request.summary},
             {"complete", request.complete},
             {"reason", request.reason},

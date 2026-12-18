@@ -15,14 +15,16 @@ struct PermissionRequest {
     std::string session_id;
     std::string tool_name;
     std::string summary;  // one-line, human-readable, for the prompt
-    ToolCategory category = ToolCategory::Execute;
+    // The plugin that owns the tool ("" for core's own tools): who the
+    // prompt is about, since a tool name alone does not say.
+    std::string plugin;
     nlohmann::json tool_input;
     // What this invocation reaches, and which session grants may be offered.
     // Empty grants means allow-once/deny are the only choices.
     PermissionDisclosure disclosure;
     // WHY this call asks: the rule that resolved it to Ask ("preset:
-    // execute=ask", "pattern `git push *`=ask", "outside the project:
-    // out_of_workdir=ask"). Shown in the prompt; an advisor may read it too.
+    // bash=ask", "pattern `git push *`=ask", "outside the project:
+    // ..."). Shown in the prompt; an advisor may read it too.
     std::string reason{};
 };
 

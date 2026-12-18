@@ -54,9 +54,8 @@ struct Fixture {
     explicit Fixture(const nlohmann::json& entries, const std::vector<std::string>& allowed)
         : mcp_config_path(WriteMcpsConfig(entries)) {
         preset.name = "test";
-        preset.allowed_tools = {"*"};
+        preset.tools = {"*"};
         preset.tool_sources["mcp"] = allowed;
-        preset.permission_mode = testing::AllowAllPolicy();
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
@@ -81,6 +80,9 @@ struct Fixture {
         params.environment.tool_sources = &sources;
         rpc::FinishSessionWiring(params);
 
+        // Every registered tool allowed; MCP tools stay ungoverned (no model
+        // is bound), so they ask -- as a reserved namespace always does.
+        preset.permission_mode = testing::AllowAllPolicy(registry);
         session = std::make_unique<agent::Session>(
             std::move(params), preset, std::move(owned_provider), std::move(owned_store), registry,
             agent::LoopConfig{}, observers, minimal::common::DefaultLogger());
@@ -328,15 +330,13 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
     testing::TempDir dir;
     fs::create_directories(dir.path() / "agents");
     std::ofstream(dir.path() / "agents/main.md")
-        << "---\nname: main\nallowed_tools: [\"*\"]\n"
+        << "---\nname: main\ntools: [\"*\"]\n"
            "tool_sources:\n  mcp: [\"broken\"]\n---\nmain\n";
     std::ofstream(dir.path() / "agents/child.md")
-        << "---\nname: child\nallowed_tools: [\"*\"]\ntool_sources:\n  mcp: [\"broken\"]\n---\nchild\n";
+        << "---\nname: child\ntools: [\"*\"]\ntool_sources:\n  mcp: [\"broken\"]\n---\nchild\n";
     std::ofstream(dir.path() / "settings.json")
         << nlohmann::json{{"default_agent_preset", "main"},
                           {"default_model", "main/fake-model"}}.dump();
-    std::ofstream(dir.path() / "permissions.json")
-        << nlohmann::json{{"plugins", {{"mcp", {{"default", "ask"}}}}}}.dump();
     std::ofstream(dir.path() / "providers.json")
         << nlohmann::json{{"providers",
                            {{"main",

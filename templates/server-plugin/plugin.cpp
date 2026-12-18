@@ -29,16 +29,18 @@
 #include <utility>
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 namespace {
 
-// One trivial tool, end to end: spec (name/category/schema the model sees) +
-// execute. Category feeds permission decisions; ReadOnly needs no approval.
+// One trivial tool, end to end: spec (name/schema the model sees) + execute.
+// Whether a call needs approval is permission.hpp's to say.
 class HelloTool final : public minimal::tools::Tool {
 public:
     HelloTool() {
         spec_.name = "@PLUGIN_NAME@_hello";
-        spec_.category = minimal::tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "says hello (scaffold example; replace me)";
         spec_.definition.input_schema = {
@@ -74,6 +76,14 @@ void minimal_plugin_register_tools(
     const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;  // context.config is this plugin's own config object
     registry.Register(std::make_unique<HelloTool>());
+}
+
+// The permissions of this plugin's tools (permission.hpp). A tool no spec
+// governs asks on every call.
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(MakePermissionSpec());
 }
 
 }  // extern "C"

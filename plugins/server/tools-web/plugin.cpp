@@ -9,12 +9,10 @@
 // operator's config. The operator finds the gap in the config check
 // ("web search is off").
 //
-// Both tools are ReadOnly and declare network_access_required(): the
-// `network` dimension (permission.hpp, ARCHITECTURE.md's Permission model)
-// is their gate -- refined per host by this plugin's own permission model
-// (host_permission_model.hpp), which falls back to core's scalar. An operator who allows Execute for a sandboxed bash does
-// not thereby allow fetching arbitrary URLs, and allowing the web tools
-// (`network: allow`) does not require allowing bash.
+// Both tools are governed by this plugin's own permission model
+// (host_permission_model.hpp, defaults in permission.hpp): per-host rules,
+// so allowing a few documentation hosts does not allow fetching arbitrary
+// URLs, and nothing about bash or files is involved.
 //
 // Result size: nothing tool-local is needed beyond HttpClient's own 8 MiB
 // buffered-response cap -- the agent loop caps every tool's persisted
@@ -96,8 +94,8 @@ bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error
     }
 }
 
-// Per-host rules for this plugin's own tools (host_permission_model.hpp):
-// the network dimension, finer than core's one scalar.
+// Per-host rules for this plugin's own tools (host_permission_model.hpp,
+// defaults in permission.hpp).
 void minimal_plugin_register_permission_models(
     minimal::tools::PermissionModelRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {

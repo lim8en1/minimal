@@ -8,7 +8,6 @@ minimal_server_module(config
         provider_config_extensions.cpp
         secrets.cpp
         settings_config.cpp
-        permissions_config.cpp
         hooks_config.cpp
         config_bundle.cpp
         project_dirs.cpp

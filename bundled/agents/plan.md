@@ -1,51 +1,28 @@
 ---
 name: plan
 description: Investigates and proposes, without changing anything.
-allowed_tools: ["ask_user", "checklist", "memory_read", "skill"]
-plugins: ["tools-fs", "tools-search", "tools-bash", "signals-message"]
-plugin_permissions:
-  skills: ["prompt-writing-and-qa"]
-tool_sources: {}
-permission_mode:
-  read_only: allow
-  file_write: deny
-  execute: deny
-  out_of_workdir: ask
-  patterns:
-    bash:
-      # Atomic, read-only programs only: `execute: deny` is the default, and each
-      # rule below carves out one program (every stage of a pipeline must match one).
-      "pwd": allow
-      "ls": allow
-      "ls *": allow
-      "wc *": allow
-      "rg *": allow
-      "git status": allow
-      "git status *": allow
-      "git log": allow
-      "git log *": allow
-      "git diff": allow
-      "git diff *": allow
-      "git show *": allow
-      "git blame *": allow
-      "git ls-files": allow
-      "git ls-files *": allow
-      "git rev-parse *": allow
+tools: [ask_user, checklist, memory_read]
+plugins:
+  - tools-fs:
+      # Writes only under .minimal/plans/, never a dotenv file.
+      write: {default: deny, allow: ["**/.minimal/plans/**"], deny: ["**/.env", "**/.env.*"]}
+      edit: {default: deny, allow: ["**/.minimal/plans/**"], deny: ["**/.env", "**/.env.*"]}
+  - tools-search
+  - tools-bash:
+      default: deny
+      # Atomic, read-only programs only: `default: deny`, and each rule below
+      # carves out one program (every stage of a pipeline must match one).
+      allow: [pwd, ls, "ls *", "wc *", "rg *",
+              "git status", "git status *", "git log", "git log *",
+              "git diff", "git diff *", "git show *", "git blame *",
+              "git ls-files", "git ls-files *", "git rev-parse *"]
       # Flags that make an allowed program write a file or run another program.
-      "git *--output*": deny
-      "rg *--pre*": deny
-      "rg *--hostname-bin*": deny
-    write:
-      "**/.env": deny
-      "**/.env.*": deny
-      "**/.minimal/plans/**": allow
-    edit:
-      "**/.env": deny
-      "**/.env.*": deny
-      "**/.minimal/plans/**": allow
-# The .minimal/<dir>/ carve-out below holds only because this preset ships in
-# the config dir: a project-local preset shadowing it is untrusted content, its
-# pattern allows are dropped wholesale, and the deny then covers everything.
+      deny: ["git *--output*", "rg *--pre*", "rg *--hostname-bin*"]
+  - skills: [prompt-writing-and-qa]
+  - signals-message
+tool_sources: {}
+# A project-local copy of this preset may only narrow what the operator
+# allows, so there the .minimal/plans/ carve-out asks instead of allowing.
 # (Operator note -- kept out of the prompt body, which the model reads.)
 ---
 

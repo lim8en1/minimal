@@ -3,4 +3,5 @@ minimal_server_module(startup
     SOURCES
         sanity_check.cpp
         startup_deadline.cpp
+        config_migration.cpp
 )

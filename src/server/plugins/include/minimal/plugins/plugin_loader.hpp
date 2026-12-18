@@ -182,6 +182,11 @@ public:
     void DescribeProjectContent(const std::filesystem::path& project_root,
                                 std::vector<config::ProjectContentCount>& out) const override;
 
+    // plugin name -> the "permissions" member of its plugins.d file: the
+    // operator's permission slices, lifted out of each plugin's config
+    // before the plugin saw it. Filled by LoadAll.
+    const nlohmann::json& OperatorPermissionSlices() const { return operator_permission_slices_; }
+
     // One registry the loader drives; defined in plugin_loader.cpp.
     struct Target;
 
@@ -192,6 +197,7 @@ private:
     HostRegistries registries_;
     PluginStorage* storage_ = nullptr;
     std::filesystem::path plugin_data_root_;
+    nlohmann::json operator_permission_slices_ = nlohmann::json::object();
     std::vector<std::unique_ptr<Target>> targets_;  // registration order
     std::vector<void*> handles_;  // never closed; see LIFETIME above
     // The Loaded subset, in load order, with names: ShutdownAll's list.

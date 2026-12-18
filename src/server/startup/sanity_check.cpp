@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/common/config_paths.hpp"
@@ -255,10 +256,7 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
             if (!entry.is_regular_file(ec) || entry.path().extension() != ".md") continue;
             const auto preset_name = entry.path().stem().string();
             try {
-                agent::ToolVocabulary vocabulary(inputs_.registries.tools->PermissionKeys());
-                vocabulary.config_aliases = inputs_.registries.tools->ConfigAliasPermissionKeys();
-                vocabulary.no_pattern_rules = inputs_.registries.tools->NoPatternRulePermissionKeys();
-                presets_[preset_name] = agent::LoadAgentPresetFrontmatter(entry.path(), vocabulary);
+                presets_[preset_name] = agent::LoadAgentPresetFrontmatter(entry.path());
             } catch (const std::exception& e) {
                 results.push_back(Warning("presets", "agents/" + preset_name + ".md: " + e.what()));
             }
@@ -562,80 +560,27 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
     std::vector<CheckResult> results;
     const auto& resolution = inputs_.name_resolution;
 
-    // The valid permission keys, and which bare names are ambiguous (two
-    // plugins provide the original name -- the same count name resolution uses
-    // to decide when a key must be qualified).
+    // The valid permission keys.
     std::unordered_set<std::string> valid_keys;
     for (const auto& [surface, key] : resolution.permission_keys) valid_keys.insert(key);
-    std::unordered_map<std::string, int> original_counts;
-    for (const auto& attr : inputs_.registries.tools->attributions()) ++original_counts[attr.tool_name];
-    const auto ambiguous = [&original_counts](const std::string& name) { return original_counts[name] > 1; };
+    const auto* models = inputs_.registries.permission_models;
 
-    // per_tool_overrides keys (global and per-preset) must reference a permission key.
-    const auto* tools = inputs_.registries.tools;
-    const auto check_override_key = [&results, &valid_keys, &ambiguous, tools](
-                                        const std::string& where, const std::string& key) {
-        // A key inside a namespace a plugin reserved names a tool that plugin
-        // registers at runtime (after startup) -- nothing to check it against.
-        if (tools->IsReserved(key)) return;
-        if (ambiguous(key)) {
-            results.push_back(Warning("naming_model", where + " per_tool_overrides key '" + key +
-                                  "' is ambiguous -- two plugins provide that name; write it qualified as "
-                                  "'<plugin>." + key + "'"));
-        } else if (!valid_keys.count(key)) {
-            results.push_back(Warning("naming_model", where + " per_tool_overrides key '" + key +
-                                  "' resolves to no registered tool (typo, or the providing plugin is disabled)"));
-        }
-    };
-    for (const auto& [key, mode] : bundle_.permissions.global_layer.per_tool_overrides) {
-        check_override_key("permissions.json", key);
-    }
-    for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& [key, mode] : raw.permission_mode.per_tool_overrides) {
-            check_override_key("agent preset '" + preset_name + "'", key);
-        }
-    }
-
-    // Pattern rule keys reference permission keys exactly like per_tool_overrides
-    // keys do (a pattern is operator intent on one tool, not a category), and the
-    // globs are worth a budget warning: a huge rule list is quadratic-ish at
-    // resolve time and almost always a mis-paste. Pattern KEYS are never globs
-    // themselves -- a "git *" KEY is a tool-name typo, not a rule.
-    const auto check_pattern_rules = [&results, &valid_keys](
-                                         const std::string& where, const std::string& key,
-                                         const std::vector<tools::PermissionPatternRule>& rules) {
-        if (!valid_keys.count(key)) {
-            results.push_back(Warning("naming_model", where + " pattern_overrides key '" + key +
-                                  "' resolves to no registered tool (typo, or the providing plugin is disabled)"));
-        }
-        if (rules.size() > kPatternRuleCountWarning) {
-            results.push_back(Warning("naming_model", where + " pattern_overrides for '" + key +
-                                  "' carries " + std::to_string(rules.size()) +
-                                  " rules; resolve cost grows with the list"));
-        }
-    };
-    for (const auto& [key, rules] : bundle_.permissions.global_layer.pattern_overrides) {
-        check_pattern_rules("permissions.json", key, rules);
-    }
-    for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& [key, rules] : raw.permission_mode.pattern_overrides) {
-            check_pattern_rules("agent preset '" + preset_name + "'", key, rules);
-        }
-    }
-    if (bundle_.permissions.global_layer.out_of_workdir_patterns.size() >
-        kPatternRuleCountWarning) {
+    // permissions.json is no longer read: rules left in it would silently
+    // stop applying, so its presence is named with the way out.
+    std::error_code ec;
+    if (std::filesystem::exists(inputs_.config_dir / "permissions.json", ec)) {
         results.push_back(Warning("naming_model",
-                                  "permissions.json external_directory_patterns carries " +
-                                      std::to_string(bundle_.permissions.global_layer.out_of_workdir_patterns.size()) +
-                                      " rules; resolve cost grows with the list"));
+                                  "permissions.json is no longer read -- its rules do not apply; "
+                                  "run `minimal-server --migrate-config` to move them into "
+                                  "plugins.d and settings.json"));
     }
 
-    // allowed_tools entries reference permission keys too -- never aliases.
+    // tools entries reference permission keys too -- never aliases.
     for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& tool : raw.allowed_tools) {
+        for (const auto& tool : raw.tools) {
             if (tool == "*" || valid_keys.count(tool)) continue;
             results.push_back(Warning("naming_model", "agent preset '" + preset_name +
-                                  "': allowed_tools entry '" + tool + "' matches no registered tool"));
+                                  "': tools entry '" + tool + "' matches no registered tool"));
         }
     }
 
@@ -652,7 +597,11 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                 results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                       "': plugins entry '" + plugin +
                                       "' names no loaded plugin; it allows no tools"));
-            } else if (record->Registered("tool").empty()) {
+            } else if (record->Registered("tool").empty() &&
+                       !(raw.plugin_slices.contains(plugin) && models != nullptr &&
+                         (models->Has(plugin) || models->FindSpec(plugin) != nullptr))) {
+                // An entry carrying a slice for a plugin whose tools arrive
+                // later (mcp's, through its tool source) is its permissions.
                 results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                       "': plugins entry '" + plugin +
                                       "' registers no tools; it allows none"));
@@ -686,63 +635,66 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
         }
     }
 
-    const auto* models = inputs_.registries.permission_models;
-    const auto has_model = [models](const std::string& name) {
-        return models != nullptr && models->Has(name);
-    };
-    // Each model lints its own slices (names that match nothing): the
-    // operator's global slice once, then every preset's.
+    // Permission slices: the operator's (plugins.d "permissions") and every
+    // preset's (its plugins:/tools: entries) must parse against the owning
+    // plugin's spec or model -- a malformed one fails that preset's resolve,
+    // so it is named here, before the first session; a slice for a plugin
+    // that governs no tools governs nothing. Models then lint what parses
+    // (names that match nothing), and a registered tool nobody governs asks.
     if (models != nullptr) {
-        const auto& globals = bundle_.permissions.plugin_slices;
+        const nlohmann::json& operators = inputs_.operator_permission_slices;
+        const auto owns_permissions = [models](const std::string& name) {
+            return models->FindSpec(name) != nullptr || models->Has(name);
+        };
+        for (const auto& [name, slice] : operators.items()) {
+            (void)slice;
+            if (!owns_permissions(name)) {
+                results.push_back(Warning("naming_model", "plugins.d/" + name +
+                                                              ".json: permissions governs no "
+                                                              "tool -- the plugin has none"));
+            }
+        }
+        for (const auto& [preset_name, raw] : presets_) {
+            try {
+                const nlohmann::json slices = agent::PresetPermissionSlices(*models, raw);
+                (void)models->BuildPolicy(operators, slices, /*preset_trusted=*/true);
+                (void)models->Bind(operators, slices, /*preset_trusted=*/true);
+            } catch (const std::exception& e) {
+                results.push_back(
+                    Warning("presets", "agents/" + preset_name + ".md: " + e.what()));
+            }
+        }
         for (const auto& name : models->kinds()) {
             const auto* model = models->FindEntry(name);
             if (model == nullptr || *model == nullptr) continue;
-            const nlohmann::json global =
-                globals.is_object() && globals.contains(name) ? globals.at(name) : nlohmann::json();
+            const nlohmann::json operator_slice =
+                operators.contains(name) ? operators.at(name) : nlohmann::json();
             const auto lint = [&](const nlohmann::json& preset_slice) {
                 try {
-                    return (*model)->LintSlices(global, preset_slice);
+                    return (*model)->LintSlices(operator_slice, preset_slice);
                 } catch (...) {
                     return std::vector<std::string>{};  // a lint is never worth a startup failure
                 }
             };
-            if (!global.is_null()) {
+            if (!operator_slice.is_null()) {
                 for (const auto& finding : lint(nullptr)) {
-                    results.push_back(
-                        Warning("naming_model", "permissions.json plugins." + name + ": " + finding));
+                    results.push_back(Warning("naming_model", "plugins.d/" + name +
+                                                                  ".json: permissions: " + finding));
                 }
             }
             for (const auto& [preset_name, raw] : presets_) {
-                if (!raw.plugin_permissions.contains(name)) continue;
-                for (const auto& finding : lint(raw.plugin_permissions.at(name))) {
+                if (!raw.plugin_slices.contains(name)) continue;
+                for (const auto& finding : lint(raw.plugin_slices.at(name))) {
                     results.push_back(Warning("naming_model", "agent preset '" + preset_name +
-                                                                  "': plugin_permissions." + name +
-                                                                  ": " + finding));
+                                                                  "': plugins: " + name + ": " +
+                                                                  finding));
                 }
             }
         }
-    }
-
-    // Permission slices (permissions.json `plugins`, preset
-    // `plugin_permissions`) must name a registered permission model: a slice
-    // for a plugin that is disabled or misspelled governs nothing.
-    for (const auto& [name, slice] : bundle_.permissions.plugin_slices.items()) {
-        (void)slice;
-        if (!has_model(name)) {
-            results.push_back(Warning("naming_model", "permissions.json plugins." + name +
-                                                          " names no registered permission model "
-                                                          "(typo, or the providing plugin is disabled)"));
-        }
-    }
-    for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& [name, slice] : raw.plugin_permissions.items()) {
-            (void)slice;
-            if (!has_model(name)) {
-                results.push_back(Warning("naming_model", "agent preset '" + preset_name +
-                                                              "': plugin_permissions." + name +
-                                                              " names no registered permission model "
-                                                              "(typo, or the providing plugin is disabled)"));
-            }
+        for (const auto& tool : models->UnclaimedTools(*inputs_.registries.tools)) {
+            results.push_back(Warning("naming_model",
+                                      "tool '" + tool + "' has no permission spec or model in "
+                                      "its plugin; every call to it asks"));
         }
     }
 
@@ -767,18 +719,19 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
 
 std::vector<CheckResult> StartupSanityCheck::check_advisor() {
     std::vector<CheckResult> results;
-    if (bundle_.permissions.advisor) {
+    const auto& permissions = bundle_.settings.permissions;
+    if (permissions.advisor) {
         const bool resolved = inputs_.registries.permission_advisors != nullptr &&
-                              inputs_.registries.permission_advisors->Has(*bundle_.permissions.advisor);
+                              inputs_.registries.permission_advisors->Has(*permissions.advisor);
         if (!resolved) {
             results.push_back(Warning(
-                "advisor", "permissions.json names advisor '" + *bundle_.permissions.advisor +
+                "advisor", "settings.json permissions.advisor names '" + *permissions.advisor +
                                "' but no loaded plugin registered one (typo, or the providing "
                                "plugin is disabled); prompts fall through to the human"));
         }
-    } else if (bundle_.permissions.advisor_inherit) {
+    } else if (permissions.advisor_inherit) {
         results.push_back(Warning(
-            "advisor", "permissions.json sets advisor_inherit but names no advisor; "
+            "advisor", "settings.json permissions.advisor_inherit is set but names no advisor; "
                        "the flag is inert"));
     }
     return results;

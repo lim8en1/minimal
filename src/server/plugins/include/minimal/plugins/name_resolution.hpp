@@ -36,7 +36,7 @@ struct RegistrationNames {
     // surface_name -> permission_key for every resolved TOOL. The permission key
     // is the non-alias: the bare original name when no other registration
     // contests it, the stable identity ("plugin.name") otherwise -- so
-    // per_tool_overrides / allowed_tools never reference what the model sees.
+    // permission rules / preset tools never reference what the model sees.
     std::unordered_map<std::string, std::string> permission_keys;
 };
 

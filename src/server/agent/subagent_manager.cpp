@@ -253,8 +253,8 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     if (!prefix.empty()) {
         child_preset.system_prompt = prefix + "\n" + child_preset.system_prompt;
     }
-    child_preset.allowed_tools =
-        intersect_allowed(parent->loop().preset().allowed_tools, child_preset.allowed_tools);
+    child_preset.tools =
+        intersect_allowed(parent->loop().preset().tools, child_preset.tools);
     // Skills are already clamped INSIDE Resolve (against this parent's map) --
     // they must be, because a preload entry is consumed at resolve time and a
     // post-resolve clamp could not stop the prompt injection.

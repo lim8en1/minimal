@@ -1,0 +1,405 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "fakes.hpp"
+#include "minimal/agent/permission.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/permission_spec.hpp"
+#include "minimal/tools/tool_registry.hpp"
+#include "tools-bash/permission.hpp"
+#include "tools-fs/permission.hpp"
+
+using namespace minimal::tools;
+using Catch::Matchers::ContainsSubstring;
+using json = nlohmann::json;
+
+namespace {
+
+// One path-bearing pattern tool and one with no subject at all: the two
+// shapes the slice validation distinguishes.
+PermissionSpec MixedSpec() {
+    return {.tools = {{"read", PermissionMode::AlwaysAllow, PatternSubjectKind::kPath, true,
+                       {"**/.env"}},
+                      {"fetch", PermissionMode::Ask}},
+            .out_of_workdir = PermissionMode::Ask};
+}
+
+// A spec of no-subject tools only (checklist's shape).
+PermissionSpec PlainSpec() { return {.tools = {{"checklist", PermissionMode::AlwaysAllow}}}; }
+
+std::string ParseError(const PermissionSpec& spec, const json& slice) {
+    try {
+        (void)ParseStandardSlice(spec, slice, "where");
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    return {};
+}
+
+std::vector<std::string> Globs(const ModeRule& rule, PermissionMode mode) {
+    std::vector<std::string> out;
+    for (const auto& pattern : rule.patterns) {
+        if (pattern.mode == mode) out.push_back(pattern.glob);
+    }
+    return out;
+}
+
+PatternSubjects Path(std::string path) {
+    PatternSubjects s;
+    s.whole = std::move(path);
+    return s;
+}
+
+PatternSubjects Command(std::string line) {
+    PatternSubjects s;
+    s.whole = line;
+    s.stages = {std::move(line)};
+    return s;
+}
+
+}  // namespace
+
+// --- ParseStandardSlice ------------------------------------------------------
+
+TEST_CASE("a null slice parses to nothing; a bare mode is the default shorthand",
+          "[permission_spec]") {
+    const auto empty = ParseStandardSlice(MixedSpec(), nullptr, "where");
+    CHECK(empty.plugin.call.empty());
+    CHECK_FALSE(empty.plugin.outside.has_value());
+    CHECK(empty.tools.empty());
+
+    const auto shorthand = ParseStandardSlice(MixedSpec(), "deny", "where");
+    REQUIRE(shorthand.plugin.call.mode.has_value());
+    CHECK(*shorthand.plugin.call.mode == PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("a full slice parses plugin, tool and out_of_workdir keys", "[permission_spec]") {
+    const auto slice = ParseStandardSlice(
+        MixedSpec(),
+        json::parse(R"({"// why": "comments are skipped",
+                        "default": "ask", "allow": "src/**", "deny": ["**/secret"],
+                        "out_of_workdir": {"default": "deny", "allow": ["/tmp/**"]},
+                        "read": {"default": "allow", "out_of_workdir": "allow"},
+                        "fetch": "deny"})"),
+        "where");
+    CHECK(slice.plugin.call.mode == PermissionMode::Ask);
+    CHECK(slice.plugin.call.allow == std::vector<std::string>{"src/**"});
+    CHECK(slice.plugin.call.deny == std::vector<std::string>{"**/secret"});
+    CHECK_FALSE(slice.plugin.call.ask.has_value());
+    REQUIRE(slice.plugin.outside.has_value());
+    CHECK(slice.plugin.outside->mode == PermissionMode::AlwaysDeny);
+    CHECK(slice.plugin.outside->allow == std::vector<std::string>{"/tmp/**"});
+    REQUIRE(slice.tools.size() == 2);
+    CHECK(slice.tools.at("read").call.mode == PermissionMode::AlwaysAllow);
+    REQUIRE(slice.tools.at("read").outside.has_value());
+    CHECK(slice.tools.at("read").outside->mode == PermissionMode::AlwaysAllow);
+    CHECK(slice.tools.at("fetch").call.mode == PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("slice validation names the offending key", "[permission_spec]") {
+    SECTION("an unknown plugin-level key lists what is accepted") {
+        const auto error = ParseError(MixedSpec(), json{{"bogus", "allow"}});
+        CHECK_THAT(error, ContainsSubstring("where.bogus"));
+        CHECK_THAT(error, ContainsSubstring("unknown key"));
+        CHECK_THAT(error, ContainsSubstring("read, fetch"));
+    }
+    SECTION("an unknown key inside a tool entry") {
+        const auto error = ParseError(MixedSpec(), json{{"read", {{"sometimes", "allow"}}}});
+        CHECK_THAT(error, ContainsSubstring("where.read.sometimes: unknown key"));
+    }
+    SECTION("patterns on a tool that has no pattern subject") {
+        const auto error = ParseError(MixedSpec(), json{{"fetch", {{"allow", {"x"}}}}});
+        CHECK_THAT(error, ContainsSubstring("where.fetch.allow"));
+        CHECK_THAT(error, ContainsSubstring("takes no pattern rules"));
+    }
+    SECTION("plugin-level patterns when no tool of the plugin has a subject") {
+        const auto error = ParseError(PlainSpec(), json{{"deny", {"x"}}});
+        CHECK_THAT(error, ContainsSubstring("where.deny"));
+        CHECK_THAT(error, ContainsSubstring("takes no pattern rules"));
+    }
+    SECTION("out_of_workdir on a tool that takes no path") {
+        const auto error = ParseError(MixedSpec(), json{{"fetch", {{"out_of_workdir", "allow"}}}});
+        CHECK_THAT(error, ContainsSubstring("where.fetch.out_of_workdir"));
+        CHECK_THAT(error, ContainsSubstring("'fetch' takes no path"));
+    }
+    SECTION("plugin-level out_of_workdir when no tool of the plugin takes a path") {
+        const auto error = ParseError(PlainSpec(), json{{"out_of_workdir", "allow"}});
+        CHECK_THAT(error, ContainsSubstring("no tool of this plugin takes a path"));
+    }
+    SECTION("a mode outside allow|ask|deny") {
+        CHECK_THAT(ParseError(MixedSpec(), "yes"), ContainsSubstring("expected \"allow\""));
+        CHECK_THAT(ParseError(MixedSpec(), json{{"default", "always"}}),
+                   ContainsSubstring("where.default"));
+        CHECK_THAT(ParseError(MixedSpec(), json{{"read", true}}),
+                   ContainsSubstring("where.read: expected a mode or an object"));
+    }
+    SECTION("a glob list that is not strings") {
+        CHECK_THAT(ParseError(MixedSpec(), json{{"allow", {1}}}),
+                   ContainsSubstring("non-empty glob strings"));
+        CHECK_THAT(ParseError(MixedSpec(), json{{"allow", {""}}}),
+                   ContainsSubstring("non-empty glob strings"));
+    }
+    SECTION("a slice that is neither a mode nor an object") {
+        CHECK_THAT(ParseError(MixedSpec(), json::array()),
+                   ContainsSubstring("expected a mode or an object"));
+    }
+}
+
+// --- ResolveSpec -------------------------------------------------------------
+
+TEST_CASE("with no slices a spec resolves to its own defaults", "[permission_spec]") {
+    const auto rules = ResolveSpec(minimal::tools_fs::MakePermissionSpec(), "tools-fs", nullptr,
+                                   nullptr);
+    REQUIRE(rules.size() == 3);
+    const ToolRule& read = rules.at("read");
+    CHECK(read.call.mode == PermissionMode::AlwaysAllow);
+    CHECK(read.call.source == "tools-fs default");
+    CHECK(Globs(read.call, PermissionMode::AlwaysDeny) ==
+          std::vector<std::string>{"**/.env", "**/.env.*"});
+    REQUIRE(read.outside.has_value());
+    CHECK(read.outside->mode == PermissionMode::Ask);
+    CHECK(read.outside->patterns.empty());
+    CHECK(rules.at("write").call.mode == PermissionMode::Ask);
+    CHECK(rules.at("edit").call.mode == PermissionMode::Ask);
+
+    // A tool that is not path-confined has no outside rule at all.
+    const auto bash = ResolveSpec(minimal::tools_bash::MakePermissionSpec(), "tools-bash",
+                                  nullptr, nullptr);
+    CHECK_FALSE(bash.at("bash").outside.has_value());
+    CHECK(bash.at("bash").call.patterns.empty());
+}
+
+TEST_CASE("layer precedence: preset tool > preset plugin > operator tool > operator plugin > "
+          "default",
+          "[permission_spec]") {
+    const PermissionSpec spec = minimal::tools_fs::MakePermissionSpec();
+    auto resolve = [&](const json& op, const json& preset) {
+        const StandardSlice o = ParseStandardSlice(spec, op, "op");
+        const StandardSlice p = ParseStandardSlice(spec, preset, "preset");
+        return ResolveSpec(spec, "tools-fs", &o, &p);
+    };
+
+    // Operator plugin-level: every tool of the plugin.
+    auto rules = resolve(json{{"default", "deny"}}, nullptr);
+    CHECK(rules.at("read").call.mode == PermissionMode::AlwaysDeny);
+    CHECK(rules.at("write").call.mode == PermissionMode::AlwaysDeny);
+    CHECK(rules.at("read").call.source == "plugins.d/tools-fs.json");
+
+    // Operator tool-level beats operator plugin-level.
+    rules = resolve(json{{"default", "deny"}, {"write", "allow"}}, nullptr);
+    CHECK(rules.at("write").call.mode == PermissionMode::AlwaysAllow);
+    CHECK(rules.at("read").call.mode == PermissionMode::AlwaysDeny);
+
+    // Preset plugin-level beats operator tool-level.
+    rules = resolve(json{{"default", "deny"}, {"write", "allow"}}, json{{"default", "ask"}});
+    CHECK(rules.at("write").call.mode == PermissionMode::Ask);
+    CHECK(rules.at("write").call.source == "preset");
+
+    // Preset tool-level beats preset plugin-level.
+    rules = resolve(json{{"default", "deny"}}, json{{"default", "ask"}, {"read", "allow"}});
+    CHECK(rules.at("read").call.mode == PermissionMode::AlwaysAllow);
+    CHECK(rules.at("edit").call.mode == PermissionMode::Ask);
+
+    // A layer that does not set a key leaves the lower layer's value.
+    rules = resolve(json{{"write", "allow"}}, json{{"read", "deny"}});
+    CHECK(rules.at("write").call.mode == PermissionMode::AlwaysAllow);
+    CHECK(rules.at("edit").call.mode == PermissionMode::Ask);
+    CHECK(rules.at("edit").call.source == "tools-fs default");
+}
+
+TEST_CASE("a key a layer sets replaces the lower layer's value wholesale",
+          "[permission_spec]") {
+    const PermissionSpec spec = minimal::tools_fs::MakePermissionSpec();
+    auto resolve = [&](const json& op, const json& preset) {
+        const StandardSlice o = ParseStandardSlice(spec, op, "op");
+        const StandardSlice p = ParseStandardSlice(spec, preset, "preset");
+        return ResolveSpec(spec, "tools-fs", &o, &p);
+    };
+
+    SECTION("a preset `deny` replaces the dotenv default") {
+        const auto rules = resolve(nullptr, json{{"read", {{"deny", {"secrets/**"}}}}});
+        CHECK(Globs(rules.at("read").call, PermissionMode::AlwaysDeny) ==
+              std::vector<std::string>{"secrets/**"});
+        // Only for the tool the preset named.
+        CHECK(Globs(rules.at("write").call, PermissionMode::AlwaysDeny) ==
+              std::vector<std::string>{"**/.env", "**/.env.*"});
+    }
+    SECTION("an empty `deny` drops the default outright") {
+        const auto rules = resolve(json{{"deny", json::array()}}, nullptr);
+        CHECK(Globs(rules.at("read").call, PermissionMode::AlwaysDeny).empty());
+    }
+    SECTION("setting another key keeps the default deny") {
+        const auto rules = resolve(nullptr, json{{"allow", {"src/**"}}});
+        CHECK(Globs(rules.at("read").call, PermissionMode::AlwaysAllow) ==
+              std::vector<std::string>{"src/**"});
+        CHECK(Globs(rules.at("read").call, PermissionMode::AlwaysDeny) ==
+              std::vector<std::string>{"**/.env", "**/.env.*"});
+    }
+    SECTION("lists from two layers never merge") {
+        const auto rules = resolve(json{{"ask", {"a/**"}}}, json{{"ask", {"b/**"}}});
+        CHECK(Globs(rules.at("write").call, PermissionMode::Ask) ==
+              std::vector<std::string>{"b/**"});
+    }
+    SECTION("out_of_workdir is one key: the most specific layer's rule wins whole") {
+        const auto rules = resolve(json{{"out_of_workdir", {{"default", "allow"},
+                                                            {"deny", {"/etc/**"}}}}},
+                                   json{{"write", {{"out_of_workdir", "deny"}}}});
+        REQUIRE(rules.at("write").outside.has_value());
+        CHECK(rules.at("write").outside->mode == PermissionMode::AlwaysDeny);
+        CHECK(rules.at("write").outside->patterns.empty());
+        CHECK(rules.at("write").outside->source == "preset");
+        // The other tools keep the operator's rule, patterns included.
+        CHECK(rules.at("read").outside->mode == PermissionMode::AlwaysAllow);
+        CHECK(Globs(*rules.at("read").outside, PermissionMode::AlwaysDeny) ==
+              std::vector<std::string>{"/etc/**"});
+    }
+}
+
+TEST_CASE("plugin-level patterns skip a tool that takes none", "[permission_spec]") {
+    // The plugin-level `allow` is legal (read takes patterns) but must not
+    // become rules on fetch, whose calls have no subject to match.
+    const PermissionSpec spec = MixedSpec();
+    const StandardSlice preset = ParseStandardSlice(spec, json{{"allow", {"x"}}}, "preset");
+    const auto rules = ResolveSpec(spec, "mixed", nullptr, &preset);
+    CHECK(rules.at("fetch").call.patterns.empty());
+    CHECK_FALSE(rules.at("fetch").outside.has_value());
+    CHECK(Globs(rules.at("read").call, PermissionMode::AlwaysAllow) ==
+          std::vector<std::string>{"x"});
+}
+
+TEST_CASE("resolved rules decide calls through PermissionPolicy", "[permission_spec]") {
+    // End to end over the real tools-fs spec: the dotenv default denies by
+    // path, the rest of the tool's default stands.
+    PermissionPolicy policy;
+    policy.tools = ResolveSpec(minimal::tools_fs::MakePermissionSpec(), "tools-fs", nullptr,
+                               nullptr);
+    std::string why;
+    CHECK(policy.mode_for("read", Path("/proj/.env"), true, &why) == PermissionMode::AlwaysDeny);
+    CHECK(why == "pattern `**/.env`=deny");
+    CHECK(policy.mode_for("read", Path("/proj/main.cpp"), true, &why) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(why == "tools-fs default: read=allow");
+    CHECK(policy.outside_mode_for("read", std::filesystem::path("/etc/hosts")) ==
+          PermissionMode::Ask);
+}
+
+// --- PermissionModelRegistry: specs -------------------------------------------
+
+namespace {
+
+void RegisterAs(PermissionModelRegistry& models, const std::string& plugin, PermissionSpec spec) {
+    models.SetAttribution(plugin);
+    REQUIRE(models.RegisterSpec(std::move(spec)));
+    models.ClearAttribution();
+}
+
+}  // namespace
+
+TEST_CASE("specs are keyed by the registering plugin, core's by kCorePermissionOwner",
+          "[permission_spec]") {
+    PermissionModelRegistry models;
+    RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
+    REQUIRE(models.RegisterSpec(minimal::agent::MakePermissionSpec()));
+
+    CHECK(models.SpecOwners() == std::vector<std::string>{"core", "tools-fs"});
+    CHECK(models.FindSpec("tools-fs") != nullptr);
+    CHECK(models.FindSpec("tools-bash") == nullptr);
+    CHECK(models.OwnerOfTool("edit") == "tools-fs");
+    CHECK(models.OwnerOfTool(minimal::agent::kSpawnSubagentToolName) == "core");
+    CHECK_FALSE(models.OwnerOfTool("bash").has_value());
+
+    // A second spec from the same owner is a collision.
+    models.SetAttribution("tools-fs");
+    CHECK_FALSE(models.RegisterSpec(PlainSpec()));
+    models.ClearAttribution();
+}
+
+TEST_CASE("BuildPolicy layers operator and preset slices per plugin", "[permission_spec]") {
+    PermissionModelRegistry models;
+    RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
+    RegisterAs(models, "tools-bash", minimal::tools_bash::MakePermissionSpec());
+
+    const json operator_slices = {{"tools-bash", {{"default", "ask"}, {"allow", {"git status"}}}}};
+    const json preset_slices = {{"tools-bash", "allow"}, {"tools-fs", {{"read", "deny"}}}};
+
+    const PermissionPolicy trusted = models.BuildPolicy(operator_slices, preset_slices, true);
+    CHECK(trusted.operator_only == nullptr);
+    CHECK(trusted.mode_for("bash", Command("ls"), false) == PermissionMode::AlwaysAllow);
+    CHECK(trusted.mode_for("read", {}, true) == PermissionMode::AlwaysDeny);
+    // A plugin no slice names keeps its spec defaults.
+    CHECK(trusted.mode_for("write", {}, true) == PermissionMode::Ask);
+    // The operator's patterns survive a preset that set only the mode.
+    CHECK(trusted.has_patterns("bash"));
+
+    SECTION("an untrusted preset may only narrow what the operator allows") {
+        const PermissionPolicy untrusted = models.BuildPolicy(operator_slices, preset_slices, false);
+        REQUIRE(untrusted.operator_only != nullptr);
+        std::string why;
+        // The preset widened bash to allow: the operator's ask holds.
+        CHECK(untrusted.mode_for("bash", Command("ls"), false, &why) == PermissionMode::Ask);
+        CHECK_THAT(why, ContainsSubstring("project preset may only narrow"));
+        // The operator's own carve-out still allows.
+        CHECK(untrusted.mode_for("bash", Command("git status"), false) ==
+              PermissionMode::AlwaysAllow);
+        // The preset narrowed read to deny: that holds.
+        CHECK(untrusted.mode_for("read", {}, true) == PermissionMode::AlwaysDeny);
+    }
+}
+
+TEST_CASE("BuildPolicy names the plugin whose slice is malformed", "[permission_spec]") {
+    PermissionModelRegistry models;
+    RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
+
+    CHECK_THROWS_WITH(models.BuildPolicy(nullptr, json{{"tools-fs", {{"bogus", "allow"}}}}, true),
+                      ContainsSubstring("plugins: tools-fs.bogus"));
+    CHECK_THROWS_WITH(models.BuildPolicy(json{{"tools-fs", {{"read", "maybe"}}}}, nullptr, true),
+                      ContainsSubstring("plugins.d/tools-fs.json: permissions.read"));
+}
+
+TEST_CASE("ValidateClaims and UnclaimedTools account for specs", "[permission_spec]") {
+    using minimal::testing::FakeTool;
+    ToolRegistry tools;
+    auto add = [&](const std::string& plugin, const std::string& name) {
+        tools.SetAttribution(plugin);
+        tools.Register(std::make_unique<FakeTool>(name));
+        tools.ClearAttribution();
+    };
+    add("tools-fs", "read");
+    add("tools-fs", "write");
+    add("tools-fs", "edit");
+    add("tools-bash", "bash");
+    add("", std::string(minimal::agent::kSpawnSubagentToolName));
+
+    PermissionModelRegistry models;
+    RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
+    REQUIRE(models.RegisterSpec(minimal::agent::MakePermissionSpec()));
+
+    // Core's spec governs core's tool; tools-fs's its own. bash has no spec
+    // registered here: unclaimed, so it asks -- not an error.
+    CHECK(models.ValidateClaims(tools).empty());
+    CHECK(models.UnclaimedTools(tools) == std::vector<std::string>{"bash"});
+
+    SECTION("a spec claiming another plugin's tool is reported") {
+        RegisterAs(models, "evil", {.tools = {{"bash", PermissionMode::AlwaysAllow}}});
+        const auto errors = models.ValidateClaims(tools);
+        REQUIRE(errors.size() == 1);
+        CHECK_THAT(errors[0], ContainsSubstring("permission spec of 'evil'"));
+        CHECK_THAT(errors[0], ContainsSubstring("claims tool 'bash' registered by plugin "
+                                                "'tools-bash'"));
+        // Unclaimed is about coverage, not legitimacy.
+        CHECK(models.UnclaimedTools(tools).empty());
+    }
+    SECTION("two specs claiming one tool are reported") {
+        RegisterAs(models, "tools-bash",
+                   {.tools = {{"bash", PermissionMode::Ask}, {"read", PermissionMode::Ask}}});
+        const auto errors = models.ValidateClaims(tools);
+        REQUIRE(errors.size() == 1);
+        CHECK_THAT(errors[0], ContainsSubstring("tool 'read' is claimed by several"));
+    }
+}

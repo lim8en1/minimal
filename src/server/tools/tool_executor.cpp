@@ -49,74 +49,14 @@ const BoundPermissionModel* ToolExecutor::ClaimantFor(const PermissionModels& mo
 
 namespace {
 
-// The hook-payload label. A tool whose base mode a permission model owns
-// carries a placeholder category (MCP tools are ReadOnly by declaration; the
-// model governs them, never a category), so "read_only" on an arbitrary
-// remote call would mislead a `category` hook filter -- such tools are
-// labelled with the model's own HookCategory ("mcp"), when it names one.
-std::string HookCategoryName(const BoundPermissionModel* claimant, ToolCategory category) {
-    if (claimant != nullptr && replaces(claimant->model->Replaces(), PermissionStage::kBase)) {
-        const std::string_view label = claimant->model->HookCategory();
-        if (!label.empty()) return std::string(label);
-    }
-    return std::string(category_name(category));
-}
-
-}  // namespace
-
-namespace {
-
-std::string Dimension(std::string_view name, PermissionMode mode) {
-    return std::string(name) + "=" + std::string(mode_name(mode));
-}
-
-// Folds `policy`'s dimension FIELDS -- out_of_workdir (refined by its path
-// patterns) and network -- into the running verdict through `tighten`. These
-// are not categories, so mode_for() never consults them. `outside` is the
-// confinement result when the path is outside the project or unresolvable,
-// null otherwise; an unresolvable path is treated as outside (fail closed) but
-// matches no pattern, since there is no canonical path to match. `scope`
-// prefixes the explanation ("" for this session, "parent session, " for a
-// subagent's ceiling).
-template <typename Tighten>
-void FoldDimensions(const PermissionPolicy& policy, const ConfineResult* outside,
-                    bool network_required, std::string_view scope, Tighten&& tighten) {
-    if (outside != nullptr) {
-        // A matching pattern replaces the scalar: the operator's per-path
-        // intent is the more specific statement.
-        PermissionMode ood = policy.out_of_workdir;
-        std::string detail = Dimension("out_of_workdir", ood);
-        if (outside->ok) {
-            std::optional<PermissionMode> folded;
-            for (const auto& rule : policy.out_of_workdir_patterns) {
-                if (GlobMatch(rule.glob, outside->absolute_path.string(),
-                              /*slash_terminates=*/true) &&
-                    (!folded || rule.mode < *folded)) {
-                    folded = rule.mode;
-                    detail = "pattern `" + rule.glob + "`=" + std::string(mode_name(rule.mode));
-                }
-            }
-            if (folded) ood = *folded;
-        }
-        tighten(ood, [&] { return std::string(scope) + "outside the project: " + detail; });
-    }
-    if (network_required) {
-        tighten(policy.network, [&] {
-            return std::string(scope) + "network access: " + Dimension("network", policy.network);
-        });
-    }
-}
-
-// One replaced stage of a plugin permission model. Fail-closed: a model that
-// throws answers Deny, naming itself -- plugin code is not trusted to return
+// One plugin permission model's answer. Fail-closed: a model that throws
+// answers Deny, naming itself -- plugin code is not trusted to return
 // normally, like every other entry point.
-PermissionAnswer ResolveModelStage(const BoundPermissionModel& bound, PermissionStage stage,
-                                   const Tool& tool, std::string_view permission_key,
-                                   const nlohmann::json& input, const ToolContext& ctx,
-                                   const PermissionPolicy* core_policy, const void* layer) {
+PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& tool,
+                              std::string_view permission_key, const nlohmann::json& input,
+                              const ToolContext& ctx, const void* layer) {
     try {
-        return bound.model->Resolve(
-            stage, PermissionQuery{tool, permission_key, input, ctx, core_policy, layer});
+        return bound.model->Resolve(PermissionQuery{tool, permission_key, input, ctx, layer});
     } catch (const std::exception& e) {
         return {PermissionMode::AlwaysDeny,
                 "permission model '" + bound.name + "' failed: " + e.what()};
@@ -137,36 +77,18 @@ const BoundPermissionModel* FindByName(const PermissionModels& models, std::stri
 
 ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::json& input,
                                            const ToolContext& ctx) const {
-    const std::string& name = tool.spec().name;  // surface name: what the model calls it
-    const ToolCategory category = tool.category_for(input).value_or(tool.spec().category);
-
-    // 1. Is this tool allowed at all? MCP tools resolve from their server's
-    //    mode, refined by a per-tool rule on the full mcp__ name.
-    //    The policy lookup uses the PERMISSION key (the non-alias name), never
-    //    the surface: per_tool_overrides must keep governing a tool when an
-    //    alias changes what the model sees. For unaliased tools the two agree.
-    const std::string_view permission_key = registry_.PermissionKeyFor(name);
-    // A plugin permission model governing this tool, and the core stages it
-    // takes over (permission_model.hpp). Everything it does not replace
-    // resolves through the core model below.
+    // 1. Whose rules govern this call. The PERMISSION key (the non-alias
+    //    name), never the surface name: a rule keeps governing a tool when an
+    //    alias changes what the model sees. A tool may route one input to a
+    //    sibling's rule (edit's `view` is a read).
+    const std::string_view permission_key = registry_.PermissionKeyFor(tool.spec().name);
+    const std::string rule_key = tool.rule_key_for(input).value_or(std::string(permission_key));
+    // A plugin permission model claiming the tool answers for it outright;
+    // every other tool resolves from the spec rules in the policy.
     const BoundPermissionModel* claimant = ClaimantFor(models_, permission_key);
-    const unsigned replaced = claimant != nullptr ? claimant->model->Replaces() : 0u;
-    const bool model_base = replaces(replaced, PermissionStage::kBase);
-    const bool model_network = replaces(replaced, PermissionStage::kNetwork);
-    const bool network_required = tool.network_access_required();
 
-    // Path confinement, canonicalized at most ONCE: for a confinement-
-    // supporting tool, PatternSubject() defaults to ExtractPath() (tool.hpp),
-    // so the pattern subject below and the out_of_workdir folds in step 2
-    // always use the identical canonical path.
-    //
-    // The pattern subject itself is computed only when a consuming policy
-    // carries pattern_overrides -- this executor's or the subagent ceiling's.
-    // A pattern-free CHILD must still compute it when its PARENT's rules need
-    // matching, or the parent's {"git *": "ask"} would never fire for the
-    // child. A canonical path anchors patterns like "**/.env" at "/" for
-    // confinement tools; the raw subject stands for everything else (bash's
-    // command line).
+    // Path confinement, canonicalized at most ONCE: the pattern subject and
+    // the outside-the-project fold use the identical canonical path.
     std::optional<std::string> confinable_path;
     std::optional<ConfineResult> confined;
     if (tool.path_confinement_supported()) {
@@ -176,12 +98,17 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         }
     }
 
+    // The pattern subject is computed only when a consuming policy carries
+    // pattern rules for this tool -- this executor's or the subagent
+    // ceiling's: a pattern-free CHILD must still compute it when its
+    // PARENT's rules need matching. A canonical path anchors patterns like
+    // "**/.env" at "/" for confinement tools; the raw subject stands for
+    // everything else (bash's command line).
     PatternSubjects subjects;
     bool subject_is_path = false;
-    const bool needs_pattern_subject =
-        !policy_.pattern_overrides.empty() ||
-        (policy_ceiling_.has_value() && !policy_ceiling_->pattern_overrides.empty());
-    if (needs_pattern_subject) {
+    if (claimant == nullptr &&
+        (policy_.has_patterns(rule_key) ||
+         (policy_ceiling_.has_value() && policy_ceiling_->has_patterns(rule_key)))) {
         if (tool.path_confinement_supported()) {
             if (confinable_path) {
                 subjects.whole =
@@ -191,9 +118,6 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         } else if (auto raw = tool.PatternSubject(input)) {
             subjects.whole = std::move(*raw);
         }
-        // Stages ride along when the tool can decompose the subject. Only a
-        // pattern-carrying policy pays for the decomposition (the same gate as
-        // the subject above); a pattern-free pair never sees this work.
         subjects.stages = tool.PatternStages(input).value_or(std::vector<std::string>{});
         subjects.allow_eligible = tool.PatternAllowEligible(input);
         subjects.restrict_only = tool.PatternRestrictSubjects(input);
@@ -203,21 +127,19 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     // mode replaces it, so it always explains the final answer.
     std::string why;
     PermissionMode mode = PermissionMode::AlwaysDeny;
-    if (model_base) {
-        PermissionAnswer answer = ResolveModelStage(*claimant, PermissionStage::kBase, tool,
-                                                    permission_key, input, ctx, &policy_,
-                                                    claimant->layer.get());
+    if (claimant != nullptr) {
+        PermissionAnswer answer =
+            ResolveModel(*claimant, tool, permission_key, input, ctx, claimant->layer.get());
         mode = answer.mode;
         why = std::move(answer.why);
-    } else if (claimant == nullptr && registry_.IsReserved(permission_key)) {
+    } else if (registry_.IsReserved(permission_key)) {
         // A dynamic tool in a reserved namespace that no model governs (its
-        // plugin registered none, or none is bound to this preset): its
-        // declared category is a placeholder, so the category default would
-        // be a guess. Fail closed to a human.
+        // plugin registered none, or none is bound to this preset). Fail
+        // closed to a human.
         mode = PermissionMode::Ask;
         why = "no permission model governs " + std::string(permission_key);
     } else {
-        mode = policy_.mode_for(permission_key, category, subjects, subject_is_path, &why);
+        mode = policy_.mode_for(rule_key, subjects, subject_is_path, &why);
     }
     auto tighten = [&](PermissionMode candidate, auto&& describe) {
         if (candidate < mode) {
@@ -225,96 +147,61 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
             why = describe();
         }
     };
-    // An operator's per-tool deny governs every tool, whoever models it.
-    if (model_base && policy_.per_tool_denies(permission_key)) {
-        tighten(PermissionMode::AlwaysDeny,
-                [&] { return "per-tool rule " + std::string(permission_key) + "=deny"; });
-    }
-    // The confinement verdict of THIS invocation, consumed by both dimension
-    // folds below and surfaced to Prepare for the execute-time re-check.
+
+    // 2. Outside the project: a path that resolves outside the root (or not
+    //    at all -- fail closed) folds the tool's out_of_workdir rule in. A
+    //    FOLD, never a substitution: a write deny plus `out_of_workdir: allow`
+    //    must not permit /etc/foo while denying ./foo.cpp.
     bool checked = false;
     bool inside = false;
-    const ConfineResult* outside = nullptr;
-
-    // 2. Only if permitted, fold in the dimension fields: out_of_workdir for
-    //    path-bearing tools, network for tools that need it. A FOLD, never a
-    //    substitution: substituting would mean `file_write: deny` +
-    //    `out_of_workdir: allow` permits writing /etc/foo while denying
-    //    ./foo.cpp -- exactly inverted.
-    if (mode != PermissionMode::AlwaysDeny) {
-        if (tool.path_confinement_supported() && confinable_path) {
-            checked = true;
-            inside = confined->ok && !confined->outside_project_root;
-            if (!inside) outside = &*confined;
-        }
-        FoldDimensions(policy_, outside, network_required && !model_network, "", tighten);
-        if (network_required && model_network) {
-            const PermissionAnswer answer =
-                ResolveModelStage(*claimant, PermissionStage::kNetwork, tool, permission_key,
-                                  input, ctx, &policy_, claimant->layer.get());
-            tighten(answer.mode, [&] { return "network access: " + answer.why; });
+    std::optional<std::filesystem::path> outside_path;
+    bool outside = false;
+    if (tool.path_confinement_supported() && confinable_path) {
+        checked = true;
+        inside = confined->ok && !confined->outside_project_root;
+        if (!inside) {
+            outside = true;
+            if (confined->ok) outside_path = confined->absolute_path;
         }
     }
+    if (mode != PermissionMode::AlwaysDeny && outside && claimant == nullptr) {
+        std::string outside_why;
+        const PermissionMode folded = policy_.outside_mode_for(rule_key, outside_path, &outside_why);
+        tighten(folded, [&] { return "outside the project: " + outside_why; });
+    }
 
-    // 2b. Subagent ceiling, when one was handed down: a child is never more
-    //     permissive than its parent. The same folds against the parent's
-    //     policy -- they can only tighten -- before run mode, so the clamped
-    //     run mode still wraps the whole decision.
-    //
-    //     Same key rule as the lookup above: the ceiling's per_tool_overrides
-    //     are keyed by PERMISSION key (they come from the parent's resolved
-    //     policy), so an aliased tool would miss its parent's deny if this
-    //     matched on the surface name -- the child could run exactly the tools
-    //     the parent's operator had renamed out of the deny list.
+    // 3. Subagent ceiling, when one was handed down: a child is never more
+    //    permissive than its parent. The same resolution against the parent's
+    //    rules -- it can only tighten -- before run mode, so the clamped run
+    //    mode still wraps the whole decision.
     if (mode != PermissionMode::AlwaysDeny) {
-        // The parent's binding of the claimant's model: resolved against the
-        // parent's layer and core policy, it can only tighten.
-        const BoundPermissionModel* parent_model =
-            claimant != nullptr && models_ceiling_ ? FindByName(*models_ceiling_, claimant->name)
-                                                   : nullptr;
-        const PermissionPolicy* parent_policy = policy_ceiling_ ? &*policy_ceiling_ : nullptr;
-        if (model_base) {
+        if (claimant != nullptr) {
+            const BoundPermissionModel* parent_model =
+                models_ceiling_ ? FindByName(*models_ceiling_, claimant->name) : nullptr;
             if (parent_model != nullptr) {
-                const PermissionAnswer answer = ResolveModelStage(
-                    *parent_model, PermissionStage::kBase, tool, permission_key, input, ctx,
-                    parent_policy, parent_model->layer.get());
+                const PermissionAnswer answer = ResolveModel(
+                    *parent_model, tool, permission_key, input, ctx, parent_model->layer.get());
                 tighten(answer.mode, [&] { return "parent session: " + answer.why; });
             }
-            if (parent_policy != nullptr && parent_policy->per_tool_denies(permission_key)) {
-                tighten(PermissionMode::AlwaysDeny, [&] {
-                    return "parent session: per-tool rule " + std::string(permission_key) +
-                           "=deny";
-                });
-            }
-        } else if (parent_policy != nullptr) {
-            // The ceiling's own pattern rules ride along: a parent's
-            // `{"git *": "ask"}` tightens the child's matching calls even
-            // when the child preset asked for allow. Folding
-            // most_restrictive keeps the ceiling one-directional -- its
-            // pattern-allows can never widen the child.
+        } else if (policy_ceiling_) {
             std::string ceiling_why;
-            const PermissionMode ceiling_mode = parent_policy->mode_for(
-                permission_key, category, subjects, subject_is_path, &ceiling_why);
+            const PermissionMode ceiling_mode =
+                policy_ceiling_->mode_for(rule_key, subjects, subject_is_path, &ceiling_why);
             tighten(ceiling_mode, [&] { return "parent session: " + ceiling_why; });
-        }
-        if (parent_policy != nullptr) {
-            FoldDimensions(*parent_policy, outside, network_required && !model_network,
-                           "parent session, ", tighten);
-        }
-        if (network_required && model_network && parent_model != nullptr) {
-            const PermissionAnswer answer = ResolveModelStage(
-                *parent_model, PermissionStage::kNetwork, tool, permission_key, input, ctx,
-                parent_policy, parent_model->layer.get());
-            tighten(answer.mode,
-                    [&] { return "parent session, network access: " + answer.why; });
+            if (outside) {
+                const PermissionMode folded =
+                    policy_ceiling_->outside_mode_for(rule_key, outside_path, &ceiling_why);
+                tighten(folded,
+                        [&] { return "parent session, outside the project: " + ceiling_why; });
+            }
         }
     }
 
-    // 2c. The tool's own per-invocation narrowing (the skill tool marks ask-mode
-    //     skills): the same most_restrictive fold as every dimension above, and
-    //     deliberately BEFORE the run mode -- Bypass washes the narrowed Ask
-    //     back to allow and AllowOnly clamps it to deny, exactly like any other
-    //     Ask. A tool can tighten its own call, never widen one.
+    // 4. The tool's own per-invocation narrowing (the skill tool marks ask-mode
+    //    skills): the same most_restrictive fold, and deliberately BEFORE the
+    //    run mode -- Bypass washes the narrowed Ask back to allow and
+    //    AllowOnly clamps it to deny, exactly like any other Ask. A tool can
+    //    tighten its own call, never widen one.
     if (mode != PermissionMode::AlwaysDeny) {
         if (auto narrowed = tool.mode_override_for(input, ctx)) {
             tighten(*narrowed, [&] {
@@ -324,19 +211,19 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         }
     }
 
-    // An Ask an operator's `ask` PATTERN produced is a demand to be asked
-    // about this invocation: session grants must not satisfy it (grants are
-    // blanket per binary; the pattern is not). Only a pattern-carrying policy
-    // computed subjects, so a pattern-free pair pays nothing here.
+    // An Ask an `ask` PATTERN produced is a demand to be asked about this
+    // invocation: session grants must not satisfy it (grants are blanket per
+    // binary; the pattern is not).
     Verdict verdict;
     verdict.ask_grantable =
-        !policy_.ask_pattern_matches(permission_key, subjects, subject_is_path) &&
-        !(policy_ceiling_ &&
-          policy_ceiling_->ask_pattern_matches(permission_key, subjects, subject_is_path));
+        claimant != nullptr ||
+        (!policy_.ask_pattern_matches(rule_key, subjects, subject_is_path) &&
+         !(policy_ceiling_ &&
+           policy_ceiling_->ask_pattern_matches(rule_key, subjects, subject_is_path)));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
 
-    // 3. Run mode wraps whatever the policy decided.
+    // 5. Run mode wraps whatever the rules decided.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
     verdict.mode = apply_run_mode(mode, run_mode);
     if (verdict.mode != mode) {
@@ -368,7 +255,7 @@ PreparedInvocation ToolExecutor::Prepare(const std::string& tool_use_id,
     // and then fails every subsequent turn forever.
     //
     // A throw is expected here, not exceptional: everything below Find() is
-    // plugin code -- category_for, Disclose and execute are all arbitrary native
+    // plugin code -- rule_key_for, Disclose and execute are all arbitrary native
     // code by design -- reading a JSON input the MODEL wrote. `{"offset": "1"}`
     // is a type_error out of nlohmann, and the model has no schema obligation it
     // can be held to. Every other plugin entry point in the tree is already
@@ -455,7 +342,7 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
                                {"tool_use_id", tool_use_id},
                                {"tool_name", tool_name},
                                {"permission_key", std::move(labels.permission_key)},
-                               {"category", std::move(labels.category)},
+                               {"plugin", std::move(labels.plugin)},
                                {"tool_input", input}};
         if (auto blocked = hooks_->Emit(hooks::kPreToolUse, std::move(payload),
                                         ctx.is_cancelled)) {
@@ -478,14 +365,14 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
                 nlohmann::json payload{{"session_id", ctx.session_id},
                                        {"tool_name", tool_name},
                                        {"permission_key", std::move(labels.permission_key)},
-                                       {"category", std::move(labels.category)},
+                                       {"plugin", std::move(labels.plugin)},
                                        {"summary", disclosure.summary}};
                 hooks_->EmitAsync(hooks::kPermissionPrompted, std::move(payload));
             }
             PermissionRequest request;
             request.session_id = ctx.session_id;
             request.tool_name = tool_name;
-            request.category = tool->category_for(input).value_or(tool->spec().category);
+            request.plugin = registry_.PluginOf(registry_.PermissionKeyFor(tool_name));
             request.tool_input = input;
             request.summary = disclosure.summary;
             request.reason = verdict.reason;
@@ -545,20 +432,16 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
 std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor(
     const Tool& tool, const nlohmann::json& input, const ToolContext& ctx) const {
     if (!tool.path_confinement_supported()) return nullptr;
-    const std::string key(registry_.PermissionKeyFor(tool.spec().name));
-    // A plugin model owning the base stage owns the call's verdict; core
-    // patterns are not its vocabulary, so they do not second-guess it per file.
-    if (const BoundPermissionModel* claimant = ClaimantFor(models_, key);
-        claimant != nullptr && replaces(claimant->model->Replaces(), PermissionStage::kBase)) {
-        return nullptr;
-    }
+    const std::string permission_key(registry_.PermissionKeyFor(tool.spec().name));
+    // A plugin model owns its tools' verdicts; spec patterns are not its
+    // vocabulary, so they do not second-guess it per file.
+    if (ClaimantFor(models_, permission_key) != nullptr) return nullptr;
+    const std::string key = tool.rule_key_for(input).value_or(permission_key);
     // Only a pattern rule can tell one file from another: every other input
-    // to the mode (category, per-tool rules, presets, dimensions) is the
-    // same for each file of one call. No rules for this tool -> nothing to
-    // exclude, and the walk pays nothing.
-    const bool own_rules = policy_.pattern_overrides.count(key) != 0;
-    const bool ceiling_rules =
-        policy_ceiling_.has_value() && policy_ceiling_->pattern_overrides.count(key) != 0;
+    // to the mode is the same for each file of one call. No rules for this
+    // tool -> nothing to exclude, and the walk pays nothing.
+    const bool own_rules = policy_.has_patterns(key);
+    const bool ceiling_rules = policy_ceiling_.has_value() && policy_ceiling_->has_patterns(key);
     if (!own_rules && !ceiling_rules) return nullptr;
 
     // The call's own subject, exactly as Explain computed it: the canonical
@@ -578,19 +461,16 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     }
     const std::shared_ptr<const PermissionPolicy> own = policy_snapshot_;
     const std::shared_ptr<const PermissionPolicy> ceiling = ceiling_snapshot_;
-    const ToolCategory category = tool.category_for(input).value_or(tool.spec().category);
     // The run mode wraps both sides like it wraps the call: under bypass an
     // `ask` file is approved exactly as a direct call to it would be, and
     // under allow-only it is withheld.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
-    auto resolve = [own, ceiling, key, category,
-                    run_mode](const std::optional<std::string>& subject) {
+    auto resolve = [own, ceiling, key, run_mode](const std::optional<std::string>& subject) {
         PatternSubjects subjects;
         subjects.whole = subject;
-        PermissionMode mode = own->mode_for(key, category, subjects, /*subject_is_path=*/true);
+        PermissionMode mode = own->mode_for(key, subjects, /*subject_is_path=*/true);
         if (ceiling) {
-            mode = most_restrictive(
-                mode, ceiling->mode_for(key, category, subjects, /*subject_is_path=*/true));
+            mode = most_restrictive(mode, ceiling->mode_for(key, subjects, /*subject_is_path=*/true));
         }
         return apply_run_mode(mode, run_mode);
     };
@@ -714,26 +594,10 @@ std::optional<ToolExecutor::Verdict> ToolExecutor::Explain(const std::string& to
 
 ToolExecutor::HookLabels ToolExecutor::hook_labels(const std::string& tool_name,
                                                    const nlohmann::json& input) const {
+    (void)input;
     HookLabels labels;
     labels.permission_key = std::string(registry_.PermissionKeyFor(tool_name));
-    const BoundPermissionModel* claimant = ClaimantFor(models_, labels.permission_key);
-    const std::shared_ptr<Tool> tool = registry_.Find(tool_name);
-    if (tool == nullptr) {
-        // No longer registered (a replaced group): the model's label still
-        // says what it was, else "unknown".
-        const std::string_view label =
-            claimant != nullptr ? claimant->model->HookCategory() : std::string_view{};
-        labels.category = label.empty() ? "unknown" : std::string(label);
-        return labels;
-    }
-    try {
-        labels.category =
-            HookCategoryName(claimant, tool->category_for(input).value_or(tool->spec().category));
-    } catch (...) {
-        // category_for is plugin code reading model-written input; a label
-        // is never worth a throw out of a hook emission.
-        labels.category = HookCategoryName(claimant, tool->spec().category);
-    }
+    labels.plugin = registry_.PluginOf(labels.permission_key);
     return labels;
 }
 
@@ -764,10 +628,9 @@ std::vector<std::string> ToolExecutor::granted_keys() const {
 namespace {
 
 std::optional<PermissionAnswer> ResolveSubjectGuarded(const BoundPermissionModel& bound,
-                                                      const PermissionSubject& subject,
-                                                      const PermissionPolicy* core_policy) {
+                                                      const PermissionSubject& subject) {
     try {
-        return bound.model->ResolveSubject(SubjectQuery{subject, core_policy, bound.layer.get()});
+        return bound.model->ResolveSubject(SubjectQuery{subject, bound.layer.get()});
     } catch (const std::exception& e) {
         return PermissionAnswer{PermissionMode::AlwaysDeny,
                                 "permission model '" + bound.name + "' failed: " + e.what()};
@@ -793,26 +656,20 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
 
     // 1. The owner's own model (and only the owner's).
     if (const BoundPermissionModel* own = FindByName(models_, check.owner)) {
-        if (auto answer = ResolveSubjectGuarded(*own, check.subject, &policy_)) {
+        if (auto answer = ResolveSubjectGuarded(*own, check.subject)) {
             mode = answer->mode;
             why = std::move(answer->why);
         }
     }
-    // 2. The operator's per-tool deny is a kill switch on the subject key too.
-    if (policy_.per_tool_denies(key)) tighten(PermissionMode::AlwaysDeny, "per-tool rule " + key + "=deny");
-    // 3. The subagent ceiling: the parent's binding of the same model, and its denies.
+    // 2. The subagent ceiling: the parent's binding of the same model.
     if (models_ceiling_) {
         if (const BoundPermissionModel* parent = FindByName(*models_ceiling_, check.owner)) {
-            const PermissionPolicy* parent_policy = policy_ceiling_ ? &*policy_ceiling_ : nullptr;
-            if (auto answer = ResolveSubjectGuarded(*parent, check.subject, parent_policy)) {
+            if (auto answer = ResolveSubjectGuarded(*parent, check.subject)) {
                 tighten(answer->mode, "parent session: " + answer->why);
             }
         }
     }
-    if (policy_ceiling_ && policy_ceiling_->per_tool_denies(key)) {
-        tighten(PermissionMode::AlwaysDeny, "parent session: per-tool rule " + key + "=deny");
-    }
-    // 4. The run mode wraps the decision.
+    // 3. The run mode wraps the decision.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
     const PermissionMode wrapped = apply_run_mode(mode, run_mode);
     if (wrapped != mode) {
@@ -824,7 +681,7 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     if (mode == PermissionMode::AlwaysDeny) return {false, why};
     if (mode == PermissionMode::AlwaysAllow) return {true, why};
 
-    // 5. Ask: a session grant answers it, else the human does.
+    // 4. Ask: a session grant answers it, else the human does.
     const std::string grant_key = check.owner + ":" + check.subject.kind + ":" + key;
     if (session_grants_.count(grant_key) != 0) return {true, "granted for this session"};
     const std::string label = check.owner + " " + check.subject.kind + " " + key;
@@ -833,13 +690,13 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
                           nlohmann::json{{"session_id", ctx.session_id},
                                          {"tool_name", check.owner + ":" + check.subject.kind},
                                          {"permission_key", key},
-                                         {"category", check.subject.kind},
+                                         {"plugin", check.owner},
                                          {"summary", check.summary}});
     }
     PermissionRequest request;
     request.session_id = ctx.session_id;
     request.tool_name = check.owner + ":" + check.subject.kind;
-    request.category = ToolCategory::ReadOnly;
+    request.plugin = check.owner;
     request.tool_input = check.subject.attributes;
     request.summary = check.summary;
     request.reason = why;

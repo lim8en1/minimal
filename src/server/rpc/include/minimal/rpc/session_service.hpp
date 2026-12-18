@@ -38,7 +38,6 @@
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/auth_interceptor.hpp"
 #include "minimal/rpc/command_executor.hpp"
@@ -70,7 +69,7 @@ public:
     //                          PrefixMentionResolver.
     //   services            -- the sealed PluginCall/PluginSubscribe dispatch
     //                          target; null: both RPCs answer UNAVAILABLE.
-    //   permission_advisors -- null: permissions.json's advisor never applies.
+    //   permission_advisors -- null: settings.json's permissions.advisor never applies.
     // The process-wide wiring that arrives after the registries exist, injected at
     // construction (it used to be four setters main called one by one before
     // serving). All optional: unset degrades the feature, never the RPC.
@@ -91,14 +90,12 @@ public:
     };
 
     SessionServiceImpl(agent::SessionRegistry& sessions, session::SessionDatabase& db,
-                       config::SettingsConfig settings, config::PermissionsConfig permissions,
-                       common::Logger& logger, const plugins::HostRegistries& registries,
-                       Options options);
+                       config::SettingsConfig settings, common::Logger& logger,
+                       const plugins::HostRegistries& registries, Options options);
     SessionServiceImpl(agent::SessionRegistry& sessions, session::SessionDatabase& db,
-                       config::SettingsConfig settings, config::PermissionsConfig permissions,
-                       common::Logger& logger, const plugins::HostRegistries& registries = {})
-        : SessionServiceImpl(sessions, db, std::move(settings), std::move(permissions), logger,
-                             registries, Options{}) {}
+                       config::SettingsConfig settings, common::Logger& logger,
+                       const plugins::HostRegistries& registries = {})
+        : SessionServiceImpl(sessions, db, std::move(settings), logger, registries, Options{}) {}
 
     grpc::Status CreateSession(grpc::ServerContext* context,
                                const v1::CreateSessionRequest* request,
@@ -247,7 +244,6 @@ private:
     // Borrowed and optional: absent = no advisor can be selected, every Ask
     // reaches the human. Selected per session in the params producers below.
     const tools::PermissionAdvisorRegistry* permission_advisors_ = nullptr;
-    config::PermissionsConfig permissions_;
     common::Logger& logger_;
 
     std::function<void()> on_last_client_detached_;

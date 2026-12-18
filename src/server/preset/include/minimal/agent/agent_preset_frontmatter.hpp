@@ -43,11 +43,18 @@ struct AgentPresetFrontmatter {
     // said `provider: local` + `model: qwen4` while /model and --model said
     // `local/qwen4`. Empty means "use settings.default_model".
     std::string model;
-    std::vector<std::string> allowed_tools;         // default empty (fail closed; "*" must be explicit)
-    // plugins: [<plugin name>] -- every tool those plugins register, added to
-    // allowed_tools at resolve (AgentPresetRegistry). Visibility only: the
-    // permission modes still decide each call.
+    // tools: [<tool> | {<tool>: <permissions>}] -- the tools this preset is
+    // offered. Default empty (fail closed; "*" must be explicit).
+    std::vector<std::string> tools;
+    // plugins: [<plugin> | {<plugin>: <permissions>}] -- every tool those
+    // plugins register, added to `tools` at resolve (AgentPresetRegistry).
     std::vector<std::string> plugins;
+    // The permission slices written on those entries, verbatim: plugin ->
+    // slice, tool -> slice. Validated against the owning plugin's spec or
+    // model when the preset resolves (permission_spec.hpp). Empty objects
+    // when none.
+    nlohmann::json plugin_slices = nlohmann::json::object();
+    nlohmann::json tool_slices = nlohmann::json::object();
     // tool_sources: {<source>: [members]} -- the dynamic tool-source members
     // (tools/tool_source.hpp) this preset allows.
     std::map<std::string, std::vector<std::string>> tool_sources;
@@ -60,11 +67,6 @@ struct AgentPresetFrontmatter {
     // reflected in the spawn tool's per-preset description (the registry's
     // definition builder filters its listing with exactly this list).
     std::optional<std::vector<std::string>> allowed_subagents;
-    tools::PermissionOverrideLayer permission_mode;  // read_only/file_write/execute/out_of_workdir/network + overrides -> per_tool_overrides
-    // plugin_permissions: {<model>: {...}} -- each plugin permission model's
-    // preset slice, verbatim (YamlToJson lowering). Core never reads inside a
-    // slice; the model's BuildLayer does. Empty object when absent.
-    nlohmann::json plugin_permissions = nlohmann::json::object();
     std::string compression_prompt;                 // filename under prompts/, "" = use default
     // Optional override of memory.compaction_strategy for THIS agent: the name
     // of a registered CompactionStrategy kind ("summarize" = free-text head,
@@ -105,31 +107,12 @@ struct AgentPresetFrontmatter {
 
 // Pure. Throws std::runtime_error on a missing `name`, a `model` that is not
 // <provider>/<model> (validated here so a typo fails at load rather than at the
-// first turn), or any
-// permission-mode string outside allow|ask|deny (including an empty-string key
-// in permission_mode.overrides -- see permissions_config.hpp for why that key
-// is reserved).
-//
-// The live tool vocabulary a preset's `permission:` block resolves against,
-// taken from ToolRegistry once tools are registered (never a literal list):
-//   permission_keys  -- every live tool's permission key;
-//   config_aliases   -- Tool::config_aliases(): foreign spelling -> key;
-//   no_pattern_rules -- keys whose tool takes no pattern rules.
-// Implicit from a key list for callers (tests) that only need the keys.
-struct ToolVocabulary {
-    ToolVocabulary() = default;
-    ToolVocabulary(std::vector<std::string> keys) : permission_keys(std::move(keys)) {}  // NOLINT
-    std::vector<std::string> permission_keys;
-    std::map<std::string, std::string> config_aliases;
-    std::vector<std::string> no_pattern_rules;
-};
-
-AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatter& parsed,
-                                                   const ToolVocabulary& tools);
+// first turn), a malformed `tools:`/`plugins:` entry, or any removed or
+// unknown field.
+AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatter& parsed);
 
 // Thin: reads the file, splits frontmatter/body, then parses. Throws if the
 // file is missing.
-AgentPresetFrontmatter LoadAgentPresetFrontmatter(const std::filesystem::path& path,
-                                                  const ToolVocabulary& tools);
+AgentPresetFrontmatter LoadAgentPresetFrontmatter(const std::filesystem::path& path);
 
 }  // namespace minimal::agent

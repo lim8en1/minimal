@@ -129,7 +129,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         invocation.duration = lifecycle.duration;
         auto labels = hook_labels(lifecycle.tool_name, lifecycle.input);
         invocation.permission_key = std::move(labels.permission_key);
-        invocation.category = std::move(labels.category);
+        invocation.plugin = std::move(labels.plugin);
         // `summary` stays empty deliberately: the only honest summary is the
         // tool's own disclosure, which is built for a permission prompt and is
         // not reached when the call is pre-approved. An observer that wants

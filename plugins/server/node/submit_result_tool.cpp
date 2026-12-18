@@ -37,7 +37,6 @@ tools::ToolSpec MakeSpec() {
     // No side effect anywhere: the call's whole effect is ending the turn with
     // a value. ReadOnly is pre-allowed, which a headless node (ALLOW_ONLY, no
     // human to ask) needs -- an Ask would auto-deny the node's only exit.
-    spec.category = tools::ToolCategory::ReadOnly;
     spec.definition.name = kSubmitToolName;
     spec.definition.description = Description("", /*failure_exit=*/false);
     // Placeholder: a preset without an output schema never sees the tool (the

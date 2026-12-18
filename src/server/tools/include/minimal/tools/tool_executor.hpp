@@ -79,14 +79,11 @@ public:
     // config with no knowledge of who spawns it. The ceiling is the parent's
     // policy, handed down at spawn time and folded in via most_restrictive()
     // AFTER this executor's own resolution and BEFORE apply_run_mode() -- so a
-    // per-tool override in the child preset cannot buy back what the parent's
-    // corresponding rule forbids. Folding here rather than merging policies up
-    // front is what keeps per-tool overrides correct: mode_for() knows the
-    // tool's category, and a merged policy no longer does.
+    // rule in the child preset cannot buy back what the parent's forbids.
     //
-    // `models` are the plugin permission models bound to this session's
-    // preset (permission_model.hpp); `models_ceiling` the parent's, bound to
-    // the parent's preset, folded exactly like `policy_ceiling`.
+    // `policy` holds the spec rules (permission_spec.hpp) resolved for this
+    // session's preset; `models` the plugin permission models bound to it
+    // (permission_model.hpp). The ceilings are the parent's, folded alike.
     ToolExecutor(ToolRegistry& registry, PermissionChecker& checker, PermissionPolicy policy,
                  PermissionModels models, PermissionRunMode run_mode,
                  std::optional<PermissionPolicy> policy_ceiling = std::nullopt,
@@ -97,7 +94,7 @@ public:
     // NEVER THROWS. A tool_use the loop has already persisted must be answered
     // on every path, or history keeps an orphaned call that both wire formats
     // reject on the next request -- one throwing tool would poison the session
-    // for good. Plugin code (category_for, Disclose, execute) reading input the
+    // for good. Plugin code (rule_key_for, Disclose, execute) reading input the
     // MODEL wrote is where the throws come from; see the comment on Run().
     //
     // GATE-THEN-RUN. Prepare resolves the permission decision for one call --
@@ -149,8 +146,7 @@ public:
     // signal, a resource read). `owner` is the submitting plugin: only ITS
     // permission model is consulted (ResolveSubject), and a model answering
     // nullopt leaves `default_mode`. Around that, the same pipeline a tool call
-    // gets: an operator per-tool deny on `subject.key`, the subagent ceiling
-    // (the parent's binding of the same model, and its per-tool denies), the
+    // gets: the subagent ceiling (the parent's binding of the same model), the
     // run mode, session grants (key "<owner>:<kind>:<key>"), the
     // permission_prompted hook, and the human prompt. Fail-closed: a model
     // that throws denies. SESSION WORKER ONLY, like Prepare.
@@ -198,15 +194,13 @@ public:
 
     // The labels every tool hook payload carries (core.pre_tool_use,
     // core.permission_prompted, core.post_tool_use) -- one source, so a
-    // `permission_key`/`category` hook filter means the same thing at every
-    // point. category is the input-sensitive one (edit's `view` is
-    // read_only) and "mcp" for MCP tools. Thread-safe: reads the registry
-    // under its own lock and the tool's const surface only. A tool no longer
-    // registered (a replaced MCP server) keeps its permission key and gets
-    // the category "unknown" unless it is MCP-namespaced.
+    // `permission_key`/`plugin` hook filter means the same thing at every
+    // point. `plugin` is the tool's owning plugin ("" for core's own tools;
+    // the namespace owner, "mcp", for group tools). Thread-safe: reads the
+    // registry under its own lock.
     struct HookLabels {
         std::string permission_key;
-        std::string category;
+        std::string plugin;
     };
     HookLabels hook_labels(const std::string& tool_name, const nlohmann::json& input) const;
 

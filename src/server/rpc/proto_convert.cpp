@@ -57,15 +57,6 @@ v1::Role ToProto(llm::Role value) {
     return v1::ROLE_UNSPECIFIED;
 }
 
-v1::ToolCategory ToProto(tools::ToolCategory value) {
-    switch (value) {
-        case tools::ToolCategory::ReadOnly:  return v1::TOOL_CATEGORY_READ_ONLY;
-        case tools::ToolCategory::FileWrite: return v1::TOOL_CATEGORY_FILE_WRITE;
-        case tools::ToolCategory::Execute:   return v1::TOOL_CATEGORY_EXECUTE;
-    }
-    return v1::TOOL_CATEGORY_UNSPECIFIED;
-}
-
 v1::LlmErrorCategory ToProto(llm::LlmErrorCategory value) {
     switch (value) {
         case llm::LlmErrorCategory::Transport:   return v1::LLM_ERROR_CATEGORY_TRANSPORT;
@@ -381,7 +372,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
 v1::PermissionRequest ToProto(const tools::PermissionRequest& request) {
     v1::PermissionRequest out;
     out.set_tool_name(request.tool_name);
-    out.set_category(ToProto(request.category));
+    out.set_plugin(Clean(request.plugin));
     // The disclosure's summary is the prompt line when there is one; the bare
     // tool name is the default Disclose() produces for a tool that has not opted
     // in, and is what request.summary already carries.

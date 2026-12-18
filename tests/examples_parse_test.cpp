@@ -60,8 +60,7 @@ TEST_CASE("every examples/agents preset parses through the production load path"
     for (const auto& path : files) {
         SECTION(path.filename().string()) {
             agent::AgentPresetFrontmatter preset;
-            REQUIRE_NOTHROW(preset = agent::LoadAgentPresetFrontmatter(
-                                path, std::vector<std::string>{"bash", "read", "write", "edit", "glob", "grep"}));
+            REQUIRE_NOTHROW(preset = agent::LoadAgentPresetFrontmatter(path));
             // The file stem is the address (`--agent research`); a preset whose
             // display name drifts from it would resolve under a name the docs
             // never mention.
@@ -72,7 +71,7 @@ TEST_CASE("every examples/agents preset parses through the production load path"
             // genuinely absent -- a defaulted empty list would weaken the
             // fail-closed story it demonstrates.
             if (preset.name == "writer") {
-                CHECK(preset.allowed_tools.empty());
+                CHECK(preset.tools.empty());
             }
         }
     }

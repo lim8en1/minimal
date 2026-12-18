@@ -113,12 +113,11 @@ TEST_CASE("McpResultToToolResult: error result with no content is an error, not 
     CHECK(McpResultToToolResult(nlohmann::json("string")).is_error);
 }
 
-TEST_CASE("McpTool: spec is namespaced and ReadOnly, execute routes through the invoker", "[mcp_tool]") {
+TEST_CASE("McpTool: spec is namespaced, execute routes through the invoker", "[mcp_tool]") {
     auto invoker = std::make_shared<StubInvoker>(OkOutcome("done"));
     McpTool tool("ida", Listing("list_instances"), invoker);
 
     CHECK(tool.spec().name == "mcp__ida__list_instances");
-    CHECK(tool.spec().category == minimal::tools::ToolCategory::ReadOnly);
     CHECK_FALSE(tool.path_confinement_supported());
     CHECK(tool.server_name() == "ida");
     CHECK(tool.bare_tool_name() == "list_instances");

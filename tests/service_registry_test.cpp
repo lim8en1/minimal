@@ -124,7 +124,7 @@ TEST_CASE("a service name may repeat a tool or command name without colliding",
     plugins::ServiceRegistry services;
     tools::ToolRegistry tools;
     tools.SetAttribution("tools-bash");
-    tools.Register(std::make_unique<FakeTool>("a.service", tools::ToolCategory::Execute));
+    tools.Register(std::make_unique<FakeTool>("a.service"));
     tools.ClearAttribution();
     services.SetAttribution("tools-bash");
     RecordingService service;

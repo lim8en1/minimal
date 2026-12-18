@@ -26,9 +26,10 @@ not confident about falls through to you in the usual permission modal.
 sends tool input to an external endpoint and auto-answers
 permission prompts. Enabling it is three deliberate edits. In `/config`: turn
 `decision-advisor` on (space) and set its `api_key`, restart the server, then
-open **core → permissions.json** and choose it as `advisor`, and restart
-again — the advisor is chosen among *running* plugins, and until it is chosen
-the plugin's row says `not the advisor in permissions.json`. By hand:
+open **core → settings.json** and choose it as `permissions.advisor`, and
+restart again — the advisor is chosen among *running* plugins, and until it
+is chosen the plugin's row says `not the permissions.advisor in
+settings.json`. By hand:
 
 ```json
 // plugins.json: the plugin's entry
@@ -41,11 +42,11 @@ the plugin's row says `not the advisor in permissions.json`. By hand:
 ```
 
 ```json
-// permissions.json (merge into the existing object)
-{ "advisor": "decision-advisor" }
+// settings.json (merge into the existing object)
+{ "permissions": { "advisor": "decision-advisor" } }
 ```
 
-Optional: `"advisor_inherit": true` also lets it answer prompts inside
+Optional: `"permissions": {"advisor_inherit": true}` also lets it answer prompts inside
 **subagent** sessions (default: off — children keep their human even when the
 parent is advised). An unset `env:` variable or a `secret:` not stored yet
 is a startup warning, and every advisor call abstains naming the fix —
@@ -135,7 +136,7 @@ field. Restore a deleted file from `bundled/`.
 | `endpoint` | per profile | The System One URL. |
 | `model` | per profile | The model id sent in the body. Pin the versioned id (`jev-1.13.0` / `typesafe/jev-1.13`) once you tune thresholds — aliases move. |
 | `request_timeout_ms` | `2000` (`llama`: `5000`) | Per-attempt transfer cap. The healthy call is 0.1–0.5 s. Must not exceed `budget_ms`. |
-| `budget_ms` | `2000` (`llama`: `5000`) | Total wall clock for one advisor call: attempts **and** backoff sleeps. When it runs out the advisor abstains. Keep below the host's `advisor_timeout_ms` (default 30 s), which stays the outer ceiling. |
+| `budget_ms` | `2000` (`llama`: `5000`) | Total wall clock for one advisor call: attempts **and** backoff sleeps. When it runs out the advisor abstains. Keep below the host's `permissions.advisor_timeout_ms` in settings.json (default 30 s), which stays the outer ceiling. |
 | `retry.max_retries` | `2` | Retries after the first attempt, on 408/429/5xx, timeouts and connection failures (the TypeSafe SDK's retryable set). 401/422, 501 (llama-server: not a decision model) and malformed bodies never retry — they recur, and the warn line is how you find out. |
 | `retry.backoff_initial_ms` / `retry.backoff_max_ms` | `100` / `2000` | Exponential backoff, doubling per attempt. |
 | `retry.jitter` | `0.25` | Fraction of each delay subtracted at random (0 = deterministic; the tests rely on that). |

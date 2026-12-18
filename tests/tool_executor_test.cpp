@@ -16,7 +16,6 @@ using namespace minimal;
 using namespace minimal::testing;
 using minimal::tools::PermissionMode;
 using minimal::tools::PermissionRunMode;
-using minimal::tools::ToolCategory;
 
 namespace {
 
@@ -24,8 +23,8 @@ struct Fixture {
     tools::ToolRegistry registry;
     FakeTool* tool = nullptr;
 
-    FakeTool& AddTool(std::string name, ToolCategory category, std::string result_text = "ok") {
-        auto owned = std::make_unique<FakeTool>(std::move(name), category, std::move(result_text));
+    FakeTool& AddTool(std::string name, std::string result_text = "ok") {
+        auto owned = std::make_unique<FakeTool>(std::move(name), std::move(result_text));
         FakeTool* raw = owned.get();
         registry.Register(std::move(owned));
         tool = raw;
@@ -55,10 +54,10 @@ TEST_CASE("McpServerOf extracts the server segment", "[tool_executor][mcp]") {
 
 TEST_CASE("AlwaysAllow executes without consulting the checker", "[tool_executor]") {
     Fixture f;
-    f.AddTool("read", ToolCategory::ReadOnly);
+    f.AddTool("read");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "read", nlohmann::json::object(), ctx);
@@ -71,11 +70,10 @@ TEST_CASE("AlwaysAllow executes without consulting the checker", "[tool_executor
 
 TEST_CASE("a denied tool never executes", "[tool_executor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     AlwaysDenyPermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -103,11 +101,10 @@ private:
 TEST_CASE("a deny with a message carries the message into the denial result",
           "[tool_executor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     FixedResponseChecker checker(
         {tools::PermissionDecision::Deny, {}, "use the edit tool instead", false});
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -122,10 +119,9 @@ TEST_CASE("a deny with a message carries the message into the denial result",
 
 TEST_CASE("deny and stop flags the prepared invocation", "[tool_executor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     FixedResponseChecker checker({tools::PermissionDecision::Deny, {}, {}, true});
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -140,10 +136,9 @@ TEST_CASE("an allow ignores a stray deny message and stop", "[tool_executor]") {
     // Both fields refine a DENY; a client attaching them to an allow must not
     // turn it into a stop or leak text into a successful result.
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     FixedResponseChecker checker({tools::PermissionDecision::Allow, {}, "ignored", true});
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -155,10 +150,10 @@ TEST_CASE("an allow ignores a stray deny message and stop", "[tool_executor]") {
 
 TEST_CASE("AlwaysDeny short-circuits before reaching the checker", "[tool_executor]") {
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, DenyAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, DenyAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "bash", nlohmann::json::object(), ctx);
@@ -172,11 +167,10 @@ TEST_CASE("AllowOnly run mode auto-denies rather than blocking", "[tool_executor
     // The whole reason AllowOnly exists: a headless run must not block forever on
     // a human who was never attached.
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::AllowOnly);
     auto ctx = f.Context();
@@ -189,10 +183,10 @@ TEST_CASE("AllowOnly run mode auto-denies rather than blocking", "[tool_executor
 
 TEST_CASE("Bypass preserves an explicit deny", "[tool_executor][run_mode]") {
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, DenyAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, DenyAllPolicy(f.registry), {},
                                  PermissionRunMode::Bypass);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "bash", nlohmann::json::object(), ctx);
@@ -204,11 +198,10 @@ TEST_CASE("Bypass preserves an explicit deny", "[tool_executor][run_mode]") {
 
 TEST_CASE("Bypass auto-approves an Ask without prompting", "[tool_executor][run_mode]") {
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Bypass);
     auto ctx = f.Context();
@@ -219,17 +212,16 @@ TEST_CASE("Bypass auto-approves an Ask without prompting", "[tool_executor][run_
     CHECK(f.tool->calls.size() == 1);
 }
 
-TEST_CASE("Bypass cannot write past a file_write deny, but still approves Ask tools",
+TEST_CASE("Bypass cannot write past a write deny, but still approves Ask tools",
           "[tool_executor][run_mode]") {
-    // The plan-preset shape: file_write denied, execute left at Ask.
+    // The plan-preset shape: write denied, bash left at Ask.
     Fixture f;
-    auto& write = f.AddTool("write", ToolCategory::FileWrite);
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& write = f.AddTool("write");
+    auto& bash = f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::AlwaysDeny;
-    policy.execute = PermissionMode::Ask;
+    const tools::PermissionPolicy policy =
+        Rules({{"write", PermissionMode::AlwaysDeny}, {"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Bypass);
     auto ctx = f.Context();
@@ -248,12 +240,12 @@ TEST_CASE("Bypass cannot read past a deny pattern", "[tool_executor][run_mode][p
     std::ofstream(dir.path() / "root" / "main.cpp") << "int main(){}";
 
     Fixture f;
-    auto& read = f.AddTool("read", ToolCategory::ReadOnly);
+    auto& read = f.AddTool("read");
     read.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.pattern_overrides["read"].push_back({"**/.env", PermissionMode::AlwaysDeny});
+    tools::PermissionPolicy policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "read", {{"**/.env", PermissionMode::AlwaysDeny}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Bypass);
     auto ctx = f.Context(dir.path() / "root");
 
@@ -263,13 +255,12 @@ TEST_CASE("Bypass cannot read past a deny pattern", "[tool_executor][run_mode][p
 
 TEST_CASE("Bypass cannot loosen a parent ceiling's deny", "[tool_executor][run_mode][ceiling]") {
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.execute = PermissionMode::AlwaysDeny;
+    const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::AlwaysDeny}});
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Bypass, ceiling);
     auto ctx = f.Context();
 
@@ -279,17 +270,17 @@ TEST_CASE("Bypass cannot loosen a parent ceiling's deny", "[tool_executor][run_m
 
 TEST_CASE("out-of-workdir folds in and cannot loosen the tool's own mode",
           "[tool_executor][out_of_workdir]") {
-    // The regression this guards: if out_of_workdir REPLACED the category rather
-    // than folding in, then file_write=deny + out_of_workdir=allow would permit
-    // writing outside the project while denying writes inside it -- inverted.
+    // The regression this guards: if the outside rule REPLACED the tool's own
+    // rather than folding in, then write=deny + out_of_workdir=allow would
+    // permit writing outside the project while denying writes inside it --
+    // inverted.
     Fixture f;
-    auto& tool = f.AddTool("write", ToolCategory::FileWrite);
+    auto& tool = f.AddTool("write");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::AlwaysDeny;
-    policy.out_of_workdir = PermissionMode::AlwaysAllow;
+    const tools::PermissionPolicy policy =
+        Rules({{"write", PermissionMode::AlwaysDeny}}, /*outside=*/PermissionMode::AlwaysAllow);
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -301,13 +292,12 @@ TEST_CASE("out-of-workdir folds in and cannot loosen the tool's own mode",
 
 TEST_CASE("out-of-workdir tightens an otherwise-allowed tool", "[tool_executor][out_of_workdir]") {
     Fixture f;
-    auto& tool = f.AddTool("read", ToolCategory::ReadOnly);
+    auto& tool = f.AddTool("read");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.read_only = PermissionMode::AlwaysAllow;
-    policy.out_of_workdir = PermissionMode::AlwaysDeny;
+    const tools::PermissionPolicy policy =
+        Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -315,68 +305,6 @@ TEST_CASE("out-of-workdir tightens an otherwise-allowed tool", "[tool_executor][
     const auto outside = executor.Run("tu1", "read", {{"path", "/etc/hosts"}}, ctx);
     CHECK(outside.is_error);
     CHECK(f.tool->calls.empty());
-}
-
-TEST_CASE("network folds in and cannot loosen the tool's own mode",
-          "[tool_executor][network]") {
-    // Same class of regression as out-of-workdir: if network REPLACED the
-    // category rather than folding in, then execute=deny + network=allow
-    // would permit a network-capable tool while denying the category it
-    // belongs to -- inverted.
-    Fixture f;
-    auto& tool = f.AddTool("web_fetch", ToolCategory::Execute);
-    tool.set_network_access_required(true);
-    UnreachablePermissionChecker checker;
-
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysDeny;
-    policy.network = PermissionMode::AlwaysAllow;
-
-    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
-    auto ctx = f.Context();
-
-    const auto result = executor.Run("tu1", "web_fetch", nlohmann::json::object(), ctx);
-    CHECK(result.is_error);
-    CHECK(f.tool->calls.empty());
-}
-
-TEST_CASE("network tightens an otherwise-allowed tool", "[tool_executor][network]") {
-    Fixture f;
-    auto& tool = f.AddTool("web_fetch", ToolCategory::Execute);
-    tool.set_network_access_required(true);
-    UnreachablePermissionChecker checker;
-
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.network = PermissionMode::AlwaysDeny;
-
-    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
-    auto ctx = f.Context();
-
-    const auto result = executor.Run("tu1", "web_fetch", nlohmann::json::object(), ctx);
-    CHECK(result.is_error);
-    CHECK(f.tool->calls.empty());
-}
-
-TEST_CASE("network is never consulted for a tool that does not declare "
-         "network_access_required",
-         "[tool_executor][network]") {
-    // A denied network dimension must not leak into unrelated tools -- the
-    // fold only applies to tools that opt in.
-    Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);   // network_access_required() defaults false
-    UnreachablePermissionChecker checker;
-
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.network = PermissionMode::AlwaysDeny;
-
-    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
-    auto ctx = f.Context();
-
-    const auto result = executor.Run("tu1", "bash", nlohmann::json::object(), ctx);
-    CHECK_FALSE(result.is_error);
-    CHECK(f.tool->calls.size() == 1);
 }
 
 // --- execute-time confinement re-check (TOCTOU) -------------------------------
@@ -393,11 +321,11 @@ TEST_CASE("a path that escapes the workspace between Prepare and Execute is refu
     std::filesystem::create_directory_symlink("sub", arena.path() / "link");
 
     Fixture f;
-    auto& tool = f.AddTool("write", ToolCategory::FileWrite);
+    auto& tool = f.AddTool("write");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context(arena.path());
 
@@ -422,11 +350,11 @@ TEST_CASE("Execute does not second-guess a Prepare-time outside classification",
     // outside path in at Prepare (possibly allowing it, when the operator set
     // out_of_workdir=allow); re-denying it at execute time would override that.
     Fixture f;
-    auto& tool = f.AddTool("write", ToolCategory::FileWrite);
+    auto& tool = f.AddTool("write");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -446,11 +374,11 @@ TEST_CASE("a path unresolvable at execute time fails closed against a recorded i
     std::filesystem::create_directories(arena.path() / "sub");
 
     Fixture f;
-    auto& tool = f.AddTool("write", ToolCategory::FileWrite);
+    auto& tool = f.AddTool("write");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context(arena.path());
 
@@ -469,17 +397,16 @@ TEST_CASE("a path unresolvable at execute time fails closed against a recorded i
 
 TEST_CASE("MCP tools resolve per-server, not per-tool", "[tool_executor][mcp]") {
     Fixture f;
-    f.AddTool("mcp__search__query", ToolCategory::Execute);
+    f.AddTool("mcp__search__query");
     UnreachablePermissionChecker checker;
 
     mcp::McpPermissionPolicy mcp;
     mcp.default_mode = PermissionMode::AlwaysDeny;
     mcp.per_server["search"] = PermissionMode::AlwaysAllow;
 
-    // Execute is Ask in the built-in policy; the MCP chain must win for an
+    // The policy's own rule says Ask; the claiming MCP model must win for an
     // mcp__-prefixed name rather than falling through to it.
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"mcp__search__query", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy,
                                  tools::PermissionModels{mcp::BindMcpPermissionModel(mcp)},
@@ -508,10 +435,8 @@ tools::PermissionDisclosure Disclosing(std::vector<std::string> keys, bool compl
     return disclosure;
 }
 
-tools::PermissionPolicy AskExecutePolicy() {
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
-    return policy;
+tools::PermissionPolicy AskBashPolicy() {
+    return Rules({{"bash", PermissionMode::Ask}});
 }
 
 }  // namespace
@@ -519,11 +444,11 @@ tools::PermissionPolicy AskExecutePolicy() {
 TEST_CASE("a granted key silences later prompts for the same invocation",
           "[tool_executor][grants]") {
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -539,11 +464,11 @@ TEST_CASE("every disclosed key must be granted, not just one",
     // The invariant that stops `git status; rm -rf /` from riding in on a grant
     // for git: the check is a conjunction over everything disclosed.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "git status"}}, ctx).is_error);
@@ -560,11 +485,11 @@ TEST_CASE("an incomplete disclosure always prompts, whatever is held",
     // `eval "$X"` names nothing, so there is nothing to check. Vacuous truth is
     // the trap: "no keys to verify" must not evaluate to "all keys verified".
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
@@ -588,12 +513,12 @@ TEST_CASE("a prompt offers only the keys the operator does not already hold",
     // the unfiltered disclosure (the prompt still fires while grep is
     // missing); only what is SHOWN gets filtered down to the new keys.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(
         Disclosing({"bash:/usr/bin/cd", "bash:/bin/ls", "bash:/usr/bin/wc"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "cd x; ls a | wc -l"}}, ctx).is_error);
@@ -623,11 +548,11 @@ TEST_CASE("two offers for the same binary collapse to one prompt row",
     // bash:/bin/ls. They mint the same key, so showing two "allow /bin/ls *"
     // rows for one command was noise (and two ticks for one grant).
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/bin/ls", "bash:/usr/bin/git", "bash:/bin/ls"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "ls; git status; /bin/ls"}}, ctx).is_error);
@@ -645,11 +570,11 @@ TEST_CASE("an incomplete disclosure with all nameable keys held prompts with no 
     // and the unnameable part never could be. The prompt still fires (the
     // incomplete rule) -- with zero grant checkboxes, allow-once/deny only.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/bin/ls"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "ls"}}, ctx).is_error);
@@ -664,12 +589,12 @@ TEST_CASE("an incomplete disclosure with all nameable keys held prompts with no 
 
 TEST_CASE("a checker cannot grant a key it was never shown", "[tool_executor][grants]") {
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     // Claims a grant on rm, which this invocation never disclosed.
     GrantingPermissionChecker checker({"bash:/bin/rm"});
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
@@ -682,11 +607,11 @@ TEST_CASE("grants are inert under AllowOnly", "[tool_executor][grants][run_mode]
     // may be seeded from config either. That is what keeps a consent affordance
     // from becoming a persisted allowlist.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::AllowOnly);
     auto ctx = f.Context();
     CHECK(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
@@ -698,10 +623,10 @@ TEST_CASE("a tool with no output still yields a non-empty result block", "[tool_
     // `touch x` succeeds silently. An empty text block is a hard 400 on the
     // Anthropic wire format, so this is fixed centrally rather than per tool.
     Fixture f;
-    f.AddTool("silent", ToolCategory::ReadOnly, /*result_text=*/"");
+    f.AddTool("silent", /*result_text=*/"");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "silent", nlohmann::json::object(), ctx);
@@ -719,10 +644,10 @@ TEST_CASE("a whitespace-only tool result is replaced, not passed through",
     // calls") trims it to empty and 400s, wedging the session on a result
     // that is already persisted. Whitespace is treated as no output.
     Fixture f;
-    f.AddTool("newliney", ToolCategory::ReadOnly, /*result_text=*/"\n \t");
+    f.AddTool("newliney", /*result_text=*/"\n \t");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "newliney", nlohmann::json::object(), ctx);
@@ -735,7 +660,7 @@ TEST_CASE("a whitespace-only tool result is replaced, not passed through",
 TEST_CASE("an unknown tool is an error result, not a crash", "[tool_executor]") {
     Fixture f;
     UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto block = executor.Run("tu1", "nope", nlohmann::json::object(), ctx);
@@ -750,17 +675,16 @@ TEST_CASE("an unknown tool is an error result, not a crash", "[tool_executor]") 
 // policies arrive as ceilings folded in via most_restrictive() -- remove that
 // fold and every test in this block fails.
 
-TEST_CASE("a policy ceiling tightens an otherwise-allowed category",
+TEST_CASE("a policy ceiling tightens an otherwise-allowed tool",
           "[tool_executor][ceiling]") {
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     GrantingPermissionChecker checker;
 
-    // Child preset allows execute outright; the parent's Ask policy is the ceiling.
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.execute = PermissionMode::Ask;
+    // Child preset allows bash outright; the parent's Ask rule is the ceiling.
+    const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::Ask}});
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal, ceiling);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
@@ -768,21 +692,17 @@ TEST_CASE("a policy ceiling tightens an otherwise-allowed category",
     CHECK(checker.seen.size() == 1);  // the ceiling forced the prompt
 }
 
-TEST_CASE("a child's per-tool override cannot buy back what the ceiling forbids",
+TEST_CASE("a ceiling with no rule for a tool caps the child at ask",
           "[tool_executor][ceiling]") {
-    // The whole reason ceilings fold at resolve time instead of merging policies
-    // up front: mode_for() knows the tool's category, a merged policy no longer
-    // does. A child override of `bash: allow` against a parent whose execute
-    // category is Ask must still prompt.
+    // A tool the parent's rules never mention ASKS at the parent, so a child
+    // preset's `bash: allow` cannot run it unprompted: the absence of a rule
+    // is a ceiling too, not a hole.
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     GrantingPermissionChecker checker;
 
-    tools::PermissionPolicy child = AllowAllPolicy();
-    child.per_tool_overrides["bash"] = PermissionMode::AlwaysAllow;
-
-    tools::PermissionPolicy ceiling;  // defaults: file_write/execute/out_of_workdir = Ask
-    ceiling.read_only = PermissionMode::AlwaysAllow;
+    const tools::PermissionPolicy child = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    const tools::PermissionPolicy ceiling = Rules({{"read", PermissionMode::AlwaysAllow}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
                                  ceiling);
@@ -797,33 +717,32 @@ TEST_CASE("a ceiling can only tighten, never loosen", "[tool_executor][ceiling]"
     // policy changes nothing. If the fold were a substitution this would run
     // unprompted.
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     GrantingPermissionChecker checker;
 
-    tools::PermissionPolicy child;
-    child.execute = PermissionMode::Ask;
+    const tools::PermissionPolicy child = Rules({{"bash", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 AllowAllPolicy());
+                                 AllowAllPolicy(f.registry));
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "bash", nlohmann::json::object(), ctx).is_error);
 
     CHECK(checker.seen.size() == 1);
 }
 
-TEST_CASE("a ceiling's out_of_workdir dimension governs a child's outside-path call",
+TEST_CASE("a ceiling's out_of_workdir rule governs a child's outside-path call",
           "[tool_executor][ceiling][out_of_workdir]") {
-    // out_of_workdir is a dimension FIELD, not a category, so the ceiling's
-    // mode_for() never consulted it: without the explicit fold a child preset
+    // The outside rule is separate from the call rule, so the ceiling's
+    // mode_for() never consults it: without the explicit fold a child preset
     // with out_of_workdir=allow would exceed its parent on exactly that axis.
     Fixture f;
-    auto& tool = f.AddTool("write", ToolCategory::FileWrite);
+    auto& tool = f.AddTool("write");
     tool.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy child = AllowAllPolicy();
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.out_of_workdir = PermissionMode::AlwaysDeny;
+    const tools::PermissionPolicy child = AllowAllPolicy(f.registry);
+    const tools::PermissionPolicy ceiling =
+        Rules({{"write", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
                                  ceiling);
@@ -833,39 +752,17 @@ TEST_CASE("a ceiling's out_of_workdir dimension governs a child's outside-path c
     CHECK(outside.is_error);
     CHECK(f.tool->calls.empty());
 
-    // Inside the root the dimension does not apply: the same call on a
+    // Inside the root the outside rule does not apply: the same call on a
     // workdir path still runs.
     const auto inside = executor.Run("tu2", "write", {{"path", "local.txt"}}, ctx);
     CHECK_FALSE(inside.is_error);
     CHECK(f.tool->calls.size() == 1);
 }
 
-TEST_CASE("a ceiling's network dimension governs a network-capable tool",
-          "[tool_executor][ceiling][network]") {
-    // Same shape as the out_of_workdir ceiling: network is a field, not a
-    // category, so only the explicit fold keeps a child under its parent.
-    Fixture f;
-    auto& tool = f.AddTool("web_fetch", ToolCategory::Execute);
-    tool.set_network_access_required(true);
-    UnreachablePermissionChecker checker;
-
-    tools::PermissionPolicy child = AllowAllPolicy();
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.network = PermissionMode::AlwaysDeny;
-
-    tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
-                                 ceiling);
-    auto ctx = f.Context();
-
-    const auto result = executor.Run("tu1", "web_fetch", nlohmann::json::object(), ctx);
-    CHECK(result.is_error);
-    CHECK(f.tool->calls.empty());
-}
-
 TEST_CASE("an mcp ceiling governs mcp tools, not the policy ceiling",
           "[tool_executor][ceiling][mcp]") {
     Fixture f;
-    f.AddTool("mcp__search__query", ToolCategory::Execute);
+    f.AddTool("mcp__search__query");
     GrantingPermissionChecker checker;
 
     mcp::McpPermissionPolicy mcp;
@@ -875,9 +772,9 @@ TEST_CASE("an mcp ceiling governs mcp tools, not the policy ceiling",
     mcp_ceiling.default_mode = PermissionMode::Ask;  // the parent asked first
 
     tools::ToolExecutor executor(
-        f.registry, checker, AllowAllPolicy(),
+        f.registry, checker, AllowAllPolicy(f.registry),
         tools::PermissionModels{mcp::BindMcpPermissionModel(mcp)}, PermissionRunMode::Normal,
-        AllowAllPolicy(), tools::PermissionModels{mcp::BindMcpPermissionModel(mcp_ceiling)});
+        AllowAllPolicy(f.registry), tools::PermissionModels{mcp::BindMcpPermissionModel(mcp_ceiling)});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu1", "mcp__search__query", nlohmann::json::object(), ctx).is_error);
 
@@ -889,11 +786,11 @@ TEST_CASE("seeded grants silence prompts the parent already answered",
     // Copy-at-spawn: re-prompting for every binary the parent's operator
     // approved would make subagents unusable.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal, std::nullopt, std::nullopt,
                                  {"bash:/usr/bin/git"});
     auto ctx = f.Context();
@@ -914,8 +811,7 @@ TEST_CASE("the executor tells the tool which invocation it is running",
             seen = ctx.tool_use_id;
             return {false, "ok"};
         }
-        tools::ToolSpec spec_{"capture", ToolCategory::ReadOnly,
-                              {"capture", "captures", nlohmann::json::object()}};
+        tools::ToolSpec spec_{"capture", {"capture", "captures", nlohmann::json::object()}};
         std::string seen;
     };
 
@@ -925,7 +821,7 @@ TEST_CASE("the executor tells the tool which invocation it is running",
     f.registry.Register(std::move(owned));
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("tu-42", "capture", nlohmann::json::object(), ctx).is_error);
@@ -935,14 +831,14 @@ TEST_CASE("the executor tells the tool which invocation it is running",
 TEST_CASE("an aliased tool still hits the ceiling's per-tool deny",
           "[tool_executor][ceiling][invariant]") {
     // THE PERMISSION-KEY RULE, second enforcement point. The ceiling is the
-    // PARENT's policy, whose per_tool_overrides are keyed by permission key --
+    // PARENT's policy, whose rules are keyed by permission key --
     // so matching the ceiling on the SURFACE name missed every aliased tool,
     // and the child ran exactly the tool the parent's operator had denied,
     // under its alias. The lookup must go through PermissionKeyFor() like the
     // base policy's.
     Fixture f;
     f.registry.SetAttribution("tools-x");
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     f.registry.ClearAttribution();
     f.registry.ApplyAliases({{"tools-x.bash", "ssh_bash"}});
     REQUIRE(f.registry.Find("ssh_bash") != nullptr);
@@ -950,9 +846,9 @@ TEST_CASE("an aliased tool still hits the ceiling's per-tool deny",
 
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy child = AllowAllPolicy();  // the child would run it freely
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.per_tool_overrides["bash"] = PermissionMode::AlwaysDeny;  // the parent denied it
+    // The child would run it freely; the parent denied it.
+    const tools::PermissionPolicy child = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    const tools::PermissionPolicy ceiling = Rules({{"bash", PermissionMode::AlwaysDeny}});
 
     tools::ToolExecutor executor(f.registry, checker, child, {}, PermissionRunMode::Normal,
                                  ceiling);
@@ -971,11 +867,10 @@ namespace {
 // reachable with input the MODEL wrote, and all three used to escape Run().
 class ThrowingTool : public tools::Tool {
 public:
-    enum class Where { Execute, CategoryFor, Disclose };
+    enum class Where { Execute, RuleKeyFor, Disclose };
 
     explicit ThrowingTool(Where where) : where_(where) {
         spec_.name = "boom";
-        spec_.category = ToolCategory::Execute;
         spec_.definition.name = spec_.name;
         spec_.definition.input_schema = nlohmann::json::object();
     }
@@ -987,8 +882,8 @@ public:
         return tools::ToolResult{false, "ok"};
     }
 
-    std::optional<ToolCategory> category_for(const nlohmann::json&) const override {
-        if (where_ == Where::CategoryFor) throw std::runtime_error("kaboom");
+    std::optional<std::string> rule_key_for(const nlohmann::json&) const override {
+        if (where_ == Where::RuleKeyFor) throw std::runtime_error("kaboom");
         return std::nullopt;
     }
 
@@ -1012,15 +907,15 @@ TEST_CASE("a throwing tool is answered, not propagated", "[tool_executor][robust
     // both wire formats reject -- one bad input poisons every later turn of the
     // session. Every entry point below Find() is plugin code reading model-written
     // JSON, so a throw is expected rather than exceptional.
-    const auto where = GENERATE(ThrowingTool::Where::Execute, ThrowingTool::Where::CategoryFor,
+    const auto where = GENERATE(ThrowingTool::Where::Execute, ThrowingTool::Where::RuleKeyFor,
                                 ThrowingTool::Where::Disclose);
 
     tools::ToolRegistry registry;
     registry.Register(std::make_unique<ThrowingTool>(where));
 
     AlwaysAllowPermissionChecker checker;
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;  // reaches category_for AND Disclose
+    // Ask reaches rule_key_for AND Disclose.
+    const tools::PermissionPolicy policy = Rules({{"boom", PermissionMode::Ask}});
     tools::ToolExecutor executor(registry, checker, policy, {}, PermissionRunMode::Normal);
 
     tools::ToolContext ctx{common::DefaultLogger()};
@@ -1040,15 +935,15 @@ TEST_CASE("a throwing tool is answered, not propagated", "[tool_executor][robust
 
 // --- pattern rules ---------------------------------------------------------------
 
-TEST_CASE("a matching bash command pattern replaces the category default",
+TEST_CASE("a matching bash command pattern replaces the rule's default",
           "[tool_executor][patterns]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;   // the unmatched case must reach it
 
-    tools::PermissionPolicy policy;  // execute defaults to Ask
-    policy.pattern_overrides["bash"].push_back({"git *", PermissionMode::AlwaysAllow});
+    tools::PermissionPolicy policy;
+    AddPatterns(policy, "bash", {{"git *", PermissionMode::AlwaysAllow}}, PermissionMode::Ask);
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1066,47 +961,49 @@ TEST_CASE("a matching bash command pattern replaces the category default",
 }
 
 
-TEST_CASE("matching patterns fold most-restrictively: allow + ask is ask",
+TEST_CASE("the most specific matching pattern wins: a narrower ask beats a broader allow",
           "[tool_executor][patterns][invariant]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    auto& rules = policy.pattern_overrides["bash"];
-    rules.push_back({"git *", PermissionMode::AlwaysAllow});
-    rules.push_back({"git push --force *", PermissionMode::Ask});
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::AlwaysAllow},
+                 {"git push --force *", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
     // Only "git *" matches: allow, no prompt.
     CHECK_FALSE(executor.Run("t1", "bash", {{"command", "git status"}}, ctx).is_error);
     CHECK(checker.seen.empty());
-    // Both match: the most restrictive (ask) wins -- the operator's tighter
-    // rule is not collapsed away by the looser one.
+    // Both match: the more specific (ask) wins -- the operator's narrower
+    // rule is not collapsed away by the broader one.
     CHECK_FALSE(executor.Run("t2", "bash", {{"command", "git push --force origin"}}, ctx)
                     .is_error);
     REQUIRE(checker.seen.size() == 1);
 }
 
-TEST_CASE("an exact per_tool_overrides entry outranks the pattern layer",
+TEST_CASE("a deny default with an allow pattern carves out exactly that command",
           "[tool_executor][patterns]") {
+    // `default: deny` + `allow: ["git status"]`: the pattern refines the
+    // tool's mode, it does not sit below it.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     UnreachablePermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
-    policy.per_tool_overrides["bash"] = PermissionMode::AlwaysDeny;
-    policy.pattern_overrides["bash"].push_back({"git *", PermissionMode::AlwaysAllow});
+    AddPatterns(policy, "bash", {{"git status", PermissionMode::AlwaysAllow}},
+                PermissionMode::AlwaysDeny);
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
-    const auto block = executor.Run("t1", "bash", {{"command", "git status"}}, ctx);
-    CHECK(block.is_error);   // denied outright...
-    CHECK_FALSE(checker.called);  // ...and never prompted: exact beats pattern
+    CHECK_FALSE(executor.Run("t1", "bash", {{"command", "git status"}}, ctx).is_error);
+    CHECK(executor.Run("t2", "bash", {{"command", "git push"}}, ctx).is_error);
+    CHECK(f.tool->calls.size() == 1);
+    CHECK_FALSE(checker.called);  // neither call was a question
 }
 
 TEST_CASE("path patterns anchor at the canonical path and deny dotenv reads",
@@ -1120,14 +1017,13 @@ TEST_CASE("path patterns anchor at the canonical path and deny dotenv reads",
     std::ofstream(dir.path() / "root" / "src" / "main.cpp") << "int main(){}";
 
     Fixture f;
-    auto& read = f.AddTool("read", ToolCategory::ReadOnly);
+    auto& read = f.AddTool("read");
     read.set_path_key("path");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;  // read_only defaults to Allow
-    auto& rules = policy.pattern_overrides["read"];
-    rules.push_back({"**/.env", PermissionMode::AlwaysDeny});
-    rules.push_back({"**/.env.*", PermissionMode::AlwaysDeny});
+    tools::PermissionPolicy policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "read",
+                {{"**/.env", PermissionMode::AlwaysDeny}, {"**/.env.*", PermissionMode::AlwaysDeny}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context(dir.path() / "root");
 
@@ -1135,11 +1031,11 @@ TEST_CASE("path patterns anchor at the canonical path and deny dotenv reads",
     CHECK(executor.Run("t1", "read", {{"path", ".env"}}, ctx).is_error);
     CHECK(executor.Run("t2", "read", {{"path", ".config/.env.local"}}, ctx).is_error);
     CHECK(checker.called == false);   // denied before any prompt could exist
-    // An ordinary source file matches nothing: the category default (allow).
+    // An ordinary source file matches nothing: the rule's default (allow).
     CHECK_FALSE(executor.Run("t3", "read", {{"path", "src/main.cpp"}}, ctx).is_error);
 }
 
-TEST_CASE("external_directory patterns replace the scalar for matching paths",
+TEST_CASE("out_of_workdir patterns replace the outside mode for matching paths",
           "[tool_executor][patterns]") {
     testing::TempDir dir;
     std::filesystem::create_directories(dir.path() / "root");
@@ -1152,23 +1048,23 @@ TEST_CASE("external_directory patterns replace the scalar for matching paths",
     std::filesystem::create_directories(base / "root");
 
     Fixture f;
-    auto& read = f.AddTool("read", ToolCategory::ReadOnly);
+    auto& read = f.AddTool("read");
     read.set_path_key("path");
     AlwaysAllowPermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    auto& patterns = policy.out_of_workdir_patterns;
-    patterns.push_back({(base / "builds" / "a" / "**").string(), PermissionMode::AlwaysAllow});
+    tools::PermissionPolicy policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    policy.tools["read"].outside->patterns.push_back(
+        {(base / "builds" / "a" / "**").string(), PermissionMode::AlwaysAllow});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context(base / "root");
 
-    // Under the allowed subtree: the out_of_workdir Ask is REPLACED by allow.
+    // Under the allowed subtree: the outside Ask is REPLACED by allow.
     CHECK_FALSE(
         executor.Run("t1", "read", {{"path", (base / "builds" / "a" / "out.txt").string()}},
                      ctx)
             .is_error);
     CHECK(checker.seen.empty());
-    // Outside the subtree but still outside the root: the scalar Ask stands.
+    // Outside the subtree but still outside the root: the outside Ask stands.
     CHECK_FALSE(
         executor.Run("t2", "read", {{"path", (base / "builds" / "other.txt").string()}},
                      ctx)
@@ -1178,7 +1074,7 @@ TEST_CASE("external_directory patterns replace the scalar for matching paths",
 
 TEST_CASE("the ceiling's out_of_workdir patterns match the canonical path for a pattern-free child",
           "[tool_executor][patterns][invariant]") {
-    // Parent and child fold their dimension fields the same way: the parent's
+    // Parent and child fold their outside rules the same way: the parent's
     // out_of_workdir patterns match the canonical absolute path, whether or
     // not the child's own policy carries any pattern rules.
     testing::TempDir dir;
@@ -1189,15 +1085,13 @@ TEST_CASE("the ceiling's out_of_workdir patterns match the canonical path for a 
     std::filesystem::create_directories(base / "root");
 
     Fixture f;
-    auto& read = f.AddTool("read", ToolCategory::ReadOnly);
+    auto& read = f.AddTool("read");
     read.set_path_key("path");
     AlwaysAllowPermissionChecker checker;
 
-    tools::PermissionPolicy child_policy = AllowAllPolicy();  // no patterns at all
-    child_policy.out_of_workdir = PermissionMode::AlwaysAllow;
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.out_of_workdir = PermissionMode::AlwaysAllow;
-    ceiling.out_of_workdir_patterns.push_back(
+    const tools::PermissionPolicy child_policy = AllowAllPolicy(f.registry);  // no patterns
+    tools::PermissionPolicy ceiling = AllowAllPolicy(f.registry);
+    ceiling.tools["read"].outside->patterns.push_back(
         {(base / "builds" / "a" / "**").string(), PermissionMode::AlwaysDeny});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
@@ -1218,15 +1112,14 @@ TEST_CASE("the ceiling's out_of_workdir patterns match the canonical path for a 
 TEST_CASE("the ceiling's patterns tighten a child's pattern-allow",
           "[tool_executor][patterns][invariant]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy child_policy;  // the child's own allow
-    child_policy.pattern_overrides["bash"].push_back({"git *", PermissionMode::AlwaysAllow});
+    AddPatterns(child_policy, "bash", {{"git *", PermissionMode::AlwaysAllow}});
     tools::PermissionPolicy ceiling;       // the parent's ask for the same commands
-    ceiling.execute = PermissionMode::Ask;
-    ceiling.pattern_overrides["bash"].push_back({"git *", PermissionMode::Ask});
+    AddPatterns(ceiling, "bash", {{"git *", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
                                  PermissionRunMode::Normal, ceiling);
@@ -1244,15 +1137,15 @@ TEST_CASE("the ceiling's patterns match even when the child's own policy has non
     // the parent's {"git *": "ask"} ceiling entirely -- exactly the common
     // configuration, since most child presets declare no patterns at all.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
-    tools::PermissionPolicy child_policy = AllowAllPolicy();  // no patterns at all
-    // The ceiling's CATEGORY is permissive too, so the ceiling's PATTERN is
+    const tools::PermissionPolicy child_policy = AllowAllPolicy(f.registry);  // no patterns at all
+    // The ceiling's own mode is permissive too, so the ceiling's PATTERN is
     // the only thing that can force the prompt below.
-    tools::PermissionPolicy ceiling = AllowAllPolicy();
-    ceiling.pattern_overrides["bash"].push_back({"git *", PermissionMode::Ask});
+    tools::PermissionPolicy ceiling = AllowAllPolicy(f.registry);
+    AddPatterns(ceiling, "bash", {{"git *", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, child_policy, {},
                                  PermissionRunMode::Normal, ceiling);
@@ -1271,13 +1164,13 @@ TEST_CASE("the ceiling's patterns match even when the child's own policy has non
 TEST_CASE("an allow pattern requires every stage to match one (pipeline)",
           "[tool_executor][patterns][stages]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    policy.pattern_overrides["bash"].push_back({"git status", PermissionMode::AlwaysAllow});
-    policy.pattern_overrides["bash"].push_back({"wc *", PermissionMode::AlwaysAllow});
+    AddPatterns(policy, "bash",
+                {{"git status", PermissionMode::AlwaysAllow}, {"wc *", PermissionMode::AlwaysAllow}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1298,12 +1191,12 @@ TEST_CASE("an allow pattern never matches through a whole-line prefix",
     // The old shape: the subject was the raw line, so "git diff *" matched
     // `git diff; make install` -- the stage conjunction closes exactly that.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    policy.pattern_overrides["bash"].push_back({"git diff *", PermissionMode::AlwaysAllow});
+    AddPatterns(policy, "bash", {{"git diff *", PermissionMode::AlwaysAllow}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1316,13 +1209,12 @@ TEST_CASE("an allow pattern never matches through a whole-line prefix",
 TEST_CASE("ask and deny rules match any stage, not just the whole line",
           "[tool_executor][patterns][stages]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     UnreachablePermissionChecker deny_checker;
 
-    tools::PermissionPolicy deny;
-    deny.execute = PermissionMode::AlwaysAllow;  // only the pattern can deny
-    deny.pattern_overrides["bash"].push_back({"rm *", PermissionMode::AlwaysDeny});
+    tools::PermissionPolicy deny;  // only the pattern can deny
+    AddPatterns(deny, "bash", {{"rm *", PermissionMode::AlwaysDeny}}, PermissionMode::AlwaysAllow);
     tools::ToolExecutor deny_executor(f.registry, deny_checker, deny, {},
                                       PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -1335,8 +1227,8 @@ TEST_CASE("ask and deny rules match any stage, not just the whole line",
     // Ask: a stage-level ask rule forces the prompt despite a whole-line allow.
     AlwaysAllowPermissionChecker ask_checker;
     tools::PermissionPolicy ask;
-    ask.execute = PermissionMode::AlwaysAllow;
-    ask.pattern_overrides["bash"].push_back({"git push --force *", PermissionMode::Ask});
+    AddPatterns(ask, "bash", {{"git push --force *", PermissionMode::Ask}},
+                PermissionMode::AlwaysAllow);
     tools::ToolExecutor ask_executor(f.registry, ask_checker, ask, {},
                                      PermissionRunMode::Normal);
     CHECK_FALSE(ask_executor.Run("t2", "bash",
@@ -1348,16 +1240,16 @@ TEST_CASE("ask and deny rules match any stage, not just the whole line",
 
 TEST_CASE("staged allow does not override a matching ask or deny rule",
           "[tool_executor][patterns][stages][invariant]") {
-    // Allow and ask both match the same stage: most_restrictive keeps ask.
+    // Allow and ask both match the same stage: the more specific ask wins.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    auto& rules = policy.pattern_overrides["bash"];
-    rules.push_back({"git *", PermissionMode::AlwaysAllow});
-    rules.push_back({"git push --force *", PermissionMode::Ask});
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::AlwaysAllow},
+                 {"git push --force *", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1375,13 +1267,12 @@ TEST_CASE("a tool without stages keeps whole-line pattern semantics",
     // The default PatternStages returns nullopt: the path-tool tests above and
     // any stage-free bash look-alike must be unchanged.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;  // the allow pattern below must NOT apply
-    policy.pattern_overrides["bash"].push_back({"git *", PermissionMode::AlwaysAllow});
+    tools::PermissionPolicy policy;  // Ask: the allow pattern below must NOT apply
+    AddPatterns(policy, "bash", {{"git *", PermissionMode::AlwaysAllow}}, PermissionMode::Ask);
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1400,20 +1291,20 @@ TEST_CASE("an ask pattern is never satisfied by a held grant",
     // invocation shape. The grant minted from `git status` must not carry
     // `git push --force` past `"git push *": ask`.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     bash.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::PermissionPolicy policy = AskExecutePolicy();
-    policy.pattern_overrides["bash"].push_back({"git push *", PermissionMode::Ask});
+    tools::PermissionPolicy policy = AskBashPolicy();
+    AddPatterns(policy, "bash", {{"git push *", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
     CHECK_FALSE(executor.Run("t1", "bash", {{"command", "git status"}}, ctx).is_error);
-    REQUIRE(checker.seen.size() == 1);  // category ask: prompted, grant minted
+    REQUIRE(checker.seen.size() == 1);  // the tool's ask: prompted, grant minted
     CHECK_FALSE(executor.Run("t2", "bash", {{"command", "git log"}}, ctx).is_error);
-    CHECK(checker.seen.size() == 1);    // the grant satisfies a category ask
+    CHECK(checker.seen.size() == 1);    // the grant satisfies the tool's ask
     CHECK_FALSE(executor.Run("t3", "bash", {{"command", "git push --force"}}, ctx).is_error);
     CHECK(checker.seen.size() == 2);    // ...but never a pattern ask
 }
@@ -1423,14 +1314,14 @@ TEST_CASE("a ceiling's ask pattern is not satisfied by seeded grants",
     // A child inherits the parent's grants AND the parent's policy as its
     // ceiling; the inherited grant must not answer the parent's ask pattern.
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     bash.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
     GrantingPermissionChecker checker;
 
-    tools::PermissionPolicy ceiling = AskExecutePolicy();
-    ceiling.pattern_overrides["bash"].push_back({"git push *", PermissionMode::Ask});
-    tools::ToolExecutor executor(f.registry, checker, AskExecutePolicy(), {},
+    tools::PermissionPolicy ceiling = AskBashPolicy();
+    AddPatterns(ceiling, "bash", {{"git push *", PermissionMode::Ask}});
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
                                  PermissionRunMode::Normal, ceiling, std::nullopt,
                                  {"bash:/usr/bin/git"});
     auto ctx = f.Context();
@@ -1446,19 +1337,17 @@ TEST_CASE("a ceiling's ask pattern is not satisfied by seeded grants",
 TEST_CASE("SetPolicies replaces the gate a preset switch installs",
           "[tool_executor][policy]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     AlwaysAllowPermissionChecker checker;
 
-    tools::PermissionPolicy build;  // file_write: ask
+    const tools::PermissionPolicy build = Rules({{"write", PermissionMode::Ask}});
     tools::ToolExecutor executor(f.registry, checker, build, {}, PermissionRunMode::Normal,
                                  std::nullopt, std::nullopt, {"bash:/usr/bin/git"});
     auto ctx = f.Context();
     CHECK_FALSE(executor.Run("t1", "write", nlohmann::json::object(), ctx).is_error);
     CHECK(checker.seen.size() == 1);
 
-    tools::PermissionPolicy plan;
-    plan.file_write = PermissionMode::AlwaysDeny;
-    executor.SetPolicies(plan, {});
+    executor.SetPolicies(Rules({{"write", PermissionMode::AlwaysDeny}}), {});
     CHECK(executor.Run("t2", "write", nlohmann::json::object(), ctx).is_error);
     CHECK(checker.seen.size() == 1);  // denied by policy, never prompted
     // Grants are the session's, not the preset's: they survive the swap.
@@ -1470,14 +1359,13 @@ TEST_CASE("SetPolicies replaces the gate a preset switch installs",
 TEST_CASE("an MCP tool's per-tool rule refines its server's mode",
           "[tool_executor][mcp]") {
     Fixture f;
-    f.AddTool("mcp__gh__get_issue", ToolCategory::ReadOnly);
-    f.AddTool("mcp__gh__delete_repo", ToolCategory::ReadOnly);
+    f.AddTool("mcp__gh__get_issue");
+    f.AddTool("mcp__gh__delete_repo");
     AlwaysAllowPermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.per_tool_overrides["mcp__gh__get_issue"] = PermissionMode::AlwaysAllow;
     mcp::McpPermissionPolicy mcp;  // default_mode: ask
-    tools::ToolExecutor executor(f.registry, checker, policy,
+    mcp.preset_tools["mcp__gh__get_issue"] = PermissionMode::AlwaysAllow;
+    tools::ToolExecutor executor(f.registry, checker, tools::PermissionPolicy{},
                                  tools::PermissionModels{mcp::BindMcpPermissionModel(mcp)},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -1489,21 +1377,20 @@ TEST_CASE("an MCP tool's per-tool rule refines its server's mode",
     CHECK(checker.seen.size() == 1);  // the server's ask stands
 }
 
-TEST_CASE("a global MCP tool allow cannot widen a preset's per-server deny",
+TEST_CASE("an operator MCP tool allow cannot widen a preset's per-server deny",
           "[tool_executor][mcp]") {
-    tools::PermissionOverrideLayer global;
-    global.per_tool_overrides["mcp__gh__get_issue"] = PermissionMode::AlwaysAllow;
-    tools::PermissionPolicy policy;
-    policy.layers = std::make_shared<const tools::ToolModeLayers>(
-        tools::ToolModeLayers{tools::PermissionOverrideLayer{}, global, true});
-
+    // The layering every slice follows: the preset layer beats the
+    // operator's, whatever level each speaks at -- a preset's `gh: deny` is
+    // not undone by the operator's rule on one of gh's tools.
     mcp::McpPermissionPolicy preset_denies;
+    preset_denies.operator_tools["mcp__gh__get_issue"] = PermissionMode::AlwaysAllow;
     preset_denies.per_server["gh"] = PermissionMode::AlwaysDeny;
-    CHECK(mcp::ResolveMcpToolMode(policy, preset_denies, "gh", "mcp__gh__get_issue") ==
+    CHECK(mcp::ResolveMcpToolMode(preset_denies, "gh", "mcp__gh__get_issue") ==
           PermissionMode::AlwaysDeny);
 
-    mcp::McpPermissionPolicy global_default;  // preset silent on gh: ask default
-    CHECK(mcp::ResolveMcpToolMode(policy, global_default, "gh", "mcp__gh__get_issue") ==
+    mcp::McpPermissionPolicy preset_silent;  // preset silent on gh: the operator's rule
+    preset_silent.operator_tools["mcp__gh__get_issue"] = PermissionMode::AlwaysAllow;
+    CHECK(mcp::ResolveMcpToolMode(preset_silent, "gh", "mcp__gh__get_issue") ==
           PermissionMode::AlwaysAllow);
 }
 
@@ -1511,31 +1398,27 @@ TEST_CASE("a global MCP tool allow cannot widen a preset's per-server deny",
 
 TEST_CASE("a denial names the rule that denied it", "[tool_executor][explain]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionOverrideLayer plan;
-    plan.file_write = PermissionMode::AlwaysDeny;
     tools::PermissionPolicy policy;
-    policy.layers = std::make_shared<const tools::ToolModeLayers>(
-        tools::ToolModeLayers{plan, tools::PermissionOverrideLayer{}, true});
+    policy.tools["write"].call = tools::ModeRule{PermissionMode::AlwaysDeny, {}, "preset"};
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
     const auto block = executor.Run("t1", "write", nlohmann::json::object(), ctx);
     REQUIRE(block.is_error);
-    CHECK(TextOf(block).find("preset: file_write=deny") != std::string::npos);
+    CHECK(TextOf(block).find("preset: write=deny") != std::string::npos);
 }
 
 TEST_CASE("a prompt carries the rule that made it ask", "[tool_executor][explain]") {
     Fixture f;
-    auto& bash = f.AddTool("bash", ToolCategory::Execute);
+    auto& bash = f.AddTool("bash");
     bash.set_command_subject(true);
     AlwaysAllowPermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.pattern_overrides["bash"].push_back({"git push *", PermissionMode::Ask});
+    AddPatterns(policy, "bash", {{"git push *", PermissionMode::Ask}}, PermissionMode::AlwaysAllow);
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
@@ -1546,28 +1429,31 @@ TEST_CASE("a prompt carries the rule that made it ask", "[tool_executor][explain
 
 TEST_CASE("Explain names folds, ceilings and run modes", "[tool_executor][explain]") {
     Fixture f;
-    auto& fetch = f.AddTool("web_fetch", ToolCategory::ReadOnly);
-    fetch.set_network_access_required(true);
+    auto& read = f.AddTool("read");
+    read.set_path_key("path");
     UnreachablePermissionChecker checker;
     auto ctx = f.Context();
+    const nlohmann::json outside = {{"path", "/etc/hosts"}};
 
-    tools::PermissionPolicy policy;  // read_only allow, network ask
+    // read allow, outside the project ask.
+    const tools::PermissionPolicy policy = Rules({{"read", PermissionMode::AlwaysAllow}});
     tools::ToolExecutor normal(f.registry, checker, policy, {}, PermissionRunMode::Normal);
-    const auto asked = normal.Explain(fetch, nlohmann::json::object(), ctx);
+    const auto asked = normal.Explain(read, outside, ctx);
     CHECK(asked.mode == PermissionMode::Ask);
-    CHECK(asked.reason == "network access: network=ask");
+    CHECK(asked.reason == "outside the project: test: read outside the project=ask");
 
     tools::ToolExecutor headless(f.registry, checker, policy, {}, PermissionRunMode::AllowOnly);
-    const auto denied = headless.Explain(fetch, nlohmann::json::object(), ctx);
+    const auto denied = headless.Explain(read, outside, ctx);
     CHECK(denied.mode == PermissionMode::AlwaysDeny);
     CHECK(denied.reason.rfind("run mode allow-only", 0) == 0);
 
-    tools::PermissionPolicy parent;
-    parent.network = PermissionMode::AlwaysDeny;
-    tools::PermissionPolicy child = policy;
-    child.network = PermissionMode::AlwaysAllow;
+    const tools::PermissionPolicy parent =
+        Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
+    const tools::PermissionPolicy child =
+        Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysAllow);
     tools::ToolExecutor sub(f.registry, checker, child, {}, PermissionRunMode::Normal, parent);
-    const auto capped = sub.Explain(fetch, nlohmann::json::object(), ctx);
+    const auto capped = sub.Explain(read, outside, ctx);
     CHECK(capped.mode == PermissionMode::AlwaysDeny);
-    CHECK(capped.reason == "parent session, network access: network=deny");
+    CHECK(capped.reason ==
+          "parent session, outside the project: test: read outside the project=deny");
 }

@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "permission.hpp"
 #include "skill_tool.hpp"
 
 namespace minimal::skills {
@@ -9,7 +10,6 @@ namespace {
 
 using tools::PermissionAnswer;
 using tools::PermissionMode;
-using tools::PermissionStage;
 
 const char* ModeName(SkillMode mode) {
     switch (mode) {
@@ -25,8 +25,6 @@ class SkillsPermissionModel final : public tools::PermissionModel {
 public:
     explicit SkillsPermissionModel(const SkillRegistry* registry) : registry_(registry) {}
 
-    unsigned Replaces() const override { return static_cast<unsigned>(PermissionStage::kBase); }
-
     bool Claims(std::string_view permission_key) const override {
         return permission_key == kSkillToolName;
     }
@@ -36,17 +34,18 @@ public:
                                       bool preset_trusted) const override {
         (void)preset_trusted;  // skills are prompt content: a preset's list stands as written
         auto layer = std::make_shared<SkillsLayer>();
-        layer->access = ParseSkillAccess(global_slice, "permissions.json plugins.skills");
+        layer->access = DefaultSkillAccess();
         for (const auto& [name, mode] :
-             ParseSkillAccess(preset_slice, "plugin_permissions.skills")) {
+             ParseSkillAccess(global_slice, "plugins.d/skills.json: permissions")) {
+            layer->access[name] = mode;
+        }
+        for (const auto& [name, mode] : ParseSkillAccess(preset_slice, "plugins: skills")) {
             layer->access[name] = mode;
         }
         return layer;
     }
 
-    PermissionAnswer Resolve(PermissionStage stage,
-                             const tools::PermissionQuery& query) const override {
-        (void)stage;
+    PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         const auto* layer = static_cast<const SkillsLayer*>(query.layer);
         if (layer == nullptr) return {PermissionMode::AlwaysDeny, "no skills are configured"};
         const auto it = query.input.find("name");
@@ -92,6 +91,19 @@ public:
             }
         }
         return out;
+    }
+
+    nlohmann::json DescribeSlice() const override {
+        nlohmann::json defaults = nlohmann::json::object();
+        for (const auto& [name, mode] : DefaultSkillAccess()) defaults[name] = ModeName(mode);
+        return nlohmann::json{
+            {"path", "permissions"},
+            {"type", "json"},
+            {"default", std::move(defaults)},
+            {"doc", "Which skills the skill tool may load: {name|\"*\"|\"@learned\": "
+                    "allow|ask|deny|preload}, or a list of names (all allow). A preset's "
+                    "`plugins:` entry overrides it per name."},
+            {"apply", "restart"}};
     }
 
     std::string Describe(const void* layer) const override {

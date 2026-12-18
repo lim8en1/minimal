@@ -1,16 +1,15 @@
 ---
 name: helper
 description: Answers questions, writes code, helps with research.
-allowed_tools: ["ask_user", "checklist", "skill"]
-plugins: ["tools-fs", "tools-search", "tools-bash", "memory", "signals-message"]
-plugin_permissions:
-  skills: ["prompt-writing-and-qa"]
+tools: [ask_user, checklist]
+plugins:
+  - tools-fs
+  - tools-search
+  - tools-bash
+  - memory
+  - signals-message
+  - skills: [prompt-writing-and-qa]
 tool_sources: {}
-permission_mode:
-  read_only: allow
-  file_write: ask
-  execute: ask
-  out_of_workdir: ask
 ---
 
 You help a user investigate problems and work out solutions -- architectural,

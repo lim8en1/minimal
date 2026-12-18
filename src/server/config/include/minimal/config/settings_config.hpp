@@ -2,7 +2,10 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
+
+#include "minimal/tools/permission.hpp"
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -150,6 +153,30 @@ struct ServerSettings {
     std::int64_t discovery_warmup_timeout_seconds = kDefaultDiscoveryWarmupTimeout.count();
 };
 
+// `permissions`: the run mode sessions start in and the permission advisor.
+// The rules themselves are the plugins' (permission_spec.hpp): their
+// defaults, plugins.d/<plugin>.json "permissions", and presets' entries.
+struct PermissionSettings {
+    tools::PermissionRunMode default_run_mode = tools::PermissionRunMode::Normal;
+    // The plugin name whose registered permission advisor answers Ask-gated
+    // tool calls automatically (abstaining to the human). The startup sanity
+    // check resolves it against loaded plugins and warns when it names
+    // nothing. Unset means no advisor: every Ask reaches the human.
+    std::optional<std::string> advisor;
+    // Subagents default to NO advisor -- an auto-approver silently governing
+    // children violates the spirit of "a child is never more permissive than
+    // its parent" even though the ceilings technically hold. Opting in copies
+    // the parent's advisor to the child at spawn; the ceilings still bound it.
+    bool advisor_inherit = false;
+    // The budget an advisor gets to answer one Ask before the composition
+    // abandons it and falls through to the human. An external decider (an LLM
+    // judge, a remote policy service) can hang; without a budget a wedged
+    // advisor wedges the session worker -- and through it Terminate, the
+    // reaper and process shutdown. 0 disables the budget (Advise is then
+    // bounded only by its cancellation contract).
+    int advisor_timeout_ms = static_cast<int>(kDefaultAdvisorTimeout.count());
+};
+
 struct SettingsConfig {
     std::string default_agent_preset;
     // "<provider>/<model>". Was default_provider, which named a connection back
@@ -186,6 +213,7 @@ struct SettingsConfig {
     ContextContributorSettings context_contributors;
     SessionSettings sessions;
     ServerSettings server;
+    PermissionSettings permissions;
     std::string session_db_path;
     LoggingSettings logging;
 };
@@ -195,6 +223,14 @@ struct SettingsConfig {
 // only an error later, if a preset actually resolves `provider: "default"`) --
 // that belongs to the future sanity_check, not here.
 SettingsConfig ParseSettingsConfig(const nlohmann::json& doc);
+
+// The file's schema (config::DescribeConfig over the parser above) -- for
+// /config's settings.json form -- and "" when ParseSettingsConfig accepts
+// `doc`, else its message. Defined beside the parser on purpose: describe
+// mode is a thread-local in config_reader, and a caller in another binary
+// holds its own copy of it.
+nlohmann::json DescribeSettingsConfig();
+std::string ValidateSettingsConfig(const nlohmann::json& doc);
 
 // Thin: reads the file and parses it. Throws if the file is missing or isn't
 // valid JSON.

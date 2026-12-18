@@ -17,6 +17,9 @@
 // ceiling). Core knows nothing about schemas; every contract decision is here.
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include <memory>
 
@@ -66,6 +69,13 @@ void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& regist
                                         const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;
     registry.Register(minimal::node::MakeInputGate(Schemas()));
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::node::MakePermissionSpec());
 }
 
 }  // extern "C"

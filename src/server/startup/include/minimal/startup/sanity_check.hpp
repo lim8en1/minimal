@@ -36,6 +36,9 @@ struct SanityCheckInputs {
     // core's built-ins only). All are consulted STRUCTURALLY -- which kinds
     // and names registered -- never by calling into a plugin.
     plugins::HostRegistries registries;
+    // plugin name -> the "permissions" member of its plugins.d file
+    // (PluginLoader::OperatorPermissionSlices). Empty when none.
+    nlohmann::json operator_permission_slices = nlohmann::json::object();
 };
 
 // Runs after config and plugin load, before serving. A linter, not a fail-fast

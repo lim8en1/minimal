@@ -8,6 +8,7 @@ minimal_server_module(tools
         aliased_tool.cpp
         tool_executor.cpp
         permission_model.cpp
+        permission_spec.cpp
         tool_pool.cpp
         tool_output_spill.cpp
 )

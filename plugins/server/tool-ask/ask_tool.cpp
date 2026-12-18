@@ -21,7 +21,6 @@ tools::ToolSpec MakeSpec() {
     // it must not itself sit behind a permission gate. ReadOnly is
     // pre-allowed for exactly this kind of self-describing tool (the skill
     // tool precedent).
-    spec.category = tools::ToolCategory::ReadOnly;
     spec.definition.name = "ask_user";
     spec.definition.description =
         "Ask the user 1-4 multiple-choice questions and wait for their "

@@ -24,11 +24,13 @@
 
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/agent/permission.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -62,16 +64,12 @@ struct SubagentE2EFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/parent-script"}}.dump());
-        // spawn_subagent is Execute, Ask by default; AllowOnly would auto-deny
-        // it, which is correct for bash but useless for a test about spawning.
-        Write("permissions.json",
-              nlohmann::json{{"per_tool_overrides", {{"spawn_subagent", "allow"}}}}.dump());
         // model doubles as the script key for the fake provider factory.
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/parent-script\nallowed_tools: "
+              "---\nname: main\nmodel: main/parent-script\ntools: "
               "[\"*\"]\n---\nYou are the main agent.\n");
         Write("agents/child.md",
-              "---\nname: child\nmodel: childmain/child-script\nallowed_tools: "
+              "---\nname: child\nmodel: childmain/child-script\ntools: "
               "[\"*\"]\n---\nYou are the child agent.\n");
         Write("prompts/subagent.md", "You are running as a subagent.\n");
 
@@ -87,6 +85,16 @@ struct SubagentE2EFixture {
     void Start() {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             dir, config::LoadSettingsConfig(dir / "settings.json"));
+        // Every tool these tests call is allowed by a spec: the sessions run
+        // AllowOnly, which would auto-deny anything that asks. spawn_subagent
+        // is core's own spec (allow); the fakes get one of their own.
+        permission_models.RegisterSpec(agent::MakePermissionSpec());
+        permission_models.SetAttribution("fakes");
+        permission_models.RegisterSpec({.tools = {{"read", tools::PermissionMode::AlwaysAllow},
+                                                  {"slow", tools::PermissionMode::AlwaysAllow},
+                                                  {"gate", tools::PermissionMode::AlwaysAllow}}});
+        permission_models.ClearAttribution();
+        presets->SetPermissionModels(&permission_models);
         providers.Register("fake", [scripts = this->scripts](const llm::ProviderConfig& cfg)
                                        -> std::unique_ptr<llm::LlmProvider> {
             const auto it = scripts.find(cfg.model_name);
@@ -104,8 +112,7 @@ struct SubagentE2EFixture {
                                                            /*default_subagent_model=*/"",
                                                            common::DefaultLogger());
         agent::SubagentManager* mgr = manager.get();
-        tools.Register(std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly,
-                                                           "file contents"));
+        tools.Register(std::make_unique<testing::FakeTool>("read", "file contents"));
         tools.Register(std::make_unique<agent::SpawnSubagentTool>(
             [mgr](const agent::SubagentRequest& request, const tools::ToolContext& ctx) {
                 return mgr->Spawn(request, ctx);
@@ -113,7 +120,6 @@ struct SubagentE2EFixture {
 
         service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
                                                             config::SettingsConfig{},
-                                                            config::PermissionsConfig{},
                                                             common::DefaultLogger());
         socket = dir / "subagent.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
@@ -138,6 +144,7 @@ struct SubagentE2EFixture {
     std::map<std::string, std::shared_ptr<testing::ScriptedProviderScript>> scripts;
     tools::ToolRegistry tools;
     llm::ProviderFactoryRegistry providers;
+    tools::PermissionModelRegistry permission_models;  // outlives presets
     std::unique_ptr<agent::AgentPresetRegistry> presets;
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<session::SessionDatabase> db;
@@ -164,7 +171,6 @@ class SlowTool : public tools::Tool {
 public:
     SlowTool() {
         spec_.name = "slow";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "runs until cancelled";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -194,7 +200,6 @@ public:
     explicit AttachGateTool(std::shared_ptr<ChildObservations> observations)
         : observations_(std::move(observations)) {
         spec_.name = "gate";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "parks until the client's attach is live";
         spec_.definition.input_schema = nlohmann::json::object();

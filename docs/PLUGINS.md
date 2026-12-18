@@ -12,7 +12,7 @@ not binary-compatible: rebuild them with the harness.
 
 ## Bundled server plugins (`plugins/server/`)
 
-Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless noted.
+Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
 
 | Plugin | Provides |
 |---|---|
@@ -20,7 +20,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `tools-search` | Tools `grep`, `glob` (RE2-backed, linear-time regex) |
 | `tool-ask` | Tool `ask_user` — structured model→operator questions (up to 4, options with descriptions, multi-select, optional free text), asked through core's plugin prompt (kind `ask`) and answered in the `ask-view` client plugin's modal; see ARCHITECTURE.md "Asking the user" |
 | `tools-bash` | Tool `bash`; commands `/restart-shell`, `/tasks`; hook point `before_command`; per-session cwd/env retention |
-| `tools-web` | Tools `web_fetch`, `web_search`; a per-host permission model for them (`plugins.tools-web` / `plugin_permissions.tools-web`, see its README) |
+| `tools-web` | Tools `web_fetch`, `web_search`; a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
 | `mcp` | The MCP client: `mcps.json` servers as tool source `mcp` (`mcp__<server>__<tool>` tools), their per-server permission model, `/mcp`, the `mcp.endpoint` the `mcp-view` picker reads, and `channels.json` channels as external signal channels. Limits in its `config` (`connect_timeout_ms`, `request_timeout_ms`, `max_list_pages`, `restart_cooldown_ms`). Disabled, nothing MCP remains |
 | `provider-openai` | Provider kind `openai` (chat-completions shape) + model catalog for it |
 | `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
@@ -31,7 +31,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
 | `cost-tracker` | Command `/cost`; startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to |
 | `session-titler` | Session observer that auto-titles sessions (~100 tokens/session spend). **Ships disabled** |
-| `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugin_permissions.skills`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
+| `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugins: - skills:` entry over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
 | `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. See its README |
 | `project-context` | The project's instructions file (`AGENTS.md`, else `CLAUDE.md`) as the first section of every session's context (context contributor, priority 0). Config: `{"files": [...], "max_bytes": 262144, "search_ancestors": false}`. Disabled, no instructions file is read |
 | `compaction-structured` | The `structured` compaction strategy: the summarizer answers through a strict `record_summary` tool call parsed into typed sections (task, done, next steps, topics, important, lessons, future tasks). Its instruction is `prompts/compression-structured.md`. Disabled, a setting or preset naming `structured` warns and falls back to core's `summarize` |
@@ -295,12 +295,11 @@ object code.
   for it; see `minimal/agent/context_contributor.hpp`)
 - `minimal_plugin_register_auth_provider` — (exclusive)
 - `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions
-- `minimal_plugin_register_permission_models` — the permission model for the
-  plugin's OWN tools (one per plugin; `minimal/tools/permission_model.hpp`):
-  claims them, replaces core's base and/or network stage for them, reads its
-  slices from `permissions.json` `plugins.<plugin>` and preset
-  `plugin_permissions.<plugin>`. Core still folds per-tool denies, ceilings,
-  run modes, grants and the prompt over its answer
+- `minimal_plugin_register_permission_models` — the permissions of the
+  plugin's OWN tools: a declarative spec or a permission model (one per
+  plugin; see [Permissions](#permissions) below). Required for a plugin that
+  registers tools: a tool nothing governs asks on every call, with a startup
+  warning
 - `minimal_plugin_register_tool_sources` — dynamic tools a preset allows by
   member (`tool_sources: {<source>: [members]}`); pair with
   `ToolRegistry::ReserveNamespace` + `ReplaceGroupTools` in `register_tools`
@@ -411,6 +410,75 @@ Full API details and design notes: `docs/EXTENSIBILITY.md`. The test fakes in
 `tests/support/` (`minimal::test_support`) are an in-tree INTERFACE target for
 this repo's tests only — not installed or exported to plugin authors.
 
+### Permissions
+
+A plugin owns the permissions of the tools it registers: what they may do
+by default, and what an operator or a preset can set over that. Core owns
+only the machinery (layering, the folds that only narrow, run modes,
+ceilings, grants, the prompt). Declare the defaults in **one file,
+`permission.hpp`** beside your `plugin.cpp`, and nowhere else — so what
+your tools may do is never a hunt; `scripts/new-plugin.sh` scaffolds it.
+The bundled plugins are held to this by `scripts/check_permission_specs.py`:
+the file exists, a `PermissionMode::` value appears in no other file of the
+plugin (comparisons and a model's own implementation excepted), and the
+README has a `## Permissions` section naming every tool.
+
+Most plugins declare a **spec** (`minimal/tools/permission_spec.hpp`, whose
+header comment is the authoritative description of the slice shape and its
+precedence):
+
+```cpp
+// permission.hpp
+#include "minimal/tools/permission_spec.hpp"
+
+// Reading is free; writing asks. Both take path patterns and an
+// out_of_workdir rule.
+inline minimal::tools::PermissionSpec MakePermissionSpec() {
+    using minimal::tools::PatternSubjectKind;
+    using minimal::tools::PermissionMode;
+    return {.tools = {{"my_read", PermissionMode::AlwaysAllow, PatternSubjectKind::kPath, true},
+                      {"my_write", PermissionMode::Ask, PatternSubjectKind::kPath, true,
+                       {"**/.env", "**/.env.*"}}},
+            .out_of_workdir = PermissionMode::Ask};
+}
+
+// plugin.cpp
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(MakePermissionSpec());
+}
+```
+
+Per tool: its permission key (the original, unaliased name), its default
+mode, what pattern rules match (`kNone`, `kPath` — the canonical absolute
+path from `Tool::ExtractPath`, `kCommand` — `Tool::PatternSubject` and its
+stages), whether it is path-confined (`out_of_workdir` applies; the tool
+must implement `path_confinement_supported()`/`ExtractPath()`), and default
+deny globs (replaced, not merged, by a layer that sets `deny`). Core then
+parses the operator's slice (`plugins.d/<name>.json` `"permissions"`, lifted
+out before your own config parser sees the file, and shown on your `/config`
+form) and the preset's (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
+against the spec: an unknown key, patterns on a tool that takes none, or
+`out_of_workdir` on a pathless tool is a load error naming the key. One
+tool spanning two kinds of call (edit's `view` is a read) overrides
+`Tool::rule_key_for(input)` to route the milder kind to a sibling's rule.
+
+A plugin whose rules have another shape — per host, per server, per item —
+registers a **`PermissionModel`** instead (`registry.Register(model)`,
+`minimal/tools/permission_model.hpp`): it claims its own tools
+(`Claims`), builds a layer from the operator's and the preset's slice
+(`BuildLayer`, honoring `preset_trusted == false` by only narrowing),
+answers each call (`Resolve` → `{mode, why}`), and describes itself for
+`/permissions` (`Describe`) and `/config` (`DescribeSlice`). Keep its
+defaults in `permission.hpp` too (tools-web's `kDefaultHostMode`, mcp's
+`kDefaultServerMode`, skills' `DefaultSkillAccess`). Either way, a plugin
+may rule only on its own tools — claiming another plugin's is fatal at
+startup — and everything core folds around the answer (project-local
+narrowing, subagent ceilings, run modes, hooks, grants, the advisor, the
+human) cannot be bypassed. Document every key and default under
+`## Permissions` in the plugin's README.
+
 ## The sidecar core (`minimal/sidecar/`)
 
 `src/server/sidecar/` is the shared machinery behind every non-blocking
@@ -501,9 +569,9 @@ Aliases live in the `"aliases"` map of `plugins.json` (client: the same map in
 - Aliasing is the designed way to **resolve name collisions** — duplicate
   registrations are fatal, but applying an alias before registration makes
   both coexist (the canonical example: two plugins both providing `bash`).
-- **Permission keys are never aliased.** `per_tool_overrides`,
-  `allowed_tools`, and Ask-disclosures always use the *original* name, no
-  matter what surface name the model sees.
+- **Permission keys are never aliased.** A preset's `tools:` entries,
+  every permission slice, and Ask-disclosures always use the *original* name,
+  no matter what surface name the model sees.
 - Dangling alias keys (matching nothing) produce startup warnings.
 - **No aliases exist for models** (always `<provider>/<model>`) or agent
   presets (always the `agents/<name>.md` file stem).

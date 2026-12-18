@@ -16,10 +16,7 @@ PendingPermission ParsePermission(const json& payload) {
     if (!payload.is_object()) throw std::invalid_argument("permission payload is not an object");
     PendingPermission request;
     request.tool_name = payload.value("tool_name", "");
-    v1::ToolCategory category = v1::TOOL_CATEGORY_UNSPECIFIED;
-    if (v1::ToolCategory_Parse(payload.value("category", ""), &category)) {
-        request.category = category;
-    }
+    request.plugin = payload.value("plugin", "");
     request.summary = payload.value("summary", "");
     request.complete = payload.value("complete", false);
     request.reason = payload.value("reason", "");

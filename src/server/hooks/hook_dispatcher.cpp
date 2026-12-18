@@ -26,8 +26,8 @@ HookDispatcher::HookDispatcher(common::Logger& logger)
     // The harness's own points. Reserved here, before any plugin loads, so a
     // plugin claiming a core.* name is an ordinary fatal collision (the
     // empty attribution marks these as built-ins, like core tools).
-    RegisterPoint({kPreToolUse, true, {"tool_name", "permission_key", "category"}});
-    RegisterPoint({kPostToolUse, false, {"tool_name", "permission_key", "category"}});
+    RegisterPoint({kPreToolUse, true, {"tool_name", "permission_key", "plugin"}});
+    RegisterPoint({kPostToolUse, false, {"tool_name", "permission_key", "plugin"}});
     RegisterPoint({kUserPromptSubmit, true, {}});
     RegisterPoint({kStop, false, {"stop_reason"}});
     RegisterPoint({kSessionCreated, false, {}});
@@ -36,7 +36,7 @@ HookDispatcher::HookDispatcher(common::Logger& logger)
     RegisterPoint({kPostCompact, false, {"trigger"}});
     RegisterPoint({kSubagentStarted, false, {}});
     RegisterPoint({kSubagentCompleted, false, {"stop_reason"}});
-    RegisterPoint({kPermissionPrompted, false, {"tool_name", "permission_key", "category"}});
+    RegisterPoint({kPermissionPrompted, false, {"tool_name", "permission_key", "plugin"}});
 }
 
 HookDispatcher::~HookDispatcher() {

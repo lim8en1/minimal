@@ -49,9 +49,8 @@ struct McpE2eFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        Write("permissions.json", "{}");  // the mcp model's default is ASK
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/test-model\nallowed_tools: [\"*\"]\n"
+              "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
               "tool_sources:\n  mcp: [\"fake\"]\n---\nYou help.\n");
 
         timeouts.request = request_timeout;
@@ -75,7 +74,7 @@ struct McpE2eFixture {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             dir, config::LoadSettingsConfig(dir / "settings.json"));
         // The mcp plugin's permission model, bound to every preset the way
-        // the plugin registers it (permissions.json leaves its default: Ask).
+        // the plugin registers it (no operator slice: its default, Ask).
         permission_models.SetAttribution("mcp");
         permission_models.Register(mcp::MakeMcpPermissionModel());
         permission_models.ClearAttribution();
@@ -106,7 +105,6 @@ struct McpE2eFixture {
 
         service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
                                                             config::SettingsConfig{},
-                                                            config::PermissionsConfig{},
                                                             common::DefaultLogger());
 
         socket = dir / "test.sock";
@@ -243,7 +241,7 @@ TEST_CASE("tools from a stdio MCP server appear as mcp__server__tool and execute
 }
 
 TEST_CASE("per-server MCP permission policy round-trips over the wire", "[mcp_e2e]") {
-    McpE2eFixture fixture;  // permissions.json leaves the mcp default = ASK
+    McpE2eFixture fixture;  // no mcp slice: the mcp default = ASK
     fixture.Script(testing::ToolUseResponse("call-1", "mcp__fake__echo", {{"text", "hi"}}));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();

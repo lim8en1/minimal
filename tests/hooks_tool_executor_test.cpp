@@ -14,7 +14,6 @@ using namespace minimal;
 using namespace minimal::testing;
 using minimal::tools::PermissionMode;
 using minimal::tools::PermissionRunMode;
-using minimal::tools::ToolCategory;
 
 namespace {
 
@@ -67,8 +66,8 @@ struct Fixture {
     tools::ToolRegistry registry;
     FakeTool* tool = nullptr;
 
-    FakeTool& AddTool(std::string name, ToolCategory category) {
-        auto owned = std::make_unique<FakeTool>(std::move(name), category, "ok");
+    FakeTool& AddTool(std::string name) {
+        auto owned = std::make_unique<FakeTool>(std::move(name), "ok");
         FakeTool* raw = owned.get();
         registry.Register(std::move(owned));
         tool = raw;
@@ -97,10 +96,10 @@ TEST_CASE("a pre_tool_use hook deny becomes an error result and never executes t
     BlockingHook hook{dir, "guarded"};
 
     Fixture f;
-    f.AddTool("read", ToolCategory::ReadOnly);  // policy allows it outright
+    f.AddTool("read");  // policy allows it outright
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal, std::nullopt, std::nullopt, {},
                                  &hook.dispatcher);
     auto ctx = f.Context();
@@ -127,10 +126,10 @@ TEST_CASE("a passing hook leaves the normal path untouched", "[hooks][tool_execu
     (void)dispatcher.Configure(config);
 
     Fixture f;
-    f.AddTool("read", ToolCategory::ReadOnly);
+    f.AddTool("read");
     UnreachablePermissionChecker checker;
 
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal, std::nullopt, std::nullopt, {},
                                  &dispatcher);
     auto ctx = f.Context();
@@ -160,11 +159,10 @@ TEST_CASE("AllowOnly short-circuits BEFORE the hook runs", "[hooks][tool_executo
     (void)hook.dispatcher.Configure(pre_config);
 
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     UnreachablePermissionChecker checker;
 
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {},
                                  PermissionRunMode::AllowOnly, std::nullopt, std::nullopt, {},
@@ -189,11 +187,10 @@ TEST_CASE("permission_prompted fires when an Ask reaches the checker", "[hooks][
     RecordingHook hook{dir};
 
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     AlwaysDenyPermissionChecker checker;  // the human answers "deny"
 
-    tools::PermissionPolicy policy;
-    policy.file_write = PermissionMode::Ask;
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
 
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal,
                                  std::nullopt, std::nullopt, {}, &hook.dispatcher);

@@ -30,8 +30,7 @@ namespace {
 struct HookSessionFixture {
     explicit HookSessionFixture(const std::filesystem::path& dir) : observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.allowed_tools = {"*"};
-        preset.permission_mode = testing::AllowAllPolicy();
+        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
         block_script = dir / "block_prompt.sh";
         std::ofstream out(block_script);
@@ -73,6 +72,9 @@ struct HookSessionFixture {
         loop_config.hooks = dispatcher.get();
         rpc::FinishSessionWiring(params);
 
+        // Every tool the test registered, allowed: resolved here, after
+        // registration, since a tool without a rule would ask.
+        preset.permission_mode = testing::AllowAllPolicy(tools_registry);
         session = std::make_unique<agent::Session>(
             std::move(params), preset, std::move(owned_provider), std::move(owned_store),
             tools_registry, loop_config, observers, common::DefaultLogger());

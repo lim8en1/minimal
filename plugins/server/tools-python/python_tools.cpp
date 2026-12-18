@@ -97,7 +97,6 @@ public:
     PythonExecTool(std::shared_ptr<const common::LiveValue<PythonSettings>> live, InterpreterStore& store)
         : live_(std::move(live)), store_(store) {
         spec_.name = "python_exec";
-        spec_.category = tools::ToolCategory::Execute;
         spec_.definition.name = "python_exec";
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
@@ -402,7 +401,6 @@ public:
     PythonInterruptTool(PythonSettings settings, InterpreterStore& store)
         : settings_(std::move(settings)), store_(store) {
         spec_.name = "python_interrupt";
-        spec_.category = tools::ToolCategory::Execute;
         spec_.definition.name = "python_interrupt";
         spec_.definition.description =
             "Stop work in this session's Python interpreter.\n"
@@ -492,7 +490,6 @@ public:
         spec_.name = "python_output";
         // Pure read of the plugin's own buffers: nothing runs, nothing is
         // written -- polling must not cost a permission prompt.
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = "python_output";
         spec_.definition.description =
             "Check on work running in this session's Python interpreter, without blocking. "
@@ -736,7 +733,6 @@ public:
     PythonInputTool(PythonSettings settings, InterpreterStore& store)
         : settings_(std::move(settings)), store_(store) {
         spec_.name = "python_input";
-        spec_.category = tools::ToolCategory::Execute;
         spec_.definition.name = "python_input";
         spec_.definition.description =
             "Feed stdin of the code running in this session's Python interpreter. A blocking "

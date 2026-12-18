@@ -17,7 +17,6 @@ namespace minimal::tools_search {
 namespace {
 
 using tools::PermissionDisclosure;
-using tools::ToolCategory;
 using tools::ToolContext;
 using tools::ToolResult;
 using tools::ToolSpec;
@@ -35,7 +34,6 @@ class GlobTool : public tools::Tool {
 public:
     explicit GlobTool(std::shared_ptr<const common::LiveValue<SearchSettings>> live) : live_(std::move(live)) {
         spec_.name = "glob";
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Find files by glob pattern (supports *, ?, [...], {a,b} and **); matching "

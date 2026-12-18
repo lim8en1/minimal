@@ -177,8 +177,11 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         const PendingPermission& request = *request_state;
         const int grant_count = static_cast<int>(request.grants.size());
         Elements rows;
-        // The frame's title already says "permission": the tool leads.
-        rows.push_back(text(request.tool_name) | bold | color(theme.ColorFor("attention")));
+        // The frame's title already says "permission": the tool leads, with
+        // the plugin that owns it -- a tool name alone does not say whose.
+        Elements head{text(request.tool_name) | bold | color(theme.ColorFor("attention"))};
+        if (!request.plugin.empty()) head.push_back(text("  " + request.plugin) | Muted(theme));
+        rows.push_back(hbox(std::move(head)));
         const std::size_t summary_row = rows.size();   // the scroll anchor below
         rows.push_back(paragraph(request.summary));
         if (!request.reason.empty()) {

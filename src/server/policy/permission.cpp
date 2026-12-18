@@ -20,19 +20,10 @@ constexpr Spelling<PermissionMode> kModeNames[] = {
     {PermissionMode::Ask, "ask"},
     {PermissionMode::AlwaysDeny, "deny"},
 };
-constexpr Spelling<ToolCategory> kCategoryNames[] = {
-    {ToolCategory::ReadOnly, "read_only"},
-    {ToolCategory::FileWrite, "file_write"},
-    {ToolCategory::Execute, "execute"},
-};
 constexpr Spelling<PermissionRunMode> kRunModeNames[] = {
     {PermissionRunMode::Normal, "normal"},
     {PermissionRunMode::Bypass, "bypass"},
     {PermissionRunMode::AllowOnly, "allow-only"},
-};
-constexpr Spelling<PatternPrecedence> kPrecedenceNames[] = {
-    {PatternPrecedence::Restrictive, "restrictive"},
-    {PatternPrecedence::Specific, "specific"},
 };
 
 // Every enumerator has a row, so the fallback is unreachable for a valid
@@ -64,10 +55,8 @@ std::vector<std::string_view> NamesOf(const Spelling<Enum> (&table)[N]) {
 
 std::vector<std::string_view> mode_names() { return NamesOf(kModeNames); }
 std::vector<std::string_view> run_mode_names() { return NamesOf(kRunModeNames); }
-std::vector<std::string_view> precedence_names() { return NamesOf(kPrecedenceNames); }
 
 std::string_view mode_name(PermissionMode mode) { return NameOf(kModeNames, mode); }
-std::string_view category_name(ToolCategory category) { return NameOf(kCategoryNames, category); }
 std::optional<PermissionMode> mode_from_name(std::string_view name) {
     return ValueOf(kModeNames, name);
 }
@@ -75,68 +64,17 @@ std::string_view run_mode_name(PermissionRunMode mode) { return NameOf(kRunModeN
 std::optional<PermissionRunMode> run_mode_from_name(std::string_view name) {
     return ValueOf(kRunModeNames, name);
 }
-std::string_view precedence_name(PatternPrecedence precedence) {
-    return NameOf(kPrecedenceNames, precedence);
-}
-std::optional<PatternPrecedence> precedence_from_name(std::string_view name) {
-    return ValueOf(kPrecedenceNames, name);
+
+std::string rule_text(std::string_view where, std::string_view key, PermissionMode mode) {
+    std::string out(where);
+    out += ": ";
+    out += key;
+    out += '=';
+    out += mode_name(mode);
+    return out;
 }
 
 namespace {
-
-// The pattern half of mode_for: most_restrictive over every MATCHING rule for
-// this key. nullopt = no match (the caller keeps the category default).
-// `glob` (optional) receives the rule that decided -- the first rule holding
-// the folded mode -- for the explanation.
-std::optional<PermissionMode> FoldPatterns(const std::vector<PermissionPatternRule>& rules,
-                                           const std::string& subject, bool slash_terminates,
-                                           std::string* glob = nullptr) {
-    std::optional<PermissionMode> folded;
-    for (const auto& rule : rules) {
-        if (GlobMatch(rule.glob, subject, slash_terminates)) {
-            if (!folded || rule.mode < *folded) {
-                folded = rule.mode;
-                if (glob != nullptr) *glob = rule.glob;
-            }
-        }
-    }
-    return folded;
-}
-
-std::optional<PermissionMode> layer_category_mode(const PermissionOverrideLayer& layer,
-                                                   ToolCategory category) {
-    switch (category) {
-        case ToolCategory::ReadOnly:  return layer.read_only;
-        case ToolCategory::FileWrite: return layer.file_write;
-        case ToolCategory::Execute:   return layer.execute;
-    }
-    return std::nullopt;  // unreachable
-}
-
-std::optional<PermissionMode> layer_tool_mode(const PermissionOverrideLayer& layer,
-                                               std::string_view tool_name) {
-    if (auto it = layer.per_tool_overrides.find(std::string(tool_name));
-        it != layer.per_tool_overrides.end()) {
-        return it->second;
-    }
-    return std::nullopt;
-}
-
-PermissionMode hardcoded_category_default(ToolCategory category) {
-    static const PermissionPolicy defaults{};
-    switch (category) {
-        case ToolCategory::ReadOnly:  return defaults.read_only;
-        case ToolCategory::FileWrite: return defaults.file_write;
-        case ToolCategory::Execute:   return defaults.execute;
-    }
-    return PermissionMode::Ask;  // unreachable; fail closed
-}
-
-std::optional<PermissionMode> fold_optional(std::optional<PermissionMode> a,
-                                            std::optional<PermissionMode> b) {
-    if (a && b) return most_restrictive(*a, *b);
-    return a ? a : b;
-}
 
 // Literal characters in a glob: what "more specific" means. An escaped
 // character counts as one literal; wildcards count as nothing.
@@ -153,11 +91,10 @@ std::size_t Specificity(std::string_view glob) {
     return literal;
 }
 
-// The Specific-precedence winner among the rules matching `subject`: any
-// matching deny wins; otherwise the most specific match (ties: stricter).
-std::optional<PermissionMode> WinSpecific(const std::vector<PermissionPatternRule>& rules,
-                                          const std::string& subject, bool slash_terminates,
-                                          std::string* glob) {
+// The winner among the rules matching `subject`: any matching deny wins;
+// otherwise the most specific match (ties: stricter).
+const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& rules,
+                                    const std::string& subject, bool slash_terminates) {
     const PermissionPatternRule* best = nullptr;
     for (const auto& rule : rules) {
         if (!GlobMatch(rule.glob, subject, slash_terminates)) continue;
@@ -177,261 +114,150 @@ std::optional<PermissionMode> WinSpecific(const std::vector<PermissionPatternRul
             best = &rule;
         }
     }
-    if (best == nullptr) return std::nullopt;
-    if (glob != nullptr) *glob = best->glob;
-    return best->mode;
+    return best;
 }
 
+std::string Quote(std::string_view glob, PermissionMode mode) {
+    return "pattern `" + std::string(glob) + "`=" + std::string(mode_name(mode));
+}
 
+// One ModeRule against one subject set. `key` names the rule in the
+// explanation ("preset: bash=deny").
+PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
+                        const PatternSubjects& subjects, bool subject_is_path,
+                        std::string& why) {
+    why = rule_text(rule.source, key, rule.mode);
+    if (rule.patterns.empty() ||
+        (!subjects.whole && subjects.stages.empty() && subjects.restrict_only.empty())) {
+        return rule.mode;
+    }
+    // Each subject gets ONE winner. Combination: any deny -> deny; any ask ->
+    // ask; allow only when the allow path is open (the whole subject for
+    // unstaged tools, every stage for staged ones). The whole line of a
+    // compound command still counts for ask/deny -- rules like `* | sh` are
+    // written against it -- but never vouches for allow.
+    std::optional<PermissionMode> restrictive;
+    std::string restrictive_why;
+    auto note = [&](PermissionMode mode, const std::string& glob) {
+        if (!restrictive || mode < *restrictive) {
+            restrictive = mode;
+            restrictive_why = Quote(glob, mode);
+        }
+    };
+    bool all_allowed = subjects.allow_eligible;
+    std::string allow_why;
+    auto judge = [&](const std::string& subject, bool can_allow) {
+        const PermissionPatternRule* winner = Winner(rule.patterns, subject, subject_is_path);
+        if (winner == nullptr) {
+            if (can_allow) all_allowed = false;
+            return;
+        }
+        if (winner->mode == PermissionMode::AlwaysAllow) {
+            if (can_allow) allow_why = Quote(winner->glob, winner->mode);
+            return;
+        }
+        note(winner->mode, winner->glob);
+        if (can_allow) all_allowed = false;
+    };
+    if (subjects.stages.empty()) {
+        if (subjects.whole) {
+            judge(*subjects.whole, /*can_allow=*/true);
+        } else {
+            all_allowed = false;
+        }
+    } else {
+        for (const auto& stage : subjects.stages) judge(stage, /*can_allow=*/true);
+        if (subjects.whole && subjects.stages.size() > 1) judge(*subjects.whole, false);
+        if (subjects.stages.size() > 1) allow_why = "every command matches an allow pattern";
+    }
+    // Restrictive-only spellings: ask/deny rules match them, allow rules
+    // never do (they could only widen through them).
+    for (const auto& spelling : subjects.restrict_only) {
+        if (const auto* winner = Winner(rule.patterns, spelling, subject_is_path);
+            winner != nullptr && winner->mode != PermissionMode::AlwaysAllow) {
+            note(winner->mode, winner->glob);
+        }
+    }
+    if (restrictive) {
+        why = restrictive_why;
+        return *restrictive;
+    }
+    if (all_allowed && !allow_why.empty()) {
+        why = allow_why;
+        return PermissionMode::AlwaysAllow;
+    }
+    return rule.mode;
+}
+
+const ToolRule* RuleFor(const PermissionPolicy& policy, std::string_view key) {
+    const auto it = policy.tools.find(std::string(key));
+    return it == policy.tools.end() ? nullptr : &it->second;
+}
+
+// Folds the operator-only answer of an untrusted preset's policy over `mode`.
+template <typename Resolve>
+PermissionMode FoldOperatorOnly(const PermissionPolicy& policy, PermissionMode mode,
+                                std::string& why, Resolve&& resolve) {
+    if (!policy.operator_only) return mode;
+    std::string operator_why;
+    const PermissionMode floor = resolve(*policy.operator_only, operator_why);
+    if (floor < mode) {
+        why = "project preset may only narrow: " + operator_why;
+        return floor;
+    }
+    return mode;
+}
 
 }  // namespace
 
-std::string rule_text(std::string_view where, std::string_view key, PermissionMode mode) {
-    std::string out(where);
-    out += ": ";
-    out += key;
-    out += '=';
-    out += mode_name(mode);
-    return out;
-}
-
-PermissionPolicy::ToolResolution PermissionPolicy::resolve_tool(std::string_view tool_name,
-                                                                ToolCategory category) const {
-    const std::string_view cat = category_name(category);
-    if (!layers) {
-        // Flat (directly constructed) policy: the exact entry, else the category.
-        std::optional<PermissionMode> exact;
-        if (auto it = per_tool_overrides.find(std::string(tool_name));
-            it != per_tool_overrides.end()) {
-            exact = it->second;
-        }
-        PermissionMode base = PermissionMode::Ask;  // fail closed
-        switch (category) {
-            case ToolCategory::ReadOnly:  base = read_only; break;
-            case ToolCategory::FileWrite: base = file_write; break;
-            case ToolCategory::Execute:   base = execute; break;
-        }
-        const PermissionMode mode = exact.value_or(base);
-        return {mode, exact, std::nullopt,
-                exact ? rule_text("per-tool rule", tool_name, mode)
-                      : rule_text("category", cat, mode)};
-    }
-
-    const auto& preset = layers->preset;
-    const auto& global = layers->global;
-    const auto global_tool = layer_tool_mode(global, tool_name);
-    const auto global_category = layer_category_mode(global, category);
-    const PermissionMode global_only =
-        global_tool.value_or(global_category.value_or(hardcoded_category_default(category)));
-    const std::string global_only_text =
-        global_tool      ? rule_text("permissions.json", tool_name, *global_tool)
-        : global_category ? rule_text("permissions.json fallback", cat, *global_category)
-                          : rule_text("default", cat, global_only);
-
-    const auto preset_tool = layer_tool_mode(preset, tool_name);
-    const auto preset_category = layer_category_mode(preset, category);
-
-    if (!layers->preset_trusted) {
-        // Resolve as if the preset were absent, then let the preset's own
-        // opinion (its per-tool rule, else its category) only narrow.
-        const auto clamp = preset_tool ? preset_tool : preset_category;
-        std::string source = global_only_text;
-        if (clamp && *clamp < global_only) {
-            source = preset_tool ? rule_text("project preset", tool_name, *clamp)
-                                 : rule_text("project preset", cat, *clamp);
-        }
-        return {global_only, global_tool, clamp, std::move(source)};
-    }
-    if (preset_tool) {
-        return {*preset_tool, preset_tool, std::nullopt,
-                rule_text("preset", tool_name, *preset_tool)};
-    }
-    // Neither a blanket preset category nor a specific global rule may widen
-    // the other: when both speak they fold.
-    if (preset_category && global_tool) {
-        const PermissionMode mode = most_restrictive(*preset_category, *global_tool);
-        return {mode, global_tool, std::nullopt,
-                *preset_category <= *global_tool
-                    ? rule_text("preset", cat, *preset_category) + " (stricter than " +
-                          rule_text("permissions.json", tool_name, *global_tool) + ")"
-                    : rule_text("permissions.json", tool_name, *global_tool) +
-                          " (stricter than " + rule_text("preset", cat, *preset_category) + ")"};
-    }
-    if (preset_category) {
-        return {*preset_category, global_tool, std::nullopt,
-                rule_text("preset", cat, *preset_category)};
-    }
-    return {global_only, global_tool, std::nullopt, global_only_text};
-}
-
-PermissionMode PermissionPolicy::mode_for(std::string_view tool_name, ToolCategory category) const {
-    const auto r = resolve_tool(tool_name, category);
-    return r.clamp ? most_restrictive(r.base, *r.clamp) : r.base;
-}
-
-PermissionMode PermissionPolicy::mode_for(std::string_view tool_name, ToolCategory category,
-                                          const std::optional<std::string>& subject,
-                                          bool subject_is_path) const {
-    PatternSubjects subjects;
-    subjects.whole = subject;
-    return mode_for(tool_name, category, subjects, subject_is_path);
-}
-
-PermissionMode PermissionPolicy::mode_for(std::string_view tool_name, ToolCategory category,
-                                          const PatternSubjects& subjects, bool subject_is_path,
-                                          std::string* reason) const {
-    const auto resolution = resolve_tool(tool_name, category);
-    std::string why = resolution.source;
-    // Every exit folds the untrusted preset's narrowing last.
-    auto finish = [&](PermissionMode mode) {
-        if (resolution.clamp && *resolution.clamp < mode) {
-            mode = *resolution.clamp;
-            why = rule_text("project preset", tool_name, mode);
-        }
-        if (reason != nullptr) *reason = std::move(why);
-        return mode;
-    };
-
-    const auto rules_it = pattern_overrides.find(std::string(tool_name));
-    if (rules_it == pattern_overrides.end() ||
-        (!subjects.whole && subjects.stages.empty() && subjects.restrict_only.empty())) {
-        return finish(resolution.base);
-    }
-    const std::vector<PermissionPatternRule>& rules = rules_it->second;
-
-    // The pattern verdict, if any rule speaks for this invocation.
-    std::optional<PermissionMode> pattern;
-    std::string pattern_why;
-    auto quote = [](std::string_view glob, PermissionMode mode) {
-        return "pattern `" + std::string(glob) + "`=" + std::string(mode_name(mode));
-    };
-    // Restrictive-only spellings: ask/deny rules match them, allow rules
-    // never do (they could only widen through them).
-    auto fold_restrictive = [&](const std::string& subject) {
-        std::string glob;
-        if (auto mode = FoldPatterns(rules, subject, subject_is_path, &glob);
-            mode && *mode != PermissionMode::AlwaysAllow) {
-            if (!pattern || *mode < *pattern) {
-                pattern = *mode;
-                pattern_why = quote(glob, *mode);
-            }
-        }
-    };
-    if (pattern_precedence == PatternPrecedence::Specific) {
-        // Each subject gets ONE winner (deny first, then most specific).
-        // Combination: any deny -> deny; any ask -> ask; allow only when the
-        // allow path is open (the whole subject for unstaged tools, every
-        // stage for staged ones). The whole line of a compound command still
-        // counts for ask/deny -- rules like `* | sh` are written against it.
-        std::optional<PermissionMode> restrictive;
-        std::string restrictive_why;
-        auto note = [&](PermissionMode mode, const std::string& glob) {
-            if (!restrictive || mode < *restrictive) {
-                restrictive = mode;
-                restrictive_why = quote(glob, mode);
-            }
-        };
-        bool all_allowed = subjects.allow_eligible;
-        std::string allow_why;
-        auto judge = [&](const std::string& subject, bool can_allow) {
-            std::string glob;
-            const auto winner = WinSpecific(rules, subject, subject_is_path, &glob);
-            if (!winner) {
-                if (can_allow) all_allowed = false;
-                return;
-            }
-            if (*winner == PermissionMode::AlwaysAllow) {
-                if (can_allow) allow_why = quote(glob, *winner);
-                return;
-            }
-            note(*winner, glob);
-            if (can_allow) all_allowed = false;
-        };
-        if (subjects.stages.empty()) {
-            if (subjects.whole) {
-                judge(*subjects.whole, /*can_allow=*/true);
-            } else {
-                all_allowed = false;
-            }
-        } else {
-            for (const auto& stage : subjects.stages) judge(stage, /*can_allow=*/true);
-            if (subjects.whole && subjects.stages.size() > 1) judge(*subjects.whole, false);
-            if (subjects.stages.size() > 1) allow_why = "every command matches an allow pattern";
-        }
-        for (const auto& spelling : subjects.restrict_only) fold_restrictive(spelling);
-        if (restrictive && (!pattern || *restrictive < *pattern)) {
-            pattern = restrictive;
-            pattern_why = restrictive_why;
-        }
-        if (!pattern && all_allowed && !allow_why.empty()) {
-            pattern = PermissionMode::AlwaysAllow;
-            pattern_why = allow_why;
-        }
-    } else if (subjects.stages.empty() && subjects.allow_eligible) {
-        // No staged view: every matching rule on the whole subject folds.
-        if (subjects.whole) {
-            std::string glob;
-            pattern = FoldPatterns(rules, *subjects.whole, subject_is_path, &glob);
-            if (pattern) pattern_why = quote(glob, *pattern);
-        }
-        for (const auto& spelling : subjects.restrict_only) fold_restrictive(spelling);
+PermissionMode PermissionPolicy::mode_for(std::string_view key, const PatternSubjects& subjects,
+                                          bool subject_is_path, std::string* reason) const {
+    std::string why;
+    PermissionMode mode = PermissionMode::Ask;
+    if (const ToolRule* rule = RuleFor(*this, key)) {
+        mode = Evaluate(rule->call, key, subjects, subject_is_path, why);
     } else {
-        // The restrictive half: ask/deny rules match the whole line or ANY
-        // stage. A rule the operator wrote against the raw line keeps its
-        // meaning, and a per-stage deny (`"rm *": deny`) catches a stage
-        // hiding mid-pipeline. Allow never folds here: its reach is the
-        // conjunction below only -- a stage matching an allow rule must not
-        // vouch for the stages that do not.
-        if (subjects.whole) fold_restrictive(*subjects.whole);
-        for (const auto& stage : subjects.stages) fold_restrictive(stage);
-        for (const auto& spelling : subjects.restrict_only) fold_restrictive(spelling);
-
-        // The permissive half: allow is a CONJUNCTION over stages -- every
-        // stage must match some allow rule. The whole-line subject is not
-        // consulted: an allow rule's reach is per program, never the
-        // unstructured line. Skipped when the tool could not vouch for the
-        // decomposition (allow_eligible = false: a stage writes a file, or
-        // the parse is shaky), so `"git status": allow` never rides
-        // `git status > f`.
-        if (!pattern && subjects.allow_eligible && !subjects.stages.empty()) {
-            const bool all_allowed =
-                std::all_of(subjects.stages.begin(), subjects.stages.end(),
-                            [&](const std::string& stage) {
-                                const auto mode = FoldPatterns(rules, stage, subject_is_path);
-                                return mode && *mode == PermissionMode::AlwaysAllow;
-                            });
-            if (all_allowed) {
-                pattern = PermissionMode::AlwaysAllow;
-                pattern_why = "every command matches an allow pattern";
-            }
-        }
+        why = "no permission rule for " + std::string(key);
     }
-
-    if (!pattern) return finish(resolution.base);
-    // A matching pattern replaces the category default but FOLDS with an
-    // exact per-tool rule: a scalar `bash: allow` cannot defeat a matching
-    // deny (the dotenv defaults), and a per-tool deny is a kill switch no
-    // pattern allow lifts. This used to hold only on the unstaged path -- the
-    // staged one returned before consulting the exact rule, so real bash ran
-    // `git status` under `bash: deny` + `"git *": allow`.
-    if (resolution.exact && *resolution.exact < *pattern) {
-        why = rule_text("per-tool rule", tool_name, *resolution.exact) + " (over " +
-              pattern_why + ")";
-        return finish(*resolution.exact);
-    }
-    why = std::move(pattern_why);
-    return finish(*pattern);
+    mode = FoldOperatorOnly(*this, mode, why, [&](const PermissionPolicy& floor, std::string& w) {
+        return floor.mode_for(key, subjects, subject_is_path, &w);
+    });
+    if (reason != nullptr) *reason = std::move(why);
+    return mode;
 }
 
-bool PermissionPolicy::ask_pattern_matches(std::string_view tool_name,
-                                           const PatternSubjects& subjects,
+PermissionMode PermissionPolicy::outside_mode_for(
+    std::string_view key, const std::optional<std::filesystem::path>& absolute,
+    std::string* reason) const {
+    std::string why;
+    PermissionMode mode = PermissionMode::Ask;
+    const ToolRule* rule = RuleFor(*this, key);
+    if (rule != nullptr && rule->outside) {
+        PatternSubjects subjects;
+        if (absolute) subjects.whole = absolute->string();
+        mode = Evaluate(*rule->outside, std::string(key) + " outside the project", subjects,
+                        /*subject_is_path=*/true, why);
+    } else {
+        why = "no outside-the-project rule for " + std::string(key);
+    }
+    mode = FoldOperatorOnly(*this, mode, why, [&](const PermissionPolicy& floor, std::string& w) {
+        return floor.outside_mode_for(key, absolute, &w);
+    });
+    if (reason != nullptr) *reason = std::move(why);
+    return mode;
+}
+
+bool PermissionPolicy::ask_pattern_matches(std::string_view key, const PatternSubjects& subjects,
                                            bool subject_is_path) const {
-    const auto it = pattern_overrides.find(std::string(tool_name));
-    if (it == pattern_overrides.end()) return false;
+    if (operator_only && operator_only->ask_pattern_matches(key, subjects, subject_is_path)) {
+        return true;
+    }
+    const ToolRule* rule = RuleFor(*this, key);
+    if (rule == nullptr) return false;
     auto matches = [&](const std::string& subject) {
-        for (const auto& rule : it->second) {
-            if (rule.mode == PermissionMode::Ask &&
-                GlobMatch(rule.glob, subject, subject_is_path)) {
+        for (const auto& pattern : rule->call.patterns) {
+            if (pattern.mode == PermissionMode::Ask &&
+                GlobMatch(pattern.glob, subject, subject_is_path)) {
                 return true;
             }
         }
@@ -447,104 +273,10 @@ bool PermissionPolicy::ask_pattern_matches(std::string_view tool_name,
     return false;
 }
 
-bool PermissionPolicy::per_tool_denies(std::string_view tool_name) const {
-    constexpr auto kDeny = PermissionMode::AlwaysDeny;
-    if (!layers) {
-        const auto it = per_tool_overrides.find(std::string(tool_name));
-        return it != per_tool_overrides.end() && it->second == kDeny;
-    }
-    const auto global_tool = layer_tool_mode(layers->global, tool_name);
-    const auto preset_tool = layer_tool_mode(layers->preset, tool_name);
-    if (!layers->preset_trusted) return global_tool == kDeny || preset_tool == kDeny;
-    return preset_tool ? *preset_tool == kDeny : global_tool == kDeny;
-}
-
-PermissionPolicy::PerToolRules PermissionPolicy::per_tool_rules(std::string_view tool_name) const {
-    PerToolRules rules;
-    if (!layers) {
-        if (auto it = per_tool_overrides.find(std::string(tool_name));
-            it != per_tool_overrides.end()) {
-            rules.flat = it->second;
-        }
-        return rules;
-    }
-    rules.layered = true;
-    rules.preset_trusted = layers->preset_trusted;
-    rules.preset = layer_tool_mode(layers->preset, tool_name);
-    rules.global = layer_tool_mode(layers->global, tool_name);
-    return rules;
-}
-
-PermissionMode resolve_permission_chain(const std::string& tool_name, ToolCategory category,
-                                         const PermissionOverrideLayer& preset,
-                                         const PermissionOverrideLayer& global) {
-    // The one implementation: PermissionPolicy's layered resolution, trusted.
-    PermissionPolicy policy;
-    policy.layers = std::make_shared<const ToolModeLayers>(ToolModeLayers{preset, global, true});
-    return policy.mode_for(tool_name, category);
-}
-
-PermissionMode resolve_out_of_workdir_chain(const PermissionOverrideLayer& preset,
-                                             const PermissionOverrideLayer& global) {
-    if (preset.out_of_workdir) return *preset.out_of_workdir;
-    if (global.out_of_workdir) return *global.out_of_workdir;
-    return PermissionMode::Ask;
-}
-
-PermissionMode resolve_network_chain(const PermissionOverrideLayer& preset,
-                                      const PermissionOverrideLayer& global) {
-    if (preset.network) return *preset.network;
-    if (global.network) return *global.network;
-    return PermissionMode::Ask;
-}
-
-
-void merge_pattern_layers(
-    const PermissionOverrideLayer& preset, const PermissionOverrideLayer& global,
-    std::unordered_map<std::string, std::vector<PermissionPatternRule>>& out_patterns,
-    std::vector<PermissionPatternRule>& out_ood_patterns) {
-    out_patterns = global.pattern_overrides;
-    for (const auto& [key, rules] : preset.pattern_overrides) {
-        auto& out = out_patterns[key];  // absent key: the preset's rules are it
-        for (const auto& rule : rules) {
-            // Same glob: the preset (trusted by the time it gets here) wins.
-            bool replaced = false;
-            for (auto& existing : out) {
-                if (existing.glob == rule.glob) {
-                    existing = rule;
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) out.push_back(rule);
-        }
-    }
-    out_ood_patterns = global.out_of_workdir_patterns;
-    for (const auto& rule : preset.out_of_workdir_patterns) {
-        bool replaced = false;
-        for (auto& existing : out_ood_patterns) {
-            if (existing.glob == rule.glob) {
-                existing = rule;
-                replaced = true;
-                break;
-            }
-        }
-        if (!replaced) out_ood_patterns.push_back(rule);
-    }
-}
-
-std::unordered_map<std::string, std::vector<PermissionPatternRule>> default_pattern_rules(
-    const std::vector<std::string>& dotenv_protected_permission_keys) {
-    // Tools that opted into Tool::default_dotenv_protected() deny dotenv
-    // files by default; matched against the canonical absolute path, so
-    // "**/" covers every depth including the project root.
-    const PermissionPatternRule dotenv_exact{"**/.env", PermissionMode::AlwaysDeny};
-    const PermissionPatternRule dotenv_suffix{"**/.env.*", PermissionMode::AlwaysDeny};
-    std::unordered_map<std::string, std::vector<PermissionPatternRule>> rules;
-    for (const auto& key : dotenv_protected_permission_keys) {
-        rules[key] = {dotenv_exact, dotenv_suffix};
-    }
-    return rules;
+bool PermissionPolicy::has_patterns(std::string_view key) const {
+    if (operator_only && operator_only->has_patterns(key)) return true;
+    const ToolRule* rule = RuleFor(*this, key);
+    return rule != nullptr && !rule->call.patterns.empty();
 }
 
 }  // namespace minimal::tools
