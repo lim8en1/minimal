@@ -185,7 +185,7 @@ plugin.
 | `timeout_s` | int | `120` — default per-command timeout, seconds |
 | `max_timeout_s` | int | `600` — ceiling on a model-supplied `timeout`; must be ≥ `timeout_s` |
 | `background_max_timeout_s` | int | `21600` (6 h) — ceiling for background commands; must be ≥ `timeout_s` |
-| `max_background_tasks` | int | `4` — per-session cap on live background tasks |
+| `max_background_tasks` | int | `32` — per-session cap on live background tasks |
 | `max_output_bytes` | int | `65536` (64 KiB) — bounds the persisted result (start and end kept; the whole output is spilled) |
 | `max_file_size_bytes` | int | `1073741824` (1 GiB) — RLIMIT_FSIZE backstop |
 | `memory_max_percent` | int | `50` — per-command memory ceiling, percent of RAM: each command runs in a transient `systemd-run --user --scope` with `MemoryMax`, so a runaway is OOM-killed alone instead of oomd killing the server's whole cgroup (terminal/tmux scope). Linux with a user systemd manager only; elsewhere ignored. `0` = off |
