@@ -63,7 +63,7 @@ field is optional; non-positive values fall back to defaults.
   "timeout_s": 120,
   "max_timeout_s": 600,
   "background_max_timeout_s": 21600,
-  "max_background_tasks": 4,
+  "max_background_tasks": 32,
   "max_output_bytes": 65536,
   "max_file_size_bytes": 1073741824,
   "shell": "/bin/sh",
@@ -76,7 +76,7 @@ field is optional; non-positive values fall back to defaults.
 | `timeout_s` | `120` | Wall-clock cap per invocation, seconds; the whole process group is killed at the deadline. The model-facing `timeout` tool input uses the same unit. |
 | `max_timeout_s` | `600` | Ceiling on the model-supplied `timeout`. A model may ask for longer than the default (a build is not `ls`) but not without bound. |
 | `background_max_timeout_s` | `21600` (6 h) | Detached tasks' own ceiling — generous, because long-running work (a build, a test suite, a headless agent run) is the point of the mode. A task with no `timeout` gets this ceiling itself. |
-| `max_background_tasks` | `4` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
+| `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
 | `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names. Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |

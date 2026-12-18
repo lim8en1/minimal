@@ -26,9 +26,11 @@ inline constexpr std::chrono::milliseconds kDefaultMaxTimeout = std::chrono::min
 // them at minutes throws the work away. Still bounded -- nothing runs forever
 // on the operator's machine. A task given no timeout gets this.
 inline constexpr std::chrono::milliseconds kDefaultBackgroundMaxTimeout = std::chrono::hours(6);
-// Live background tasks per session: a dev server, a watcher, a long build at
-// once; past it the model is told, not queued.
-inline constexpr int kDefaultMaxBackgroundTasks = 4;
+// Live background tasks per session; past it the model is told, not queued.
+// Sized for fan-out, not for a dev server and a watcher: a review-lead runs a
+// headless review per unit at once, and a cap of 4 turned a 12-unit review
+// into three waves of waiting.
+inline constexpr int kDefaultMaxBackgroundTasks = 32;
 // The persisted result's cap (the model's view); live streaming is uncapped.
 // Sized for a context window, not a disk: dense output (paths, hex, JSON)
 // runs 1-2 bytes per token, so this is ~16-32k tokens. Past it the start and
