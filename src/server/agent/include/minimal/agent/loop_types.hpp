@@ -74,6 +74,11 @@ struct LoopConfig {
     // configs, whose summarizer then adds its tool to its own request (a cache
     // miss, nothing worse).
     std::vector<llm::ToolDefinition> strategy_tools;
+    // The permissions section appended to the system prompt, for the tools
+    // the request offers (surface names); empty for none. The session renders
+    // it while its run mode is AllowOnly (ToolExecutor::DescribeAllowOnly).
+    // Called per request, so a run-mode or preset change shows at once.
+    std::function<std::string(const std::vector<std::string>& tool_names)> permissions_note;
     std::map<std::string, std::string> strategy_tool_replies;
     int max_retries = 3;
     int max_turns = 0;  // 0 = unbounded; subagents bound their own life
