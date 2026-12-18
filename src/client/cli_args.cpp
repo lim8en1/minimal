@@ -92,7 +92,7 @@ std::string UsageText() {
            "                              (default: unix://<data dir>/server.sock;\n"
            "                               a bare path pairs with minimal-server --listen)\n"
            "      --agent PRESET        agent preset (default: settings.json); with --resume\n"
-           "                              it applies to the resumed turn only (requires -p)\n"
+           "                              it replaces the stored one (requires -p)\n"
            "      --model P/M           provider/model (default: settings.json\n"
            "                              default_model, or this project's last pick)\n"
            "      --output-format FMT   text (default), jsonl, or result (only the turn's\n"
@@ -429,14 +429,14 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
     }
     if (!headless && !parsed.headless.resume_session_id.empty()) {
         // LEGAL now: the TUI opens the stored session -- attaching when it is
-        // live, reviving it from the transcript when it is not. What stays
-        // headless-only is the per-turn override pair: the stored row's
-        // preset/model govern the session, and a TUI resume has no single turn
-        // to borrow --agent/--model FOR (the headless resume does; see
-        // RunHeadless's TurnOverrides).
+        // live, reviving it from the transcript when it is not. --agent/--model
+        // stay headless-only: a LIVE session the TUI attaches to has no resume
+        // request to carry them, and /agent //model in the opened tab do the
+        // same job either way.
         if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty()) {
             parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--agent/--model apply to a headless resume turn only: add -p";
+            parsed.error = "--agent/--model with --resume need -p; in the TUI, switch with "
+                           "/agent or /model once the session is open";
             return parsed;
         }
     }
@@ -446,9 +446,9 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                        "subscriptions today";
         return parsed;
     }
-    // --resume + --agent is legal: the stored row's preset still governs the
-    // session, but --agent borrows the named preset for the one turn a
-    // headless resume runs (SessionClient::TurnOverrides).
+    // --resume + --agent is legal headless: the named preset replaces the
+    // stored one, durably (the way back into a session whose preset was
+    // deleted), exactly as --model replaces the stored model.
     parsed.action = headless ? ParsedArgs::Action::Headless : ParsedArgs::Action::Tui;
     return parsed;
 }
