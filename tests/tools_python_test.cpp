@@ -1716,12 +1716,13 @@ TEST_CASE("python_output lists tasks, slices output, and greps",
     const auto id = ack.substr(0, ack.find(' '));
     CHECK(id.rfind("py-", 0) == 0);
 
-    // Listing: the running task, with its live tail. The tail needs the
-    // print to have run AND drained, so poll briefly.
+    // Listing: the running task, with its live tail. The tail needs BOTH
+    // prints to have run AND drained -- the two lines can drain separately,
+    // and the grep below reads the second -- so poll for the last one.
     decltype(f.Output(nlohmann::json::object())) listing = f.Output(nlohmann::json::object());
     WaitFor([&] {
         listing = f.Output(nlohmann::json::object());
-        return listing.result.content_text.find("progress-line") != std::string::npos;
+        return listing.result.content_text.find("error-line") != std::string::npos;
     }, std::chrono::seconds(10));
     REQUIRE_FALSE(listing.result.is_error);
     CHECK(listing.result.content_text.find(id + " -- running") != std::string::npos);
