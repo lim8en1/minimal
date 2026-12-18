@@ -13,14 +13,14 @@ jq -n --arg t "$text" '{text: $t}' \
 stdout is the result, one JSON line. Exit codes: 0 result · 7 the node
 refused, reason on stderr (do not retry unchanged) · 65 input not JSON or
 fails `input_schema` · 6 no result (preset lacks `tool_choice: required`) ·
-2 turn ceiling.
+2 turn ceiling · 3 model error · 69 no server.
 
 **Preset** (`agents/<name>.md`; see `examples/agents/node-extract.md`):
 
 ```yaml
 hidden: true
 tool_choice: required
-allowed_tools: [submit_result, report_failure]  # + tools it needs
+tools: [submit_result, report_failure]  # + tools it needs
 tool_config:
   node:
     input_schema: {...}    # optional, draft-7
