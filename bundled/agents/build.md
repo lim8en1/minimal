@@ -8,7 +8,7 @@ plugins:
   - tools-bash
   - memory
   - signals-message
-  - skills: [prompt-writing-and-qa]
+  - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 tool_sources: {}
 ---
 
