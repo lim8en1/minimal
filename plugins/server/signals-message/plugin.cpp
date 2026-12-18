@@ -1,15 +1,16 @@
-// signals-message -- the bundled message_session tool, the first producer on
-// the core.signals service. Ships ENABLED (unlike session-titler it spends no
-// tokens unprompted and its default permission is Ask): cross-session
-// messaging is the v1 of agent-to-agent exchange, gated twice -- the sender
-// by this tool's permission mode, the receiver by its own "sessions"
-// subscription at start.
+// signals-message -- cross-session talk: message_session (the first producer
+// on the core.signals service) and search_sessions (who is there to talk to).
+// Ships ENABLED (unlike session-titler it spends no tokens unprompted and
+// message_session's default permission is Ask): gated twice -- the sender by
+// the tool's permission mode, the receiver by its "sessions" subscription,
+// which every session holds by default (settings.json session_messages).
 
 #include <memory>
 
 #include "minimal/plugins/plugin_abi.h"
 
 #include "message_tool.hpp"
+#include "session_search_tool.hpp"
 
 extern "C" {
 
@@ -22,6 +23,7 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     // registry is main-owned and outlives every session and tool call.
     registry.Register(
         minimal::signals_message::MakeMessageSessionTool(context.services));
+    registry.Register(minimal::signals_message::MakeSearchSessionsTool(context.services));
 }
 
 }  // extern "C"
