@@ -141,6 +141,8 @@ public:
     virtual void PersistSubagentModel(const std::optional<std::string>& provider_model) {
         (void)provider_model;
     }
+    // The preset the session runs on (/agent), so a resume reopens on it.
+    virtual void PersistAgentPreset(const std::string& agent_preset) { (void)agent_preset; }
 };
 
 }  // namespace minimal::session

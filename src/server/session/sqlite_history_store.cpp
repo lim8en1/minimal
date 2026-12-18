@@ -69,4 +69,8 @@ void SqliteHistoryStore::PersistSubagentModel(const std::optional<std::string>& 
     db_.UpdateSessionSubagentModel(session_id_, provider_model);
 }
 
+void SqliteHistoryStore::PersistAgentPreset(const std::string& agent_preset) {
+    db_.UpdateSessionAgentPreset(session_id_, agent_preset);
+}
+
 }  // namespace minimal::session

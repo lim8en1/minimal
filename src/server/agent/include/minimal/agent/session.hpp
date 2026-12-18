@@ -162,7 +162,8 @@ struct SessionParams {
     std::optional<config::ModelRef> subagent_model_override;
     // Both overrides are persisted through the session's HistoryStore
     // (PersistModelOverride/PersistSubagentModel) when changed at runtime, and
-    // so is a /rename (HistoryStore::Rename).
+    // so are an /agent switch (PersistAgentPreset) and a /rename
+    // (HistoryStore::Rename).
     // The rendered project-context section (AGENTS.md/CLAUDE.md), loaded by the
     // registry from project_root -- a SESSION property, not a preset one, so a
     // mid-session /agent switch cannot drop the project's instructions. The

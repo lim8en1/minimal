@@ -50,6 +50,7 @@ public:
     bool Rename(const std::string& name) override;
     void PersistModelOverride(const std::optional<std::string>& provider_model) override;
     void PersistSubagentModel(const std::optional<std::string>& provider_model) override;
+    void PersistAgentPreset(const std::string& agent_preset) override;
 
 private:
     SessionDatabase& db_;
