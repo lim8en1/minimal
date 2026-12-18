@@ -102,6 +102,7 @@ public:
     void NotifySessionRewound(SessionInfo info, std::int64_t truncated_to_seq);
     void NotifySessionEnded(SessionInfo info);
     void NotifyBilledCall(SessionInfo info, BilledCall call);
+    void NotifyBackgroundTask(SessionInfo info, tools::BackgroundTaskEvent event);
 
     std::size_t observer_count() const;
 

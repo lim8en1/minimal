@@ -1,0 +1,353 @@
+// Tests for the tasks-view client plugin's testable halves: the pure wire
+// model (tasks_model.hpp), the shared TasksFeed's stream-fed cache, and the
+// panel view's two surfaces. tasks_view_plugin.cpp (the extern "C" wiring)
+// stays out, like every other bundled plugin.
+//
+// The feed runs a real worker thread against a scripted server; assertions
+// on its state spin with a deadline rather than sleeping a fixed amount.
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/screen.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/sdk/theme.hpp"
+#include "tasks_feed.hpp"
+#include "tasks_model.hpp"
+#include "tasks_panel_view.hpp"
+
+using namespace std::chrono_literals;
+using minimal::tasks_view::FormatElapsed;
+using minimal::tasks_view::FormatSegmentText;
+using minimal::tasks_view::ParseTasks;
+using minimal::tasks_view::State;
+using minimal::tasks_view::TasksFeed;
+using minimal::tasks_view::TasksPanelView;
+namespace plugins = minimal::client::plugins;
+
+namespace {
+
+std::string ToText(const ftxui::Element& element) {
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(80), ftxui::Dimension::Fixed(12));
+    ftxui::Render(screen, element);
+    std::string text;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        for (int x = 0; x < screen.dimx(); ++x) {
+            // An untouched cell (a column's padding, a paragraph's word gap)
+            // reads as empty: render it as the space the terminal shows.
+            const auto& cell = screen.at(x, y);
+            text += cell.empty() ? " " : cell;
+        }
+        text += "\n";
+    }
+    return text;
+}
+
+template <typename Pred>
+bool WaitFor(Pred&& pred, std::chrono::milliseconds timeout = 3000ms) {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < timeout) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(1ms);
+    }
+    return pred();
+}
+
+nlohmann::json TaskJson(const std::string& id, const std::string& state,
+                        std::int64_t elapsed_ms = 0, const std::string& tool = "bash",
+                        const std::string& label = "make test") {
+    return {{"id", id},       {"tool_use_id", "call-" + id}, {"tool", tool}, {"label", label},
+            {"pid", 7},       {"state", state},              {"elapsed_ms", elapsed_ms}};
+}
+
+std::string TasksPush(const std::string& session_id, nlohmann::json tasks) {
+    return nlohmann::json{{"type", "tasks"}, {"session_id", session_id}, {"tasks", tasks}}.dump();
+}
+
+// A scripted tasks server: PluginSubscribe delivers queued pushes plus a
+// heartbeat every 10 ms while idle; PluginCall answers "list" from a table.
+class StreamApi final : public plugins::ClientApi {
+public:
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
+                                          const std::string& payload) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        last_plugin_ = plugin;
+        if (method != "list") return std::nullopt;
+        const auto body = nlohmann::json::parse(payload);
+        auto sessions = nlohmann::json::array();
+        for (const auto& [id, tasks] : lists_) {
+            bool asked = false;
+            for (const auto& wanted : body.at("session_ids")) asked = asked || wanted == id;
+            if (asked) sessions.push_back({{"session_id", id}, {"tasks", tasks}});
+        }
+        return nlohmann::json{{"sessions", sessions}}.dump();
+    }
+    std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
+                                                                  std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<std::vector<minimal::v1::SessionSummary>> ListSubagents(const std::string&,
+                                                                          std::string*) override {
+        return std::nullopt;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    minimal::client::SubscribeOutcome PluginSubscribe(
+        const std::string& plugin, const std::string&, const std::string&,
+        const std::function<bool(const std::string&)>& on_payload) override {
+        std::unique_lock<std::mutex> lock(mtx_);
+        last_plugin_ = plugin;
+        for (;;) {
+            cv_.wait_for(lock, 10ms, [this] { return end_ || !queue_.empty(); });
+            if (end_) {
+                end_ = false;
+                return minimal::client::SubscribeOutcome::kError;
+            }
+            std::string payload = R"({"type":"heartbeat"})";
+            if (!queue_.empty()) {
+                payload = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            lock.unlock();
+            const bool keep = on_payload(payload);
+            lock.lock();
+            if (!keep) return minimal::client::SubscribeOutcome::kCancelled;
+        }
+    }
+
+    void Push(std::string payload) {
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            queue_.push_back(std::move(payload));
+        }
+        cv_.notify_all();
+    }
+    void EndStream() {
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            end_ = true;
+        }
+        cv_.notify_all();
+    }
+    void SetList(const std::string& session_id, nlohmann::json tasks) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        lists_[session_id] = std::move(tasks);
+    }
+    std::string LastPlugin() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return last_plugin_;
+    }
+
+private:
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::deque<std::string> queue_;
+    bool end_ = false;
+    std::string last_plugin_;
+    std::map<std::string, nlohmann::json> lists_;
+};
+
+class StubFocus final : public plugins::FocusProvider {
+public:
+    std::string FocusedSessionId() const override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return focused_;
+    }
+    std::vector<plugins::TabInfo> Tabs() const override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return tabs_;
+    }
+    void Set(std::string focused, std::vector<plugins::TabInfo> tabs) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        focused_ = std::move(focused);
+        tabs_ = std::move(tabs);
+    }
+
+private:
+    mutable std::mutex mtx_;
+    std::string focused_;
+    std::vector<plugins::TabInfo> tabs_;
+};
+
+// Counts redraw-after requests (the panel's elapsed-time tick).
+class StubUi final : public plugins::HostUi {
+public:
+    void RequestRedraw() override {}
+    void RequestRedrawAfter(std::chrono::milliseconds) override { ++redraw_after; }
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override { return {}; }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    std::atomic<int> redraw_after{0};
+};
+
+// The feed reads the clock from its worker and the test thread: atomic.
+struct ManualClock {
+    std::atomic<std::int64_t> ms{0};
+    TasksFeed::Clock fn() {
+        return [this] { return std::chrono::steady_clock::time_point(std::chrono::milliseconds(ms.load())); };
+    }
+};
+
+TasksFeed::Timing FastTiming(ManualClock* clock = nullptr) {
+    TasksFeed::Timing timing{20ms, 100ms, 400ms};
+    if (clock != nullptr) timing.now = clock->fn();
+    return timing;
+}
+
+}  // namespace
+
+// --- the pure model -------------------------------------------------------------
+
+TEST_CASE("ParseTasks decodes the wire shape and rejects garbage", "[tasks_view]") {
+    const auto body = nlohmann::json{
+        {"tasks", {TaskJson("bg-1", "running", 1500), TaskJson("py-2", "timed_out", 0, "python_exec")}}};
+    auto tasks = ParseTasks(body);
+    REQUIRE(tasks.has_value());
+    REQUIRE(tasks->size() == 2);
+    CHECK((*tasks)[0].id == "bg-1");
+    CHECK((*tasks)[0].state == State::Running);
+    CHECK((*tasks)[0].elapsed_ms == 1500);
+    CHECK((*tasks)[0].pid == 7);
+    CHECK((*tasks)[0].label == "make test");
+    CHECK((*tasks)[1].state == State::TimedOut);
+    CHECK((*tasks)[1].tool == "python_exec");
+
+    CHECK(ParseTasks(nlohmann::json::parse(R"({"tasks":[]})"))->empty());  // a real answer
+    CHECK_FALSE(ParseTasks(nlohmann::json::parse(R"("x")")).has_value());
+    CHECK_FALSE(ParseTasks(nlohmann::json::parse(R"({"no":1})")).has_value());
+    CHECK_FALSE(ParseTasks(nlohmann::json::parse(R"({"tasks":[{"state":"running"}]})")).has_value());
+}
+
+TEST_CASE("elapsed time and the segment text format compactly", "[tasks_view]") {
+    CHECK(FormatElapsed(0) == "0s");
+    CHECK(FormatElapsed(42'900) == "42s");
+    CHECK(FormatElapsed(187'000) == "3m07s");
+    CHECK(FormatElapsed(3'720'000) == "1h02m");
+    CHECK(FormatElapsed(-5) == "0s");
+
+    auto tasks = *ParseTasks(nlohmann::json{
+        {"tasks", {TaskJson("a", "running"), TaskJson("b", "running"), TaskJson("c", "completed")}}});
+    CHECK(FormatSegmentText(tasks) == "bg 2");
+    tasks.resize(0);
+    CHECK(FormatSegmentText(tasks).empty());
+    tasks = *ParseTasks(nlohmann::json{{"tasks", {TaskJson("c", "failed")}}});
+    CHECK(FormatSegmentText(tasks).empty());  // only finished: nothing happening now
+}
+
+// --- the feed -------------------------------------------------------------------
+
+TEST_CASE("the feed caches pushes and advances a running task's elapsed time", "[tasks_view]") {
+    StreamApi api;
+    ManualClock clock;
+    clock.ms = 1'000'000;
+    TasksFeed feed(&api, nullptr, FastTiming(&clock));
+
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "running", 2000), TaskJson("bg-0", "completed", 900)}));
+    REQUIRE(WaitFor([&] { return feed.Session("s1").known; }));
+    CHECK(api.LastPlugin() == "tasks");
+    CHECK(feed.SegmentText("s1") == "bg 1");
+
+    clock.ms += 5000;
+    auto snapshot = feed.Session("s1");
+    REQUIRE(snapshot.tasks.size() == 2);
+    CHECK(snapshot.tasks[0].elapsed_ms == 7000);  // 2 s at the push + 5 s since
+    CHECK(snapshot.tasks[1].elapsed_ms == 900);   // finished: frozen
+
+    // An empty push is authoritative: no tasks left.
+    api.Push(TasksPush("s1", nlohmann::json::array()));
+    REQUIRE(WaitFor([&] { return feed.Session("s1").tasks.empty(); }));
+    CHECK(feed.SegmentText("s1").empty());
+}
+
+TEST_CASE("the feed seeds open tabs with a list call and polls once the stream is lost",
+          "[tasks_view]") {
+    StreamApi api;
+    api.SetList("s2", {TaskJson("bg-5", "running")});
+    StubFocus focus;
+    focus.Set("s2", {plugins::TabInfo{"t2", "s2", "tab two", "", ""}});
+    TasksFeed feed(&api, &focus, FastTiming());
+
+    REQUIRE(WaitFor([&] { return feed.Session("s2").tasks.size() == 1; }));
+    CHECK_FALSE(feed.Session("s2").stale);
+
+    // With the stream gone, only the fallback poll can see a change.
+    api.EndStream();
+    api.SetList("s2", {TaskJson("bg-5", "running"), TaskJson("bg-6", "running")});
+    REQUIRE(WaitFor([&] { return feed.Session("s2").tasks.size() == 2; }));
+    CHECK(feed.SegmentText("s2") == "bg 2");
+}
+
+// --- the panel ------------------------------------------------------------------
+
+TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[tasks_view]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""},
+                     plugins::TabInfo{"t2", "s2", "second", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    TasksPanelView view(feed, &focus, &ui);
+    CHECK(view.spec().id == "tasks.panel");
+
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "running", 65'000, "bash", "npm run build"),
+                              TaskJson("py-2", "failed", 3000, "python_exec", "train()")}));
+    api.Push(TasksPush("s2", {TaskJson("bg-3", "completed")}));
+    REQUIRE(WaitFor([&] { return feed->Session("s1").known && feed->Session("s2").known; }));
+
+    auto text = ToText(view.component()->Render());
+    CHECK(text.find("this tab") != std::string::npos);
+    CHECK(text.find("running 1m0") != std::string::npos);
+    CHECK(text.find("npm run build") != std::string::npos);
+    CHECK(text.find("failed 3s") != std::string::npos);
+    CHECK(text.find("python_exec") != std::string::npos);
+    CHECK(text.find("1 running, 1 finished") != std::string::npos);
+    CHECK(ui.redraw_after > 0);
+
+    // Tab flips to the per-tab summary.
+    REQUIRE(view.component()->OnEvent(ftxui::Event::Tab));
+    text = ToText(view.component()->Render());
+    CHECK(text.find("all tabs") != std::string::npos);
+    CHECK(text.find("first  1 running  1 finished") != std::string::npos);
+    CHECK(text.find("second  1 finished") != std::string::npos);
+}
+
+TEST_CASE("the panel says when the tab has no background tasks", "[tasks_view]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    TasksPanelView view(feed, &focus, &ui);
+
+    api.Push(TasksPush("s1", nlohmann::json::array()));
+    REQUIRE(WaitFor([&] { return feed->Session("s1").known; }));
+    const auto text = ToText(view.component()->Render());
+    CHECK(text.find("(no background tasks)") != std::string::npos);
+    CHECK(ui.redraw_after == 0);  // nothing running, nothing to tick
+}

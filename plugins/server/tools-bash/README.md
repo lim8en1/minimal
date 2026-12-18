@@ -1,7 +1,7 @@
 # tools-bash
 
-The `bash` tool (synchronous and background), the `/restart-shell` and `/tasks`
-commands, the per-session shell-state service, and a session-lifecycle
+The `bash` tool (synchronous and background), the `/restart-shell` command,
+the per-session shell-state service, and a session-lifecycle
 observer. Split from tools-fs because it has a distinct security profile and is
 the one tool with a plausible alternate implementation (container / remote
 executor) someone would actually swap: disable this plugin and ship one
@@ -43,8 +43,8 @@ the pipe and outlives the session).
   anywhere but the project root (and on the call that returns to it), every
   result ends with `[cwd: <path>; project_root: <path>]`, so a `cd` many calls
   back never leaves the model running commands somewhere it forgot about.
-- **Commands**: `/restart-shell` (resets the session's cwd/env), `/tasks`
-  (lists background tasks).
+- **Commands**: `/restart-shell` (resets the session's cwd/env). Background
+  tasks are listed by the [tasks](../tasks/) plugin's `/tasks`.
 - **Hook point**: `tools-bash.before_command` — a veto-capable point fired
   before the shell spawns, filterable by `program`; a Block means this plugin
   refuses the invocation.

@@ -161,13 +161,13 @@ What ships in the box, every piece of it removable or replaceable:
 | Models | `provider-openai`, `provider-anthropic` |
 | Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (an allow-only session's rules in its prompt), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `decision-advisor`\*, `session-titler`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
-| Other | `cost-tracker`, `peek` (watch a live session from a shell), `opencode-compat` (reads an existing opencode setup) |
+| Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks), `opencode-compat` (reads an existing opencode setup) |
 
 | | Client plugins |
 |---|---|
 | The TUI itself | `chat-view`, `chat-renderers`, `prompt-editor`, `ui-kit`, `markdown-md4c`, `syntax-grammars`, `tab-bar`, `session-status`, `consent-prompts` |
 | Views and pickers | `tools-panel`, `session-view`, `selection-view`, `config-view`, `theme-view`, `help-view`, `session-export`, `logo` |
-| Halves of server plugins | `ask-view`, `checklist-view`, `cost-view`, `mcp-view`, `memory-view` |
+| Halves of server plugins | `ask-view`, `checklist-view`, `cost-view`, `mcp-view`, `memory-view`, `tasks-view` |
 
 \* Ships disabled. `decision-advisor` sends tool input to a decision-model
 endpoint to auto-answer permission prompts, so enabling it takes three

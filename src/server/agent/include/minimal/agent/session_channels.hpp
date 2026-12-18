@@ -7,6 +7,7 @@
 #include <mutex>
 
 #include "minimal/agent/injection_queue.hpp"
+#include "minimal/tools/background_task_event.hpp"
 
 namespace minimal::agent {
 
@@ -47,9 +48,27 @@ struct SessionChannels {
         if (wake_) wake_();
     }
 
+    // Forwards a background task's event to the session observers
+    // (SessionObserver::OnBackgroundTask). The same set/clear discipline as
+    // the wake above, for the same reason -- the forwarder reads the Session
+    // (its info snapshot), and the watchers calling it outlive the Session.
+    // Terminate clears it BEFORE dispatching OnSessionEnded, which is what
+    // makes "no task event after session end" an ordering guarantee.
+    void SetTaskObserver(std::function<void(const tools::BackgroundTaskEvent&)> forward) {
+        std::lock_guard<std::mutex> lock(task_observer_mutex_);
+        task_observer_ = std::move(forward);
+    }
+    void ClearTaskObserver() { SetTaskObserver({}); }
+    void NotifyTaskObserver(const tools::BackgroundTaskEvent& event) {
+        std::lock_guard<std::mutex> lock(task_observer_mutex_);
+        if (task_observer_) task_observer_(event);
+    }
+
 private:
     std::mutex wake_mutex_;
     std::function<void()> wake_;
+    std::mutex task_observer_mutex_;
+    std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };
 
 inline std::shared_ptr<SessionChannels> MakeSessionChannels() {

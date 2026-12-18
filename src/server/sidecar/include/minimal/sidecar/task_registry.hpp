@@ -87,7 +87,7 @@ public:
 
     struct StartArgs {
         std::string session_id;
-        std::string label;  // the command / request, for events, logs, /tasks
+        std::string label;  // the command / request, for events, logs, List()
         int pid = 0;
         std::string id_prefix = "bg";
         // Per-session cap on LIVE tasks. Over the limit is an error the model
@@ -116,9 +116,12 @@ public:
         std::int64_t elapsed_ms = 0;
     };
 
-    // Every task this session started, running ones first (they are the ones
-    // a /tasks listing exists for), finished ones newest-first so the
-    // operator sees what just happened without scrolling.
+    // Every task this session started, running ones first, finished ones
+    // newest-first. The one read of the STORED state: a terminal state here
+    // is the quiescence point (Finish stores it last), and it is the outcome
+    // after containment rewrote it -- which no emitted event is guaranteed to
+    // show. Tests wait on it for exactly that. The operator's listing is the
+    // tasks plugin's, built from task events.
     std::vector<TaskInfo> List(const std::string& session_id);
 
     std::size_t CountRunning(const std::string& session_id);

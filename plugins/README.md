@@ -34,7 +34,7 @@ default harness.
 | --- | --- | --- |
 | tools-fs | `read`, `write`, `edit` | [README](server/tools-fs/README.md) |
 | tools-search | `grep` (RE2), `glob` | [README](server/tools-search/README.md) |
-| tools-bash | `bash` (sync + background), `/restart-shell`, `/tasks`, shell-state service, before-command hook point | [README](server/tools-bash/README.md) |
+| tools-bash | `bash` (sync + background), `/restart-shell`, shell-state service, before-command hook point | [README](server/tools-bash/README.md) |
 | tools-python | `python_exec`, `python_interrupt`, `/python` (persistent per-session interpreter) | [README](server/tools-python/README.md) |
 | tools-web | `web_fetch`, `web_search`, ruled per host | [README](server/tools-web/README.md) |
 | mcp | `mcps.json` servers' tools (`mcp__<server>__<tool>`, ruled per server), `channels.json` signal channels, `/mcp` | [README](server/mcp/README.md) |
@@ -65,6 +65,8 @@ names. Configured in providers.json, not plugins.json
 | --- | --- | --- |
 | checklist | `checklist` tool + `checklist.endpoint` (per-session task list; get/list + `changes` push stream) | [README](server/checklist/README.md) |
 | checklist-view | `{todo}` status segment + `checklist.panel` view (focused tasklist / per-tab summary, `ctrl+k`) | [README](client/checklist-view/README.md) |
+| tasks | `/tasks` + `tasks.endpoint` (every session's background tasks, any producer; list + `changes` push stream) | [README](server/tasks/README.md) |
+| tasks-view | `{tasks}` status segment + `tasks.panel` view (focused tab's tasks / per-tab summary, `alt+r`) | [README](client/tasks-view/README.md) |
 | config-view | `/config [plugin]`: every plugin's `plugins.d` settings as an editable form (live/restart, pending changes), over core's `plugins` endpoint | [README](client/config-view/README.md) |
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
 | session-titler | LLM-generated session titles after turn 1. **Ships disabled** — enable in plugins.json | [README](server/session-titler/README.md) |

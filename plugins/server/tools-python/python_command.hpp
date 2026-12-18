@@ -9,7 +9,7 @@
 namespace minimal::tools_python {
 
 // /python -- the operator's window into this plugin's interpreters, living in
-// the plugin that owns the state (the /restart-shell and /tasks rule).
+// the plugin that owns the state (the /restart-shell rule).
 // Listing touches nothing; `restart` is the operator's kill that does not
 // depend on the model asking nicely -- which is why this is not ReadOnly.
 class PythonCommand : public minimal::commands::HarnessCommand {
@@ -28,7 +28,7 @@ public:
 
 private:
     // Borrowed, process-lifetime (a static inside this .so). Null answers
-    // rather than crashes, like /tasks.
+    // rather than crashes.
     InterpreterStore* store_;
 };
 

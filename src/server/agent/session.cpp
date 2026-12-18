@@ -149,6 +149,9 @@ Session::Session(SessionParams params, AgentPreset preset,
     SessionContext& context = sinks.context;
     llm::StreamEventSink& stream_event_sink = sinks.stream_event_sink;
     channels_->SetWake(sink_deps.wake_worker);
+    channels_->SetTaskObserver([this](const tools::BackgroundTaskEvent& event) {
+        observers_.NotifyBackgroundTask(InfoSnapshot(), event);
+    });
 
     // The real summarizer. Resolved by the loop PER COMPACTION ATTEMPT -- see
     // AgentLoop::Compact: a mid-session /agent switch must change the summary
@@ -1051,6 +1054,9 @@ void Session::Terminate() {
     // injections by design.
     channels_->injections.Close();
     channels_->ClearWake();  // before this object goes away: see SessionChannels::Wake
+    // Likewise, and before NotifySessionEnded below: no OnBackgroundTask can
+    // be dispatched after it (SessionChannels::SetTaskObserver).
+    channels_->ClearTaskObserver();
     // Expires every tool's session_lifetime: background bash and the python
     // interpreter see "session gone" and kill their processes.
     lifetime_.reset();

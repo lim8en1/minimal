@@ -130,6 +130,13 @@ void SessionObserverRegistry::NotifyBilledCall(SessionInfo info, BilledCall call
     });
 }
 
+void SessionObserverRegistry::NotifyBackgroundTask(SessionInfo info,
+                                                   tools::BackgroundTaskEvent event) {
+    Dispatch([info = std::move(info), event = std::move(event)](SessionObserver& observer) {
+        observer.OnBackgroundTask(info, event);
+    });
+}
+
 void SessionObserverRegistry::NotifyTurnCompleted(SessionInfo info, TurnSummary summary) {
     Dispatch([info = std::move(info), summary = std::move(summary)](SessionObserver& observer) {
         observer.OnTurnCompleted(info, summary);

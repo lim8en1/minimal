@@ -971,6 +971,7 @@ ascending by order, ties by id:
 | left | 30 | `cost` | cost-view |
 | left | 40 | `token_detail` | cost-view |
 | left | 50 | `todo` | checklist-view |
+| left | 55 | `tasks` | tasks-view |
 | right | 10 | `model` | session-status |
 | right | 20 | `agent` | session-status |
 | right | 30 | `permission_mode` | session-status |
