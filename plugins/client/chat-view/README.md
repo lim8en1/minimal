@@ -31,9 +31,10 @@ N` takes the N-th. A double-click copies the row under the pointer (a
 collapsible row's click toggles it instead; use `alt+y` there). A notice says
 what was copied and how.
 
-The clipboard is core's (`ChatHost::CopyToClipboard`): the system's command
-(`pbcopy`; `wl-copy`, `xclip` or `xsel` on Linux) when the TUI runs on your
-machine, the terminal's OSC 52 over SSH or when no command takes it. OSC 52
+Copying is this plugin's (`clipboard.cpp`): the system's command (`pbcopy`;
+`wl-copy`, `xclip` or `xsel` on Linux) when the TUI runs on your machine, the
+terminal's OSC 52 -- written through core's `HostUi::WriteToTerminal` -- over
+SSH or when no command takes it. OSC 52
 cannot confirm: Terminal.app ignores it, iTerm2 needs "Applications in
 terminal may access clipboard", and tmux needs `set-clipboard on`.
 

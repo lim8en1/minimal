@@ -67,9 +67,13 @@ public:
     }
     void Notice(const std::string&, const std::string& text) override { notices.push_back(text); }
     void RequestRedraw() override {}
-    plugins::ClipboardOutcome CopyToClipboard(const std::string& text) override {
-        copied.push_back(text);
-        return {plugins::ClipboardOutcome::Route::kCommand, "pbcopy"};
+    // The surface's copy, recorded: no test reaches the real clipboard.
+    chat_view::Surface::CopyFn Copier() {
+        return [this](const std::string& text) {
+            copied.push_back(text);
+            return chat_view::ClipboardResult{chat_view::ClipboardResult::Route::kCommand,
+                                              "pbcopy"};
+        };
     }
 
     plugins::MarkdownEngineRegistry engines;
@@ -138,7 +142,7 @@ TEST_CASE("chat surface: a fold toggle flips every pane and is kept", "[chat_sur
     StateUi ui;
     FakeChatHost host;
     {
-        chat_view::Surface surface({}, &ui);
+        chat_view::Surface surface({}, &ui, nullptr, host.Copier());
         auto a = surface.Make(host, "tab-a", TestTheme());
         auto b = surface.Make(host, "tab-b", TestTheme());
         a->OnAction("chat.toggle_thinking_fold");
@@ -150,7 +154,7 @@ TEST_CASE("chat surface: a fold toggle flips every pane and is kept", "[chat_sur
     // The next launch starts from the saved choice, over the config.
     const std::string saved = ui.state.value("fold_thinking", "");
     CHECK((saved == "collapsed" || saved == "expanded"));
-    chat_view::Surface next({}, &ui);
+    chat_view::Surface next({}, &ui, nullptr, host.Copier());
     CHECK(next.fold_thinking() ==
           (saved == "collapsed" ? chat_view::kFoldCollapsed : chat_view::kFoldExpanded));
 }
@@ -161,7 +165,7 @@ TEST_CASE("chat surface: a fold toggle that could not be saved says so", "[chat_
     StateUi ui;
     ui.saves_work = false;
     FakeChatHost host;
-    chat_view::Surface surface({}, &ui);
+    chat_view::Surface surface({}, &ui, nullptr, host.Copier());
     auto a = surface.Make(host, "tab-a", TestTheme());
     a->OnAction("chat.toggle_tool_fold");
     REQUIRE(host.notices.size() == 1);
@@ -172,7 +176,7 @@ TEST_CASE("chat surface: a fold toggle that could not be saved says so", "[chat_
 TEST_CASE("chat pane: draws a frame; the mouse outside the chat falls through",
           "[chat_surface]") {
     FakeChatHost host;
-    chat_view::Surface surface({}, nullptr);
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
     auto pane = surface.Make(host, "tab-a", TestTheme());
     plugins::ChatFrame frame;
     frame.session_id = "s";
@@ -193,7 +197,7 @@ TEST_CASE("chat pane: draws a frame; the mouse outside the chat falls through",
 TEST_CASE("chat pane: chat.copy copies a row's source, the newest reply without a cursor",
           "[chat_surface]") {
     FakeChatHost host;
-    chat_view::Surface surface({}, nullptr);
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
     auto pane = surface.Make(host, "tab-a", TestTheme());
 
     // Nothing drawn yet: nothing to copy, and nothing reaches the clipboard.
@@ -220,7 +224,7 @@ TEST_CASE("chat pane: chat.copy copies a row's source, the newest reply without 
 
 TEST_CASE("chat pane: the turn in flight's text is the newest reply", "[chat_surface]") {
     FakeChatHost host;
-    chat_view::Surface surface({}, nullptr);
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
     auto pane = surface.Make(host, "tab-a", TestTheme());
     plugins::ChatFrame frame = FrameOf({UserText(1, "go"), AssistantText(2, "settled")});
     plugins::ChatLiveSegment live;
@@ -244,7 +248,7 @@ TEST_CASE("chat-view /copy: the focused tab's newest or N-th reply", "[chat_surf
     // The surface is not there yet (its hook runs after the command's).
     CHECK(command.Run({}, ""));
     {
-        chat_view::Surface surface({}, nullptr, link);
+        chat_view::Surface surface({}, nullptr, link, host.Copier());
         auto pane = surface.Make(host, "tab-a", TestTheme());
         RenderElement(pane->Render(FrameOf({AssistantText(1, "older"), UserText(2, "again"),
                                             AssistantText(3, "newer")})),
@@ -265,7 +269,7 @@ TEST_CASE("chat-view /copy: the focused tab's newest or N-th reply", "[chat_surf
 
 TEST_CASE("chat pane: chat.copy_code copies the reply's code blocks in turn", "[chat_surface]") {
     FakeChatHost host;
-    chat_view::Surface surface({}, nullptr);
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
     auto pane = surface.Make(host, "tab-a", TestTheme());
 
     pane->OnAction("chat.copy_code");
@@ -291,7 +295,7 @@ TEST_CASE("chat pane: chat.copy_code copies the reply's code blocks in turn", "[
     OneTabFocus focus;
     auto link = std::make_shared<chat_view::SurfaceLink>();
     // The command reaches this surface's pane through a link of its own.
-    chat_view::Surface linked({}, nullptr, link);
+    chat_view::Surface linked({}, nullptr, link, host.Copier());
     auto linked_pane = linked.Make(host, "tab-a", TestTheme());
     RenderElement(linked_pane->Render(FrameOf({AssistantText(1, "```\nx\n```\n```\ny\n```")})),
                   60, 20);
@@ -306,7 +310,7 @@ TEST_CASE("chat pane: chat.copy_code copies the reply's code blocks in turn", "[
 
 TEST_CASE("chat pane: a double-click copies the row under it", "[chat_surface]") {
     FakeChatHost host;
-    chat_view::Surface surface({}, nullptr);
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
     auto pane = surface.Make(host, "tab-a", TestTheme());
     const std::string drawn = RenderElement(
         pane->Render(FrameOf({UserText(1, "first prompt"), AssistantText(2, "the answer")})), 60, 20);

@@ -24,7 +24,6 @@ add_library(minimal_client_core SHARED
     ui_config.cpp
     config_file_io.cpp
     last_selection.cpp
-    clipboard.cpp
     startup_trust.cpp
     chat_model.cpp
     scrollback_refresh.cpp

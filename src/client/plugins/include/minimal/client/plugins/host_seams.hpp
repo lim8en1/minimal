@@ -117,6 +117,8 @@ public:
     std::vector<std::string> ThemeNames() const override;
     std::shared_ptr<const TabActivitySnapshot> Activity() const override;
     std::vector<ClientPluginInfo> ClientPlugins() const override;
+    // The TUI's own stdout -- the terminal it draws on.
+    bool WriteToTerminal(std::string_view bytes) override;
 
     // The TUI's half of the reads, once it is built (after Attach); until
     // then, and after Detach, they answer empty. UI thread, like the reads

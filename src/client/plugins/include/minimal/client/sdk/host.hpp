@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -146,6 +147,15 @@ public:
     }
     // Every client plugin the TUI found, loaded or not. (The default: none.)
     virtual std::vector<ClientPluginInfo> ClientPlugins() const { return {}; }
+    // Raw bytes to the terminal the TUI draws on: a control sequence no
+    // frame expresses (chat-view's OSC 52 clipboard). UI thread, from an
+    // event or action -- never while rendering -- so they go out between
+    // frames. False when the bytes could not all be written, or there is no
+    // terminal. (The default: none.)
+    virtual bool WriteToTerminal(std::string_view bytes) {
+        (void)bytes;
+        return false;
+    }
     // Every tab and its tool calls. Never null. (The default: no tabs.)
     virtual std::shared_ptr<const TabActivitySnapshot> Activity() const {
         static const auto kNone = std::make_shared<const TabActivitySnapshot>();
