@@ -554,14 +554,22 @@ public:
     // same stream.
     grpc::Status RunCommand(const std::string& session_id, const CommandOptions& options,
                             const std::function<bool(const v1::ServerEvent&)>& on_event);
+    // What an attached stream may say after naming the session.
+    //   kParticipant: answers a plugin prompt UNAVAILABLE, the headless rule --
+    //     right for the client that owns the session's run (a subagent child
+    //     of this -p run), which would otherwise block its own teardown.
+    //   kObserver: writes nothing at all (--peek). The prompt belongs to
+    //     whoever owns the run; an observer answering it would steal it.
+    enum class AttachRole { kParticipant, kObserver };
     // Opens the stream and ATTACHES without submitting a turn -- what a client
-    // owes a subagent child announced by SubagentStartedEvent. Attaching lifts
-    // the initial-attach guard; the session is otherwise untouched, so its
-    // events simply flow to `on_event`. Same read-to-end discipline as RunTurn:
-    // returning false from `on_event` half-closes and drains; the server
-    // terminates the session when the stream closes.
+    // owes a subagent child announced by SubagentStartedEvent, and all a peek
+    // does. Attaching lifts the initial-attach guard; the session is otherwise
+    // untouched, so its events simply flow to `on_event`. Same read-to-end
+    // discipline as RunTurn: returning false from `on_event` half-closes and
+    // drains. Closing DETACHES -- the session and its turn keep running.
     grpc::Status Attach(const std::string& session_id,
-                        const std::function<bool(const v1::ServerEvent&)>& on_event);
+                        const std::function<bool(const v1::ServerEvent&)>& on_event,
+                        AttachRole role = AttachRole::kParticipant);
 
 private:
     // Shared between RunTurn's thread (which reads) and a Cancel() caller

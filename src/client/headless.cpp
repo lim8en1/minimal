@@ -1,5 +1,5 @@
-// The non-interactive client: `minimal -p` (one turn, JSONL on stdout) and
-// `minimal --list-sessions`.
+// The non-interactive client: `minimal -p` (one turn, JSONL on stdout),
+// `minimal --peek` (watch a running session) and `minimal --list-sessions`.
 
 #include "client_entry.hpp"
 
@@ -124,6 +124,88 @@ void CloseCancelPipe() {
     g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
 }
 
+// One event, in the chosen output format. jsonl prints every event; text and
+// result modes keep stdout for the output and send the reason a run failed (a
+// rejected prompt, a provider error) to stderr instead of losing it behind a
+// bare exit code. Shared by -p and --peek, so a watched run reads exactly like
+// the run itself.
+void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool result_only) {
+    if (jsonl) {
+        // One JSON value per line, so the stream stays parseable
+        // incrementally rather than only once complete.
+        PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+    } else if (event.has_error()) {
+        std::fprintf(stderr, "error: %s\n", event.error().message().c_str());
+    } else if (result_only) {
+        // Nothing streams: stdout is the result alone, written at the end.
+    } else if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+        // Text mode prints the assistant's words and nothing else.
+        std::fputs(event.stream_event().text_delta().text().c_str(), stdout);
+        std::fflush(stdout);
+    }
+}
+
+// How a turn ended, as its events report it: the exit code's inputs, which -p
+// and --peek derive the same way from the same stream.
+struct TurnOutcome {
+    int exit_code = kOk;
+    bool saw_error = false;
+    // Set when the server kills the session (SessionEndedEvent): the turn
+    // never completed, so the run reports as unavailable rather than hanging
+    // or claiming success.
+    bool session_ended = false;
+    // The turn's structured result (nullopt = it produced none).
+    std::optional<std::string> result;
+    // The reason the model reported the task failed (nullopt = it did not).
+    std::optional<std::string> failure;
+
+    void Observe(const minimal::v1::ServerEvent& event) {
+        if (event.has_stream_event() && event.stream_event().has_message_delta()) {
+            exit_code = ExitCodeFor(event.stream_event().message_delta().stop_reason());
+        }
+        // TurnCompletedEvent WINS, and it is the only source that is always
+        // present. ARCHITECTURE.md says the headless exit code derives from
+        // the turn's stop reason, and §11.4 changed the server specifically
+        // so a cancel inside retry backoff reports Cancelled rather than
+        // Unknown -- but that path emits no message_delta at all, so reading
+        // only the delta left the exit code at 0 and made that fix
+        // unobservable from here.
+        if (event.has_turn_completed()) {
+            const auto& completed = event.turn_completed();
+            exit_code = ExitCodeFor(completed.stop_reason());
+            // Hitting the turn ceiling is not success: the work stopped
+            // short of an answer, which is the same shape as truncation.
+            if (completed.hit_max_turns()) exit_code = kTruncated;
+            if (!completed.result_json().empty()) result = completed.result_json();
+            if (!completed.result_failure().empty()) failure = completed.result_failure();
+        }
+        if (event.has_error()) saw_error = true;
+        if (event.has_session_ended()) session_ended = true;
+    }
+
+    // Once the stream is over: the exit code when the run's outcome overrides
+    // the turn's own stop reason, nullopt when that stop reason stands (and
+    // `--output-format result` may still add its own rule).
+    std::optional<int> Verdict(bool jsonl) const {
+        if (session_ended) {
+            std::fprintf(stderr, "the session was terminated by the server\n");
+            return kUnavailable;
+        }
+        // A rejected prompt always carries an ErrorEvent with the reason; the
+        // rejection is the more specific outcome, so it outranks saw_error.
+        if (exit_code == kRejected) return kRejected;
+        if (saw_error) return kModelError;
+        // A reported failure is the run's answer, in every output format: the
+        // task could not be done, said so, and that is neither "no result" nor
+        // success. The reason goes where errors go (jsonl carries it in band).
+        if (failure) {
+            if (!jsonl) std::fprintf(stderr, "failed: %s\n", failure->c_str());
+            return kFailed;
+        }
+        return std::nullopt;
+    }
+};
+
 }  // namespace
 
 int RunHeadless(const HeadlessOptions& parsed_options) {
@@ -241,17 +323,12 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         std::fprintf(stderr, "[session %s]\n", created.session_id.c_str());
     }
 
-    int exit_code = kOk;
-    bool saw_error = false;
-    // Set when the server kills the session under us (SessionEndedEvent): the
-    // turn never completed, so the run reports as unavailable rather than
-    // hanging or claiming success.
-    bool session_ended = false;
+    TurnOutcome outcome;
     // One attach stream per spawned child. Attaching is a PROTOCOL OBLIGATION:
     // a subagent no client attaches to is terminated by the server's
     // initial-attach guard. Each thread pumps the child's events until the
-    // child's single turn completes, then closes the stream (which terminates
-    // the child session -- its work is done).
+    // child's single turn completes, then closes the stream (which detaches;
+    // the server's lifetime rules own the child from there).
     std::vector<std::thread> child_attaches;
 
     // Shared by the ordinary turn path (RunTurn, below) and a command whose
@@ -259,62 +336,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // events and derive an exit code the same way, and a queued turn's own
     // output is otherwise indistinguishable from one this process started
     // directly.
-    // --output-format result: the turn's structured result, printed alone
-    // once the run is over (nullopt = the turn produced none).
-    std::optional<std::string> turn_result;
-    // The reason the model reported the task failed (nullopt = it did not).
-    std::optional<std::string> turn_failure;
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
-        if (options.jsonl) {
-            // One JSON value per line, so the stream stays parseable
-            // incrementally rather than only once complete.
-            PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
-        } else if (event.has_error()) {
-            // Text and result modes keep stdout for the output; the reason a
-            // run failed (a rejected prompt, a provider error) goes to stderr
-            // instead of vanishing behind a bare exit code.
-            std::fprintf(stderr, "error: %s\n", event.error().message().c_str());
-        } else if (options.result_only) {
-            // Nothing streams: stdout is the result alone, written at the end.
-        } else if (event.has_stream_event() && event.stream_event().has_text_delta()) {
-            // Text mode prints the assistant's words and nothing else.
-            std::fputs(event.stream_event().text_delta().text().c_str(), stdout);
-            std::fflush(stdout);
-        }
-
-        if (event.has_stream_event() && event.stream_event().has_message_delta()) {
-            exit_code = ExitCodeFor(event.stream_event().message_delta().stop_reason());
-        }
-        // TurnCompletedEvent WINS, and it is the only source that is always
-        // present. ARCHITECTURE.md says the headless exit code derives from
-        // the turn's stop reason, and §11.4 changed the server specifically
-        // so a cancel inside retry backoff reports Cancelled rather than
-        // Unknown -- but that path emits no message_delta at all, so reading
-        // only the delta left the exit code at 0 and made that fix
-        // unobservable from here. This file already asserts that
-        // TurnCompletedEvent is the only reliable end-of-turn signal; now it
-        // acts on it.
-        if (event.has_turn_completed()) {
-            exit_code = ExitCodeFor(event.turn_completed().stop_reason());
-            // Hitting the turn ceiling is not success: the work stopped
-            // short of an answer, which is the same shape as truncation.
-            if (event.turn_completed().hit_max_turns()) exit_code = kTruncated;
-            if (!event.turn_completed().result_json().empty()) {
-                turn_result = event.turn_completed().result_json();
-            }
-            if (!event.turn_completed().result_failure().empty()) {
-                turn_failure = event.turn_completed().result_failure();
-            }
-        }
-        if (event.has_error()) saw_error = true;
+        PrintTurnEvent(event, options.jsonl, options.result_only);
+        outcome.Observe(event);
         // The server-side kill: stop reading and report the run as
         // unavailable. RunTurn's/Attach's read loop treats this event as
         // terminal exactly like turn_completed, so returning false here just
         // makes the stop explicit from the consumer side too.
-        if (event.has_session_ended()) {
-            session_ended = true;
-            return false;
-        }
+        if (event.has_session_ended()) return false;
 
         // Attaching to a child session is a CLIENT PROTOCOL OBLIGATION, not
         // a TUI behaviour: an unattached subagent is killed by the server's
@@ -336,7 +365,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     // spawn), which now arrives as session_ended instead of
                     // silence. Nothing follows either signal, and staying
                     // attached would hold the session open. Closing the
-                    // stream terminates it.
+                    // stream detaches.
                     return !(child_event.has_turn_completed() ||
                              child_event.has_session_ended());
                 });
@@ -368,7 +397,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     std::fputs(result.message().c_str(), stdout);
                     if (result.message().back() != '\n') std::fputc('\n', stdout);
                 }
-                if (result.status() == minimal::v1::COMMAND_STATUS_ERROR) saw_error = true;
+                if (result.status() == minimal::v1::COMMAND_STATUS_ERROR) outcome.saw_error = true;
                 submitted_turn = result.submitted_turn();
                 return true;
             });
@@ -377,7 +406,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                          command_status.error_message().c_str());
             return kUnavailable;
         }
-        if (!submitted_turn) return saw_error ? kModelError : kOk;
+        if (!submitted_turn) return outcome.saw_error ? kModelError : kOk;
 
         // A PromptShorthandCommand (e.g. a commands-md /-command that
         // composes a prompt and submits it as a turn): RunCommand's stream
@@ -407,12 +436,12 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                          attach_status.error_message().c_str());
             return kUnavailable;
         }
-        if (session_ended) {
+        if (outcome.session_ended) {
             std::fprintf(stderr, "the session was terminated by the server\n");
             return kUnavailable;
         }
-        if (saw_error) return kModelError;
-        return exit_code;
+        if (outcome.saw_error) return kModelError;
+        return outcome.exit_code;
     }
 
     // Wire SIGINT/SIGTERM to a protocol-level cancel before the turn starts.
@@ -489,34 +518,102 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         std::fprintf(stderr, "stream ended with an error: %s\n", status.error_message().c_str());
         return kUnavailable;
     }
-    if (session_ended) {
-        std::fprintf(stderr, "the session was terminated by the server\n");
-        return kUnavailable;
-    }
-    // A rejected prompt always carries an ErrorEvent with the reason; the
-    // rejection is the more specific outcome, so it outranks saw_error.
-    if (exit_code == kRejected) return kRejected;
-    if (saw_error) return kModelError;
-    // A reported failure is the run's answer, in every output format: the
-    // task could not be done, said so, and that is neither "no result" nor
-    // success. The reason goes where errors go (jsonl carries it in band).
-    if (turn_failure) {
-        if (!options.jsonl) std::fprintf(stderr, "failed: %s\n", turn_failure->c_str());
-        return kFailed;
-    }
+    if (const auto verdict = outcome.Verdict(options.jsonl)) return *verdict;
     if (options.result_only) {
         // The result is the whole output, and its absence is a failure of the
         // run's contract even when the turn itself ended cleanly (a preset
         // without tool_choice: required that answered in prose).
-        if (!turn_result) {
+        if (!outcome.result) {
             std::fprintf(stderr, "the turn produced no structured result\n");
-            return exit_code == kOk ? kNoResult : exit_code;
+            return outcome.exit_code == kOk ? kNoResult : outcome.exit_code;
         }
-        const std::string line = *turn_result + "\n";
+        const std::string line = *outcome.result + "\n";
         std::fwrite(line.data(), 1, line.size(), stdout);
         std::fflush(stdout);
     }
-    return exit_code;
+    return outcome.exit_code;
+}
+
+// --- --peek -------------------------------------------------------------------
+//
+// A read-only window on a session another client runs (a `-p` in another
+// shell, a TUI tab): the events -p would print, from an observer attach that
+// writes nothing after naming the session -- no turn, no prompt answers, no
+// cancel. Leaving is a bare stream close, which the server treats as a detach,
+// so Ctrl-C needs no handler and the watched run never notices.
+
+int RunPeek(const HeadlessOptions& options) {
+    const std::string target =
+        options.server.empty() ? minimal::client::DefaultServerTarget() : options.server;
+    // Never spawn: a server this call started could not be running the session.
+    const auto connected =
+        ConnectOrReport(target, /*autospawn=*/false, options.allow_version_mismatch);
+    if (!connected) return kUnavailable;
+    SessionClient& client = *connected;
+    const auto role = SessionClient::AttachRole::kObserver;
+
+    TurnOutcome outcome;
+    // Children are followed only for jsonl, the format that carries their
+    // session_id; text mode names them on stderr, like -p. Only children
+    // started while watching are announced -- ones already running are not.
+    std::vector<std::thread> child_watches;
+    const auto status = client.Attach(
+        options.peek_session_id,
+        [&](const minimal::v1::ServerEvent& event) {
+            PrintTurnEvent(event, options.jsonl, /*result_only=*/false);
+            if (event.has_resync_required() && !options.jsonl) {
+                // A hole in what stdout shows; the transcript has the rest.
+                std::fputs(event.resync_required().reason() == "late_attach"
+                               ? "[joined mid-run: earlier output is in the transcript]\n"
+                               : "[events dropped: missing output is in the transcript]\n",
+                           stderr);
+            }
+            if (event.has_subagent_started()) {
+                const std::string child_id = event.subagent_started().child_session_id();
+                if (!options.jsonl) {
+                    std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
+                } else {
+                    child_watches.emplace_back([&client, child_id, role] {
+                        client.Attach(
+                            child_id,
+                            [](const minimal::v1::ServerEvent& child_event) {
+                                PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
+                                return !(child_event.has_turn_completed() ||
+                                         child_event.has_session_ended());
+                            },
+                            role);
+                    });
+                }
+            }
+            outcome.Observe(event);
+            if (event.has_session_ended()) return false;
+            if (!event.has_turn_completed()) return true;
+            // One turn's worth by default; --follow keeps going, a line break
+            // apart in text mode so turns do not run together.
+            if (options.follow && !options.jsonl) std::fputc('\n', stdout);
+            return options.follow;
+        },
+        role);
+    for (auto& thread : child_watches) {
+        if (thread.joinable()) thread.join();
+    }
+    if (!options.jsonl) std::fputc('\n', stdout);
+
+    if (status.error_code() == grpc::StatusCode::NOT_FOUND) {
+        std::fprintf(stderr,
+                     "session %s is not running (--peek watches live sessions; "
+                     "--resume opens a stored one)\n",
+                     options.peek_session_id.c_str());
+        return kUnavailable;
+    }
+    if (!status.ok()) {
+        std::fprintf(stderr, "stream ended with an error: %s\n", status.error_message().c_str());
+        return kUnavailable;
+    }
+    // --follow watches until the session ends: that end is what it waited for,
+    // and no single turn's outcome speaks for the whole session.
+    if (options.follow) return kOk;
+    return outcome.Verdict(options.jsonl).value_or(outcome.exit_code);
 }
 
 // --- --list-sessions ---------------------------------------------------------

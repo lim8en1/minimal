@@ -58,6 +58,7 @@ bool IsPluginRpcCommand(const std::vector<std::string>& args);
 int RunPluginRpcCommand(const std::vector<std::string>& args);
 
 int RunHeadless(const HeadlessOptions& options);
+int RunPeek(const HeadlessOptions& options);
 int RunListSessions(const HeadlessOptions& options);
 int RunTui(const ParsedArgs& args);
 

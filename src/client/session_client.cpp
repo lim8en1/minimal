@@ -562,7 +562,8 @@ grpc::Status SessionClient::RunCommand(
 }
 
 grpc::Status SessionClient::Attach(const std::string& session_id,
-                                   const std::function<bool(const v1::ServerEvent&)>& on_event) {
+                                   const std::function<bool(const v1::ServerEvent&)>& on_event,
+                                   AttachRole role) {
     grpc::ClientContext context;
     auto stream = stub_->OpenSession(&context);
 
@@ -580,7 +581,7 @@ grpc::Status SessionClient::Attach(const std::string& session_id,
     v1::ServerEvent event;
     bool half_closed = false;
     while (stream->Read(&event)) {
-        if (!half_closed && event.has_plugin_prompt()) {
+        if (!half_closed && role == AttachRole::kParticipant && event.has_plugin_prompt()) {
             // Same headless rule as RunTurn's: a plugin prompt has no
             // headless answer, and a subagent asking on its own stream would
             // block this whole run's teardown on input that cannot come.

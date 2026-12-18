@@ -79,6 +79,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 |---|---|
 | `-p, --print PROMPT` | headless one turn; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
 | `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its stored preset and project_root |
+| `--peek SESSION_ID` | watch a running session's events (`text` or `jsonl`) without taking part: no turn, no prompt answers, and leaving only detaches; stops at the next `turn_completed`, or with `--follow` when the session ends; never starts a server |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it applies to the resumed turn only (requires `-p`) |
@@ -101,6 +102,7 @@ client prints as `{"type": "event"}`.
 ```sh
 id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
 minimal --resume "$id"    # attach to the session (and its live subagents)
+minimal --peek "$id" --output-format jsonl | grep tool_execution   # watch it, read-only
 ```
 
 `minimal plugin call <plugin> <method> [<json>]` calls a plugin through the

@@ -80,6 +80,11 @@ std::string UsageText() {
            "      --resume SESSION_ID   open a stored session: attach to it in the TUI\n"
            "                              (or run one headless turn with -p); it keeps its\n"
            "                              stored preset and project_root\n"
+           "      --peek SESSION_ID     watch a running session's events (text or jsonl)\n"
+           "                              without taking part: no turn, no answers,\n"
+           "                              nothing cancelled on exit; stops at the next\n"
+           "                              turn_completed, or the session's end with\n"
+           "                              --follow. Never starts a server\n"
            "      --list-sessions       list stored sessions (id, name, messages, last\n"
            "                              activity) for the current project and exit\n"
            "      --all-dirs            with --list-sessions: list every project's sessions\n"
@@ -108,6 +113,7 @@ std::string UsageText() {
            "A typical scripting loop captures the session id a headless run prints:\n"
            "  id=$(minimal -p \"task\" --output-format jsonl | head -1 | jq -r .session_id)\n"
            "  minimal --resume \"$id\"        # open it (and its live subagents) in the TUI\n"
+           "  minimal --peek \"$id\" --output-format jsonl | grep tool_execution\n"
            "\n"
            "SIGINT/SIGTERM during a -p turn cancels it through the protocol: the\n"
            "process exits 4 once the server reports the turn cancelled.\n"
@@ -225,6 +231,15 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 return parsed;
             }
             parsed.headless.resume_session_id = *value;
+        } else if (name == "--peek") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--peek needs a session id";
+                return parsed;
+            }
+            parsed.headless.peek_session_id = *value;
         } else if (name == "--list-sessions") {
             list_sessions = true;
         } else if (name == "--all-dirs") {
@@ -301,7 +316,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 rest = rest.substr(comma + 1);
             }
         } else if (name == "--dangerously-bypass" || name == "--no-autospawn" ||
-                   name == "--allow-version-mismatch") {
+                   name == "--allow-version-mismatch" || name == "--follow") {
             // Boolean flags honor the inline form too: `--dangerously-bypass=false`
             // used to DISCARD the inline value and enable the bypass anyway --
             // the one direction where silence is dangerous.
@@ -322,6 +337,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.headless.bypass = flag_value;
             } else if (name == "--allow-version-mismatch") {
                 parsed.headless.allow_version_mismatch = flag_value;
+            } else if (name == "--follow") {
+                parsed.headless.follow = flag_value;
             } else {
                 parsed.headless.autospawn = !flag_value;
             }
@@ -343,6 +360,36 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         parsed.headless.prompt.empty()) {
         parsed.action = ParsedArgs::Action::Error;
         parsed.error = "-p needs a non-empty prompt";
+        return parsed;
+    }
+    // --peek is a standalone action too: it only watches. Every flag that would
+    // shape a session or a turn is refused rather than ignored -- a peek that
+    // silently dropped -p would look like a turn that never ran.
+    if (!parsed.headless.peek_session_id.empty()) {
+        const auto refuse = [&parsed](std::string message) {
+            parsed.action = ParsedArgs::Action::Error;
+            parsed.error = std::move(message);
+            return parsed;
+        };
+        if (headless) return refuse("--peek cannot be combined with -p: a peek runs no turn");
+        if (list_sessions) return refuse("--peek cannot be combined with --list-sessions");
+        if (!parsed.headless.resume_session_id.empty()) {
+            return refuse("--peek cannot be combined with --resume");
+        }
+        if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty() ||
+            !parsed.headless.signals.empty() || parsed.headless.bypass) {
+            return refuse("--peek takes no session options "
+                          "(--agent/--model/--signals/--dangerously-bypass)");
+        }
+        if (parsed.headless.result_only || parsed.headless.list_json) {
+            return refuse("--peek prints text or jsonl");
+        }
+        parsed.action = ParsedArgs::Action::Peek;
+        return parsed;
+    }
+    if (parsed.headless.follow) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--follow needs --peek";
         return parsed;
     }
     // --list-sessions is a standalone action: it reads, it runs no turn and
