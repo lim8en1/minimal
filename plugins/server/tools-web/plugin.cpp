@@ -121,15 +121,13 @@ void minimal_plugin_check_config(const nlohmann::json& config,
         out = report.rows();
         return;
     }
-    std::string bearer;
-    if (settings.search_api_key.configured()) {
-        try {
-            bearer = settings.search_api_key.Get().value;
-        } catch (const std::exception& error) {
-            report.Fail("search.api_key", error.what());
-            out = report.rows();
-            return;
-        }
+    std::string authorization;
+    try {
+        authorization = minimal::tools_web::SearchAuthorization(settings);
+    } catch (const std::exception& error) {
+        report.Fail("search.api_key", error.what());
+        out = report.rows();
+        return;
     }
     // A query may be billed (a paid search API): only when asked for (`c`).
     if (!context.on_demand) {
@@ -140,7 +138,7 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     }
     const std::string separator = settings.search_api_url.find('?') == std::string::npos ? "?" : "&";
     const auto probe = minimal::plugins::ProbeHttp(
-        settings.search_api_url + separator + "q=minimal&count=1", bearer, context.remaining(),
+        settings.search_api_url + separator + "q=minimal&count=1", authorization, context.remaining(),
         context.cancelled);
     if (probe.ok) {
         report.Ok("search.api_url", "answers a query");

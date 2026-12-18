@@ -79,10 +79,12 @@ struct ProbeResult {
     nlohmann::json body;
 };
 
-// GETs `url` (POSTs `post_body` as JSON when given), with `bearer` as
-// Authorization when not empty. `expect_json`: a 2xx whose body is not JSON
-// is a problem ("answered, but not as an API -- the wrong URL?").
-ProbeResult ProbeHttp(const std::string& url, const std::string& bearer,
+// GETs `url` (POSTs `post_body` as JSON when given), sending `authorization`
+// as the whole Authorization header value ("Bearer <key>", "Basic ...") when
+// not empty -- the scheme is the caller's, as backends differ. `expect_json`:
+// a 2xx whose body is not JSON is a problem ("answered, but not as an API --
+// the wrong URL?").
+ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
                       std::chrono::milliseconds timeout, const std::function<bool()>& cancelled,
                       bool expect_json = true, const std::optional<std::string>& post_body = {});
 

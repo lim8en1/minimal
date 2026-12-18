@@ -36,7 +36,7 @@ std::string StatusProblem(int status) {
 
 }  // namespace
 
-ProbeResult ProbeHttp(const std::string& url, const std::string& bearer,
+ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
                       std::chrono::milliseconds timeout, const std::function<bool()>& cancelled,
                       bool expect_json, const std::optional<std::string>& post_body) {
     ProbeResult result;
@@ -53,7 +53,7 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& bearer,
     request.request_timeout = timeout;
     request.connect_timeout = std::min(timeout, common::kDefaultConnectTimeout);
     request.should_abort = cancelled;
-    if (!bearer.empty()) request.headers.push_back({"Authorization", "Bearer " + bearer});
+    if (!authorization.empty()) request.headers.push_back({"Authorization", authorization});
     if (post_body) {
         request.headers.push_back({"Content-Type", "application/json"});
         request.body = *post_body;
@@ -116,7 +116,8 @@ std::optional<std::vector<std::string>> ListOpenAiModels(const std::string& base
                                                          std::string& problem) {
     std::string base = base_url;
     while (!base.empty() && base.back() == '/') base.pop_back();
-    const ProbeResult probe = ProbeHttp(base + "/models", bearer, timeout, cancelled);
+    const ProbeResult probe =
+        ProbeHttp(base + "/models", bearer.empty() ? "" : "Bearer " + bearer, timeout, cancelled);
     if (!probe.ok) {
         problem = probe.problem;
         return std::nullopt;

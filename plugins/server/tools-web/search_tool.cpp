@@ -179,13 +179,12 @@ public:
         net::HttpRequest request;
         request.url = url;
         request.request_timeout = std::chrono::milliseconds(settings->search_timeout_ms);
-        if (settings->search_api_key.configured()) {
-            try {
-                request.headers.push_back(
-                    {"Authorization", "Bearer " + settings->search_api_key.Get().value});
-            } catch (const std::exception& error) {
-                return Error(std::string("web_search: api key: ") + error.what());
+        try {
+            if (auto authorization = SearchAuthorization(*settings); !authorization.empty()) {
+                request.headers.push_back({"Authorization", std::move(authorization)});
             }
+        } catch (const std::exception& error) {
+            return Error(std::string("web_search: api key: ") + error.what());
         }
 
         net::HttpResponse response;

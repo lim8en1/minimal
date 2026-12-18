@@ -52,7 +52,8 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 | `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below the default is raised, not honoured. |
 | `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. |
 | `search.api_url` | *(empty = no `web_search` tool)* | Queried as `GET <url>?q=<query>&count=<n>` (`&q=` when the URL already has a query string); must return `{"results": [{"title", "url", "snippet"}, ...]}`, with `content` accepted in place of `snippet`. SearXNG works directly (below); a vendor whose API differs needs a thin adapter in front of it. |
-| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `Authorization: Bearer <key>`. A stored secret is read per search; an `"env:"` variable that is UNSET is a fail-loud startup error. Unset = no header (a local SearXNG needs none). |
+| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `search.auth` says. A stored secret is read per search; an `"env:"` variable that is UNSET is a fail-loud startup error. Unset = no header (a local SearXNG needs none). |
+| `search.auth` | `bearer` | `bearer`: `Authorization: Bearer <key>`. `basic`: the key is `user:password`, sent as HTTP Basic auth -- for a SearXNG behind a reverse proxy's password. `basic` without `api_key` is a startup error; a key with no `:` fails each search, never sent. |
 | `search.default_max_results` | `5` | Result count when the model supplies none. |
 | `search.max_results` | `20` | Absolute ceiling. |
 | `search.timeout_ms` | `10000` | Hard wall-clock bound. |
@@ -81,6 +82,23 @@ Then point `api_url` at it with `format=json` in the URL:
 ```
 
 SearXNG ignores `count`; the result list is capped on this side instead.
+
+Behind a reverse proxy with basic auth (Caddy's `basic_auth`, nginx's
+`auth_basic`), store `user:password` as a secret and send it as Basic:
+
+```json
+"search": { "api_url": "https://searx.example.ts.net/search?format=json",
+            "auth": "basic", "api_key": "secret:searxng" }
+```
+
+```
+/secret set searxng user:password --host searx.example.ts.net
+```
+
+The secret store is the way in: a literal `"api_key": "alice:pw"` is refused
+at startup (`alice:` reads as a mistyped reference scheme). Prefer it to
+`https://user:password@host/...` in `api_url` too: the URL is plain config,
+and `--host` keeps the password from being sent anywhere else.
 
 When some of SearXNG's engines did not answer (timeout, CAPTCHA, suspended),
 its `unresponsive_engines` list is named in the result —
