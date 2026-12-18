@@ -610,18 +610,54 @@ void Place(Placement& placement, const std::string& tool, const std::string& plu
     plugin_slice[tool] = slice;
 }
 
+// A backup from an earlier run is the user's ORIGINAL file; a re-run (after
+// fixing what the first one reported) must not replace it with the
+// half-migrated one.
 void Backup(const std::filesystem::path& path) {
     std::error_code ec;
-    std::filesystem::copy_file(path, path.string() + kBackupSuffix,
-                               std::filesystem::copy_options::overwrite_existing, ec);
+    const std::filesystem::path backup = path.string() + kBackupSuffix;
+    if (std::filesystem::exists(backup, ec)) return;
+    std::filesystem::copy_file(path, backup, ec);
     if (ec) throw std::runtime_error("cannot back up " + path.string() + ": " + ec.message());
 }
 
+// Written beside the target and renamed over it: an interrupted run leaves
+// either the old file or the new one, never a truncated one.
 void WriteText(const std::filesystem::path& path, const std::string& text) {
     std::filesystem::create_directories(path.parent_path());
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << text;
-    if (!out) throw std::runtime_error("cannot write " + path.string());
+    const std::filesystem::path temp = path.string() + ".migrating";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.flush();
+        if (!out) throw std::runtime_error("cannot write " + temp.string());
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::filesystem::remove(temp, ec);
+        throw std::runtime_error("cannot write " + path.string());
+    }
+}
+
+// Pattern rules the new layout has no place for: on a tool no standard spec
+// governs (tools-web's hosts, mcp's servers, skills -- each with its own keys)
+// or that no loaded plugin governs at all. Said, not silently dropped.
+void NoteHomelessPatterns(const std::map<std::string, std::vector<Rule>>& patterns,
+                          const tools::PermissionModelRegistry& models, const std::string& where,
+                          std::vector<std::string>& notes) {
+    for (const auto& [tool, rules] : patterns) {
+        if (rules.empty()) continue;
+        const auto owner = models.OwnerOfTool(tool);
+        const tools::PermissionSpec* spec = owner ? models.FindSpec(*owner) : nullptr;
+        const bool governed =
+            spec != nullptr && std::any_of(spec->tools.begin(), spec->tools.end(),
+                                           [&](const auto& entry) { return entry.tool == tool; });
+        if (governed) continue;
+        notes.push_back(where + ": pattern rules on '" + tool + "' were not carried over -- " +
+                        (owner ? *owner + " takes its own keys (see its README), not patterns"
+                               : std::string("no loaded plugin governs it")));
+    }
 }
 
 std::string JsonText(const Json& doc) { return doc.dump(2) + "\n"; }
@@ -635,8 +671,9 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
 
     // --- permissions.json -> plugins.d "permissions" + settings.json -------
     const auto permissions_path = config_dir / "permissions.json";
+    const bool have_permissions = std::filesystem::exists(permissions_path, ec);
     Json old_permissions = Json::object();
-    if (std::filesystem::exists(permissions_path, ec)) {
+    if (have_permissions) {
         try {
             old_permissions = ReadJson(permissions_path);
         } catch (const std::exception& e) {
@@ -661,7 +698,6 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // there is nothing to carry over: the operator's slices are whatever
     // plugins.d already says (a config migrated before).
     std::map<std::string, Json> operator_slices;
-    const bool have_permissions = std::filesystem::exists(permissions_path, ec);
     if (!have_permissions) {
         for (auto it = std::filesystem::directory_iterator(config_dir / "plugins.d", ec);
              !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
@@ -718,7 +754,8 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     }
     // No `plugins.skills` used to mean no skill loads, learned ones included;
     // learned skills are allowed by default now, so the old answer is kept.
-    if (!old_permissions.empty() && !old_plugin_slices.contains("skills")) {
+    // An empty `{}` file said it too: the guard is the file, not its keys.
+    if (have_permissions && !old_plugin_slices.contains("skills")) {
         operator_slices["skills"] = Json{{"@learned", "deny"}};
         report.notes.push_back("permissions.json had no plugins.skills, so learned skills stay "
                                "denied (plugins.d/skills.json); drop that to use the default");
@@ -738,13 +775,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                                    " names no tool any loaded plugin governs; dropped");
         }
     }
-    for (const auto& [tool, rules] : global.patterns) {
-        (void)rules;
-        if (!models.OwnerOfTool(tool) && FindOld(tool) == nullptr) {
-            report.notes.push_back("permissions.json: pattern_overrides." + tool +
-                                   " names no tool any loaded plugin governs; dropped");
-        }
-    }
+    NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
     // Validate what the operator layer now says, and keep it as the baseline
     // the presets' differences are taken against.
     nlohmann::json operator_json = nlohmann::json::object();
@@ -842,6 +873,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             };
 
             const OldLayer preset = ParseOldPreset(node, models, report.notes, file);
+            NoteHomelessPatterns(preset.patterns, models, file, report.notes);
             Placement placement;
             for (const auto& owner : models.SpecOwners()) {
                 const tools::PermissionSpec& spec = *models.FindSpec(owner);
@@ -1010,9 +1042,18 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             report.errors.push_back(e.what());
         }
     }
-    if (!dry_run && std::filesystem::exists(permissions_path, ec)) {
-        std::filesystem::rename(permissions_path, permissions_path.string() + kBackupSuffix, ec);
-        if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
+    // Retired only by a clean run. After an error the file stays where it
+    // is: it still holds the rules the failed part did not carry over, and a
+    // re-run (once the error is fixed) starts from it again.
+    if (!dry_run && have_permissions) {
+        if (!report.errors.empty()) {
+            report.notes.push_back("permissions.json was kept because of the errors above; fix "
+                                   "them and run --migrate-config again");
+        } else {
+            std::filesystem::rename(permissions_path, permissions_path.string() + kBackupSuffix,
+                                    ec);
+            if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
+        }
     }
     return report;
 }
