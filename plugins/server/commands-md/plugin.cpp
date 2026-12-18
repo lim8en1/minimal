@@ -58,7 +58,7 @@ std::vector<minimal::commands_md::CommandDir> ProjectCommandDirs(
     if (project_root.empty()) return dirs;
     const minimal::config::ProjectDirs project(project_root);
     for (const auto& dir : project.dirs()) {
-        dirs.push_back({dir / "commands", /*trusted=*/false});
+        dirs.push_back({minimal::common::ProjectLocalDir(dir) / "commands", /*trusted=*/false});
         dirs.push_back({dir / ".opencode" / "commands", /*trusted=*/false});
     }
     return dirs;

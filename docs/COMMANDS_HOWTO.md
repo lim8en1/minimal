@@ -31,7 +31,7 @@ Nearest directory wins a stem collision; project shadows global:
 
 | Directory | Trust |
 |---|---|
-| `<project_root>/commands/`, `<project_root>/.opencode/commands/` — the session's own project root and ancestors up to the git root | untrusted (project-local) |
+| `<project_root>/.minimal/commands/`, `<project_root>/.opencode/commands/` — the session's own project root and ancestors up to the git root | untrusted (project-local) |
 | `<config>/commands/` (your own config dir) | trusted |
 
 The two rows register at different times, because there is no session (and so
@@ -235,7 +235,8 @@ load (shape is checked at parse time).
 this walkthrough. Copy one into a discovery directory and restart the server:
 
 ```sh
-cp examples/commands/greet.md commands/        # project-local (untrusted)
+mkdir -p .minimal/commands
+cp examples/commands/greet.md .minimal/commands/   # project-local (untrusted)
 # or, to make it trusted:
 cp examples/commands/greet.md ~/.config/minimal/commands/
 ```

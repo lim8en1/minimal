@@ -10,6 +10,7 @@
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/permission_resolution.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_dirs.hpp"
@@ -182,7 +183,7 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
         // range-for over a temporary's member dangles.
         const config::ProjectDirs project_dirs(project_root);
         for (const auto& dir : project_dirs.dirs()) {
-            scan_dir(dir / "agents", &project_declared, nullptr);
+            scan_dir(common::ProjectLocalDir(dir) / "agents", &project_declared, nullptr);
         }
     }
     scan_dir(config_dir_ / "agents", nullptr, &project_declared);
@@ -311,7 +312,8 @@ std::filesystem::path AgentPresetRegistry::FindPresetPath(
         // iterate a destroyed vector.
         const config::ProjectDirs project_dirs(project_root);
         for (const auto& dir : project_dirs.dirs()) {
-            const std::filesystem::path candidate = dir / "agents" / (preset_name + ".md");
+            const std::filesystem::path candidate =
+                common::ProjectLocalDir(dir) / "agents" / (preset_name + ".md");
             std::error_code ec;
             if (std::filesystem::exists(candidate, ec) && !ec) {
                 preset_path = candidate;

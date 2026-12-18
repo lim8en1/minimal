@@ -950,8 +950,8 @@ TEST_CASE("a session in an untrusted project that ships its own content is told 
 
     testing::TempDir project;
     std::filesystem::create_directories(project.path() / ".git");
-    std::filesystem::create_directories(project.path() / "agents");
-    { std::ofstream(project.path() / "agents" / "local.md") << "---\nname: local\n---\nbody\n"; }
+    std::filesystem::create_directories(project.path() / ".minimal" / "agents");
+    { std::ofstream(project.path() / ".minimal" / "agents" / "local.md") << "---\nname: local\n---\nbody\n"; }
 
     auto notified = [](agent::Session& session) {
         for (const auto& event : testing::DrainEvents(session)) {

@@ -3,8 +3,8 @@
 // Memory entries are markdown files -- readable, editable by hand, and for
 // project scope committed with the project:
 //
-//   fact           <worktree>/.agents/memory/<name>.md     <config>/memory/<name>.md
-//   learned skill  <worktree>/.agents/skills/<name>/SKILL.md  <config>/skills/<name>/SKILL.md
+//   fact           <worktree>/.minimal/memory/<name>.md     <config>/memory/<name>.md
+//   learned skill  <worktree>/.minimal/skills/<name>/SKILL.md  <config>/skills/<name>/SKILL.md
 //
 // A fact's frontmatter holds name, description and (when set) pinned: true. A
 // learned skill is an ordinary SKILL.md whose frontmatter says learned: true;

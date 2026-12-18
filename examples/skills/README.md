@@ -14,8 +14,8 @@ mkdir -p ~/.config/minimal/skills
 cp -R eda-checklist ~/.config/minimal/skills/     # global
 
 # or project-local — one library for every harness that reads it:
-mkdir -p .agents/skills
-cp -R eda-checklist .agents/skills/               # also read: skills/, .claude/skills/
+mkdir -p .minimal/skills
+cp -R eda-checklist .minimal/skills/              # also read: .claude/skills/, .agents/skills/
 ```
 
 Project-local skills shadow global ones of the same name; the nearest

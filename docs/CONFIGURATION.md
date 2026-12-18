@@ -225,7 +225,7 @@ requirements paths), delivered to the tools per invocation. See
 
 ### `project_local.*`
 
-Whether a repository's own `agents/`, `skills/` and `commands/` directories
+Whether a repository's own `.minimal/agents/`, `.minimal/skills/` and `.minimal/commands/` directories
 (the project-local discovery below) are loaded. They are content the repository's
 author chose, so by default they are **ignored until you trust the directory**.
 
@@ -975,13 +975,13 @@ shows through.
 - **Project-local presets** (loaded only for trusted directories — see
   `project_local.*`) — a session's project root (walked up to the
   enclosing git worktree root, `ProjectDirs`) is searched for
-  `<dir>/agents/<name>.md` BEFORE the config dir; the nearest declaration wins
+  `<dir>/.minimal/agents/<name>.md` BEFORE the config dir; the nearest declaration wins
   and a project preset shadowing a global one is logged. Project presets are
   merged into the agent picker listing (the picker sends the client's project
   root) and resolve with the session's root for `/agent` and subagent spawns.
   Project-local problems surface at resolve time as resolve errors/warnings,
   not at startup.
-- **Project-local skills** (same trust rule) — the same walk scans `<dir>/skills/*/SKILL.md` plus
+- **Project-local skills** (same trust rule) — the same walk scans `<dir>/.minimal/skills/*/SKILL.md` plus
   the Claude-compatible `<dir>/.claude/skills/*/SKILL.md` and
   `<dir>/.agents/skills/*/SKILL.md`; the nearest directory wins on a name
   collision and a project skill shadows a global one. The `skill` tool's
@@ -1020,7 +1020,7 @@ Every `commands/*.md` file becomes a `/`-command (the file stem is the name).
 Step-by-step walkthrough with runnable examples:
 **[docs/COMMANDS_HOWTO.md](COMMANDS_HOWTO.md)**.
 Discovery merges `<config>/commands/` (global, registered once at server
-startup) with the SESSION's own project root's `commands/` and
+startup) with the SESSION's own project root's `.minimal/commands/` and
 `.opencode/commands/` (opencode's layout, so existing command files work
 zero-copy; registered lazily, the first time a session rooted there needs its
 catalog, then cached for that root and rebuilt when a file there changes —

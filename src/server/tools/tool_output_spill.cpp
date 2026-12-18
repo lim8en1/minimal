@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/tools/policy.hpp"
 #include "minimal/tools/tool.hpp"
@@ -23,7 +24,7 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::string_view kSpillRoot = ".minimal/tool-output";
+constexpr std::string_view kSpillDirName = "tool-output";
 
 // A name for a spill whose call has no tool_use_id (tests, internal calls):
 // unique within the process and sortable by creation.
@@ -72,7 +73,7 @@ void Prune(const fs::path& dir) {
 }  // namespace
 
 fs::path ToolOutputDir(const fs::path& project_root, const std::string& session_id) {
-    fs::path dir = project_root / kSpillRoot;
+    fs::path dir = common::ProjectLocalDir(project_root) / kSpillDirName;
     if (!session_id.empty()) dir /= SafeName(session_id);
     return dir;
 }
@@ -118,7 +119,7 @@ bool ToolOutputSpill::Open() {
         error_ = "no project root to save it under";
         return false;
     }
-    const fs::path root = project_root_ / kSpillRoot;
+    const fs::path root = common::ProjectLocalDir(project_root_) / kSpillDirName;
     const fs::path dir = ToolOutputDir(project_root_, session_id_);
     std::error_code ec;
     fs::create_directories(dir, ec);

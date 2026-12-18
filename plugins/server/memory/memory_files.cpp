@@ -8,6 +8,7 @@
 
 #include "minimal/agent/policy.hpp"
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/common/read_file.hpp"
@@ -161,12 +162,12 @@ const char* ScopeName(Scope scope) { return scope == Scope::kGlobal ? "global" :
 
 std::filesystem::path FactsDir(Scope scope, const Locations& where) {
     return scope == Scope::kGlobal ? where.config_dir / "memory"
-                                   : where.project_root / ".agents" / "memory";
+                                   : common::ProjectLocalDir(where.project_root) / "memory";
 }
 
 std::filesystem::path SkillsDir(Scope scope, const Locations& where) {
     return scope == Scope::kGlobal ? where.config_dir / "skills"
-                                   : where.project_root / ".agents" / "skills";
+                                   : common::ProjectLocalDir(where.project_root) / "skills";
 }
 
 std::vector<Entry> ScanScope(Scope scope, const Locations& where) {

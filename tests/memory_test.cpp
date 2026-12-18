@@ -134,7 +134,7 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
     CHECK_FALSE(body.contains("replaced"));
 
     // At the worktree root, not the session's subdirectory; parseable back.
-    const fs::path file = f.project / ".agents" / "memory" / "deploy-target.md";
+    const fs::path file = f.project / ".minimal" / "memory" / "deploy-target.md";
     REQUIRE(fs::exists(file));
     std::ifstream in(file);
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -194,7 +194,7 @@ TEST_CASE("a saved skill is a learned SKILL.md the skills plugin loads", "[memor
     CHECK(registry.LoadBodyFor(f.session_root, "release-notes") == "1. git log\n2. group by area\n");
 
     // A curated skill's name is not memory's to take.
-    f.WriteFile(f.project / ".agents" / "skills" / "curated" / "SKILL.md",
+    f.WriteFile(f.project / ".minimal" / "skills" / "curated" / "SKILL.md",
                 "---\ndescription: hand-written.\n---\nBody.\n");
     nlohmann::json clash = input;
     clash["name"] = "curated";
@@ -221,7 +221,7 @@ TEST_CASE("the budget refuses a save that does not fit and lists entries by cost
     CHECK_THAT(refused.content_text, ContainsSubstring("not saved"));
     CHECK_THAT(refused.content_text, ContainsSubstring("- house-style (fact, project, pinned)"));
     CHECK(refused.content_text.find("house-style") < refused.content_text.find("small"));
-    CHECK_FALSE(fs::exists(f.project / ".agents" / "memory" / "one-more.md"));
+    CHECK_FALSE(fs::exists(f.project / ".minimal" / "memory" / "one-more.md"));
 
     // Replacing an entry counts only the new version: unpinning frees room.
     pinned["pinned"] = false;
@@ -294,7 +294,7 @@ TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills",
     CHECK(section.find("(global) marks") == std::string::npos);  // no global entries
 
     // A hand-broken file is skipped, never rendered half-parsed.
-    f.WriteFile(f.project / ".agents" / "memory" / "broken.md", "no frontmatter\n");
+    f.WriteFile(f.project / ".minimal" / "memory" / "broken.md", "no frontmatter\n");
     CHECK(RenderMemorySection(*f.rt, f.session_root).find("broken") == std::string::npos);
 }
 
@@ -313,7 +313,7 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
     auto save = MakeMemorySaveTool(f.rt);
     REQUIRE_FALSE(f.Run(*save, Fact("here", "a project fact", "Line one.\nLine two.")).is_error);
     REQUIRE_FALSE(f.Run(*save, Fact("there", "a global fact", "G.", "global")).is_error);
-    f.WriteFile(f.project / ".agents" / "memory" / "broken.md", "no frontmatter\n");
+    f.WriteFile(f.project / ".minimal" / "memory" / "broken.md", "no frontmatter\n");
     auto endpoint = MakeMemoryEndpoint(f.rt);
 
     // Unknown session: global only.
@@ -354,7 +354,7 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
     const auto deleted = nlohmann::json::parse(endpoint->Call(
         "delete", R"({"session_id":"s1","name":"here","type":"fact","scope":"project"})"));
     CHECK(deleted["ok"] == true);
-    CHECK_FALSE(fs::exists(f.project / ".agents" / "memory" / "here.md"));
+    CHECK_FALSE(fs::exists(f.project / ".minimal" / "memory" / "here.md"));
     CHECK(nlohmann::json::parse(endpoint->Call(
               "delete", R"({"session_id":"s1","name":"here","type":"fact","scope":"project"})"))
               ["ok"] == false);

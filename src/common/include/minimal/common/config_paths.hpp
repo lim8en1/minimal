@@ -26,6 +26,16 @@ std::filesystem::path ConfigDir();
 // rejected and $HOME needed only for the last step, as above.
 std::filesystem::path DataDir();
 
+// Where minimal keeps what it reads from or writes into a project:
+// <dir>/.minimal/<what> (agents/, skills/, commands/, memory/, tool-output/),
+// never a bare <dir>/<what> a repository may already use for its own files.
+// Other harnesses' layouts (.claude/skills, .opencode/commands) are read where
+// those harnesses put them.
+inline constexpr std::string_view kProjectLocalDirName = ".minimal";
+inline std::filesystem::path ProjectLocalDir(const std::filesystem::path& dir) {
+    return dir / kProjectLocalDirName;
+}
+
 // gRPC's scheme for a unix-domain socket target ("unix://<path>").
 inline constexpr std::string_view kUnixSocketScheme = "unix://";
 

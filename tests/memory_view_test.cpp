@@ -50,7 +50,7 @@ TEST_CASE("memory-view: list and entry answers decode; other shapes do not", "[m
 
     const auto entry = ParseEntry(
         R"({"entry": {"name": "ci", "type": "fact", "scope": "project", "tokens": 12,
-            "description": "d", "body": "full\ntext\n", "path": "/p/.agents/memory/ci.md"}})");
+            "description": "d", "body": "full\ntext\n", "path": "/p/.minimal/memory/ci.md"}})");
     REQUIRE(entry.has_value());
     CHECK(entry->body == "full\ntext\n");
     CHECK_FALSE(ParseEntry(R"({"error": "no such entry"})").has_value());
@@ -112,7 +112,7 @@ public:
                          {{"name", "ci"}, {"type", "fact"}, {"scope", "project"}, {"tokens", 12},
                           {"description", "CI runs on buildkite"},
                           {"body", "Not GitHub Actions.\nBuildkite since 2025.\n"},
-                          {"path", "/p/.agents/memory/ci.md"}}}}
+                          {"path", "/p/.minimal/memory/ci.md"}}}}
                 .dump();
         }
         if (method == "delete") {
@@ -190,7 +190,7 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     // Enter on the first row opens it; Escape steps back instead of closing.
     minimal_test::SendEvent(component, ftxui::Event::Return);
     frame = FrameWith(component, "Buildkite since 2025.");
-    CHECK(frame.find("/p/.agents/memory/ci.md") != std::string::npos);
+    CHECK(frame.find("/p/.minimal/memory/ci.md") != std::string::npos);
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK(aware->WantsEscape());
