@@ -62,7 +62,7 @@ client::PendingPermission CorePermissionRequest() {
     client::PendingPermission request;
     request.request_id = "perm-1";
     request.tool_name = "bash";
-    request.category = v1::TOOL_CATEGORY_EXECUTE;
+    request.plugin = "tools-bash";
     request.summary = "run make";
     request.grants = {MakeGrant("bash:/usr/bin/make", "/usr/bin/make")};
     return request;
@@ -587,6 +587,8 @@ TEST_CASE("consent prompts: core's permission payload renders and Allow answers 
                            theme, [&](plugins::PromptReply r) { reply = std::move(r); });
     const auto frame = RenderFrame(modal);
     CHECK(frame.find("bash") != std::string::npos);
+    // The owning plugin rides the payload: a tool name alone does not say whose.
+    CHECK(frame.find("tools-bash") != std::string::npos);
     CHECK(frame.find("/usr/bin/make") != std::string::npos);
 
     REQUIRE(SendEvent(modal, ftx::Event::Character('1')));   // first event: selects only

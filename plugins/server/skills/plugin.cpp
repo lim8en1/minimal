@@ -11,8 +11,8 @@
 //
 // Skills live in <config dir>/skills/<name>/SKILL.md, plus a trusted project's
 // own .minimal/skills/, .claude/skills/ and .agents/skills/. Which skills a preset gets
-// is its `plugin_permissions.skills` slice over permissions.json's
-// `plugins.skills` (skills_model.hpp). Disabled, no skill tool exists and
+// is its `plugins: - skills:` entry over plugins.d/skills.json's
+// "permissions" and the defaults (permission.hpp, skills_model.hpp). Disabled, no skill tool exists and
 // nothing about skills reaches a prompt.
 
 #include <filesystem>

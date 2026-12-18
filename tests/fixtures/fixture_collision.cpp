@@ -10,7 +10,6 @@ class FixtureTool : public minimal::tools::Tool {
 public:
     explicit FixtureTool(std::string echo) : echo_(std::move(echo)) {
         spec_.name = "fixture_tool";
-        spec_.category = minimal::tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "a tool contributed by the colliding fixture plugin";
         spec_.definition.input_schema = nlohmann::json::object();

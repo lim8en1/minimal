@@ -43,7 +43,7 @@ Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 
 ```yaml
 tool_choice: required          # core: the model cannot end a round in prose
-allowed_tools: [submit_result, report_failure] # plus whatever the node may use first
+tools: [submit_result, report_failure] # plus whatever the node may use first
 tool_config:
   node:
     input_schema:  {...}       # optional: the prompt's contract
@@ -71,8 +71,25 @@ The input gate applies to top-level turns, i.e. headless runs and TUI turns.
 A node spawned as a subagent gets its task from its parent model, unchecked.
 Its `submit_result` contract still holds.
 
+## Permissions
+
+`submit_result` and `report_failure` default to `allow`: ending the turn
+with a result, or a failure, changes nothing outside it. Neither takes
+patterns, so each tool's rule is a mode only:
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `submit_result` | `allow` |
+| `report_failure` | `allow` |
+
+Set by the operator in `plugins.d/node.json` `"permissions"`, or per preset
+(`plugins: - node: {...}`, or `tools: - submit_result: ask`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
 ## Disabled
 
 `submit_result`, `report_failure` and the gate are gone. A node preset that
-lists them in `allowed_tools` simply doesn't get them, and
+lists them in `tools:` simply doesn't get them, and
 `--output-format result` exits 6.

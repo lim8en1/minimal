@@ -35,7 +35,7 @@ namespace minimal::client::consent_prompts {
 struct PendingPermission {
     std::string request_id;
     std::string tool_name;
-    v1::ToolCategory category = v1::TOOL_CATEGORY_UNSPECIFIED;  // UI tint
+    std::string plugin;    // the plugin that owns the tool ("" for core's own)
     std::string summary;   // one-line description shown in the prompt
     bool complete = false; // the server offered full disclosure (false = lower bound)
     std::string reason;    // the rule that made this call ask (display only)

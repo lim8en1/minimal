@@ -1,6 +1,6 @@
 // The skills plugin's preset seams, end to end through AgentPresetRegistry:
-// its permission model bound to each preset's `plugin_permissions.skills`
-// slice, the per-preset `skill` tool definition, and preloaded bodies in the
+// its permission model bound to the slice on each preset's `plugins: -
+// skills:` entry, the per-preset `skill` tool definition, and preloaded bodies in the
 // system prompt -- with the subagent clamp against the parent's preset.
 
 #include <catch2/catch_test_macros.hpp>
@@ -35,7 +35,6 @@ struct SkillsHarness {
         Write("providers.json",
               R"({"providers":{"p":{"backend":"openai","url":"http://x/v1","models":{"m":{}}}}})");
         Write("settings.json", R"({"default_agent_preset":"build","default_model":"p/m"})");
-        Write("permissions.json", "{}");
         Write("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: First skill.\n---\nAlpha body.\n");
         Write("skills/beta/SKILL.md", "---\nname: beta\ndescription: Second skill.\n---\nBeta body.\n");
         Write("skills/style/SKILL.md", "---\nname: style\ndescription: House style.\n---\nALWAYS USE TABS.\n");
@@ -82,7 +81,7 @@ TEST_CASE("allowed skills render into the skill tool's per-preset definition, so
           "[skills_plugin]") {
     SkillsHarness h;
     // beta FIRST on purpose: the listing comes out sorted (cached prefix).
-    h.Preset("build", "plugin_permissions:\n  skills: [beta, alpha]\n");
+    h.Preset("build", "plugins:\n  - skills: [beta, alpha]\n");
     h.Build();
     const auto preset = h.registry->Resolve("build");
     CHECK(h.Listing(preset) == skills::MakeSkillToolDefinition().description +
@@ -94,7 +93,7 @@ TEST_CASE("allowed skills render into the skill tool's per-preset definition, so
 TEST_CASE("a preset that may load no usable skill gets no skill tool", "[skills_plugin]") {
     SkillsHarness h;
     // Unknown and not-loaded names resolve out; nothing usable remains.
-    h.Preset("build", "plugin_permissions:\n  skills: [broken, typo]\n");
+    h.Preset("build", "plugins:\n  - skills: [broken, typo]\n");
     h.Preset("plain", "");
     h.Build();
     CHECK(h.Listing(h.registry->Resolve("build")).empty());  // withheld (empty-named)
@@ -105,7 +104,7 @@ TEST_CASE("the wildcard lists every loaded skill; specific beats it; deny resolv
           "[skills_plugin]") {
     SkillsHarness h;
     h.Preset("build",
-             "plugin_permissions:\n  skills:\n    \"*\": ask\n    alpha: allow\n    beta: deny\n");
+             "plugins:\n  - skills:\n      \"*\": ask\n      alpha: allow\n      beta: deny\n");
     h.Build();
     const std::string listing = h.Listing(h.registry->Resolve("build"));
     CHECK(listing.find("- alpha: First skill.\n") != std::string::npos);
@@ -117,7 +116,7 @@ TEST_CASE("the wildcard lists every loaded skill; specific beats it; deny resolv
 TEST_CASE("a preloaded skill ships its body in the system prompt and is not listed",
           "[skills_plugin]") {
     SkillsHarness h;
-    h.Preset("build", "plugin_permissions:\n  skills:\n    style: preload\n    alpha: allow\n");
+    h.Preset("build", "plugins:\n  - skills:\n      style: preload\n      alpha: allow\n");
     h.Build();
     const auto preset = h.registry->Resolve("build");
     CHECK(preset.system_prompt.find("## Preloaded skills") != std::string::npos);
@@ -129,8 +128,8 @@ TEST_CASE("a preloaded skill ships its body in the system prompt and is not list
 
 TEST_CASE("a subagent keeps only its parent's skills, at the stricter mode", "[skills_plugin]") {
     SkillsHarness h;
-    h.Preset("build", "plugin_permissions:\n  skills:\n    alpha: ask\n    style: preload\n");
-    h.Preset("child", "plugin_permissions:\n  skills:\n    \"*\": preload\n");
+    h.Preset("build", "plugins:\n  - skills:\n      alpha: ask\n      style: preload\n");
+    h.Preset("child", "plugins:\n  - skills:\n      \"*\": preload\n");
     h.Build();
     const auto parent = h.registry->Resolve("build");
     const auto child = h.registry->Resolve("child", {}, &parent);
@@ -147,7 +146,7 @@ TEST_CASE("a subagent keeps only its parent's skills, at the stricter mode", "[s
 TEST_CASE("a preset resolved for a trusted project advertises that project's skills",
           "[skills_plugin][project]") {
     SkillsHarness h;
-    h.Preset("build", "plugin_permissions:\n  skills: [\"*\"]\n");
+    h.Preset("build", "plugins:\n  - skills: [\"*\"]\n");
     h.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
     h.Write("proj/.minimal/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Project.\n---\nG.\n");
     h.Build();

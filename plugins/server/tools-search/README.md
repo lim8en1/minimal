@@ -33,6 +33,29 @@ point of the harness.
   the walk. `glob` has no offset: past the cap, the footer tells the model to
   narrow the pattern or path instead.
 
+## Permissions
+
+Both tools take path patterns (matched against the canonical absolute path)
+and an `out_of_workdir` rule. The rules also apply to every file a walk
+reaches: a file a pattern treats more strictly than the call is withheld
+(see above).
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `allow` / `ask` / `deny` | glob lists; `grep` denies `**/.env`, `**/.env.*` |
+| `out_of_workdir` | `ask` -- a mode, or `{default, allow, ask, deny}` with absolute-path globs |
+| `grep` | `allow` |
+| `glob` | `allow`; no dotenv deny, since it lists names and reads no content |
+
+A layer that sets `deny` replaces the dotenv default whole. Plugin-level keys
+apply to both tools; `grep: {...}`, `glob: {...}` set one.
+
+Set by the operator in `plugins.d/tools-search.json` `"permissions"`, or per
+preset (`plugins: - tools-search: {...}`, or `tools: - grep: {...}`).
+Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
 ## Configuration
 
 The plugin's own file, `plugins.d/<name>.json` (one per plugin, beside `plugins.json`), one sub-object

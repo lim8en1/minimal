@@ -159,13 +159,6 @@ message StreamEvent {
 
 // --- Tool execution (mirrors server/tools/) ---
 
-enum ToolCategory {
-  TOOL_CATEGORY_UNSPECIFIED = 0;
-  TOOL_CATEGORY_READ_ONLY = 1;
-  TOOL_CATEGORY_FILE_WRITE = 2;
-  TOOL_CATEGORY_EXECUTE = 3;
-}
-
 // Non-gated status push so the client can show "Reading foo.cpp..." live, distinct
 // from PermissionRequest (which blocks and requires a decision). Also feeds the
 // cross-session running-tools panel, which is why it carries a human-readable

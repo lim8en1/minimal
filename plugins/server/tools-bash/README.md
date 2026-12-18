@@ -10,12 +10,10 @@ registering `bash`.
 ## What it adds
 
 - **Tool**: `bash` — commands run through `/bin/sh -c` (operator-swappable via
-  `shell`). Category Execute, Ask by default: the permission gate IS the
-  boundary; there is no allowlist. Invocations disclose the binaries they name,
-  by resolved path, and the operator may grant them for the session. Config-level
-  `pattern_overrides` for bash match per **stage** (see docs/CONFIGURATION.md):
-  an allow rule must cover every stage of the command line, ask/deny rules
-  match any stage.
+  `shell`). Ask by default: the permission gate IS the boundary; there is no
+  allowlist. Invocations disclose the binaries they name, by resolved path,
+  and the operator may grant them for the session. Command pattern rules
+  match per **stage** (see Permissions below).
 - **Background bash**: the same command string through the same gate, but the
   call returns immediately. The model-facing flag is `detach=true`
   (`run_in_background` stays as an accepted alias). Tasks are killable
@@ -87,6 +85,30 @@ field is optional; non-positive values fall back to defaults.
 `max_timeout_s` below `timeout_s` (and `background_max_timeout_s` below
 `timeout_s`) is raised to `timeout_s`: configuring a *maximum* must not
 silently shorten every command that did not ask for a timeout.
+
+## Permissions
+
+`bash`'s rule takes command patterns, matched against the command line and
+each of its stages (pipeline members, `;`/`&&`/`||` list members, `$(...)`
+bodies): an `allow` must cover every stage, and a `deny` on any stage wins.
+Among matching patterns a deny wins, else the most specific one. There is no
+`out_of_workdir`: which paths a command touches cannot be known without
+running it.
+
+| Key | Default |
+|---|---|
+| `default` / `bash` | `ask` |
+| `allow` / `ask` / `deny` | none -- glob lists over command lines (`"git status"`, `"rm *"`) |
+
+An `ask` pattern is never satisfied by a session grant: a grant on
+`/usr/bin/git` does not carry `git push --force` past `ask: ["git push *"]`.
+The read-only carve-out in the bundled `plan` preset is the worked example
+(`default: deny` plus one `allow` per program).
+
+Set by the operator in `plugins.d/tools-bash.json` `"permissions"`, or per
+preset (`plugins: - tools-bash: {...}`, or `tools: - bash: {...}`).
+Defaults: [permission.hpp](permission.hpp); stage matching, normalized
+spellings and layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Notes
 

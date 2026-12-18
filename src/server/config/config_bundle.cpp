@@ -28,12 +28,6 @@ ConfigBundle LoadConfigBundle(const std::filesystem::path& dir,
     }
 
     try {
-        bundle.permissions = LoadPermissionsConfig(dir / "permissions.json");
-    } catch (const std::exception& e) {
-        results.push_back(Fatal("config_parse", e.what()));
-    }
-
-    try {
         bundle.providers =
             LoadProvidersConfig(dir / "providers.json", variant_params, provider_extensions);
         bundle.providers_loaded = true;
@@ -44,7 +38,7 @@ ConfigBundle LoadConfigBundle(const std::filesystem::path& dir,
     try {
         bundle.hooks = LoadHooksConfig(dir / "hooks.json");
     } catch (const std::exception& e) {
-        // Same severity as permissions.json: a hook action is shell code the
+        // Fatal: a hook action is shell code the
         // user opted into as a guardrail, and a parse error that silently
         // disabled the file's guard hooks would be the dangerous outcome.
         // Fatal names the problem; the user fixes or deletes the file.

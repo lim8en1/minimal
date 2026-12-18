@@ -8,7 +8,6 @@
 #include <utility>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
-#include "minimal/agent/permission_resolution.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
@@ -16,6 +15,31 @@
 #include "minimal/config/project_dirs.hpp"
 
 namespace minimal::agent {
+
+nlohmann::json PresetPermissionSlices(const tools::PermissionModelRegistry& models,
+                                      const AgentPresetFrontmatter& raw) {
+    nlohmann::json slices = raw.plugin_slices;
+    for (const auto& [tool, slice] : raw.tool_slices.items()) {
+        const auto owner = models.OwnerOfTool(tool);
+        if (!owner) throw std::runtime_error("tools: '" + tool + "' is governed by no plugin");
+        if (models.FindSpec(*owner) == nullptr) {
+            throw std::runtime_error("tools: '" + tool + "' takes its permissions on the plugin "
+                                     "entry: plugins: [{" + *owner + ": ...}]");
+        }
+        nlohmann::json& plugin_slice = slices[*owner];
+        if (plugin_slice.is_string()) plugin_slice = nlohmann::json{{"default", plugin_slice}};
+        if (plugin_slice.is_null()) plugin_slice = nlohmann::json::object();
+        // The spec names the tool bare; a contested one is listed qualified.
+        const std::string prefix = *owner + ".";
+        const std::string name = tool.rfind(prefix, 0) == 0 ? tool.substr(prefix.size()) : tool;
+        if (plugin_slice.contains(name)) {
+            throw std::runtime_error("tools: '" + tool + "' has permissions on both its tools: "
+                                     "entry and its plugins: " + *owner + " entry");
+        }
+        plugin_slice[name] = slice;
+    }
+    return slices;
+}
 
 namespace {
 
@@ -35,15 +59,6 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
                                          ToolPermissionKeys tool_permission_keys,
                                          const llm::VariantParamsRegistry* variant_params)
     : AgentPresetRegistry(config_dir, settings,
-                          config::LoadPermissionsConfig(config_dir / "permissions.json"),
-                          std::move(tool_permission_keys), variant_params) {}
-
-AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
-                                         const config::SettingsConfig& settings,
-                                         const config::PermissionsConfig& permissions,
-                                         ToolPermissionKeys tool_permission_keys,
-                                         const llm::VariantParamsRegistry* variant_params)
-    : AgentPresetRegistry(config_dir, settings, permissions,
                           std::make_unique<config::ProvidersConfig>(config::LoadProvidersConfig(
                               config_dir / "providers.json",
                               config::MakeVariantParamsHook(variant_params))),
@@ -51,15 +66,13 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
 
 AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
                                          const config::SettingsConfig& settings,
-                                         const config::PermissionsConfig& permissions,
                                          const config::ProvidersConfig& providers,
                                          ToolPermissionKeys tool_permission_keys)
-    : AgentPresetRegistry(config_dir, settings, permissions, nullptr, &providers,
+    : AgentPresetRegistry(config_dir, settings, nullptr, &providers,
                           std::move(tool_permission_keys)) {}
 
 AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
                                          const config::SettingsConfig& settings,
-                                         const config::PermissionsConfig& permissions,
                                          std::unique_ptr<config::ProvidersConfig> owned,
                                          const config::ProvidersConfig* borrowed,
                                          ToolPermissionKeys tool_permission_keys)
@@ -68,7 +81,6 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
       // owned_providers_ is declared (so initialized) first.
       providers_(borrowed != nullptr ? *borrowed : *owned_providers_),
       settings_(settings),
-      permissions_(permissions),
       tool_permission_keys_(std::move(tool_permission_keys)) {
     // Both optional at this phase -- a real deployment's absence is the
     // startup sanity check's job to flag, not this constructor's.
@@ -159,7 +171,7 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
             const std::string id = entry.path().stem().string();
             try {
                 const AgentPresetFrontmatter raw =
-                    LoadAgentPresetFrontmatter(entry.path(), tool_permission_keys_.vocabulary());
+                    LoadAgentPresetFrontmatter(entry.path());
                 if (record != nullptr) record->insert(id);
                 // Visibility rules. Picker: disabled presets cannot run at all;
                 // `hidden` and `mode: subagent` presets are spawnable but not
@@ -222,7 +234,7 @@ std::optional<std::string> AgentPresetRegistry::DefaultAgentPreset(
             bool from_project = false;
             const auto path = FindPresetPath(settings_.default_agent_preset,
                                              EffectiveRoot(project_root), from_project);
-            if (!LoadAgentPresetFrontmatter(path, tool_permission_keys_.vocabulary()).disable) {
+            if (!LoadAgentPresetFrontmatter(path).disable) {
                 return settings_.default_agent_preset;
             }
         } catch (const std::exception&) {
@@ -335,7 +347,7 @@ bool AgentPresetRegistry::PresetDeclaresModel(const std::string& preset_name,
     const std::filesystem::path preset_path =
         FindPresetPath(preset_name, EffectiveRoot(requested_root), from_project);
     const std::string model =
-        LoadAgentPresetFrontmatter(preset_path, tool_permission_keys_.vocabulary()).model;
+        LoadAgentPresetFrontmatter(preset_path).model;
     if (model.empty()) return false;
     // A declared model this machine's providers.json cannot serve (a project
     // preset written elsewhere) is a preference, not a requirement: warn and
@@ -367,7 +379,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             preset_path.string());
     }
     const AgentPresetFrontmatter raw =
-        LoadAgentPresetFrontmatter(preset_path, tool_permission_keys_.vocabulary());
+        LoadAgentPresetFrontmatter(preset_path);
     if (raw.disable) {
         // Refuse rather than resolve: a disabled preset must not run through
         // /agent, spawn, or a default_model reference.
@@ -448,7 +460,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     for (auto& [key, value] : raw.extra_parameters.items()) {
         preset.parameters[key] = value;
     }
-    preset.allowed_tools = raw.allowed_tools;
+    preset.tools = raw.tools;
     // `plugins:` groups expand HERE, into plain permission keys, so every
     // downstream consumer (the request's tool list, the subagent
     // intersection, the policy) sees one ordinary allowed list. A plugin that
@@ -457,9 +469,9 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         const auto group = tool_permission_keys_.by_plugin.find(plugin);
         if (group == tool_permission_keys_.by_plugin.end()) continue;
         for (const auto& key : group->second) {
-            if (std::find(preset.allowed_tools.begin(), preset.allowed_tools.end(), key) ==
-                preset.allowed_tools.end()) {
-                preset.allowed_tools.push_back(key);
+            if (std::find(preset.tools.begin(), preset.tools.end(), key) ==
+                preset.tools.end()) {
+                preset.tools.push_back(key);
             }
         }
     }
@@ -482,21 +494,24 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // Per-tool plugin config rides verbatim; namespaced slices are delivered
     // per-invocation by the agent loop (ToolContext::tool_config).
     preset.tool_config = raw.tool_config;
-    // A project-local preset (repo-shipped agents/*.md, discovered ahead of
-    // config_dir per the walk above) is untrusted content: it may narrow the
-    // operator's permissions.json floor but must never widen it. See the
-    // preset_is_trusted doc on BuildPermissionPolicy.
-    preset.permission_mode =
-        BuildPermissionPolicy(raw.permission_mode, permissions_.global_layer, !from_project,
-                              tool_permission_keys_.dotenv_protected);
-    // Plugin permission models: each binds the operator's permissions.json
-    // slice and this preset's own, under the same trust rule -- a model
-    // enforces "a project preset may only narrow" for its own slice.
+    // Permissions: every plugin's spec resolved over the operator's slices
+    // (plugins.d) and this preset's own (its `plugins:` / `tools:` entries),
+    // and every plugin model bound to the same slices. A project-local preset
+    // (repo-shipped agents/*.md, discovered ahead of config_dir per the walk
+    // above) is untrusted content: it may narrow what the operator allows but
+    // never widen it.
     if (permission_models_ != nullptr) {
-        preset.permission_models = permission_models_->Bind(
-            permissions_.plugin_slices, raw.plugin_permissions, !from_project);
+        try {
+            const nlohmann::json slices = PresetPermissionSlices(*permission_models_, raw);
+            preset.permission_mode =
+                permission_models_->BuildPolicy(operator_slices_, slices, !from_project);
+            preset.permission_models =
+                permission_models_->Bind(operator_slices_, slices, !from_project);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("agent preset '" + preset_name + "': " + e.what());
+        }
     }
-    preset.run_mode = permissions_.default_run_mode;  // apply_run_mode() is applied once, downstream, by ToolExecutor
+    preset.run_mode = settings_.permissions.default_run_mode;  // apply_run_mode() is applied once, downstream, by ToolExecutor
     preset.is_subagent = false;
 
     if (!raw.compression_prompt.empty()) {

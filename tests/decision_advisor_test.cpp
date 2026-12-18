@@ -180,7 +180,7 @@ tools::PermissionRequest MakeRequest(std::string tool = "bash") {
     request.session_id = "s1";
     request.tool_name = std::move(tool);
     request.summary = "run `make test`";
-    request.category = tools::ToolCategory::Execute;
+    request.plugin = "tools-bash";
     request.tool_input = nlohmann::json{{"command", "make test"}};
     request.disclosure.summary = "run make";
     request.disclosure.grants.push_back({"bash:/usr/bin/make", "/usr/bin/make *"});

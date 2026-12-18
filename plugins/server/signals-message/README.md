@@ -28,6 +28,21 @@ A preset gets both tools by listing `"signals-message"` in its `plugins`; the
 bundled presets do. A preset seeded into your config dir before that keeps its
 own list until you add it.
 
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `message_session` | `ask` |
+| `search_sessions` | `allow` |
+
+A message lands in another session's conversation, so sending one asks;
+listing who is there to message changes nothing, so it is allowed. No
+patterns. Set by the operator in `plugins.d/signals-message.json`
+`"permissions"`, or per preset (`plugins: - signals-message: allow`, or
+`tools: - message_session: allow`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
 ## Configuration
 
 None. Ships ENABLED -- it spends no tokens unprompted. Disabling the plugin

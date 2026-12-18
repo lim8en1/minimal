@@ -21,12 +21,36 @@ color: "#7aa2f7"                 # agent picker colour
 compaction_strategy: structured  # summarize | a plugin's strategy (compaction-structured)
 # compression_prompt: terse-compression   # prompts/<name>.md for summaries
 
-# --- tools: what the model can see --------------------------------------------
-# Fail-closed: no allowed_tools and no plugins means NO tools. Entries are
-# permission keys (never aliases); ["*"] is every registered tool.
-allowed_tools: [ask_user, checklist, skill, spawn_subagent]
-# Every tool these plugins register (by plugins.json name), now and later.
-plugins: [tools-fs, tools-search, tools-bash]
+# --- tools, and their permissions ---------------------------------------------
+# Fail-closed: no tools and no plugins means NO tools. Entries are permission
+# keys (never aliases); ["*"] is every registered tool. An entry is a name, or
+# {name: permissions} -- a slice in the owning plugin's shape that overrides
+# its defaults (and plugins.d/<plugin>.json "permissions") for this preset.
+# Each plugin's defaults and keys: its permission.hpp, its README.
+tools:
+  - ask_user
+  - spawn_subagent
+  - checklist: allow             # already the default; shown for the shape
+# Every tool these plugins register, now and later -- with the same optional
+# permissions, per plugin (and per tool inside it).
+plugins:
+  - tools-fs:
+      out_of_workdir: deny       # paths outside the project
+      read: {deny: ["**/.env", "**/.env.*", "**/secrets/**"]}  # replaces the dotenv default
+  - tools-search
+  - tools-bash:
+      default: ask               # the mode when no pattern wins
+      allow: ["git status*", "git log*"]  # a deny wins; else the most specific pattern
+      deny: ["rm *"]
+  - skills:                      # list form = all allow; map form per skill
+      "*": allow
+      house-style: preload       # body shipped in the system prompt
+      deploy: ask                # loading prompts (grant key skill:deploy)
+      secrets-rotation: deny     # hidden and refused
+  - mcp:
+      servers: {github: ask}     # per server: allow | ask | deny
+  - tools-web:
+      hosts: {"docs.python.org": allow, "*.example.com": deny}
 # Dynamic tool members a plugin offers: here, mcps.json servers by name.
 tool_sources:
   mcp: [github]
@@ -34,35 +58,6 @@ tool_sources:
 # [] withholds spawn_subagent entirely.
 allowed_subagents: [explore, general]
 steps: 40                        # tool-round ceiling when run AS a subagent
-
-# --- permissions: what happens when a visible tool is called -----------------
-permission_mode:
-  read_only: allow
-  file_write: ask
-  execute: ask
-  out_of_workdir: deny
-  network: ask
-  overrides:                     # per tool: {tool: mode}
-    checklist: allow
-  patterns:                      # per tool: {tool: {glob: mode}}
-    bash:
-      "git status*": allow
-      "git log*": allow
-      "rm *": deny
-    read:
-      "**/.env": deny
-# Each plugin permission model's slice, verbatim. A preset entry for a name
-# replaces permissions.json's plugins.<plugin> entry for that name.
-plugin_permissions:
-  skills:                        # list form = all allow; map form per skill
-    "*": allow
-    house-style: preload         # body shipped in the system prompt
-    deploy: ask                  # loading prompts (grant key skill:deploy)
-    secrets-rotation: deny       # hidden and refused
-  mcp:
-    servers: {github: ask}       # per server: allow | ask | deny
-  tools-web:
-    hosts: {"docs.python.org": allow, "*.example.com": deny}
 
 # --- per-plugin tool configuration -------------------------------------------
 tool_config:

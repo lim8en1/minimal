@@ -46,7 +46,7 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
         *out.system += project_context_;
     }
 
-    std::vector<std::string> allowed = preset_.allowed_tools;
+    std::vector<std::string> allowed = preset_.tools;
     if (preset_.is_subagent) {
         // Hard rule, not preset config: a subagent never gets the spawn tool, so
         // a misconfigured preset cannot reopen recursion. Subagents are flat,

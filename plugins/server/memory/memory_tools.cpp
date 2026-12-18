@@ -72,18 +72,12 @@ std::string NamesOf(const std::vector<Entry>& entries) {
     return out;
 }
 
-tools::ToolCategory WriteCategory(const MemoryRuntime& runtime) {
-    return runtime.Settings()->writes_prompt ? tools::ToolCategory::FileWrite
-                                             : tools::ToolCategory::ReadOnly;
-}
-
 // --- memory_save -----------------------------------------------------------------
 
 class MemorySaveTool final : public tools::Tool {
 public:
     explicit MemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
         spec_.name = "memory_save";
-        spec_.category = WriteCategory(*runtime_);
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Save a fact or a workflow for future sessions. Saved entries share one token "
@@ -265,7 +259,6 @@ class MemoryReadTool final : public tools::Tool {
 public:
     explicit MemoryReadTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
         spec_.name = "memory_read";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "The full text of a saved entry, by the name the Memory section lists it under.";
@@ -306,7 +299,6 @@ public:
     explicit MemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime)
         : runtime_(std::move(runtime)) {
         spec_.name = "memory_forget";
-        spec_.category = WriteCategory(*runtime_);
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Delete a saved entry -- fact or skill -- by name: when it is wrong or outdated, or "

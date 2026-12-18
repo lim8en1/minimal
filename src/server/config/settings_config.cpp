@@ -1,10 +1,14 @@
 #include "minimal/config/settings_config.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 
+#include "minimal/common/clock.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/json_config_loader.hpp"
+#include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/config/permission_codec.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/common/units.hpp"
 
@@ -155,6 +159,37 @@ ServerSettings ParseServer(Reader& root) {
     return result;
 }
 
+PermissionSettings ParsePermissions(Reader& root) {
+    PermissionSettings result;
+    Reader section = root.Object("permissions");
+    section.Describe("default_run_mode",
+                     {.doc = "The run mode a new session starts in: normal asks, bypass approves "
+                             "every prompt, allow-only denies every prompt. shift+tab changes it "
+                             "for one session."});
+    section.Default("default_run_mode", std::string(tools::run_mode_name(result.default_run_mode)));
+    if (const auto mode = section.MaybeEnum("default_run_mode", tools::run_mode_names())) {
+        result.default_run_mode = ParsePermissionRunMode(*mode);
+    }
+    section.Describe("advisor",
+                     {.doc = "The plugin whose advisor answers prompts before you do; whatever it "
+                             "is unsure of still reaches you. Unset: every prompt reaches you.",
+                      .empty_label = "no advisor: every prompt reaches you"});
+    result.advisor = section.MaybeString("advisor", /*allow_empty=*/false);
+    section.Describe("advisor_inherit",
+                     {.doc = "Subagents use the advisor too. Off: a subagent's prompts reach you "
+                             "even when its parent is advised."});
+    result.advisor_inherit = section.Bool("advisor_inherit", result.advisor_inherit);
+    section.Describe("advisor_timeout_ms",
+                     {.doc = "How long the advisor gets to answer one prompt before you are asked "
+                             "instead. 0: no limit beyond the advisor's own."});
+    result.advisor_timeout_ms = static_cast<int>(
+        section.Int("advisor_timeout_ms", result.advisor_timeout_ms, 0,
+                    std::min<std::int64_t>(std::numeric_limits<int>::max(),
+                                           common::kMaxDeadline.count())));
+    section.Finish();
+    return result;
+}
+
 }  // namespace
 
 SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
@@ -173,6 +208,7 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.memory = ParseMemory(root);
     config.tools = ParseTools(root);
     config.tools_view = ParseToolsView(root);
+    config.permissions = ParsePermissions(root);
     config.project_local = ParseProjectLocal(root);
     config.context_contributors = ParseContextContributors(root);
     config.sessions = ParseSessions(root);
@@ -181,6 +217,15 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.logging = ParseLogging(root);
     root.Finish();
     return config;
+}
+
+nlohmann::json DescribeSettingsConfig() {
+    return DescribeConfig("settings.json",
+                          [](const nlohmann::json& doc) { (void)ParseSettingsConfig(doc); });
+}
+
+std::string ValidateSettingsConfig(const nlohmann::json& doc) {
+    return ValidateConfig([](const nlohmann::json& d) { (void)ParseSettingsConfig(d); }, doc);
 }
 
 SettingsConfig LoadSettingsConfig(const std::filesystem::path& path) {

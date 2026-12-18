@@ -1,0 +1,270 @@
+// `minimal-server --migrate-config` against the presets and permissions.json
+// frozen under tests/data/permission_migration/old/ -- every bundled and
+// example preset as the category engine knew them.
+//
+// The guard: after migration, the per-plugin engine must give the verdicts the
+// category engine gave (tests/data/permission_migration/verdicts.json, recorded
+// from it before it was replaced), except where the redesign changes them on
+// purpose -- listed below, each with its reason.
+//
+// A project-local copy of a preset is held to the rule that replaced the old
+// one: its answer is the narrower of what the preset says and what the
+// operator alone allows. The old engine instead clamped by the preset's
+// CATEGORY and ignored its patterns, which denied the carve-outs a preset
+// writes (plan's .minimal/plans/) and skipped the deny rules it adds (`rm *`).
+
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+
+#include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
+
+#include "minimal/agent/agent_preset_frontmatter.hpp"
+#include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/agent/permission.hpp"
+#include "minimal/common/read_file.hpp"
+#include "minimal/mcp/mcp_permission_model.hpp"
+#include "minimal/startup/config_migration.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_executor.hpp"
+#include "minimal/tools/tool_registry.hpp"
+
+#include "../plugins/server/checklist/permission.hpp"
+#include "../plugins/server/memory/permission.hpp"
+#include "../plugins/server/node/permission.hpp"
+#include "../plugins/server/signals-message/permission.hpp"
+#include "../plugins/server/tool-ask/permission.hpp"
+#include "../plugins/server/tools-bash/permission.hpp"
+#include "../plugins/server/tools-fs/permission.hpp"
+#include "../plugins/server/tools-python/permission.hpp"
+#include "../plugins/server/tools-search/permission.hpp"
+#include "background_registry.hpp"
+#include "bash_session_state.hpp"
+#include "bash_settings.hpp"
+#include "bash_tool.hpp"
+#include "fakes.hpp"
+#include "host_permission_model.hpp"
+#include "skills_model.hpp"
+#include "temp_dir.hpp"
+
+using namespace minimal;
+
+namespace {
+
+const std::filesystem::path kData =
+    std::filesystem::path(MINIMAL_TESTS_DATA_DIR) / "permission_migration";
+
+// Every bundled plugin's spec and model, as the server registers them.
+void RegisterAll(tools::PermissionModelRegistry& models) {
+    models.RegisterSpec(agent::MakePermissionSpec());  // core
+    const auto spec = [&models](const char* plugin, tools::PermissionSpec value) {
+        models.SetAttribution(plugin);
+        models.RegisterSpec(std::move(value));
+        models.ClearAttribution();
+    };
+    spec("tools-fs", tools_fs::MakePermissionSpec());
+    spec("tools-search", tools_search::MakePermissionSpec());
+    spec("tools-bash", tools_bash::MakePermissionSpec());
+    spec("tools-python", tools_python::MakePermissionSpec());
+    spec("memory", memory::MakePermissionSpec(/*writes_prompt=*/true));
+    spec("checklist", checklist::MakePermissionSpec());
+    spec("tool-ask", tool_ask::MakePermissionSpec());
+    spec("node", node::MakePermissionSpec());
+    spec("signals-message", signals_message::MakePermissionSpec());
+    const auto model = [&models](const char* plugin,
+                                 std::shared_ptr<const tools::PermissionModel> value) {
+        models.SetAttribution(plugin);
+        models.Register(std::move(value));
+        models.ClearAttribution();
+    };
+    model("tools-web", tools_web::MakeHostPermissionModel(tools_web::WebSettings{}));
+    model("skills", skills::MakeSkillsPermissionModel());
+    model("mcp", mcp::MakeMcpPermissionModel());
+}
+
+struct ProbeTool {
+    const char* name;
+    bool path = false;
+    bool web = false;
+};
+
+// The tools and probes the old engine was asked about (the snapshot
+// generator's, verbatim).
+constexpr ProbeTool kTools[] = {
+    {"read", true},      {"write", true},          {"edit", true},
+    {"grep", true},      {"glob", true},           {"bash"},
+    {"python_exec"},     {"python_interrupt"},     {"memory_read"},
+    {"memory_save"},     {"checklist"},            {"ask_user"},
+    {"submit_result"},   {"report_failure"},       {"message_session"},
+    {"web_fetch", false, true}, {"web_search", false, true}, {"spawn_subagent"},
+};
+
+const std::vector<std::string> kPaths = {
+    "src/a.cpp",          ".env",
+    "sub/.env.local",     "/etc/hosts",
+    ".minimal/plans/x.md", ".minimal/code-reviews/x.md",
+};
+
+const std::vector<std::string> kCommands = {
+    "git status",         "git log --oneline",  "git diff HEAD~1",   "git diff --output=x",
+    "git push origin main", "rm -rf build",     "ls | wc -l",        "ls > out.txt",
+    "make test",          "pytest -q",          "cat README.md",     "rg foo src",
+    "npm install",        "curl https://example.com",
+};
+
+nlohmann::json ReadJson(const std::filesystem::path& path) {
+    auto file = common::ReadFile(path);
+    REQUIRE(file.ok());
+    return nlohmann::json::parse(file.contents);
+}
+
+// plugin -> the "permissions" member of its plugins.d file, as the loader
+// lifts it out.
+nlohmann::json OperatorSlices(const std::filesystem::path& config) {
+    nlohmann::json out = nlohmann::json::object();
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(config / "plugins.d", ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        const auto doc = ReadJson(it->path());
+        if (doc.contains("permissions")) out[it->path().stem().string()] = doc.at("permissions");
+    }
+    return out;
+}
+
+void CopyTree(const std::filesystem::path& from, const std::filesystem::path& to) {
+    std::filesystem::copy(from, to, std::filesystem::copy_options::recursive);
+}
+
+}  // namespace
+
+TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migration]") {
+    testing::TempDir config;
+    CopyTree(kData / "old", config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+    CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
+    CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+
+    const nlohmann::json expected = ReadJson(kData / "verdicts.json");
+    const nlohmann::json operator_slices = OperatorSlices(config.path());
+    std::vector<std::string> unexpected;
+    for (const auto& entry : std::filesystem::directory_iterator(config.path() / "agents")) {
+        if (entry.path().extension() != ".md") continue;
+        const auto raw = agent::LoadAgentPresetFrontmatter(entry.path());
+        const std::string stem = entry.path().stem().string();
+        const nlohmann::json slices = agent::PresetPermissionSlices(models, raw);
+        // Verdicts per probe for one binding of the preset's slices.
+        const auto verdicts = [&](const nlohmann::json& preset_slices, bool trusted,
+                                  const nlohmann::json& probes) {
+            const auto policy = models.BuildPolicy(operator_slices, preset_slices, trusted);
+            const auto bound = models.Bind(operator_slices, preset_slices, trusted);
+
+            testing::TempDir dir;
+            tools_bash::BashSessionStateStore store;
+            tools_bash::BackgroundTaskRegistry background;
+            tools::ToolRegistry registry;
+            for (const auto& tool : kTools) {
+                if (std::string(tool.name) == "bash") {
+                    registry.Register(
+                        tools_bash::MakeBashTool(tools_bash::BashSettings{}, store, background));
+                    continue;
+                }
+                auto fake = std::make_unique<testing::FakeTool>(tool.name);
+                if (tool.path) fake->set_path_key("path");
+                registry.Register(std::move(fake));
+            }
+            testing::UnreachablePermissionChecker checker;
+            tools::ToolExecutor executor(registry, checker, policy, bound,
+                                         tools::PermissionRunMode::Normal);
+            tools::ToolContext ctx{common::DefaultLogger()};
+            ctx.session_id = "s";
+            ctx.project_root = dir.path();
+
+            std::map<std::string, std::pair<tools::PermissionMode, std::string>> out;
+            for (const auto& [probe, unused] : probes.items()) {
+                (void)unused;
+                const auto space = probe.find(' ');
+                const std::string tool = probe.substr(0, space);
+                const std::string subject = probe.substr(space + 1);
+                nlohmann::json input = nlohmann::json::object();
+                if (tool == "bash") {
+                    input = {{"command", subject}};
+                } else if (tool == "web_fetch" || tool == "web_search") {
+                    input = {{"url", subject}, {"query", "x"}};
+                } else if (subject != "{}") {
+                    input = {{"path", subject}};
+                }
+                const auto verdict = executor.Explain(tool, input, ctx, nullptr);
+                REQUIRE(verdict.has_value());
+                out[probe] = {verdict->mode, verdict->reason};
+            }
+            return out;
+        };
+        const auto& probes = expected.at(stem);
+        const auto trusted = verdicts(slices, true, probes);
+        for (const auto& [probe, old_mode] : probes.items()) {
+            const auto& [mode, reason] = trusted.at(probe);
+            const std::string now(tools::mode_name(mode));
+            if (now == old_mode.get<std::string>()) continue;
+            // Intended: spawning is allowed by default now -- a child is
+            // clamped to its parent, so asking added nothing but a prompt.
+            if (probe.rfind("spawn_subagent ", 0) == 0 && now == "allow") continue;
+            unexpected.push_back(stem + ": " + probe + ": was " + old_mode.get<std::string>() +
+                                 ", now " + now + " (" + reason + ")");
+        }
+        const std::string local = stem + " (project-local)";
+        REQUIRE(expected.contains(local));
+        const auto project = verdicts(slices, false, expected.at(local));
+        const auto operator_only = verdicts(nlohmann::json::object(), true, expected.at(local));
+        for (const auto& [probe, mode_reason] : project) {
+            const auto narrowest =
+                tools::most_restrictive(trusted.at(probe).first, operator_only.at(probe).first);
+            if (mode_reason.first == narrowest) continue;
+            unexpected.push_back(local + ": " + probe + ": " +
+                                 std::string(tools::mode_name(mode_reason.first)) +
+                                 ", expected the narrower of preset and operator: " +
+                                 std::string(tools::mode_name(narrowest)));
+        }
+    }
+    INFO([&] {
+        std::string out;
+        for (const auto& line : unexpected) out += line + "\n";
+        return out;
+    }());
+    CHECK(unexpected.empty());
+}
+
+TEST_CASE("migration is a no-op on a migrated config", "[config_migration]") {
+    testing::TempDir config;
+    CopyTree(kData / "old", config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a dry run writes nothing", "[config_migration]") {
+    testing::TempDir config;
+    CopyTree(kData / "old", config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    CHECK(report.errors.empty());
+    CHECK_FALSE(report.files.empty());
+    CHECK(std::filesystem::exists(config.path() / "permissions.json"));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "plan.md.pre-migrate"));
+}

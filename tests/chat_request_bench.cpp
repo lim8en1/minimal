@@ -37,11 +37,11 @@ TEST_CASE("cost of assembling a ChatRequest at 512k-token scale", "[.bench]") {
     tools::ToolRegistry registry;
     AlwaysAllowPermissionChecker checker;
     InMemoryHistoryStore store;
-    tools::ToolExecutor executor(registry, checker, AllowAllPolicy(), tools::PermissionModels{},
+    tools::ToolExecutor executor(registry, checker, AllowAllPolicy(registry), tools::PermissionModels{},
                                  tools::PermissionRunMode::Normal);
 
     agent::AgentPreset preset;
-    preset.allowed_tools = {"*"};
+    preset.tools = {"*"};
     preset.provider.model_name = "m";
     agent::SessionContext session{common::DefaultLogger()};
     session.session_id = "bench";

@@ -157,7 +157,6 @@ TEST_CASE("the guard runs on the wire: a denying provider rejects OpenSession",
     // the guard fires long before any of it matters.
     { std::ofstream(root / "providers.json") << "{\"providers\":{}}"; }
     { std::ofstream(root / "settings.json") << "{}"; }
-    { std::ofstream(root / "permissions.json") << "{}"; }
     std::filesystem::create_directories(root / "agents");
     auto presets = std::make_unique<agent::AgentPresetRegistry>(
         root, config::LoadSettingsConfig(root / "settings.json"));
@@ -174,7 +173,7 @@ TEST_CASE("the guard runs on the wire: a denying provider rejects OpenSession",
     agent::SessionRegistry sessions(*presets, rpc::FinishSessionWiring, registries, db, agent::LoopConfig{},
                                     common::DefaultLogger());
     rpc::SessionServiceImpl service(sessions, db, config::SettingsConfig{},
-                                    config::PermissionsConfig{}, common::DefaultLogger(),
+                                    common::DefaultLogger(),
                                     registries);
 
     const auto socket = root / "auth.sock";
@@ -211,7 +210,6 @@ TEST_CASE("the guard runs on the wire: a denying provider rejects SuggestPaths",
 
     { std::ofstream(root / "providers.json") << "{\"providers\":{}}"; }
     { std::ofstream(root / "settings.json") << "{}"; }
-    { std::ofstream(root / "permissions.json") << "{}"; }
     std::filesystem::create_directories(root / "agents");
     auto presets = std::make_unique<agent::AgentPresetRegistry>(
         root, config::LoadSettingsConfig(root / "settings.json"));
@@ -228,7 +226,7 @@ TEST_CASE("the guard runs on the wire: a denying provider rejects SuggestPaths",
     agent::SessionRegistry sessions(*presets, rpc::FinishSessionWiring, registries, db, agent::LoopConfig{},
                                     common::DefaultLogger());
     rpc::SessionServiceImpl service(sessions, db, config::SettingsConfig{},
-                                    config::PermissionsConfig{}, common::DefaultLogger(),
+                                    common::DefaultLogger(),
                                     registries);
 
     const auto socket = root / "auth_suggest.sock";

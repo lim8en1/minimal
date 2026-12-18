@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ask_tool.hpp"
+#include "tool-ask/permission.hpp"
 
 using namespace minimal;
 
@@ -279,9 +280,14 @@ TEST_CASE("allow_other reaches the request; it defaults to true", "[tool_ask]") 
     CHECK(seen == false);
 }
 
-TEST_CASE("the ask tool is ReadOnly and never parallel-safe", "[tool_ask]") {
+TEST_CASE("the ask tool is allowed by default and never parallel-safe", "[tool_ask]") {
     auto tool = tool_ask::MakeAskTool();
-    CHECK(tool->spec().category == tools::ToolCategory::ReadOnly);
+    // Asking the operator a question is the operator's prompt already: a
+    // permission prompt in front of it would only ask twice.
+    const auto spec = tool_ask::MakePermissionSpec();
+    REQUIRE(spec.tools.size() == 1);
+    CHECK(spec.tools[0].tool == tool->spec().name);
+    CHECK(spec.tools[0].mode == tools::PermissionMode::AlwaysAllow);
     CHECK_FALSE(tool->parallel_safe());
 }
 

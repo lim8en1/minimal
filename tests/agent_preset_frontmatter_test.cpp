@@ -9,32 +9,12 @@
 
 using namespace minimal;
 using namespace minimal::agent;
-using minimal::tools::PermissionMode;
+using json = nlohmann::json;
 
 namespace {
 
-// Pins today's bundled tool vocabulary at the test -- production passes
-// ToolRegistry::PermissionKeys() (see agent_preset_registry.cpp), not a
-// literal list.
-// The web tools declare their opencode spellings and take no pattern rules
-// (Tool::config_aliases / accepts_pattern_rules), exactly as tools-web does.
-ToolVocabulary BundledTools() {
-    ToolVocabulary tools(std::vector<std::string>{"bash", "read", "write", "edit", "glob", "grep",
-                                                  "web_fetch", "web_search"});
-    tools.config_aliases = {{"webfetch", "web_fetch"}, {"websearch", "web_search"}};
-    tools.no_pattern_rules = {"web_fetch", "web_search"};
-    return tools;
-}
-
 AgentPresetFrontmatter Parse(const std::string& markdown) {
-    return ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(markdown),
-                                       BundledTools());
-}
-
-AgentPresetFrontmatter ParseWithTools(const std::string& markdown,
-                                      const std::vector<std::string>& known_tool_permission_keys) {
-    return ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(markdown),
-                                       known_tool_permission_keys);
+    return ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(markdown));
 }
 
 }  // namespace
@@ -49,7 +29,10 @@ TEST_CASE("ParseAgentPresetFrontmatter: minimal valid preset", "[agent_preset_fr
     CHECK(preset.name == "build");
     CHECK(preset.description.empty());
     CHECK(preset.model.empty());
-    CHECK(preset.allowed_tools.empty());
+    CHECK(preset.tools.empty());
+    CHECK(preset.plugins.empty());
+    CHECK(preset.tool_slices == json::object());
+    CHECK(preset.plugin_slices == json::object());
     CHECK(preset.tool_sources.empty());
     CHECK(preset.compression_prompt.empty());
     CHECK(preset.body == "You are a build agent.\n");
@@ -87,13 +70,13 @@ TEST_CASE("ParseAgentPresetFrontmatter: a discovered model id may itself contain
     CHECK(preset.model == "openrouter/anthropic/claude-opus-5");
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: allowed_* lists decode", "[agent_preset_frontmatter]") {
+TEST_CASE("ParseAgentPresetFrontmatter: tools and tool_sources lists decode", "[agent_preset_frontmatter]") {
     auto preset = Parse(
         "---\n"
         "name: build\n"
         "description: Builds things\n"
         "model: openai-main/gpt-4.1\n"
-        "allowed_tools: [read, write, bash]\n"
+        "tools: [read, write, bash]\n"
         "tool_sources:\n"
         "  mcp: [search]\n"
         "---\n"
@@ -101,7 +84,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: allowed_* lists decode", "[agent_preset_
 
     CHECK(preset.description == "Builds things");
     CHECK(preset.model == "openai-main/gpt-4.1");
-    CHECK(preset.allowed_tools == std::vector<std::string>{"read", "write", "bash"});
+    CHECK(preset.tools == std::vector<std::string>{"read", "write", "bash"});
     CHECK(preset.tool_sources.at("mcp") == std::vector<std::string>{"search"});
 }
 
@@ -143,241 +126,69 @@ TEST_CASE("ParseAgentPresetFrontmatter: allowed_subagents is structural, not pro
     CHECK(preset.extra_parameters.empty());
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: each permission_mode field is independently optional",
-          "[agent_preset_frontmatter]") {
+
+// --- tools: / plugins: entries ------------------------------------------------------
+
+TEST_CASE("ParseAgentPresetFrontmatter: an entry is a name or {name: permissions}",
+          "[agent_preset_frontmatter][permissions]") {
     auto preset = Parse(
         "---\n"
         "name: build\n"
-        "permission_mode:\n"
-        "  file_write: allow\n"
+        "tools:\n"
+        "  - read\n"
+        "  - bash: {default: deny, allow: [\"git *\"]}\n"
+        "plugins:\n"
+        "  - tools-search\n"
+        "  - tools-fs:\n"
+        "      write: deny\n"
+        "  - tools-web: ask\n"
+        "  - skills: [review, \"@learned\"]\n"
         "---\n"
         "body\n");
 
-    REQUIRE(preset.permission_mode.file_write.has_value());
-    CHECK(*preset.permission_mode.file_write == PermissionMode::AlwaysAllow);
-    CHECK_FALSE(preset.permission_mode.read_only.has_value());
-    CHECK_FALSE(preset.permission_mode.execute.has_value());
-    CHECK_FALSE(preset.permission_mode.out_of_workdir.has_value());
-    CHECK_FALSE(preset.permission_mode.network.has_value());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: permission_mode.network decodes",
-          "[agent_preset_frontmatter]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission_mode:\n"
-        "  network: deny\n"
-        "---\n"
-        "body\n");
-
-    REQUIRE(preset.permission_mode.network.has_value());
-    CHECK(*preset.permission_mode.network == PermissionMode::AlwaysDeny);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: permission_mode.overrides decodes into per_tool_overrides",
-          "[agent_preset_frontmatter]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission_mode:\n"
-        "  overrides:\n"
-        "    bash: deny\n"
-        "---\n"
-        "body\n");
-
-    REQUIRE(preset.permission_mode.per_tool_overrides.count("bash") == 1);
-    CHECK(preset.permission_mode.per_tool_overrides.at("bash") == PermissionMode::AlwaysDeny);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: empty-string override key throws", "[agent_preset_frontmatter]") {
-    CHECK_THROWS_AS(Parse(
-                        "---\n"
-                        "name: build\n"
-                                        "permission_mode:\n"
-                        "  overrides:\n"
-                        "    \"\": deny\n"
-                        "---\n"
-                        "body\n"),
-                    std::runtime_error);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: plugin_permissions carries slices verbatim",
-          "[agent_preset_frontmatter]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "plugin_permissions:\n"
-        "  tools-web:\n"
-        "    hosts:\n"
-        "      \"*.internal\": deny\n"
-        "---\n"
-        "body\n");
-    CHECK(preset.plugin_permissions["tools-web"]["hosts"]["*.internal"] == "deny");
+    CHECK(preset.tools == std::vector<std::string>{"read", "bash"});
+    CHECK(preset.plugins ==
+          std::vector<std::string>{"tools-search", "tools-fs", "tools-web", "skills"});
+    // Slices are carried verbatim -- the owning plugin's spec or model
+    // validates them when the preset resolves, not this layer -- and only
+    // for the entries that wrote one.
+    CHECK(preset.tool_slices == json::parse(R"({"bash": {"default": "deny", "allow": ["git *"]}})"));
+    CHECK(preset.plugin_slices == json::parse(R"({"tools-fs": {"write": "deny"},
+                                                  "tools-web": "ask",
+                                                  "skills": ["review", "@learned"]})"));
+    // Structural: none of it rides to the provider.
     CHECK(preset.extra_parameters.empty());
-
-    CHECK_THROWS(Parse("---\nname: build\nplugin_permissions: [a]\n---\nbody\n"));
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: malformed permission mode string throws", "[agent_preset_frontmatter]") {
-    CHECK_THROWS_AS(Parse(
-                        "---\n"
-                        "name: build\n"
-                                        "permission_mode:\n"
-                        "  execute: maybe\n"
-                        "---\n"
-                        "body\n"),
-                    std::runtime_error);
+TEST_CASE("ParseAgentPresetFrontmatter: \"*\" and repeated names in tools",
+          "[agent_preset_frontmatter][permissions]") {
+    CHECK(Parse("---\nname: a\ntools: [\"*\"]\n---\nb\n").tools ==
+          std::vector<std::string>{"*"});
+    // A name listed twice is one entry; a slice on one of them is kept.
+    const auto preset = Parse("---\nname: a\ntools: [read, {read: deny}, read]\n---\nb\n");
+    CHECK(preset.tools == std::vector<std::string>{"read"});
+    CHECK(preset.tool_slices == json{{"read", "deny"}});
 }
 
-// --- opencode-compat aliases ----------------------------------------------------
-
-TEST_CASE("ParseAgentPresetFrontmatter: the permission alias maps onto categories",
-          "[agent_preset_frontmatter][compat]") {
-    auto preset = Parse(
-        "---\n"
-        "name: review\n"
-        "mode: subagent\n"
-        "permission:\n"
-        "  edit: deny\n"
-        "  bash: ask\n"
-        "  webfetch: deny\n"
-        "  external_directory: allow\n"
-        "  read: allow\n"
-        "---\n"
-        "Only analyze code.\n");
-
-    // edit governs every file-modifying tool in opencode: the category.
-    REQUIRE(preset.permission_mode.file_write.has_value());
-    CHECK(*preset.permission_mode.file_write == PermissionMode::AlwaysDeny);
-    REQUIRE(preset.permission_mode.out_of_workdir.has_value());
-    CHECK(*preset.permission_mode.out_of_workdir == PermissionMode::AlwaysAllow);
-    // Single-tool keys govern that tool only -- never its whole category.
-    const auto& tools = preset.permission_mode.per_tool_overrides;
-    CHECK(tools.at("bash") == PermissionMode::Ask);
-    CHECK(tools.at("web_fetch") == PermissionMode::AlwaysDeny);
-    CHECK(tools.at("read") == PermissionMode::AlwaysAllow);
-    CHECK_FALSE(preset.permission_mode.execute.has_value());
-    CHECK_FALSE(preset.permission_mode.network.has_value());
-    CHECK_FALSE(preset.permission_mode.read_only.has_value());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a pattern-map permission value becomes rules, not a "
-          "collapsed scalar",
-          "[agent_preset_frontmatter][patterns][compat]") {
-    // The pattern layer is real now: every entry lands as a rule matched
-    // against the command at resolve time, so the old most-restrictive
-    // collapse (which destroyed the author's granularity) no longer happens.
-    auto catchall = Parse(
-        "---\n"
-        "name: review\n"
-        "permission:\n"
-        "  bash:\n"
-        "    \"*\": ask\n"
-        "    \"git *\": allow\n"
-        "---\n"
-        "body\n");
-    CHECK_FALSE(catchall.permission_mode.execute.has_value());
-    REQUIRE(catchall.permission_mode.pattern_overrides.count("bash") == 1);
-    const auto& catchall_rules = catchall.permission_mode.pattern_overrides.at("bash");
-    REQUIRE(catchall_rules.size() == 2);
-    CHECK(catchall_rules[0].glob == "*");
-    CHECK(catchall_rules[0].mode == PermissionMode::Ask);
-    CHECK(catchall_rules[1].glob == "git *");
-    CHECK(catchall_rules[1].mode == PermissionMode::AlwaysAllow);
-
-    auto restrictive = Parse(
-        "---\n"
-        "name: review\n"
-        "permission:\n"
-        "  bash:\n"
-        "    \"git *\": allow\n"
-        "    \"rm *\": deny\n"
-        "---\n"
-        "body\n");
-    CHECK_FALSE(restrictive.permission_mode.execute.has_value());
-    REQUIRE(restrictive.permission_mode.pattern_overrides.count("bash") == 1);
-    // The deny survives as a rule -- the old collapse-to-deny is now exact.
-    bool rm_is_deny = false;
-    for (const auto& rule : restrictive.permission_mode.pattern_overrides.at("bash")) {
-        if (rule.glob == "rm *") rm_is_deny = rule.mode == PermissionMode::AlwaysDeny;
-    }
-    CHECK(rm_is_deny);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a native permission_mode wins over the alias",
-          "[agent_preset_frontmatter][compat]") {
-    auto preset = Parse(
-        "---\n"
-        "name: review\n"
-        "permission_mode:\n"
-        "  file_write: allow\n"
-        "permission:\n"
-        "  edit: deny\n"
-        "---\n"
-        "body\n");
-    REQUIRE(preset.permission_mode.file_write.has_value());
-    CHECK(*preset.permission_mode.file_write == PermissionMode::AlwaysAllow);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a tools key is an error naming the native fields",
-          "[agent_preset_frontmatter]") {
-    // opencode's / Claude Code's `tools:` is not read here; a preset carrying
-    // one used to load with zero tools and no message.
-    CHECK_THROWS_WITH(Parse("---\nname: build\ntools:\n  write: false\n---\nbody\n"),
-                      Catch::Matchers::ContainsSubstring("allowed_tools"));
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a permission key resolves through the live tool "
-          "vocabulary, not a fixed list",
-          "[agent_preset_frontmatter]") {
-    ToolVocabulary tools(std::vector<std::string>{"remote_exec"});
-    tools.config_aliases = {{"rexec", "remote_exec"}};
-    const auto preset = ParseAgentPresetFrontmatter(
-        config::parse_frontmatter_markdown("---\nname: build\npermission:\n  rexec: deny\n"
-                                           "  bash: allow\n---\nbody\n"),
-        tools);
-    // The declared alias reaches its tool; `bash` is no tool here, so it is
-    // named and ignored rather than assumed.
-    CHECK(preset.permission_mode.per_tool_overrides.at("remote_exec") == PermissionMode::AlwaysDeny);
-    CHECK(preset.permission_mode.per_tool_overrides.count("bash") == 0);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: alias keys collapsing onto one category keep the "
-          "most restrictive",
-          "[agent_preset_frontmatter][compat]") {
-    // edit/write both feed file_write, applied in YAML document order; a later
-    // permissive key must not overwrite an earlier deny and WIDEN what the
-    // author asked for.
-    auto preset = Parse(
-        "---\n"
-        "name: review\n"
-        "permission:\n"
-        "  edit: deny\n"
-        "  write: allow\n"
-        "---\n"
-        "body\n");
-    REQUIRE(preset.permission_mode.file_write.has_value());
-    CHECK(*preset.permission_mode.file_write == PermissionMode::AlwaysDeny);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: read-side alias keys stay per tool",
-          "[agent_preset_frontmatter][compat]") {
-    // `read: deny` once denied the whole read_only category -- grep, glob,
-    // ask_user, skills. `list` names no minimal tool and is ignored (warned).
-    auto preset = Parse(
-        "---\n"
-        "name: review\n"
-        "permission:\n"
-        "  read: deny\n"
-        "  glob: allow\n"
-        "  list: deny\n"
-        "---\n"
-        "body\n");
-    CHECK_FALSE(preset.permission_mode.read_only.has_value());
-    CHECK(preset.permission_mode.per_tool_overrides.at("read") == PermissionMode::AlwaysDeny);
-    CHECK(preset.permission_mode.per_tool_overrides.at("glob") == PermissionMode::AlwaysAllow);
-    CHECK(preset.permission_mode.per_tool_overrides.count("list") == 0);
+TEST_CASE("ParseAgentPresetFrontmatter: entry shape errors name the field",
+          "[agent_preset_frontmatter][permissions]") {
+    using Catch::Matchers::ContainsSubstring;
+    // A single value where a list belongs is refused, not read as "no tools".
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntools: \"*\"\n---\nb\n"),
+                      ContainsSubstring("field 'tools' must be a list"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-fs: {write: deny}}\n---\nb\n"),
+                      ContainsSubstring("field 'plugins' must be a list"));
+    // A map entry names exactly one entry.
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntools:\n  - {read: allow, write: deny}\n---\nb\n"),
+                      ContainsSubstring("each tools entry is a name or {name: permissions}"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  - [tools-fs]\n---\nb\n"),
+                      ContainsSubstring("each plugins entry is a name or {name: permissions}"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntools: [\"\"]\n---\nb\n"),
+                      ContainsSubstring("field 'tools' must contain non-empty names"));
+    // Two slices for one entry: neither can silently win.
+    CHECK_THROWS_WITH(
+        Parse("---\nname: a\nplugins:\n  - tools-bash: ask\n  - tools-bash: deny\n---\nb\n"),
+        ContainsSubstring("plugins lists 'tools-bash' twice with permissions"));
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: mode decodes and validates",
@@ -436,9 +247,6 @@ TEST_CASE("ParseAgentPresetFrontmatter: provider parameters -- allowlist and par
                       ContainsSubstring("unknown field 'allowed-tools'"));
     CHECK_THROWS_WITH(Parse("---\nname: a\nparameters:\n  stream: true\n---\nb\n"),
                       ContainsSubstring("parameters.stream is a request field the harness owns"));
-    // A single value where a list belongs is refused, not read as "no tools".
-    CHECK_THROWS_WITH(Parse("---\nname: a\nallowed_tools: \"*\"\n---\nb\n"),
-                      ContainsSubstring("'allowed_tools' must be a list"));
 }
 
 // --- tool_config -----------------------------------------------------------------
@@ -494,126 +302,6 @@ TEST_CASE("ParseAgentPresetFrontmatter: malformed tool_config throws",
     CHECK_THROWS_AS(Parse("---\nname: a\ntool_config:\n  \"\": {}\n---\nb\n"), std::runtime_error);
 }
 
-// --- pattern rules -----------------------------------------------------------------
-
-TEST_CASE("ParseAgentPresetFrontmatter: opencode permission maps become pattern rules",
-          "[agent_preset_frontmatter][patterns][compat]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission:\n"
-        "  bash:\n"
-        "    \"git *\": allow\n"
-        "    \"git push --force *\": ask\n"
-        "  read:\n"
-        "    \"**/.env\": deny\n"
-        "---\n"
-        "body\n");
-
-    REQUIRE(preset.permission_mode.pattern_overrides.count("bash") == 1);
-    const auto& bash_rules = preset.permission_mode.pattern_overrides.at("bash");
-    REQUIRE(bash_rules.size() == 2);
-    CHECK(bash_rules[0].glob == "git *");
-    CHECK(bash_rules[0].mode == PermissionMode::AlwaysAllow);
-    CHECK(bash_rules[1].mode == PermissionMode::Ask);
-    REQUIRE(preset.permission_mode.pattern_overrides.count("read") == 1);
-    CHECK(preset.permission_mode.pattern_overrides.at("read")[0].mode ==
-          PermissionMode::AlwaysDeny);
-    // No scalar collapsed onto the categories: the map was the pattern layer.
-    CHECK_FALSE(preset.permission_mode.execute.has_value());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a non-bundled tool name decodes as a pattern-map alias "
-          "when it is a known registered tool",
-          "[agent_preset_frontmatter][patterns]") {
-    // "custom_file_tool" is not one of the fixed opencode-shape category words
-    // (by_key in agent_preset_frontmatter.cpp), but it IS a live registered
-    // tool per known_tool_permission_keys -- exactly the case a renamed or
-    // third-party tools-fs replacement would hit (ARCHITECTURE.md, "Core vs.
-    // plugin surface": read/write/edit are "not structurally privileged").
-    auto preset = ParseWithTools(
-        "---\n"
-        "name: build\n"
-        "permission:\n"
-        "  custom_file_tool:\n"
-        "    \"**/*.secret\": deny\n"
-        "---\n"
-        "body\n",
-        {"custom_file_tool"});
-
-    REQUIRE(preset.permission_mode.pattern_overrides.count("custom_file_tool") == 1);
-    CHECK(preset.permission_mode.pattern_overrides.at("custom_file_tool")[0].glob ==
-          "**/*.secret");
-    CHECK(preset.permission_mode.pattern_overrides.at("custom_file_tool")[0].mode ==
-          PermissionMode::AlwaysDeny);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: the same key is dropped, not decoded, when the tool "
-          "is not known",
-          "[agent_preset_frontmatter][patterns]") {
-    // Same input as above, but the caller's known_tool_permission_keys says
-    // nothing registers under that name -- falls through to the same "no
-    // minimal category" warning-and-drop an unknown opencode key gets.
-    auto preset = ParseWithTools(
-        "---\n"
-        "name: build\n"
-        "permission:\n"
-        "  custom_file_tool:\n"
-        "    \"**/*.secret\": deny\n"
-        "---\n"
-        "body\n",
-        {});
-
-    CHECK(preset.permission_mode.pattern_overrides.empty());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: a scalar bash alias governs bash only",
-          "[agent_preset_frontmatter][patterns][compat]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission:\n"
-        "  bash: allow\n"
-        "---\n"
-        "body\n");
-    // Not the Execute category: python_exec and spawn_subagent keep theirs.
-    CHECK_FALSE(preset.permission_mode.execute.has_value());
-    CHECK(preset.permission_mode.per_tool_overrides.at("bash") == PermissionMode::AlwaysAllow);
-    CHECK(preset.permission_mode.pattern_overrides.empty());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: external_directory map becomes out_of_workdir patterns",
-          "[agent_preset_frontmatter][patterns][compat]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission:\n"
-        "  external_directory:\n"
-        "    \"/tmp/builds/**\": allow\n"
-        "---\n"
-        "body\n");
-    REQUIRE(preset.permission_mode.out_of_workdir_patterns.size() == 1);
-    CHECK(preset.permission_mode.out_of_workdir_patterns[0].glob == "/tmp/builds/**");
-    CHECK(preset.permission_mode.out_of_workdir_patterns[0].mode == PermissionMode::AlwaysAllow);
-    CHECK_FALSE(preset.permission_mode.out_of_workdir.has_value());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: native permission_mode.patterns decode",
-          "[agent_preset_frontmatter][patterns]") {
-    auto preset = Parse(
-        "---\n"
-        "name: build\n"
-        "permission_mode:\n"
-        "  patterns:\n"
-        "    bash:\n"
-        "      \"git *\": allow\n"
-        "---\n"
-        "body\n");
-    REQUIRE(preset.permission_mode.pattern_overrides.count("bash") == 1);
-    CHECK(preset.permission_mode.pattern_overrides.at("bash")[0].glob == "git *");
-    CHECK(preset.permission_mode.pattern_overrides.at("bash")[0].mode ==
-          PermissionMode::AlwaysAllow);
-}
 
 TEST_CASE("LoadAgentPresetFrontmatter: an oversized file is refused before the read runs",
           "[agent_preset_frontmatter][invariant]") {
@@ -630,7 +318,7 @@ TEST_CASE("LoadAgentPresetFrontmatter: an oversized file is refused before the r
         // Comfortably over the 1 MiB cap.
         out << std::string(2 << 20, 'x');
     }
-    CHECK_THROWS_AS(LoadAgentPresetFrontmatter(path, BundledTools()),
+    CHECK_THROWS_AS(LoadAgentPresetFrontmatter(path),
                     std::runtime_error);
 }
 
@@ -642,21 +330,10 @@ TEST_CASE("LoadAgentPresetFrontmatter: a normally-sized file is unaffected by th
         std::ofstream out(path);
         out << "---\nname: build\n---\nbody\n";
     }
-    const auto preset = LoadAgentPresetFrontmatter(path, BundledTools());
+    const auto preset = LoadAgentPresetFrontmatter(path);
     CHECK(preset.name == "build");
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: unknown permission_mode keys are errors",
-          "[agent_preset_frontmatter]") {
-    // A typo'd permission rule silently ignored is less protection than written.
-    CHECK_THROWS_WITH(Parse("---\nname: plan\npermission_mode:\n  file_writes: deny\n---\nb\n"),
-                      Catch::Matchers::ContainsSubstring("unknown permission_mode field 'file_writes'"));
-    auto preset = Parse("---\nname: plan\npermission_mode:\n  pattern_precedence: specific\n---\nb\n");
-    CHECK(preset.permission_mode.pattern_precedence ==
-          minimal::tools::PatternPrecedence::Specific);
-    // A wrong-SHAPED known block is an error, not a silent no-op.
-    CHECK_THROWS(Parse("---\nname: p\npermission_mode:\n  patterns: nope\n---\nb\n"));
-}
 
 TEST_CASE("ParseAgentPresetFrontmatter: removed fields name their replacement, all at once",
           "[agent_preset_frontmatter]") {
@@ -670,9 +347,9 @@ TEST_CASE("ParseAgentPresetFrontmatter: removed fields name their replacement, a
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'allowed_mcp_servers' was removed -- use "
                                                        "tool_sources: {mcp:"));
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'mcp_permissions' was removed -- use "
-                                                       "plugin_permissions: {mcp:"));
+                                                       "plugins: [{mcp: {servers:"));
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'allowed_skills' was removed -- use "
-                                                       "plugin_permissions: {skills:"));
+                                                       "plugins: [{skills:"));
     // Only removed fields: no hint about provider parameters.
     CHECK_THROWS_WITH(Parse(preset), !ContainsSubstring("parameters:"));
     // A plain unknown key still gets it.
@@ -681,23 +358,26 @@ TEST_CASE("ParseAgentPresetFrontmatter: removed fields name their replacement, a
                           ContainsSubstring("parameters:"));
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: permission_mode shape errors name the field",
-          "[agent_preset_frontmatter]") {
+TEST_CASE("ParseAgentPresetFrontmatter: the old permission fields point at the migration",
+          "[agent_preset_frontmatter][permissions]") {
+    // A preset written for the category model must not load with its rules
+    // silently dropped: each old field is an error naming what replaced it
+    // and the command that rewrites the file.
     using Catch::Matchers::ContainsSubstring;
-    // Globs under overrides: point at patterns.
-    CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode:\n  overrides:\n"
-                            "    bash: {\"git *\": allow}\n---\nb\n"),
-                      ContainsSubstring("permission_mode.overrides.bash must be allow, ask or "
-                                        "deny; {glob: mode} rules go under "
-                                        "permission_mode.patterns.bash"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode:\n  execute: [ask]\n---\nb\n"),
-                      ContainsSubstring("permission_mode.execute must be allow, ask or deny, "
-                                        "got a list"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode:\n  patterns:\n    bash:\n"
-                            "      \"rm *\": {x: 1}\n---\nb\n"),
-                      ContainsSubstring("permission_mode.patterns.bash[\"rm *\"] must be"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode: ask\n---\nb\n"),
-                      ContainsSubstring("permission_mode must be a map"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nallowed_tools: [read]\n---\nb\n"),
+                      ContainsSubstring("'allowed_tools' was removed -- list the tools in tools:") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode:\n  execute: deny\n---\nb\n"),
+                      ContainsSubstring("'permission_mode' was removed -- permissions live on the "
+                                        "plugin entries") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\npermission:\n  bash: ask\n---\nb\n"),
+                      ContainsSubstring("'permission' was removed") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugin_permissions:\n  skills: [x]\n---\nb\n"),
+                      ContainsSubstring("'plugin_permissions' was removed -- a plugin's slice is "
+                                        "its entry") &&
+                          ContainsSubstring("--migrate-config"));
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: tool_choice is auto or required", "[agent_preset_frontmatter]") {

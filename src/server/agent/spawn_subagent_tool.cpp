@@ -13,9 +13,6 @@ namespace {
 tools::ToolSpec MakeSpec() {
     tools::ToolSpec spec;
     spec.name = kSpawnSubagentToolName;
-    // Execute: spawning another agent that will itself run tools is an act the
-    // operator approves, exactly like running a command.
-    spec.category = tools::ToolCategory::Execute;
     spec.definition.name = kSpawnSubagentToolName;
     spec.definition.description =
         "Run a task in a child agent with a fresh context; only its final message comes "

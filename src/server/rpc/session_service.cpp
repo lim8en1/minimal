@@ -69,7 +69,6 @@ EventTranslator& Transport(agent::Session& session) {
 SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
                                        session::SessionDatabase& db,
                                        config::SettingsConfig settings,
-                                       config::PermissionsConfig permissions,
                                        common::Logger& logger,
                                        const plugins::HostRegistries& registries, Options options)
     : sessions_(sessions),
@@ -77,7 +76,6 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
       reader_(db),
       settings_(std::move(settings)),
       permission_advisors_(registries.permission_advisors),
-      permissions_(std::move(permissions)),
       logger_(logger) {
     commands_ = registries.commands;
     auth_providers_ = registries.auth_providers;
@@ -86,7 +84,7 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
     project_commands_ = options.project_commands;
     presets_ = options.presets;
     signal_router_ = options.signal_router;
-    launch_context_.emplace(agent::LaunchContext{sessions_, db_, settings_, permissions_, logger_,
+    launch_context_.emplace(agent::LaunchContext{sessions_, db_, settings_, logger_,
                                                  permission_advisors_, signal_router_});
 }
 

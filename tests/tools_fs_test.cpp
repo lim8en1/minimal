@@ -12,12 +12,13 @@
 #include "fs_tools.hpp"
 #include "line_diff.hpp"
 #include "policy.hpp"
+#include "tools-fs/permission.hpp"
+#include "minimal/tools/permission_spec.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;
-using minimal::tools::ToolCategory;
 
 namespace {
 
@@ -178,17 +179,16 @@ TEST_CASE("edit create also creates missing parent directories", "[tools_fs][edi
 
 // --- edit --------------------------------------------------------------------
 
-TEST_CASE("edit view reports ReadOnly so viewing never prompts to write",
+TEST_CASE("edit view is governed by read's rule so viewing never prompts to write",
           "[tools_fs][edit][invariant]") {
     Fixture f;
     auto tool = tools_fs::MakeEditTool(f.settings);
 
-    CHECK(tool->spec().category == ToolCategory::FileWrite);
-    CHECK(tool->category_for({{"command", "view"}}) == ToolCategory::ReadOnly);
-    // Mutating commands fall through to the tool's own (write) category.
-    CHECK(tool->category_for({{"command", "str_replace"}}) == std::nullopt);
-    CHECK(tool->category_for({{"command", "insert"}}) == std::nullopt);
-    CHECK(tool->category_for({{"command", "create"}}) == std::nullopt);
+    CHECK(tool->rule_key_for({{"command", "view"}}) == "read");
+    // Mutating commands fall through to the tool's own (edit) rule.
+    CHECK(tool->rule_key_for({{"command", "str_replace"}}) == std::nullopt);
+    CHECK(tool->rule_key_for({{"command", "insert"}}) == std::nullopt);
+    CHECK(tool->rule_key_for({{"command", "create"}}) == std::nullopt);
 }
 
 TEST_CASE("edit view honours view_range", "[tools_fs][edit]") {
@@ -649,11 +649,15 @@ TEST_CASE("out-of-workdir access is refused by the executor, not by the tool",
     tools::ToolRegistry registry;
     registry.Register(tools_fs::MakeReadTool(f.settings));
 
-    testing::UnreachablePermissionChecker checker;
+    // The plugin's real spec (read: allow, dotenv denied) under an operator
+    // slice that denies everything outside the project.
+    const auto spec = tools_fs::MakePermissionSpec();
+    const auto operator_slice =
+        tools::ParseStandardSlice(spec, {{"out_of_workdir", "deny"}}, "plugins.d/tools-fs.json");
     tools::PermissionPolicy policy;
-    policy.read_only = tools::PermissionMode::AlwaysAllow;
-    policy.out_of_workdir = tools::PermissionMode::AlwaysDeny;
+    policy.tools = tools::ResolveSpec(spec, "tools-fs", &operator_slice, nullptr);
 
+    testing::UnreachablePermissionChecker checker;
     tools::ToolExecutor executor(registry, checker, policy, tools::PermissionModels{},
                                  tools::PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -669,6 +673,15 @@ TEST_CASE("out-of-workdir access is refused by the executor, not by the tool",
         const auto& text = std::get<llm::TextBlock>(block.content.front()).text;
         // The executor's wording, not the tool's -- proving which layer decided.
         CHECK(text.find("permission denied") != std::string::npos);
+    }
+
+    SECTION("a dotenv file inside it is denied by the spec's default deny globs") {
+        f.Write(".env", "SECRET=1\n");
+        const auto block = executor.Run("t3", "read", {{"path", ".env"}}, ctx);
+        CHECK(block.is_error);
+        const auto& text = std::get<llm::TextBlock>(block.content.front()).text;
+        CHECK(text.find("permission denied") != std::string::npos);
+        CHECK(text.find("SECRET") == std::string::npos);
     }
 }
 

@@ -1,15 +1,15 @@
 ---
 name: build
 description: Reads, writes and runs things. The default preset.
-allowed_tools: ["ask_user", "checklist", "skill"]
-plugins: ["tools-fs", "tools-search", "tools-bash", "memory", "signals-message"]
-plugin_permissions:
-  skills: ["prompt-writing-and-qa"]
-permission_mode:
-  read_only: allow
-  file_write: ask
-  execute: ask
-  out_of_workdir: ask
+tools: [ask_user, checklist]
+plugins:
+  - tools-fs
+  - tools-search
+  - tools-bash
+  - memory
+  - signals-message
+  - skills: [prompt-writing-and-qa]
+tool_sources: {}
 ---
 
 You are a coding agent working in a terminal, on one project directory at a time.

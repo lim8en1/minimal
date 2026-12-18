@@ -38,6 +38,18 @@ serving the same state to UI consumers, pushed as it changes.
   every op with a clear error and every call is refused — a runtime
   condition, not a crash.
 
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` / `checklist` | `allow` |
+
+The list is the session's own: nothing outside the session changes. No
+patterns. Set by the operator in `plugins.d/checklist.json` `"permissions"`,
+or per preset (`plugins: - checklist: ask`, or `tools: - checklist: ask`).
+Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
 ## Configuration
 
 None.

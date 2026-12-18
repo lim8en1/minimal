@@ -16,9 +16,9 @@ client plugin; core only carries the exchange (a *plugin prompt* of kind
   choices it can reasonably make itself. It runs serialized on the session
   worker, like `bash`, because each tab has one modal slot.
 - **The tool IS the prompt.** Its only effect is the question it raises, so
-  it is `ReadOnly` and never sits behind its own permission gate (the skill
-  tool takes the same posture). An operator can still gate it by pinning it
-  to Ask via `per_tool_overrides`; `Disclose()` shows the first question.
+  it defaults to `allow` and never sits behind its own permission prompt. An
+  operator can still gate it (see Permissions below); `Disclose()` shows the
+  first question.
 - **Result**: one line per question, `1. <header>: the user selected: <labels>`
   (a typed answer is JSON-quoted). The display payload (kind `ask`) records
   each question and its answer for the `ask-view` transcript row.
@@ -48,10 +48,21 @@ contract with `ask-view`.
 
 ## Aliases
 
-Agent presets (`bundled/agents/*.md`, `allowed_tools`) name the tool by its
-surface name, `ask_user`. If you alias it in `plugins.json`
-(`"tool-ask.ask_user": "..."`), update those presets too. The client pieces
-are keyed by kind and need no change.
+Agent presets (`bundled/agents/*.md`, `tools:`) and permission rules name
+the tool by its permission key, `ask_user`, which an alias in `plugins.json`
+(`"tool-ask.ask_user": "..."`) does not change: only the name the model sees
+moves. The client pieces are keyed by kind and need no change.
+
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` / `ask_user` | `allow` |
+
+Asking the user a question is the user's prompt already. No patterns. Set by
+the operator in `plugins.d/tool-ask.json` `"permissions"`, or per preset
+(`plugins: - tool-ask: ask`, or `tools: - ask_user: ask`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration
 

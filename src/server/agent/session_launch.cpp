@@ -38,14 +38,14 @@ void ApplyDeploymentSettings(const LaunchContext& context, SessionParams& params
     params.pause_auto_resume_on_submit = context.settings.pause_auto_resume_on_submit;
 }
 
-// Records permissions.json's configured advisor as a SELECTION on params;
+// Records settings.json's configured permissions.advisor as a SELECTION on params;
 // the session wiring step composes it. No advisor configured, or the named
 // plugin not loaded (a runtime condition the sanity check warns about):
 // nothing selected, and every prompt reaches the human.
 void SelectAdvisor(const LaunchContext& context, SessionParams& params) {
-    if (!context.permissions.advisor || context.advisors == nullptr) return;
-    params.selected_advisor = context.advisors->Find(*context.permissions.advisor);
-    params.advisor_timeout = std::chrono::milliseconds(context.permissions.advisor_timeout_ms);
+    if (!context.settings.permissions.advisor || context.advisors == nullptr) return;
+    params.selected_advisor = context.advisors->Find(*context.settings.permissions.advisor);
+    params.advisor_timeout = std::chrono::milliseconds(context.settings.permissions.advisor_timeout_ms);
 }
 
 // Validates every selector and warms every named channel BEFORE the session
@@ -137,7 +137,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
             ? context.sessions.presets().DefaultAgentPreset(params.project_root).value_or("")
             : request.agent_preset;
     // Unset means "the client did not ask": the run-mode default is applied
-    // with the rest of permissions.json, in AgentPresetRegistry.
+    // with the rest of the permission settings, in AgentPresetRegistry.
     params.run_mode_override = request.run_mode;
     ApplyDeploymentSettings(context, params);
     params.model_override = RequestedModel(request.model);

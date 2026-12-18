@@ -1,17 +1,16 @@
 #pragma once
 
 // tools-web's permission model (tools/permission_model.hpp): per-HOST rules
-// for its own two tools, replacing core's `network` scalar fold for them.
-// Everything else stays core -- the base mode (read_only category, per-tool
-// rules), out_of_workdir, ceilings, run modes, grants, the human.
+// for its own two tools. Everything around the answer stays core -- ceilings,
+// run modes, grants, the human.
 //
 // Slices, keyed by this plugin's name ("tools-web"):
 //
-//   permissions.json   "plugins": {"tools-web": {"default": "ask",
-//                                                "hosts": {"*.internal": "deny",
-//                                                          "docs.python.org": "allow"}}}
-//   preset             plugin_permissions:
-//                        tools-web: {hosts: {"*.github.com": allow}}
+//   plugins.d/tools-web.json  "permissions": {"default": "ask",
+//                                             "hosts": {"*.internal": "deny",
+//                                                       "docs.python.org": "allow"}}
+//   preset                    plugins:
+//                               - tools-web: {hosts: {"*.github.com": allow}}
 //
 // Host globs are matched case-insensitively against the whole host ('*'
 // matches any run, including dots). The most SPECIFIC matching glob wins
@@ -19,8 +18,7 @@
 // "*.example.com": ask can carve out "api.example.com": allow. A preset's rule
 // replaces the operator's rule for the same glob; distinct globs coexist.
 // An unmatched host takes the layer's `default` (the preset's, else the
-// operator's), else core's `network` mode -- installing this plugin changes
-// nothing until a slice says something.
+// operator's), else kDefaultHostMode (permission.hpp).
 //
 // A project-local (untrusted) preset may only NARROW: its answer for a host
 // is folded most-restrictively with what the operator's slice alone answers.

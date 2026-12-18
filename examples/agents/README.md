@@ -22,25 +22,27 @@ examples live beside them once copied.
 
 | File | Demonstrates |
 |---|---|
-| `reference.md` | **Every structural field, annotated**: `plugins:` groups, `tool_sources` (MCP servers), `plugin_permissions` (skills, mcp, tools-web), `permission_mode` overrides/patterns, `allowed_subagents`, `steps`, `compaction_strategy`, `tool_config`, `parameters:`. Start here |
-| `research.md` | Tool selection for non-coding work (`web_search`/`web_fetch`), `network: allow`, write denied |
+| `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `allowed_subagents`, `steps`, `compaction_strategy`, `tool_config`, `parameters:`. Start here |
+| `research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
 | `data-analyst.md` | `tool_config.python` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
-| `writer.md` | **Fail-closed zero tools**: no `allowed_tools` at all means no core tools; a top-level `temperature:` (opencode's spelling) is a provider request parameter |
-| `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python) with `execute`/`file_write: allow`, per-plugin `tool_config` |
-| `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, opencode `permission:` alias block |
+| `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; a top-level `temperature:` (opencode's spelling) is a provider request parameter |
+| `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each a `tools:` entry carrying `allow` (tools-fs's dotenv deny still stands), per-plugin `tool_config` |
+| `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, read-only by listing only read tools |
 | `orchestrator.md` | `allowed_subagents` named allow-list (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
 | `node-extract.md` | **A pipeline node** (node plugin): `tool_config.node` `input_schema`/`output_schema` contracts, `tool_choice: required`, `submit_result` as the only tool. Run: `echo '{"text":"Total 12.50 EUR"}' \| minimal --agent node-extract -p - --output-format result` |
 
 Notes:
 
-- `allowed_tools` is **fail-closed**: omitted or empty means NO core tools,
-  and `permission_mode` only sets ask/allow/deny for tools the preset already
-  admits. `["*"]` (all registered tools) must be written explicitly.
+- `tools:` and `plugins:` are **fail-closed**: with neither, the preset has
+  NO tools. An entry is a name, or `{name: slice}` -- a slice only sets
+  allow/ask/deny for the tools that entry exposes; it never exposes another.
+  `tools: ["*"]` (all registered tools) must be written explicitly. Each
+  plugin's slice keys and defaults are in its README's "Permissions" section.
 - An unknown frontmatter key is a load error (the preset is skipped with a
   warning naming the field). Provider request parameters go under
   `parameters:`; opencode's top-level `temperature`, `top_p` and
   `reasoningEffort` are accepted too. MCP servers are
-  `tool_sources: {mcp: [...]}` and skills are `plugin_permissions: {skills: ...}`
+  `tool_sources: {mcp: [...]}` and skills are `plugins: - skills: [...]`
   (see `reference.md`). The recognized keys are in `docs/CONFIGURATION.md`
   under "agents/ and prompts/".
 - A preset's `model: <provider>/<model>` applies only when it runs as a

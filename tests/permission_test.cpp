@@ -1,9 +1,32 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "minimal/tools/permission.hpp"
+#include <filesystem>
+#include <memory>
+
+#include "fakes.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
+#include "minimal/tools/permission.hpp"
 
 using namespace minimal::tools;
+using minimal::testing::AddPatterns;
+using minimal::testing::Rules;
+
+namespace {
+
+PatternSubjects Stages(std::string whole, std::vector<std::string> stages) {
+    PatternSubjects s;
+    s.whole = std::move(whole);
+    s.stages = std::move(stages);
+    return s;
+}
+
+PatternSubjects Path(std::string path) {
+    PatternSubjects s;
+    s.whole = std::move(path);
+    return s;
+}
+
+}  // namespace
 
 TEST_CASE("most_restrictive is the lattice meet", "[permission]") {
     CHECK(most_restrictive(PermissionMode::AlwaysAllow, PermissionMode::Ask) == PermissionMode::Ask);
@@ -18,36 +41,6 @@ TEST_CASE("most_restrictive is the lattice meet", "[permission]") {
             }
         }
     }
-}
-
-TEST_CASE("out-of-workdir folds in rather than substituting", "[permission]") {
-    // The bug this guards: if out_of_workdir REPLACED the tool's category, then
-    // file_write=deny + out_of_workdir=allow would permit writing /etc/foo while
-    // denying ./foo.cpp -- exactly inverted.
-    PermissionPolicy policy;
-    policy.file_write = PermissionMode::AlwaysDeny;
-    policy.out_of_workdir = PermissionMode::AlwaysAllow;
-
-    const auto inside = policy.mode_for("write", ToolCategory::FileWrite);
-    const auto outside = most_restrictive(inside, policy.out_of_workdir);
-
-    CHECK(inside == PermissionMode::AlwaysDeny);
-    CHECK(outside == PermissionMode::AlwaysDeny);  // never more permissive than inside
-}
-
-TEST_CASE("network folds in rather than substituting", "[permission]") {
-    // Same class of bug as out-of-workdir: an operator who sets execute=allow
-    // for a sandboxed bash must not thereby also allow a network-capable
-    // tool (S3's web_fetch) to reach arbitrary URLs.
-    PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.network = PermissionMode::AlwaysDeny;
-
-    const auto base = policy.mode_for("bash", ToolCategory::Execute);
-    const auto networked = most_restrictive(base, policy.network);
-
-    CHECK(base == PermissionMode::AlwaysAllow);
-    CHECK(networked == PermissionMode::AlwaysDeny);  // never more permissive than the category
 }
 
 TEST_CASE("apply_run_mode", "[permission]") {
@@ -74,50 +67,256 @@ TEST_CASE("a subagent can never escalate past its parent", "[permission][subagen
     CHECK(clamp_run_mode(PermissionRunMode::AllowOnly, PermissionRunMode::Bypass) == PermissionRunMode::AllowOnly);
 }
 
-TEST_CASE("per-tool override beats the category default", "[permission]") {
-    PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
-    policy.per_tool_overrides["bash"] = PermissionMode::AlwaysDeny;
-
-    CHECK(policy.mode_for("bash", ToolCategory::Execute) == PermissionMode::AlwaysDeny);
-    CHECK(policy.mode_for("other", ToolCategory::Execute) == PermissionMode::Ask);
+TEST_CASE("a tool with no rule asks", "[permission]") {
+    // The fail-safe default: nobody's spec governs the tool (an unclaimed
+    // plugin tool, or a test policy that never named it), so a human decides.
+    const PermissionPolicy empty;
+    std::string why;
+    CHECK(empty.mode_for("anything", {}, false, &why) == PermissionMode::Ask);
+    CHECK(why == "no permission rule for anything");
+    CHECK(empty.outside_mode_for("anything", std::filesystem::path("/etc/passwd")) ==
+          PermissionMode::Ask);
+    CHECK_FALSE(empty.has_patterns("anything"));
+    CHECK_FALSE(empty.ask_pattern_matches("anything", Stages("x", {"x"}), false));
 }
 
-TEST_CASE("a per-tool exact override still wins when no pattern matches",
-          "[permission][pattern]") {
-    // The 4-arg (subject-aware) overload's common path -- no regression from
-    // folding the exact override against the pattern layer instead of
-    // short-circuiting past it.
-    PermissionPolicy policy;
-    policy.read_only = PermissionMode::Ask;
-    policy.per_tool_overrides["read"] = PermissionMode::AlwaysAllow;
-
-    CHECK(policy.mode_for("read", ToolCategory::ReadOnly, std::string("/proj/main.cpp"),
-                          /*subject_is_path=*/true) == PermissionMode::AlwaysAllow);
+TEST_CASE("each tool resolves from its own rule", "[permission]") {
+    const auto policy = Rules({{"read", PermissionMode::AlwaysAllow},
+                               {"bash", PermissionMode::AlwaysDeny}});
+    std::string why;
+    CHECK(policy.mode_for("read", {}, false, &why) == PermissionMode::AlwaysAllow);
+    CHECK(why == "test: read=allow");
+    CHECK(policy.mode_for("bash", {}, false) == PermissionMode::AlwaysDeny);
+    CHECK(policy.mode_for("write", {}, false) == PermissionMode::Ask);
 }
 
-TEST_CASE("a matching deny pattern survives an AlwaysAllow exact override",
-          "[permission][pattern][invariant]") {
-    // THE BUG: per_tool_overrides used to return immediately, before the
-    // pattern layer -- where the built-in dotenv denial lives
-    // (default_pattern_rules) -- was ever consulted. An operator-set exact
-    // AlwaysAllow (native permission_mode.overrides, or the opencode
-    // tools:{read:true} alias, which is documented as a plain availability
-    // toggle rather than a permission grant) silently bypassed the dotenv
-    // protection for every path. most_restrictive folding closes it: the
-    // pattern layer can still narrow what an exact override widened.
-    PermissionPolicy policy;
-    policy.read_only = PermissionMode::Ask;
-    policy.per_tool_overrides["read"] = PermissionMode::AlwaysAllow;
-    for (auto& [key, rules] : default_pattern_rules({"read", "write", "edit"})) {
-        policy.pattern_overrides[key] = rules;
+TEST_CASE("a rule without patterns ignores the subject", "[permission][patterns]") {
+    // has_patterns() is what lets the executor skip computing a subject; a
+    // subject handed in anyway must not change a pattern-free answer.
+    const auto policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    CHECK_FALSE(policy.has_patterns("read"));
+    CHECK(policy.mode_for("read", Path("/proj/main.cpp"), true) == PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a matching deny pattern beats the tool's allow default",
+          "[permission][patterns][invariant]") {
+    // The dotenv shape (tools-fs's spec): read defaults to allow, but a
+    // matching deny pattern replaces that mode for the matching path only.
+    auto policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "read",
+                {{"**/.env", PermissionMode::AlwaysDeny}, {"**/.env.*", PermissionMode::AlwaysDeny}});
+    REQUIRE(policy.has_patterns("read"));
+
+    std::string why;
+    CHECK(policy.mode_for("read", Path("/proj/.env"), true, &why) == PermissionMode::AlwaysDeny);
+    CHECK(why == "pattern `**/.env`=deny");
+    CHECK(policy.mode_for("read", Path("/proj/sub/.env.local"), true) == PermissionMode::AlwaysDeny);
+    // A non-matching path keeps the tool's default.
+    CHECK(policy.mode_for("read", Path("/proj/main.cpp"), true, &why) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(why == "test: read=allow");
+    // No subject (the tool named no path): only the default applies.
+    CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a matching pattern replaces the default, in either direction",
+          "[permission][patterns]") {
+    // `default: deny` + `allow: ["git *"]` carves out exactly what the allow
+    // names; an ask pattern under a deny default asks for what it names. The
+    // default is the answer only when NO pattern wins.
+    auto policy = Rules({{"bash", PermissionMode::AlwaysDeny}});
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::AlwaysAllow}, {"make *", PermissionMode::Ask}});
+
+    CHECK(policy.mode_for("bash", Stages("git status", {"git status"}), false) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(policy.mode_for("bash", Stages("make install", {"make install"}), false) ==
+          PermissionMode::Ask);
+    CHECK(policy.mode_for("bash", Stages("rm -rf x", {"rm -rf x"}), false) ==
+          PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("allow_eligible=false keeps allow rules inert but ask/deny rules live",
+          "[permission][patterns]") {
+    auto policy = Rules({{"bash", PermissionMode::AlwaysDeny}});
+    AddPatterns(policy, "bash",
+                {{"git status", PermissionMode::AlwaysAllow},
+                 {"git status *", PermissionMode::AlwaysAllow},
+                 {"git *--output*", PermissionMode::AlwaysDeny},
+                 {"git log", PermissionMode::Ask}});
+
+    PatternSubjects eligible = Stages("git status", {"git status"});
+    CHECK(policy.mode_for("bash", eligible, false) == PermissionMode::AlwaysAllow);
+
+    // Same stages, but the tool vouches for nothing (e.g. `git status > f`):
+    // the allow rule no longer applies and the rule's default stands.
+    PatternSubjects ineligible = eligible;
+    ineligible.allow_eligible = false;
+    CHECK(policy.mode_for("bash", ineligible, false) == PermissionMode::AlwaysDeny);
+
+    // No stages at all + ineligible: the whole-line fallback must not let an
+    // allow through either.
+    PatternSubjects whole_only;
+    whole_only.whole = "git status --short";
+    whole_only.allow_eligible = false;
+    CHECK(policy.mode_for("bash", whole_only, false) == PermissionMode::AlwaysDeny);
+
+    // ask/deny rules still apply when ineligible.
+    PatternSubjects asked = Stages("git log", {"git log"});
+    asked.allow_eligible = false;
+    CHECK(policy.mode_for("bash", asked, false) == PermissionMode::Ask);
+}
+
+TEST_CASE("staged subjects: allow needs every stage, one ask or deny decides",
+          "[permission][patterns]") {
+    auto policy = Rules({{"bash", PermissionMode::Ask}});
+    AddPatterns(policy, "bash",
+                {{"git status", PermissionMode::AlwaysAllow},
+                 {"wc *", PermissionMode::AlwaysAllow},
+                 {"git push *", PermissionMode::AlwaysDeny},
+                 {"* | sh", PermissionMode::AlwaysDeny}});
+
+    std::string why;
+    CHECK(policy.mode_for("bash", Stages("git status | wc -l", {"git status", "wc -l"}), false,
+                          &why) == PermissionMode::AlwaysAllow);
+    CHECK(why == "every command matches an allow pattern");
+    // One stage no allow covers: the default.
+    CHECK(policy.mode_for("bash", Stages("git status; ls", {"git status", "ls"}), false) ==
+          PermissionMode::Ask);
+    // One denied stage denies the whole line.
+    CHECK(policy.mode_for("bash", Stages("git status; git push -f", {"git status", "git push -f"}),
+                          false) == PermissionMode::AlwaysDeny);
+    // The whole line of a compound command still meets ask/deny rules written
+    // against it, though every stage alone is allowed.
+    CHECK(policy.mode_for("bash", Stages("git status | sh", {"git status", "sh"}), false) ==
+          PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
+          "[permission][patterns][specific]") {
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::Ask},
+                 {"git status", PermissionMode::AlwaysAllow},
+                 {"git status --porcelain*", PermissionMode::AlwaysDeny}});
+
+    std::string why;
+    CHECK(policy.mode_for("bash", Stages("git status", {"git status"}), false, &why) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(why == "pattern `git status`=allow");
+    CHECK(policy.mode_for("bash", Stages("git push", {"git push"}), false, &why) ==
+          PermissionMode::Ask);
+    CHECK(why == "pattern `git *`=ask");
+    // A deny wins whatever its specificity.
+    CHECK(policy.mode_for("bash",
+                          Stages("git status --porcelain", {"git status --porcelain"}),
+                          false) == PermissionMode::AlwaysDeny);
+    // Compound: every stage must be allowed; one asking stage asks.
+    CHECK(policy.mode_for("bash", Stages("git status; git push", {"git status", "git push"}),
+                          false) == PermissionMode::Ask);
+}
+
+TEST_CASE("a broad deny beats a narrower allow", "[permission][patterns][specific]") {
+    // Specificity only arbitrates between non-deny rules: an operator's
+    // `deny: ["rm *"]` cannot be carved out by an allow, however specific.
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"rm *", PermissionMode::AlwaysDeny}, {"rm -i x", PermissionMode::AlwaysAllow}});
+    CHECK(policy.mode_for("bash", Stages("rm -i x", {"rm -i x"}), false) ==
+          PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("specific precedence: equally specific rules go to the stricter",
+          "[permission][patterns][specific]") {
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"git ?ull", PermissionMode::AlwaysAllow}, {"git p?ll", PermissionMode::Ask}});
+    CHECK(policy.mode_for("bash", Stages("git pull", {"git pull"}), false) == PermissionMode::Ask);
+}
+
+TEST_CASE("specific precedence: respellings still only tighten",
+          "[permission][patterns][specific]") {
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"rm *", PermissionMode::AlwaysDeny},
+                 {"/bin/rm -i *", PermissionMode::AlwaysAllow}});
+    auto subjects = Stages("/bin/rm -i x", {"/bin/rm -i x"});
+    subjects.restrict_only = {"rm -i x"};
+    CHECK(policy.mode_for("bash", subjects, false) == PermissionMode::AlwaysDeny);
+
+    // An allow rule never matches a restrict-only spelling: it could only widen.
+    auto allow_only = Rules({{"bash", PermissionMode::Ask}});
+    AddPatterns(allow_only, "bash", {{"rm -i *", PermissionMode::AlwaysAllow}});
+    auto respelled = Stages("/bin/rm -i x", {"/bin/rm -i x"});
+    respelled.restrict_only = {"rm -i x"};
+    CHECK(allow_only.mode_for("bash", respelled, false) == PermissionMode::Ask);
+}
+
+TEST_CASE("ask_pattern_matches sees the whole line, stages and respellings",
+          "[permission][patterns]") {
+    // What blocks a session grant: an operator's ask names THIS invocation.
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
+    AddPatterns(policy, "bash",
+                {{"git push *", PermissionMode::Ask}, {"rm *", PermissionMode::AlwaysDeny}});
+
+    CHECK(policy.ask_pattern_matches("bash", Stages("git push -f", {"git push -f"}), false));
+    CHECK(policy.ask_pattern_matches("bash",
+                                     Stages("git status; git push x", {"git status", "git push x"}),
+                                     false));
+    auto respelled = Stages("/usr/bin/git push x", {"/usr/bin/git push x"});
+    respelled.restrict_only = {"git push x"};
+    CHECK(policy.ask_pattern_matches("bash", respelled, false));
+    // Deny patterns are not ask patterns; non-matching subjects match nothing.
+    CHECK_FALSE(policy.ask_pattern_matches("bash", Stages("rm x", {"rm x"}), false));
+    CHECK_FALSE(policy.ask_pattern_matches("bash", Stages("git status", {"git status"}), false));
+    CHECK_FALSE(policy.ask_pattern_matches("other", Stages("git push x", {"git push x"}), false));
+}
+
+TEST_CASE("the outside-the-project rule", "[permission][out_of_workdir]") {
+    auto policy = Rules({{"write", PermissionMode::AlwaysAllow}}, PermissionMode::AlwaysDeny);
+    policy.tools["write"].outside->patterns.push_back({"/tmp/**", PermissionMode::AlwaysAllow});
+
+    std::string why;
+    CHECK(policy.outside_mode_for("write", std::filesystem::path("/etc/passwd"), &why) ==
+          PermissionMode::AlwaysDeny);
+    CHECK(why == "test: write outside the project=deny");
+    // Its patterns match the canonical absolute path.
+    CHECK(policy.outside_mode_for("write", std::filesystem::path("/tmp/scratch/a.txt")) ==
+          PermissionMode::AlwaysAllow);
+    // An unresolvable path matches no pattern: only the rule's mode applies.
+    CHECK(policy.outside_mode_for("write", std::nullopt) == PermissionMode::AlwaysDeny);
+
+    SECTION("a tool without an outside rule asks") {
+        policy.tools["write"].outside.reset();
+        CHECK(policy.outside_mode_for("write", std::filesystem::path("/etc/passwd"), &why) ==
+              PermissionMode::Ask);
+        CHECK(why == "no outside-the-project rule for write");
     }
+}
 
-    CHECK(policy.mode_for("read", ToolCategory::ReadOnly, std::string("/proj/.env"),
-                          /*subject_is_path=*/true) == PermissionMode::AlwaysDeny);
-    // A non-matching path is unaffected: the exact override still applies.
-    CHECK(policy.mode_for("read", ToolCategory::ReadOnly, std::string("/proj/main.cpp"),
-                          /*subject_is_path=*/true) == PermissionMode::AlwaysAllow);
+TEST_CASE("operator_only folds most-restrictively over an untrusted preset's rules",
+          "[permission][untrusted]") {
+    // A project-local preset said `bash: allow` and `read: deny`; the
+    // operator's rules alone say bash asks and read is allowed. The preset
+    // may narrow (read denied) but never widen (bash still asks).
+    auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}, {"read", PermissionMode::AlwaysDeny}},
+                        PermissionMode::AlwaysAllow);
+    auto floor = Rules({{"bash", PermissionMode::Ask}, {"read", PermissionMode::AlwaysAllow}},
+                       PermissionMode::Ask);
+    AddPatterns(floor, "bash", {{"git push *", PermissionMode::Ask}});
+    policy.operator_only = std::make_shared<const PermissionPolicy>(std::move(floor));
+
+    std::string why;
+    CHECK(policy.mode_for("bash", Stages("ls", {"ls"}), false, &why) == PermissionMode::Ask);
+    CHECK(why.starts_with("project preset may only narrow: "));
+    CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysDeny);
+    // The fold covers the outside-the-project rule too.
+    CHECK(policy.outside_mode_for("read", std::filesystem::path("/etc/hosts")) ==
+          PermissionMode::Ask);
+    // The operator's patterns count: has_patterns and the ask-pattern grant
+    // block see them though the preset's own rule carries none.
+    CHECK(policy.has_patterns("bash"));
+    CHECK(policy.ask_pattern_matches("bash", Stages("git push x", {"git push x"}), false));
 }
 
 TEST_CASE("MCP permission is server-scoped", "[permission][mcp]") {
@@ -127,112 +326,4 @@ TEST_CASE("MCP permission is server-scoped", "[permission][mcp]") {
 
     CHECK(policy.mode_for("trusted-search") == PermissionMode::AlwaysAllow);
     CHECK(policy.mode_for("anything-else") == PermissionMode::Ask);
-}
-
-TEST_CASE("allow_eligible=false keeps allow rules inert but ask/deny rules live", "[permission][patterns]") {
-    PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysDeny;
-    policy.pattern_overrides["bash"] = {{"git status", PermissionMode::AlwaysAllow},
-                                        {"git status *", PermissionMode::AlwaysAllow},
-                                        {"git *--output*", PermissionMode::AlwaysDeny},
-                                        {"git log", PermissionMode::Ask}};
-
-    PatternSubjects eligible;
-    eligible.whole = "git status";
-    eligible.stages = {"git status"};
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, eligible, false) == PermissionMode::AlwaysAllow);
-
-    // Same stages, but the tool vouches for nothing (e.g. `git status > f`): the
-    // allow rule no longer applies and the category default stands.
-    PatternSubjects ineligible = eligible;
-    ineligible.allow_eligible = false;
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, ineligible, false) == PermissionMode::AlwaysDeny);
-
-    // No stages at all + ineligible: the whole-line fallback must not let an allow through either.
-    PatternSubjects whole_only;
-    whole_only.whole = "git status --short";
-    whole_only.allow_eligible = false;
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, whole_only, false) == PermissionMode::AlwaysDeny);
-
-    // ask/deny rules still fold when ineligible.
-    PatternSubjects asked;
-    asked.whole = "git log";
-    asked.stages = {"git log"};
-    asked.allow_eligible = false;
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, asked, false) == PermissionMode::Ask);
-}
-
-TEST_CASE("a per-tool deny holds on the staged path too",
-          "[permission][patterns][regression]") {
-    // THE REGRESSION: the staged overload (real bash) returned the pattern
-    // verdict without folding the exact rule, so `bash: deny` + `"git *":
-    // allow` ran `git status`, and an ask pattern downgraded the deny to ask.
-    PermissionPolicy policy;
-    policy.per_tool_overrides["bash"] = PermissionMode::AlwaysDeny;
-    policy.pattern_overrides["bash"].push_back({"git *", PermissionMode::AlwaysAllow});
-    policy.pattern_overrides["bash"].push_back({"make *", PermissionMode::Ask});
-
-    PatternSubjects git;
-    git.whole = "git status";
-    git.stages = {"git status"};
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, git, false) ==
-          PermissionMode::AlwaysDeny);
-    PatternSubjects make;
-    make.whole = "make install";
-    make.stages = {"make install"};
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, make, false) ==
-          PermissionMode::AlwaysDeny);
-}
-
-// --- pattern precedence: specific ----------------------------------------------------
-
-namespace {
-PatternSubjects Stages(std::string whole, std::vector<std::string> stages) {
-    PatternSubjects s;
-    s.whole = std::move(whole);
-    s.stages = std::move(stages);
-    return s;
-}
-}  // namespace
-
-TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
-          "[permission][patterns][specific]") {
-    PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.pattern_overrides["bash"] = {{"git *", PermissionMode::Ask},
-                                        {"git status", PermissionMode::AlwaysAllow},
-                                        {"git status --porcelain*", PermissionMode::AlwaysDeny}};
-
-    // Restrictive (default): the broad ask wins -- the documented limitation.
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, Stages("git status", {"git status"}),
-                          false) == PermissionMode::Ask);
-
-    policy.pattern_precedence = PatternPrecedence::Specific;
-    std::string why;
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, Stages("git status", {"git status"}),
-                          false, &why) == PermissionMode::AlwaysAllow);
-    CHECK(why == "pattern `git status`=allow");
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, Stages("git push", {"git push"}),
-                          false) == PermissionMode::Ask);
-    // A deny wins whatever its specificity.
-    CHECK(policy.mode_for("bash", ToolCategory::Execute,
-                          Stages("git status --porcelain", {"git status --porcelain"}),
-                          false) == PermissionMode::AlwaysDeny);
-    // Compound: every stage must be allowed; one asking stage asks.
-    CHECK(policy.mode_for("bash", ToolCategory::Execute,
-                          Stages("git status; git push", {"git status", "git push"}),
-                          false) == PermissionMode::Ask);
-}
-
-TEST_CASE("specific precedence: respellings still only tighten",
-          "[permission][patterns][specific]") {
-    PermissionPolicy policy;
-    policy.execute = PermissionMode::AlwaysAllow;
-    policy.pattern_precedence = PatternPrecedence::Specific;
-    policy.pattern_overrides["bash"] = {{"rm *", PermissionMode::AlwaysDeny},
-                                        {"/bin/rm -i *", PermissionMode::AlwaysAllow}};
-    auto subjects = Stages("/bin/rm -i x", {"/bin/rm -i x"});
-    subjects.restrict_only = {"rm -i x"};
-    CHECK(policy.mode_for("bash", ToolCategory::Execute, subjects, false) ==
-          PermissionMode::AlwaysDeny);
 }

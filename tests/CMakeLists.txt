@@ -9,9 +9,9 @@ target_link_libraries(minimal_test_support INTERFACE minimal::server_core)
 # `minimal_test_binaries` (below) builds them; `make test` does so before ctest.
 add_executable(minimal_tests EXCLUDE_FROM_ALL
     permission_test.cpp
-    permission_verdict_snapshot_test.cpp
+    config_migration_test.cpp
+    permission_spec_test.cpp
     permission_advisor_test.cpp
-    permission_chain_test.cpp
     pattern_match_test.cpp
     path_confinement_test.cpp
     json_depth_test.cpp
@@ -107,9 +107,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     last_selection_test.cpp
     clipboard_test.cpp
     read_file_test.cpp
-    permissions_config_test.cpp
     agent_preset_frontmatter_test.cpp
-    permission_resolution_test.cpp
     agent_preset_registry_test.cpp
     provider_instance_cache_test.cpp
     file_access_test.cpp
@@ -461,6 +459,11 @@ target_include_directories(minimal_tests PRIVATE
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs")
 
+# Every bundled plugin's permission spec is "<plugin>/permission.hpp" from
+# here: the bare "permission.hpp" is ambiguous across the plugin dirs above.
+target_include_directories(minimal_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/plugins/server")
+
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai")
 
@@ -677,6 +680,11 @@ if(Python3_Interpreter_FOUND)
                      "${CMAKE_BINARY_DIR}/plugins/server"
                      "${CMAKE_SOURCE_DIR}/cmake/SeedConfig.cmake" "${CMAKE_SOURCE_DIR}/bundled")
     set_tests_properties(plugin_matrix PROPERTIES TIMEOUT 600)
+    # Every bundled plugin's permission defaults live in its permission.hpp and
+    # its README names them (scripts/check_permission_specs.py).
+    add_test(NAME permission_specs
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_permission_specs.py"
+                     "${CMAKE_SOURCE_DIR}")
     # Plugins include only the SDK (scripts/sdk_headers.txt) or their own headers.
     add_test(NAME plugin_conformance
              COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_deps.py"

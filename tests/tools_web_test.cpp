@@ -19,6 +19,7 @@
 #include "minimal/tools/tool_registry.hpp"
 
 #include "fetch_tool.hpp"
+#include "host_permission_model.hpp"
 #include "html_text.hpp"
 #include "loopback_http_server.hpp"
 #include "temp_dir.hpp"
@@ -544,9 +545,13 @@ TEST_CASE("web_fetch: max_bytes is honoured, clamped, and type-checked",
     std::filesystem::remove_all(root);
 }
 
-TEST_CASE("web_fetch: declares network_access_required", "[tools_web][fetch]") {
-    auto tool = MakeWebFetchTool(WebSettings{}, net::HttpClient{});
-    CHECK(tool->network_access_required());
+TEST_CASE("web_fetch and web_search are governed by the plugin's host model",
+          "[tools_web][fetch]") {
+    // Reaching the network is judged per host, by the plugin's own model --
+    // a web tool no model claimed would fall back to a bare ask.
+    const auto model = MakeHostPermissionModel(WebSettings{});
+    CHECK(model->Claims(MakeWebFetchTool(WebSettings{}, net::HttpClient{})->spec().name));
+    CHECK(model->Claims(MakeWebSearchTool(WebSettings{}, net::HttpClient{})->spec().name));
 }
 
 // ---------------------------------------------------------------------------

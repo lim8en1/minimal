@@ -25,6 +25,9 @@
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 #include "minimal/plugins/service_registry.hpp"
 
 namespace {
@@ -148,6 +151,14 @@ void minimal_plugin_describe_project_content(
         if (entry.type == minimal::memory::EntryType::kFact) ++facts;
     }
     out.push_back({"saved fact", "saved facts", facts});
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    registry.RegisterSpec(minimal::memory::MakePermissionSpec(
+        minimal::memory::ParseMemorySettings(context.config).writes_prompt));
 }
 
 }  // extern "C"

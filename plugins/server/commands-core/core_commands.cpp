@@ -23,6 +23,7 @@
 #include "minimal/config/secrets.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/tools/permission.hpp"
+#include "minimal/tools/permission_spec.hpp"
 
 namespace minimal::commands_core {
 namespace {
@@ -585,42 +586,11 @@ private:
         const auto& policy = executor.policy();
         std::ostringstream out;
         out << "run mode: " << minimal::config::ToString(executor.run_mode()) << "\n";
-        out << "categories: read_only=" << mode_name(policy.read_only)
-            << " file_write=" << mode_name(policy.file_write)
-            << " execute=" << mode_name(policy.execute)
-            << " · out_of_workdir=" << mode_name(policy.out_of_workdir)
-            << " network=" << mode_name(policy.network) << "\n";
-        auto rules = [&out](std::string_view where,
-                            const std::unordered_map<std::string, minimal::tools::PermissionMode>&
-                                map) {
-            if (map.empty()) return;
-            std::vector<std::string> entries;
-            for (const auto& [key, mode] : map) {
-                entries.push_back(key + "=" + std::string(mode_name(mode)));
-            }
-            std::sort(entries.begin(), entries.end());
-            out << where << ":";
-            for (const auto& entry : entries) out << " " << entry;
-            out << "\n";
-        };
-        if (policy.layers) {
-            rules("preset rules", policy.layers->preset.per_tool_overrides);
-            rules("permissions.json rules", policy.layers->global.per_tool_overrides);
-            if (!policy.layers->preset_trusted) {
-                out << "(project preset: may only narrow permissions.json)\n";
-            }
-        } else {
-            rules("per-tool rules", policy.per_tool_overrides);
-        }
-        if (!policy.pattern_overrides.empty()) {
-            std::vector<std::string> entries;
-            for (const auto& [key, list] : policy.pattern_overrides) {
-                entries.push_back(key + " (" + std::to_string(list.size()) + ")");
-            }
-            std::sort(entries.begin(), entries.end());
-            out << "patterns:";
-            for (const auto& entry : entries) out << " " << entry;
-            out << "\n";
+        // Every spec-governed tool's rule, with where its mode came from (a
+        // plugin's default, plugins.d, the preset).
+        for (const auto& line : minimal::tools::DescribeRules(policy.tools)) out << line << "\n";
+        if (policy.operator_only) {
+            out << "(project preset: may only narrow the operator's rules)\n";
         }
         // Each permission model describes its own layer; core knows none of
         // their shapes.

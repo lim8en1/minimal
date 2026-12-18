@@ -7,11 +7,9 @@ client, settings parsing, URL policy, and truncation path.
 
 - **Tools**: `web_fetch` (URL → text, with redirects and truncation) and
   `web_search` (one configurable JSON search API).
-- Both are `read_only` and declare `network_access_required()`: the `network`
-  permission (default `ask`) is their gate. Allowing Execute for a sandboxed
-  bash does not allow fetching URLs, and `network: allow` does not allow bash.
-- **A permission model** (per-host rules, below) that refines `network` for
-  these two tools.
+- **A permission model** for both tools: per-HOST rules (see Permissions
+  below). Allowing a sandboxed `bash` does not allow fetching URLs, and
+  allowing a host does not allow `bash`: each plugin rules on its own tools.
 - `web_search` registers only when `search.api_url` is set (a restart
   field): without a backend the model never sees the tool, rather than
   spending calls on one that can only say "not configured". The config check
@@ -107,37 +105,6 @@ says the backend was degraded instead of a bare `no results`, so the model
 retries rather than concluding nothing exists. The list is capped
 (`policy.hpp`); a backend that does not send the field gets no note.
 
-### Per-host permissions
-
-The plugin's permission model replaces core's single `network` mode for
-`web_fetch` (judged by its URL's host) and `web_search` (judged by the search
-backend's host). Configure it in `permissions.json`, and per preset:
-
-```json
-{ "plugins": { "tools-web": {
-    "default": "ask",
-    "hosts": { "*.internal": "deny", "*.example.com": "ask", "api.example.com": "allow" } } } }
-```
-
-```yaml
-plugin_permissions:
-  tools-web: { hosts: { "docs.python.org": allow } }
-```
-
-- Globs match the whole host, case-insensitively; the most specific matching
-  glob wins (ties go to the stricter mode). A preset's rule replaces the
-  operator's for the same glob.
-- An unmatched host takes `default`, else core's `network` mode -- with no
-  slice at all, nothing changes.
-- A preset that sets `network` itself (plan's `network: deny`) is not widened
-  by the operator's host rules; only the preset's own host rules can.
-- A project-local preset may only narrow.
-- Core still applies everything else: per-tool denies, subagent ceilings, run
-  modes, grants, the prompt.
-- `web_fetch` no longer follows a redirect to a *different host* (a decision
-  made for one host must not carry to another): it returns the target URL, and
-  fetching it is its own, gated call. Same-host hops still follow.
-
 ### Result size
 
 The HTTP client buffers at most 8 MiB and the agent loop caps every tool's
@@ -151,6 +118,50 @@ footer names, page-able with the `read` tool. Spill files are a cache: one per
 distinct URL, overwritten on refetch, safe to delete. If the
 spill write itself fails, the truncation still happens and the footer says the
 pointer is missing instead of returning one that leads nowhere.
+
+## Permissions
+
+`web_fetch` and `web_search` are ruled per host, by this plugin's own
+permission model rather than the standard slice: `web_fetch` by its URL's
+host, `web_search` by the search backend's host (the only host a search
+contacts). A host whose URL cannot be parsed takes the default.
+
+| Key | Default |
+|---|---|
+| `default` | `ask` -- a host no rule matches: a fetch reaches somewhere nobody vouched for |
+| `hosts` | none -- `{"<glob>": mode}`, mode `allow`, `ask` or `deny` |
+
+```json
+{ "permissions": {
+    "default": "ask",
+    "hosts": { "*.internal": "deny", "*.example.com": "ask", "api.example.com": "allow" } } }
+```
+
+```yaml
+plugins:
+  - tools-web: { hosts: { "docs.python.org": allow } }
+```
+
+- Globs match the whole host, case-insensitively (`*` crosses dots); the most
+  specific matching glob wins (ties go to the stricter mode), so a broad
+  `*.example.com: ask` can carve out `api.example.com: allow`.
+- A preset's rule replaces the operator's for the same glob; distinct globs
+  coexist. An unmatched host takes the preset's `default`, else the
+  operator's, else `ask`.
+- A project-local preset may only narrow: its answer for a host is folded
+  most-restrictively with what the operator's slice alone answers.
+- Core still applies everything else: subagent ceilings, run modes, grants,
+  the prompt.
+- `web_fetch` does not follow a redirect to a *different host* (a decision
+  made for one host must not carry to another): it returns the target URL, and
+  fetching it is its own, gated call. Same-host hops still follow.
+- The tools take their rules on the plugin entry only: `tools: - web_fetch:
+  allow` in a preset is an error (`plugins: - tools-web: {default: allow}`).
+
+The first block is `plugins.d/tools-web.json` (the operator, beside the
+plugin's own settings); the second a preset's entry. Default:
+[permission.hpp](permission.hpp); semantics:
+[host_permission_model.hpp](host_permission_model.hpp); layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Config check
 

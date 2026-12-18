@@ -31,7 +31,6 @@ namespace {
 
 using tools::GrantOffer;
 using tools::PermissionDisclosure;
-using tools::ToolCategory;
 using tools::ToolContext;
 using tools::ToolResult;
 using tools::ToolSpec;
@@ -286,7 +285,6 @@ public:
           background_(background),
           before_command_(std::move(before_command)) {
         spec_.name = "bash";
-        spec_.category = ToolCategory::Execute;
         spec_.definition.name = spec_.name;
         // The file-tool steer names no tools: a preset may grant bash without
         // them (explore has read/grep/glob but no edit/write), and tools-fs

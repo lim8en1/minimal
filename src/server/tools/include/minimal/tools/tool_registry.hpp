@@ -106,6 +106,11 @@ public:
     // or empty for core -- or nullopt when it falls in none.
     std::optional<std::string> ReservedOwnerOf(std::string_view name) const;
 
+    // The plugin that registered the tool with this PERMISSION key (its
+    // reserved namespace's owner for a group tool); empty for core's own
+    // tools and for names nobody registered.
+    std::string PluginOf(std::string_view permission_key) const;
+
     std::size_t size() const { return tools_.size(); }
 
     // --- Attribution, for collision reporting -------------------------------
@@ -155,14 +160,6 @@ public:
     // correctly here, unlike a fixed literal name list.
     std::vector<std::string> PermissionKeys() const;
 
-    // The subset of PermissionKeys() whose tool opted into
-    // Tool::default_dotenv_protected().
-    std::vector<std::string> DotenvProtectedPermissionKeys() const;
-
-    // Tool::config_aliases() of every live tool: alias -> permission key.
-    std::map<std::string, std::string> ConfigAliasPermissionKeys() const;
-    // The permission keys of live tools that do not accept pattern rules.
-    std::vector<std::string> NoPatternRulePermissionKeys() const;
     // plugin name -> the permission keys of its live tools, for presets'
     // `plugins:` groups. Every plugin that registered a tool appears (an
     // empty list when none is live); group (MCP) tools and core built-ins
@@ -179,7 +176,7 @@ public:
 
     // --- Permission keys ------------------------------------------------------
     //
-    // surface_name -> the NON-alias key per_tool_overrides / allowed_tools may
+    // surface_name -> the NON-alias key permission rules / preset tools may
     // reference (bare original name when unambiguous, "plugin.original_name"
     // when two plugins provide it -- see name resolution). Populated once at
     // startup from ResolveRegistrationNames(), before any session exists.

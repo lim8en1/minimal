@@ -39,6 +39,9 @@
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include "python_command.hpp"
 #include "python_settings.hpp"
@@ -148,6 +151,13 @@ void minimal_plugin_check_config(const nlohmann::json& config,
         report.Ok("python", settings.python + " runs");
     }
     out = report.rows();
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::tools_python::MakePermissionSpec());
 }
 
 }  // extern "C"

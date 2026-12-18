@@ -59,6 +59,7 @@ minimal/tools/file_access.hpp
 minimal/tools/path_confinement.hpp
 minimal/tools/permission_advisor.hpp
 minimal/tools/permission_model.hpp
+minimal/tools/permission_spec.hpp
 minimal/tools/policy.hpp
 minimal/tools/tool_registry.hpp
 minimal/tools/tool_source.hpp

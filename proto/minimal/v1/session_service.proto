@@ -263,9 +263,8 @@ message PermissionRequest {
   // dispatch is a planned change.
   string request_id = 1;
   string tool_name = 2;
-  ToolCategory category = 3;
-  reserved 4;
-  reserved "tool_input";
+  reserved 3, 4;
+  reserved "category", "tool_input";
   string summary = 5; // one-line human-readable description for the prompt
   // What this invocation was able to name, and therefore which grants may be
   // offered. May be a LOWER BOUND -- `find . | xargs rm` names find and xargs,
@@ -283,6 +282,9 @@ message PermissionRequest {
   // old/new text): lines prefixed "+ " (added) and "- " (removed), or plain
   // text. Bounded by the tool; display only, never parsed. Empty = none.
   string preview = 9;
+  // The plugin that owns the tool ("" for core's own): who the prompt is
+  // about, since a tool name alone does not say.
+  string plugin = 10;
 }
 
 message ConfirmationRequest {

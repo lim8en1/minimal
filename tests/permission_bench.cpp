@@ -20,14 +20,18 @@
 
 #include "minimal/tools/pattern_match.hpp"
 #include "minimal/tools/permission.hpp"
+#include "tools-search/permission.hpp"
 
 using namespace minimal::tools;
 
 namespace {
 
 PermissionPolicy BenchPolicy() {
+    // tools-search's spec rules (grep's dotenv denies included), as production
+    // resolves them with no operator or preset slice.
     PermissionPolicy policy;
-    policy.pattern_overrides = default_pattern_rules({"read", "grep", "glob"});
+    policy.tools = ResolveSpec(minimal::tools_search::MakePermissionSpec(), "tools-search",
+                               nullptr, nullptr);
     // A realistic operator rule set on top of the built-in dotenv rules.
     std::vector<PermissionPatternRule> rules;
     for (const char* glob : {"**/node_modules/**", "**/.git/**", "**/*.pem", "**/*.key",
@@ -37,8 +41,8 @@ PermissionPolicy BenchPolicy() {
                              "**/*.log", "**/.cache/**", "**/coverage/**", "**/tmp/**"}) {
         rules.push_back({glob, PermissionMode::Ask});
     }
-    for (const char* tool : {"read", "grep", "glob"}) {
-        auto& slot = policy.pattern_overrides[tool];
+    for (const char* tool : {"grep", "glob"}) {
+        auto& slot = policy.tools[tool].call.patterns;
         slot.insert(slot.end(), rules.begin(), rules.end());
     }
     return policy;
@@ -66,7 +70,7 @@ TEST_CASE("cost of mode_for against a realistic rule set, per walked file", "[.b
     for (const auto& subject : subjects) {
         PatternSubjects s;
         s.whole = subject;
-        if (policy.mode_for("grep", ToolCategory::ReadOnly, s, /*subject_is_path=*/true) ==
+        if (policy.mode_for("grep", s, /*subject_is_path=*/true) ==
             PermissionMode::Ask) {
             ++asks;
         }

@@ -205,7 +205,7 @@ struct PendingUserMessage {
 struct PendingPermission {
     std::string request_id;
     std::string tool_name;
-    v1::ToolCategory category;   // READ_ONLY / FILE_WRITE / EXECUTE (UI tint)
+    std::string plugin;          // the plugin that owns the tool ("" for core's own)
     std::string summary;         // one-line description shown in the prompt
     bool complete = false;       // server offered full disclosure (false = lower bound)
     std::string reason;          // the rule that made this call ask (display only)

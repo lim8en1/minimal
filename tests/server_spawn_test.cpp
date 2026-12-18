@@ -67,7 +67,6 @@ void SeedConfig(const std::filesystem::path& dir) {
           R"({"providers": {"main": {"backend": "openai", "url": "http://127.0.0.1:9/v1",)"
           R"( "api_key": "test", "models": {"test-model": {}}}}})");
     write("settings.json", R"({"default_agent_preset": "main", "default_model": "main/test-model"})");
-    write("permissions.json", R"({"fallback": {"execute": "ask"}})");
     write("agents/main.md",
           "---\nname: main\nmodel: main/test-model\n---\nYou help.\n");
 }
@@ -166,7 +165,7 @@ TEST_CASE("EnsureServerRunning recognises an already-running server without spaw
                                 .providers = &providers,
                                 .observers = &observers},
         db, agent::LoopConfig{}, common::DefaultLogger()};
-    rpc::SessionServiceImpl service{registry, db, settings, config::PermissionsConfig{},
+    rpc::SessionServiceImpl service{registry, db, settings,
                                     common::DefaultLogger()};
     rpc::Server server{service, socket};
     REQUIRE(server.listening());

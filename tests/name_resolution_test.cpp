@@ -1,5 +1,5 @@
 // The server's permission-key rule (ResolveRegistrationNames), built on
-// common's NameTable: per_tool_overrides / allowed_tools reference the
+// common's NameTable: permission rules / preset `tools:` reference the
 // non-alias key, bare unless another registration contests the name.
 
 #include <catch2/catch_test_macros.hpp>
@@ -12,13 +12,12 @@
 
 using namespace minimal;
 using minimal::testing::FakeTool;
-using tools::ToolCategory;
 
 namespace {
 
 void RegisterTool(tools::ToolRegistry& registry, const std::string& plugin, const std::string& name) {
     registry.SetAttribution(plugin);
-    registry.Register(std::make_unique<FakeTool>(name, ToolCategory::Execute));
+    registry.Register(std::make_unique<FakeTool>(name));
     registry.ClearAttribution();
 }
 

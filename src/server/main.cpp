@@ -33,6 +33,7 @@
 #include "minimal/agent/session_support.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/signal_service.hpp"
+#include "minimal/agent/permission.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/abi_tag.hpp"
@@ -41,7 +42,6 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/logging_setup.hpp"
 #include "minimal/common/read_file.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/config_bundle.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/config/project_trust.hpp"
@@ -65,6 +65,7 @@
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/session/session_database.hpp"
 #include "minimal/startup/policy.hpp"
+#include "minimal/startup/config_migration.hpp"
 #include "minimal/startup/sanity_check.hpp"
 #include "minimal/startup/startup_deadline.hpp"
 #include "minimal/common/atomic_write.hpp"
@@ -169,11 +170,20 @@ static int RunServer(int argc, char** argv) {
     // --check: start up through config, plugin load, the sanity check and the
     // preset registry, then exit -- 0 when the server would serve, 1 when not.
     bool check_only = false;
+    // --migrate-config [--dry-run]: rewrite the config dir from the category
+    // permission model to the per-plugin one (startup/config_migration.hpp),
+    // after plugin load -- the plugins' specs are what it migrates onto.
+    bool migrate_config = false;
+    bool dry_run = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--listen") == 0 && i + 1 < argc) {
             socket_path = argv[++i];
         } else if (std::strcmp(argv[i], "--check") == 0) {
             check_only = true;
+        } else if (std::strcmp(argv[i], "--migrate-config") == 0) {
+            migrate_config = true;
+        } else if (std::strcmp(argv[i], "--dry-run") == 0) {
+            dry_run = true;
         } else if (std::strcmp(argv[i], "--spawn-status-fd") == 0 && i + 1 < argc) {
             // The auto-spawning client's liveness pipe (server_spawn.cpp):
             // held open, never written, so the client sees EOF the moment this
@@ -193,6 +203,7 @@ static int RunServer(int argc, char** argv) {
             // socket (--listen mistyped means a second server nobody addressed).
             std::fprintf(stderr,
                          "minimal-server: unknown argument '%s' (known: --listen <path>, --check, "
+                         "--migrate-config [--dry-run], "
                          "--version)\n",
                          argv[i]);
             return 2;
@@ -377,7 +388,7 @@ static int RunServer(int argc, char** argv) {
     // Additive across plugins: prompt vetoes at turn start (turn_gate.hpp).
     minimal::agent::TurnGateRegistry turn_gates(minimal::common::DefaultLogger());
     // Additive across plugins: each may contribute one advisor keyed by its
-    // name; permissions.json's "advisor" selects one. An empty registry is the
+    // name; settings.json's "permissions.advisor" selects one. An empty registry is the
     // default -- every Ask reaches the human.
     minimal::tools::PermissionAdvisorRegistry permission_advisors;
     // One per plugin, keyed by the plugin's name: the permission model for
@@ -385,6 +396,9 @@ static int RunServer(int argc, char** argv) {
     // every resolved preset's slices; the sanity check refuses a model that
     // claims another plugin's tool.
     minimal::tools::PermissionModelRegistry permission_models;
+    // Core's own tool's permissions (spawn_subagent), registered before any
+    // plugin opens its window, so its owner is "core".
+    permission_models.RegisterSpec(minimal::agent::MakePermissionSpec());
     // Dynamic tool sources a preset's tool_sources name, keyed by source name
     // (tools/tool_source.hpp). Sessions activate their preset's members.
     minimal::tools::ToolSourceRegistry tool_sources;
@@ -510,6 +524,19 @@ static int RunServer(int argc, char** argv) {
     minimal::plugins::PluginLoader loader(registries, plugin_storage.get(),
                                           plugin_data_root);
     const auto records = loader.LoadAll(candidates);
+    if (migrate_config) {
+        const auto report = minimal::startup::MigrateConfig(config_dir, permission_models, dry_run);
+        for (const auto& [path, text] : report.files) {
+            std::printf("%s %s\n", dry_run ? "would write" : "wrote", path.c_str());
+            if (dry_run) std::printf("%s\n", text.c_str());
+        }
+        for (const auto& note : report.notes) std::printf("note: %s\n", note.c_str());
+        for (const auto& error : report.errors) std::fprintf(stderr, "error: %s\n", error.c_str());
+        if (report.files.empty() && report.errors.empty()) {
+            std::printf("nothing to migrate in %s\n", config_dir.c_str());
+        }
+        return report.errors.empty() ? 0 : 1;
+    }
     // Plugins that load project-local content (commands-md) report it for the
     // trust prompt. The loader is declared after project_trust, so it is gone
     // first -- but only after every session (the sole Inspect callers) ended.
@@ -540,18 +567,47 @@ static int RunServer(int argc, char** argv) {
         }
         return used;
     };
-    // Core files edited beside the plugins': permissions.json, so the advisor
+    // Core files edited beside the plugins': settings.json, so the advisor
     // a plugin provides can be selected where the plugin is enabled.
     std::vector<minimal::plugins::CoreConfigFile> core_config_files;
     core_config_files.push_back({
-        .name = "permissions.json",
-        .path = config_dir / "permissions.json",
-        .schema = minimal::config::DescribePermissionsConfig(),
-        .validate = minimal::config::ValidatePermissionsConfig,
-        .plugin_choices = {{"advisor", "advisor"}},
+        .name = "settings.json",
+        .path = config_dir / "settings.json",
+        .schema = minimal::config::DescribeSettingsConfig(),
+        .validate = minimal::config::ValidateSettingsConfig,
+        .plugin_choices = {{"permissions.advisor", "advisor"}},
     });
+    // Every plugins.d file's "permissions" member: the plugin's spec (or
+    // model) supplies its form field and its check.
+    minimal::plugins::PermissionsField permissions_field{
+        .describe =
+            [&permission_models](const std::string& plugin) -> nlohmann::json {
+                if (const auto* spec = permission_models.FindSpec(plugin)) {
+                    return minimal::tools::DescribeStandardSlice(*spec);
+                }
+                if (const auto* model = permission_models.FindEntry(plugin)) {
+                    return (*model)->DescribeSlice();
+                }
+                return nullptr;
+            },
+        .validate =
+            [&permission_models](const std::string& plugin,
+                                 const nlohmann::json& slice) -> std::string {
+                try {
+                    if (const auto* spec = permission_models.FindSpec(plugin)) {
+                        (void)minimal::tools::ParseStandardSlice(*spec, slice, "permissions");
+                    } else if (const auto* model = permission_models.FindEntry(plugin)) {
+                        (void)(*model)->BuildLayer(slice, nullptr, true);
+                    }
+                } catch (const std::exception& e) {
+                    return e.what();
+                }
+                return {};
+            },
+    };
     minimal::plugins::PluginConfigEndpoint plugin_config_endpoint(
-        config_dir, records, candidates, backends_in_use, &services, std::move(core_config_files));
+        config_dir, records, candidates, backends_in_use, &services, std::move(core_config_files),
+        std::move(permissions_field));
     services.Provide(minimal::plugins::PluginEndpointServiceName(
                          minimal::plugins::kPluginConfigEndpointName),
                      &plugin_config_endpoint);
@@ -592,7 +648,7 @@ static int RunServer(int argc, char** argv) {
     // --- Stage 3: sanity check -------------------------------------------------
     // Aliases apply at registration, before collision checking: a tool whose
     // "plugin.original_name" has an entry in plugins.json aliases is
-    // served under its surface name, and permission keys / allowed_tools keep
+    // served under its surface name, and permission keys / preset tools keep
     // referencing the non-alias name (ARCHITECTURE.md, "Name collisions and
     // aliases").
     tools.ApplyAliases(plugin_config.aliases);
@@ -623,7 +679,8 @@ static int RunServer(int argc, char** argv) {
     {
         minimal::startup::StartupSanityCheck sanity(
             bundle, minimal::startup::SanityCheckInputs{config_dir, records, plugin_config,
-                                                        std::move(name_resolution), registries});
+                                                        std::move(name_resolution), registries,
+                                                        loader.OperatorPermissionSlices()});
         auto validation = sanity.RunAll();
         check_results.insert(check_results.end(), std::make_move_iterator(validation.begin()),
                              std::make_move_iterator(validation.end()));
@@ -652,7 +709,6 @@ static int RunServer(int argc, char** argv) {
     // providers.json, owned here and borrowed by the preset registry, the
     // provider resolver and the command context.
     minimal::config::SettingsConfig settings = bundle.settings;
-    minimal::config::PermissionsConfig permissions = bundle.permissions;
     minimal::config::ProvidersConfig model_catalog = std::move(bundle.providers);
     std::unique_ptr<minimal::agent::AgentPresetRegistry> presets;
     // Resolved once, after ApplyAliases/SetPermissionKeys above, so preset
@@ -660,12 +716,10 @@ static int RunServer(int argc, char** argv) {
     // rather than a hardcoded read/write/edit/bash/glob/grep literal list
     // (ARCHITECTURE.md, "Core vs. plugin surface").
     const minimal::agent::ToolPermissionKeys tool_permission_keys{
-        tools.PermissionKeys(), tools.DotenvProtectedPermissionKeys(),
-        tools.ConfigAliasPermissionKeys(), tools.NoPatternRulePermissionKeys(),
-        tools.PermissionKeysByPlugin()};
+        tools.PermissionKeys(), tools.PermissionKeysByPlugin()};
     try {
         presets = std::make_unique<minimal::agent::AgentPresetRegistry>(
-            config_dir, settings, permissions, model_catalog, tool_permission_keys);
+            config_dir, settings, model_catalog, tool_permission_keys);
         presets->SetProjectTrust(&project_trust);
         presets->SetExtensions(&preset_extensions);
     } catch (const std::exception& e) {
@@ -747,9 +801,9 @@ static int RunServer(int argc, char** argv) {
     // deadline the discovery hook above is under.
     presets->SetDefinitionBuilder(minimal::agent::kSpawnSubagentToolName,
                                   minimal::agent::MakeSpawnDefinitionBuilder());
-    // Same deadline: every preset binds the plugin permission models' slices
-    // at resolve time.
-    presets->SetPermissionModels(&permission_models);
+    // Same deadline: every preset resolves the plugins' permission specs and
+    // binds their models at resolve time, over the operator's plugins.d slices.
+    presets->SetPermissionModels(&permission_models, loader.OperatorPermissionSlices());
 
     minimal::agent::LoopConfig loop_config;
     loop_config.auto_compact = settings.memory.auto_compact;
@@ -851,12 +905,13 @@ static int RunServer(int argc, char** argv) {
     // an unset advisor or a name that resolved to nothing (warned by the sanity
     // check) both leave it null, which is the no-advisor default everywhere.
     std::shared_ptr<minimal::tools::PermissionAdvisor> advisor =
-        permissions.advisor ? permission_advisors.Find(*permissions.advisor) : nullptr;
+        settings.permissions.advisor ? permission_advisors.Find(*settings.permissions.advisor)
+                                     : nullptr;
     auto subagents = std::make_shared<minimal::agent::SubagentManager>(
         sessions, *session_db, *presets, settings.max_concurrent_subagents,
         settings.default_subagent_model, minimal::common::DefaultLogger(), &tool_sources, advisor,
-        permissions.advisor_inherit,
-        std::chrono::milliseconds(permissions.advisor_timeout_ms), &hook_dispatcher);
+        settings.permissions.advisor_inherit,
+        std::chrono::milliseconds(settings.permissions.advisor_timeout_ms), &hook_dispatcher);
     tools.Register(std::make_unique<minimal::agent::SpawnSubagentTool>(
         [subagents](const minimal::agent::SubagentRequest& request,
                     const minimal::tools::ToolContext& ctx) {
@@ -867,7 +922,7 @@ static int RunServer(int argc, char** argv) {
     service_options.project_commands = &project_commands;
     service_options.presets = presets.get();
     service_options.signal_router = &signal_router;
-    minimal::rpc::SessionServiceImpl service(sessions, *session_db, settings, permissions,
+    minimal::rpc::SessionServiceImpl service(sessions, *session_db, settings,
                                              minimal::common::DefaultLogger(), registries,
                                              std::move(service_options));
 

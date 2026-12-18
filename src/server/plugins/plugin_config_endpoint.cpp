@@ -44,7 +44,8 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
                                            const std::vector<PluginCandidate>& candidates,
                                            BackendsInUse backends_in_use,
                                            const ServiceRegistry* services,
-                                           std::vector<CoreConfigFile> core_files)
+                                           std::vector<CoreConfigFile> core_files,
+                                           PermissionsField permissions)
     : config_dir_(std::move(config_dir)),
       backends_in_use_(std::move(backends_in_use)),
       services_(services),
@@ -79,6 +80,13 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
         entry.enabled = record.status != LoadStatus::Disabled;
         entry.loaded = record.ok();
         entry.symbols = record.config;
+        if (permissions.describe) entry.permissions_field = permissions.describe(entry.name);
+        if (permissions.validate && !entry.permissions_field.is_null()) {
+            entry.validate_permissions = [validate = permissions.validate,
+                                          name = entry.name](const json& slice) {
+                return validate(name, slice);
+            };
+        }
         // A disabled plugin was never opened, so the loader resolved nothing.
         // It is opened for its config symbols alone -- but only when a
         // request names it (Find), never at startup: "disabled" is the escape
@@ -124,6 +132,26 @@ void PluginConfigEndpoint::AdoptSymbols(Entry& entry) {
             return error;
         };
     }
+    // The permissions member is core's: the plugin's parser never sees it
+    // (the loader strips it), so neither does its validator; the field joins
+    // the plugin's own form.
+    if (entry.permissions_field.is_null()) return;
+    if (entry.schema.is_null()) {
+        entry.schema = json{{"file", entry.label}, {"fields", json::array()}};
+    }
+    if (entry.schema.contains("fields")) entry.schema["fields"].push_back(entry.permissions_field);
+    entry.validate = [plugin = std::move(entry.validate),
+                      permissions = entry.validate_permissions](const json& next) {
+        json own = next;
+        if (own.is_object()) own.erase("permissions");
+        if (plugin) {
+            if (std::string error = plugin(own); !error.empty()) return error;
+        }
+        if (next.is_object() && next.contains("permissions") && permissions) {
+            return permissions(next.at("permissions"));
+        }
+        return std::string();
+    };
 }
 
 void PluginConfigEndpoint::Inspect(Entry& entry) {
@@ -149,8 +177,12 @@ void PluginConfigEndpoint::CheckLoop() {
     }
 }
 
-void PluginConfigEndpoint::StartCheck(const Entry& entry, const json& file, bool on_demand) {
+void PluginConfigEndpoint::StartCheck(const Entry& entry, const json& whole_file, bool on_demand) {
     if (entry.symbols.check == nullptr) return;
+    // The plugin's check never meets core's `permissions` member, as its
+    // parser never does (the loader strips it).
+    json file = whole_file;
+    if (file.is_object()) file.erase("permissions");
     std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(checks_mutex_);
@@ -443,7 +475,7 @@ json PluginConfigEndpoint::Save(Entry& entry, const json& next) {
         return {{"error", failed}};
     }
     json applied = Apply(entry, next);
-    applied["file"] = entry.label;   // as a person names it: "plugins.d/memory.json", "permissions.json"
+    applied["file"] = entry.label;   // as a person names it: "plugins.d/memory.json", "settings.json"
     StartCheck(entry, next);   // what was saved, against the world
     return applied;
 }

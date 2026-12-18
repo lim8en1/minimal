@@ -16,11 +16,16 @@ Plugin configuration in the TUI: `/config`.
   `strategy: sidecar`) is dimmed and tagged **not used**, still editable. The
   selected field's type, default, range, doc and, when unused, why show below.
 - **Core** rows above the plugins: core config files with a form of their
-  own — `permissions.json` (docs/CONFIGURATION.md). Same form and keys as a
+  own — `settings.json` (docs/CONFIGURATION.md). Same form and keys as a
   plugin's, no on/off (space says so), every change on **restart**. A
   running plugin that a core field could name but does not (an advisor
-  plugin `permissions.json` does not choose) says `not the advisor in
-  permissions.json` on its row.
+  plugin `permissions.advisor` does not choose) says `not the
+  permissions.advisor in settings.json` on its row.
+- **Permissions** on every plugin form that owns tools' permissions: a
+  `permissions` field, the operator's slice for that plugin's tools (the
+  `"permissions"` member of its `plugins.d/<name>.json`, in the plugin's own
+  shape -- docs/CONFIGURATION.md "Permissions"). Checked by the plugin's
+  permission spec or model before it is written; it applies on **restart**.
 - **Command** `/config [plugin]` — opens the list, or straight onto a
   plugin's form.
 

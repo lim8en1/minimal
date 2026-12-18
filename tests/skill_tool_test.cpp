@@ -9,6 +9,7 @@
 
 #include "minimal/common/logger.hpp"
 #include "skill_access.hpp"
+#include "skills/permission.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
@@ -76,12 +77,11 @@ struct SkillFixture {
 
 }  // namespace
 
-TEST_CASE("SkillTool spec: name, ReadOnly category, and the input schema", "[skill_tool]") {
+TEST_CASE("SkillTool spec: name and the input schema", "[skill_tool]") {
     SkillFixture fixture;
 
     const ToolSpec& spec = fixture.tool.spec();
     CHECK(spec.name == "skill");
-    CHECK(spec.category == ToolCategory::ReadOnly);
     CHECK(spec.definition.name == "skill");
     CHECK_FALSE(spec.definition.description.empty());
     CHECK(spec.definition.input_schema.at("type") == "object");
@@ -179,8 +179,7 @@ namespace {
 PermissionAnswer Gate(const PermissionModel& model, const void* layer, const std::string& name,
                       const ToolContext& ctx, const Tool& tool) {
     const nlohmann::json input{{"name", name}};
-    return model.Resolve(PermissionStage::kBase,
-                         PermissionQuery{tool, "skill", input, ctx, nullptr, layer});
+    return model.Resolve(PermissionQuery{tool, "skill", input, ctx, layer});
 }
 
 }  // namespace
@@ -203,7 +202,8 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     // Preloaded bodies are already in the prompt: the tool is refused for them.
     CHECK(Gate(*model, layer.get(), "style", ctx, fixture.tool).mode == PermissionMode::AlwaysDeny);
 
-    // No slice anywhere: nothing is allowed.
+    // No slice anywhere: only the plugin's default (learned skills load), so
+    // a curated skill is denied.
     const auto empty = model->BuildLayer(nullptr, nullptr, true);
     CHECK(Gate(*model, empty.get(), "alpha", ctx, fixture.tool).mode == PermissionMode::AlwaysDeny);
     CHECK_THROWS(model->BuildLayer(nullptr, {{"alpha", "sometimes"}}, true));
@@ -215,8 +215,14 @@ TEST_CASE("@learned covers learned skills only, between a name entry and *",
     const auto model = MakeSkillsPermissionModel(&fixture.registry);
     const ToolContext ctx = fixture.MakeContext();
 
-    // The operator default every preset inherits: learned skills load, curated
-    // ones stay denied unless a preset grants them.
+    // The plugin's default every preset inherits (DefaultSkillAccess): learned
+    // skills load, curated ones stay denied unless a slice grants them.
+    CHECK(DefaultSkillAccess() == SkillAccess{{"@learned", SkillMode::Allow}});
+    const auto defaults = model->BuildLayer(nullptr, nullptr, true);
+    CHECK(Gate(*model, defaults.get(), "taught", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysAllow);
+    CHECK(Gate(*model, defaults.get(), "alpha", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
     const auto learned_only = model->BuildLayer({{"@learned", "allow"}}, nullptr, true);
     CHECK(Gate(*model, learned_only.get(), "taught", ctx, fixture.tool).mode ==
           PermissionMode::AlwaysAllow);

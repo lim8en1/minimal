@@ -11,7 +11,7 @@
 // compaction" on every session forever -- visible only as one log line. A feature
 // that is silently inert in production passes every test that does not check
 // delivery. The same was true of the whole config dir: nothing shipped
-// settings.json, permissions.json or agents/*.md either, and the server exited 1
+// settings.json or agents/*.md either, and the server exited 1
 // on a cold start.
 
 #include <algorithm>
@@ -23,7 +23,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
-#include "minimal/agent/permission_resolution.hpp"
+#include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -34,6 +34,9 @@
 #include "fakes.hpp"
 #include "skill_registry.hpp"
 #include "temp_dir.hpp"
+#include "tools-bash/permission.hpp"
+#include "tools-fs/permission.hpp"
+#include "tools-search/permission.hpp"
 
 using namespace minimal;
 
@@ -53,8 +56,8 @@ void WriteSeededConfig(const std::filesystem::path& dir) {
           R"("models":{"m":{}}}}})");
     Write(dir / "settings.json",
           R"({"default_agent_preset":"build","default_model":"local/m",)"
-          R"("memory":{"auto_compact":true,"context_compaction_trigger":{"percent":80}}})");
-    Write(dir / "permissions.json", R"({"default_run_mode":"normal"})");
+          R"("memory":{"auto_compact":true,"context_compaction_trigger":{"percent":80}},)"
+          R"("permissions":{"default_run_mode":"normal"}})");
     Write(dir / "agents" / "build.md",
           "---\nname: build\n---\nYou are a coding agent.\n");  // takes default_model
 }
@@ -142,8 +145,7 @@ TEST_CASE("every bundled/agents preset parses through the production load path",
         ++checked;
         SECTION(entry.path().filename().string()) {
             agent::AgentPresetFrontmatter preset;
-            REQUIRE_NOTHROW(preset = agent::LoadAgentPresetFrontmatter(
-                                entry.path(), std::vector<std::string>{"bash", "read", "write", "edit", "glob", "grep"}));
+            REQUIRE_NOTHROW(preset = agent::LoadAgentPresetFrontmatter(entry.path()));
             CHECK(preset.name == entry.path().stem().string());
             CHECK(!preset.body.empty());
             CHECK(!preset.description.empty());
@@ -157,15 +159,28 @@ TEST_CASE("every bundled/agents preset parses through the production load path",
 
 TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied, in every run mode",
           "[bundled][plan][permissions]") {
-    // Loads the real bundled/agents/plan.md and drives it through a real
+    // Resolves the real bundled/agents/plan.md through AgentPresetRegistry
+    // with the real plugin specs its entries name -- the production path from
+    // frontmatter slices to per-tool rules -- and drives it through a real
     // ToolExecutor + bash tool. Bypass must change nothing here: it approves
     // prompts, and this preset asks nothing -- every outcome is allow or deny.
-    const auto preset = agent::LoadAgentPresetFrontmatter(
-        std::filesystem::path(MINIMAL_BUNDLED_DIR) / "agents" / "plan.md",
-        std::vector<std::string>{"bash", "read", "write", "edit", "glob", "grep"});
-    const auto policy = agent::BuildPermissionPolicy(preset.permission_mode, {},
-                                                     /*preset_is_trusted=*/true,
-                                                     {"read", "write", "edit"});
+    testing::TempDir config;
+    WriteSeededConfig(config.path());
+    std::filesystem::copy_file(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "agents" / "plan.md",
+                               config.path() / "agents" / "plan.md");
+    tools::PermissionModelRegistry models;
+    auto add_spec = [&](const std::string& plugin, tools::PermissionSpec spec) {
+        models.SetAttribution(plugin);
+        REQUIRE(models.RegisterSpec(std::move(spec)));
+        models.ClearAttribution();
+    };
+    add_spec("tools-fs", tools_fs::MakePermissionSpec());
+    add_spec("tools-search", tools_search::MakePermissionSpec());
+    add_spec("tools-bash", tools_bash::MakePermissionSpec());
+    agent::AgentPresetRegistry presets(config.path(),
+                                       config::LoadSettingsConfig(config.path() / "settings.json"));
+    presets.SetPermissionModels(&models);
+    const tools::PermissionPolicy policy = presets.Resolve("plan").permission_mode;
 
     for (const auto run_mode : {tools::PermissionRunMode::Normal, tools::PermissionRunMode::Bypass,
                                 tools::PermissionRunMode::AllowOnly}) {
@@ -174,11 +189,11 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
         tools_bash::BackgroundTaskRegistry background;
         tools::ToolRegistry registry;
         registry.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{}, store, background));
-        auto write = std::make_unique<testing::FakeTool>("write", tools::ToolCategory::FileWrite);
+        auto write = std::make_unique<testing::FakeTool>("write");
         write->set_path_key("path");
         auto* write_raw = write.get();
         registry.Register(std::move(write));
-        auto edit = std::make_unique<testing::FakeTool>("edit", tools::ToolCategory::FileWrite);
+        auto edit = std::make_unique<testing::FakeTool>("edit");
         edit->set_path_key("path");
         auto* edit_raw = edit.get();
         registry.Register(std::move(edit));

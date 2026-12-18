@@ -35,7 +35,6 @@ llm::ToolDefinition MakeSkillToolDefinition() {
 
 SkillTool::SkillTool(const SkillRegistry& registry) : registry_(registry) {
     spec_.name = kSkillToolName;
-    spec_.category = tools::ToolCategory::ReadOnly;
     spec_.definition = MakeSkillToolDefinition();
 }
 

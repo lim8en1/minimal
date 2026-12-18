@@ -37,6 +37,7 @@
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_registry.hpp"
+#include "minimal/agent/permission.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/logger.hpp"
@@ -63,10 +64,7 @@ using ScriptedProvider = testing::ScriptedProvider;
 // --- Fixture --------------------------------------------------------------------
 
 struct SubagentFixture {
-    explicit SubagentFixture(std::int64_t max_concurrent = 4,
-                             nlohmann::json permissions =
-                                 nlohmann::json{{"per_tool_overrides",
-                                                 {{"spawn_subagent", "allow"}}}}) {
+    explicit SubagentFixture(std::int64_t max_concurrent = 4) {
         std::filesystem::create_directories(dir.path() / "agents");
         std::filesystem::create_directories(dir.path() / "prompts");
         std::filesystem::create_directories(workdir);
@@ -86,20 +84,29 @@ struct SubagentFixture {
                                               {"default_model", "main/parent-script"},
                                               {"max_concurrent_subagents", max_concurrent}}
                                    .dump());
-        Write("permissions.json", permissions.dump());
+        // The permission specs every preset resolves against, as plugins
+        // register them: core's own spawn_subagent spec (allow), and one
+        // standing in for the plugins the fake tools mimic -- read is allowed
+        // like tools-fs's, bash and slow ask like any tool that runs things.
+        permission_models.RegisterSpec(agent::MakePermissionSpec());
+        permission_models.SetAttribution("fakes");
+        permission_models.RegisterSpec({.tools = {{"read", tools::PermissionMode::AlwaysAllow},
+                                                  {"bash", tools::PermissionMode::Ask},
+                                                  {"slow", tools::PermissionMode::Ask}}});
+        permission_models.ClearAttribution();
         // model doubles as the script key: the factory routes each session's
         // provider at its script by it.
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/parent-script\nallowed_tools: "
+              "---\nname: main\nmodel: main/parent-script\ntools: "
               "[\"*\"]\n---\nYou are the main agent.\n");
         Write("agents/child.md",
-              "---\nname: child\nmodel: childmain/child-script\nallowed_tools: "
+              "---\nname: child\nmodel: childmain/child-script\ntools: "
               "[\"*\"]\n---\nYou are the child agent.\n");
-        // execute: allow at the preset level -- only the PARENT's policy can
+        // bash: allow at the preset level -- only the PARENT's policy can
         // still hold it back (the ceiling tests).
         Write("agents/child-allow.md",
-              "---\nname: child-allow\nmodel: childmain/child-script\nallowed_tools: "
-              "[\"*\"]\npermission_mode:\n  execute: allow\n---\nYou are the child agent.\n");
+              "---\nname: child-allow\nmodel: childmain/child-script\ntools:\n"
+              "  - \"*\"\n  - bash: allow\n---\nYou are the child agent.\n");
         Write("prompts/subagent.md", std::string(kSubagentPrefix) + "\n");
 
         // Both scripts exist before any provider is constructed: the map is
@@ -124,13 +131,13 @@ struct SubagentFixture {
         // tools themselves (main.cpp); the mirror here keeps the spawn path's
         // child resolve producing the same overrides a real server bakes in.
         // The skills plugin's seams, as the loader would register them.
-        skill_models.SetAttribution("skills");
-        skill_models.Register(skills::MakeSkillsPermissionModel());
-        skill_models.ClearAttribution();
+        permission_models.SetAttribution("skills");
+        permission_models.Register(skills::MakeSkillsPermissionModel());
+        permission_models.ClearAttribution();
         skill_extensions.AddDefinitionBuilder(skills::kSkillToolName,
                                               skills::MakeSkillDefinitionBuilder(skill_registry));
         skill_extensions.AddPromptAppendix(skills::MakePreloadAppendix(skill_registry));
-        presets->SetPermissionModels(&skill_models);
+        presets->SetPermissionModels(&permission_models);
         presets->SetExtensions(&skill_extensions);
         presets->SetDefinitionBuilder(agent::kSpawnSubagentToolName,
                                       agent::MakeSpawnDefinitionBuilder());
@@ -164,6 +171,7 @@ struct SubagentFixture {
     void BuildWithLimit(std::int64_t max_concurrent) {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"));
+        presets->SetPermissionModels(&permission_models);
         observers = std::make_unique<agent::SessionObserverRegistry>(common::DefaultLogger());
         db = std::make_unique<session::SessionDatabase>(dir.path() / "sessions.db");
         sessions = std::make_unique<agent::SessionRegistry>(*presets, rpc::FinishSessionWiring,
@@ -266,7 +274,7 @@ struct SubagentFixture {
     testing::TempDir dir;
     std::filesystem::path workdir = dir.path() / "work";
     skills::SkillRegistry skill_registry;
-    tools::PermissionModelRegistry skill_models;
+    tools::PermissionModelRegistry permission_models;
     agent::PresetExtensionRegistry skill_extensions;
 
     // Scans skills/ AFTER a test has written skill files, before Build().
@@ -324,7 +332,12 @@ TEST_CASE("spawn_subagent validates its input before anything runs", "[subagent]
     CHECK(tool.execute({{"task", "x"}, {"model", "no-slash"}}, ctx).is_error);
     CHECK_FALSE(ran);
 
-    CHECK(tool.spec().category == tools::ToolCategory::Execute);
+    // Its rule is core's own permission spec, keyed by its name: allowed, since
+    // a child can never do more than its parent (minimal/agent/permission.hpp).
+    const tools::PermissionSpec spec = agent::MakePermissionSpec();
+    REQUIRE(spec.tools.size() == 1);
+    CHECK(spec.tools.front().tool == tool.spec().name);
+    CHECK(spec.tools.front().mode == tools::PermissionMode::AlwaysAllow);
 }
 
 TEST_CASE("spawn_subagent maps runner outcomes onto tool results", "[subagent][tool]") {
@@ -541,7 +554,7 @@ TEST_CASE("a blocking subagent returns its final text as the parent's tool resul
     CHECK(fixture.sessions->ChildCount(parent->info().session_id) == 0);
 
     // The child's one provider call: prefixed system prompt, the task as its
-    // seed, and NO spawn_subagent among its tools even though allowed_tools is
+    // seed, and NO spawn_subagent among its tools even though its tools list is
     // "*" and the tool is registered. Remove the is_subagent exclusion in
     // BuildChatRequest and this fails.
     const auto& requests = parent_script->requests;
@@ -705,7 +718,7 @@ TEST_CASE("an over-limit spawn is an error result, not a queue", "[subagent][lim
     // can legitimately arrive after the first child has finished and free its
     // slot. Holding the child live is what pins "concurrent".)
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("slow", tools::ToolCategory::Execute));
+        std::make_unique<testing::FakeTool>("slow"));
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
@@ -882,7 +895,7 @@ TEST_CASE("five concurrent sibling spawns against one live child admit exactly o
     SubagentFixture fixture;
     fixture.BuildWithLimit(1);
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("slow", tools::ToolCategory::Execute));
+        std::make_unique<testing::FakeTool>("slow"));
     auto parent = fixture.CreateParent();
     auto* child_script = fixture.scripts["child-script"].get();
 
@@ -938,13 +951,11 @@ TEST_CASE("a child of an AllowOnly parent auto-denies instead of prompting",
     // must inherit that: re-prompting on a stream nobody answers would hang the
     // child, and letting it prompt at all would make the child MORE permissive
     // than its parent.
-    SubagentFixture fixture(4, nlohmann::json{
-                                   {"fallback", {{"execute", "ask"}}},
-                                   {"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent(tools::PermissionRunMode::AllowOnly);
 
-    auto bash = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto bash = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* bash_ptr = bash.get();
     fixture.tools.Register(std::move(bash));
 
@@ -966,16 +977,14 @@ TEST_CASE("a child of an AllowOnly parent auto-denies instead of prompting",
 
 TEST_CASE("the parent's policy is the child's ceiling even against the child preset",
           "[subagent][permissions]") {
-    // The child preset says execute: allow; the parent's policy says execute:
-    // ask. The ceiling must win -- and the proof is the prompt itself, because
-    // removing the ceiling fold lets the tool run unprompted.
-    SubagentFixture fixture(4, nlohmann::json{
-                                   {"fallback", {{"execute", "ask"}}},
-                                   {"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    // The child preset says bash: allow; the parent's rule for bash is the
+    // spec default, ask. The ceiling must win -- and the proof is the prompt
+    // itself, because removing the ceiling fold lets the tool run unprompted.
+    SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
 
-    auto bash = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto bash = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* bash_ptr = bash.get();
     fixture.tools.Register(std::move(bash));
 
@@ -1012,13 +1021,11 @@ TEST_CASE("a child inherits the grants its parent already held", "[subagent][gra
     // Copy-at-spawn: the parent's operator approved a binary once; the child
     // must not ask again. Without the seed the child would park on the prompt
     // and this test would time out instead of passing.
-    SubagentFixture fixture(4, nlohmann::json{
-                                   {"fallback", {{"execute", "ask"}}},
-                                   {"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
 
-    auto bash = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto bash = std::make_unique<testing::FakeTool>("bash", "ran");
     tools::PermissionDisclosure disclosure;
     disclosure.summary = "a command";
     disclosure.grants.push_back(tools::GrantOffer{"bash:/usr/bin/tool", "/usr/bin/tool *"});
@@ -1078,9 +1085,7 @@ TEST_CASE("a child inherits the grants its parent already held", "[subagent][gra
 
 TEST_CASE("terminating a blocking subagent unblocks its parent with an error result",
           "[subagent][lifetime]") {
-    SubagentFixture fixture(4, nlohmann::json{
-                                   {"fallback", {{"execute", "ask"}}},
-                                   {"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
 
@@ -1095,7 +1100,7 @@ TEST_CASE("terminating a blocking subagent unblocks its parent with an error res
     child_script->Push(testing::TextResponse("never"));
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
 
     parent->SubmitTurn("go");
     const auto child_id = fixture.WaitForSubagentStarted(parent);
@@ -1118,9 +1123,7 @@ TEST_CASE("terminating a blocking subagent unblocks its parent with an error res
 }
 
 TEST_CASE("cancelling a parent turn terminates its blocking child", "[subagent][lifetime]") {
-    SubagentFixture fixture(4, nlohmann::json{
-                                   {"fallback", {{"execute", "ask"}}},
-                                   {"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build();
     auto parent = fixture.CreateParent();
 
@@ -1131,7 +1134,7 @@ TEST_CASE("cancelling a parent turn terminates its blocking child", "[subagent][
     child_script->Push(testing::ToolUseResponse("call-bash", "bash"));
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
 
     parent->SubmitTurn("go");
     const auto child_id = fixture.WaitForSubagentStarted(parent);
@@ -1168,7 +1171,7 @@ TEST_CASE("max_turns bounds the child's loop", "[subagent][max_turns]") {
     auto parent = fixture.CreateParent();
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "data"));
+        std::make_unique<testing::FakeTool>("read", "data"));
 
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
@@ -1210,7 +1213,7 @@ TEST_CASE(
     auto parent = fixture.CreateParent();
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "data"));
+        std::make_unique<testing::FakeTool>("read", "data"));
 
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
@@ -1247,7 +1250,7 @@ TEST_CASE("a child that runs out of rounds still delivers its final-round report
     auto parent = fixture.CreateParent();
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "data"));
+        std::make_unique<testing::FakeTool>("read", "data"));
 
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
@@ -1284,13 +1287,13 @@ TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does 
     // ceiling is what bounds the loop -- a spawn request may lower it, never
     // raise it, so its absence must not mean unbounded under a bounded preset.
     fixture.Write("agents/child.md",
-                  "---\nname: child\nmodel: childmain/child-script\nallowed_tools: "
+                  "---\nname: child\nmodel: childmain/child-script\ntools: "
                   "[\"*\"]\nsteps: 2\n---\nYou are the child agent.\n");
     fixture.Build();
     auto parent = fixture.CreateParent();
 
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "data"));
+        std::make_unique<testing::FakeTool>("read", "data"));
 
     auto* parent_script = fixture.scripts["parent-script"].get();
     auto* child_script = fixture.scripts["child-script"].get();
@@ -1324,11 +1327,11 @@ TEST_CASE("a child cannot widen a skill into preload its parent only allows",
     fixture.Write("skills/research/SKILL.md",
                   "---\nname: research\ndescription: Deep research.\n---\nRESEARCH BODY.\n");
     fixture.Write("agents/main.md",
-                  "---\nname: main\nmodel: main/parent-script\nallowed_tools: [\"*\"]\n"
-                  "plugin_permissions:\n  skills:\n    research: allow\n---\nYou are the main agent.\n");
+                  "---\nname: main\nmodel: main/parent-script\ntools: [\"*\"]\n"
+                  "plugins:\n  - skills: {research: allow}\n---\nYou are the main agent.\n");
     fixture.Write("agents/child.md",
-                  "---\nname: child\nmodel: childmain/child-script\nallowed_tools: [\"*\"]\n"
-                  "plugin_permissions:\n  skills:\n    research: preload\n---\nYou are the child agent.\n");
+                  "---\nname: child\nmodel: childmain/child-script\ntools: [\"*\"]\n"
+                  "plugins:\n  - skills: {research: preload}\n---\nYou are the child agent.\n");
     fixture.LoadSkills();
     fixture.Build();
     auto parent = fixture.CreateParent();
@@ -1431,7 +1434,7 @@ TEST_CASE("the parent's allowed_subagents gate spawns", "[subagent][preset]") {
     // exists. The default (no agent_preset) is the parent's OWN preset, so a
     // preset that does not list itself refuses its own default too.
     const std::string main_with_allowlist =
-        "---\nname: main\nmodel: main/parent-script\nallowed_tools: [\"*\"]\n"
+        "---\nname: main\nmodel: main/parent-script\ntools: [\"*\"]\n"
         "allowed_subagents: [child]\n---\nYou are the main agent.\n";
 
     SECTION("a listed preset spawns normally") {
@@ -1553,7 +1556,7 @@ TEST_CASE("a spawned child inherits its parent's model when nothing more specifi
     // the child's only call, parent's continuation.
     SubagentFixture fixture;
     fixture.Write("agents/nomodel.md",
-                  "---\nname: nomodel\nallowed_tools: [\"*\"]\n---\nYou are the model-less child.\n");
+                  "---\nname: nomodel\ntools: [\"*\"]\n---\nYou are the model-less child.\n");
     fixture.Build();
     auto parent = fixture.CreateParent();
     auto* script = fixture.scripts["parent-script"].get();
@@ -1620,7 +1623,7 @@ TEST_CASE("the session's /subagent-model choice steers spawns and persists",
           "[subagent][model]") {
     SubagentFixture fixture;
     fixture.Write("agents/nomodel.md",
-                  "---\nname: nomodel\nallowed_tools: [\"*\"]\n---\nYou are the model-less child.\n");
+                  "---\nname: nomodel\ntools: [\"*\"]\n---\nYou are the model-less child.\n");
     fixture.Build();
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();
@@ -1676,7 +1679,7 @@ TEST_CASE("settings default_subagent_model applies when nothing more specific fi
           "[subagent][model]") {
     SubagentFixture fixture;
     fixture.Write("agents/nomodel.md",
-                  "---\nname: nomodel\nallowed_tools: [\"*\"]\n---\nYou are the model-less child.\n");
+                  "---\nname: nomodel\ntools: [\"*\"]\n---\nYou are the model-less child.\n");
     fixture.Build(nullptr, false, "childmain/child-script");
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();
@@ -1706,7 +1709,7 @@ TEST_CASE("a malformed settings default_subagent_model behaves as unset",
     // gracefully rather than refuse -- the child falls back to its parent.
     SubagentFixture fixture;
     fixture.Write("agents/nomodel.md",
-                  "---\nname: nomodel\nallowed_tools: [\"*\"]\n---\nYou are the model-less child.\n");
+                  "---\nname: nomodel\ntools: [\"*\"]\n---\nYou are the model-less child.\n");
     fixture.Build(nullptr, false, "not-a-model-ref");
     auto parent = fixture.CreateParent();
     auto* script = fixture.scripts["parent-script"].get();
@@ -1736,7 +1739,7 @@ TEST_CASE("a subagent's /-command surface is read-only", "[subagent][commands][i
     // turn is harmless and useful to the client observing the child -- but the
     // MUTATING half stays closed, and that is the escape-hatch closure: /agent
     // re-resolves a preset from disk, and a freshly resolved preset has
-    // is_subagent = false and its own full allowed_tools -- so `/agent build`
+    // is_subagent = false and its own full tools list -- so `/agent build`
     // inside a child would hand back spawn_subagent and reopen the recursion
     // ARCHITECTURE.md calls a hard rule, and would drop the intersected
     // allowed lists the parent handed down. /agent is not ReadOnly(), so the
@@ -1819,11 +1822,11 @@ TEST_CASE("a child defaults to no advisor even when one is configured",
     // child is never more permissive than its parent". The manager holds the
     // advisor, but without advisor_inherit the child's Ask reaches the WIRE --
     // the prompt arriving at all is the proof the advisor never ran.
-    SubagentFixture fixture(4, nlohmann::json{{"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build(std::make_shared<AllowAllAdvisor>(), /*advisor_inherit=*/false);
     auto parent = fixture.CreateParent();
 
-    auto bash = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto bash = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* bash_ptr = bash.get();
     fixture.tools.Register(std::move(bash));
 
@@ -1841,7 +1844,7 @@ TEST_CASE("a child defaults to no advisor even when one is configured",
     auto child = fixture.sessions->Find(*child_id);
     REQUIRE(child != nullptr);
 
-    // The child parks on the wire prompt: the child preset's execute is Ask and
+    // The child parks on the wire prompt: the child preset's bash rule is Ask and
     // no advisor answered it, even though the manager holds an auto-approver.
     const auto request_id = fixture.WaitForPermissionRequest(child);
     REQUIRE(request_id.has_value());
@@ -1854,11 +1857,11 @@ TEST_CASE("a child defaults to no advisor even when one is configured",
 
 TEST_CASE("advisor_inherit opts the child into the configured advisor",
           "[subagent][advisor]") {
-    SubagentFixture fixture(4, nlohmann::json{{"per_tool_overrides", {{"spawn_subagent", "allow"}}}});
+    SubagentFixture fixture;
     fixture.Build(std::make_shared<AllowAllAdvisor>(), /*advisor_inherit=*/true);
     auto parent = fixture.CreateParent();
 
-    auto bash = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto bash = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* bash_ptr = bash.get();
     fixture.tools.Register(std::move(bash));
 

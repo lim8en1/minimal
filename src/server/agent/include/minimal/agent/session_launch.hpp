@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "minimal/common/logger.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/session/session_database.hpp"
 #include "minimal/tools/permission.hpp"
@@ -52,7 +51,6 @@ struct LaunchContext {
     SessionRegistry& sessions;
     session::SessionDatabase& db;
     const config::SettingsConfig& settings;
-    const config::PermissionsConfig& permissions;
     common::Logger& logger;
     const tools::PermissionAdvisorRegistry* advisors = nullptr;  // null: no advisor applies
     SignalRouter* signal_router = nullptr;         // null: signals are not offered

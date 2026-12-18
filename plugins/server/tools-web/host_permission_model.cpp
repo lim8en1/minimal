@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "minimal/tools/pattern_match.hpp"
+#include "permission.hpp"
 #include "url_policy.hpp"
 
 namespace minimal::tools_web {
@@ -102,7 +103,7 @@ struct Answer {
 
 Answer Decide(const std::map<std::string, Rule>& rules,
               const std::optional<PermissionMode>& default_mode, bool default_from_preset,
-              const std::optional<std::string>& host, PermissionMode core_network) {
+              const std::optional<std::string>& host) {
     if (host) {
         if (const auto match = BestMatch(rules, *host)) {
             return {match->rule.mode,
@@ -118,16 +119,13 @@ Answer Decide(const std::map<std::string, Rule>& rules,
                     "tools-web default=" + std::string(tools::mode_name(*default_mode)),
                 default_from_preset};
     }
-    return {core_network, "network=" + std::string(tools::mode_name(core_network)), false};
+    return {kDefaultHostMode,
+            "tools-web default=" + std::string(tools::mode_name(kDefaultHostMode)), false};
 }
 
 class HostPermissionModel final : public tools::PermissionModel {
 public:
     explicit HostPermissionModel(WebSettings settings) : settings_(std::move(settings)) {}
-
-    unsigned Replaces() const override {
-        return static_cast<unsigned>(tools::PermissionStage::kNetwork);
-    }
 
     // The permission key is the tool's original name, or "tools-web.<name>"
     // when another plugin also provides that name (name resolution).
@@ -136,15 +134,16 @@ public:
                key == "tools-web.web_search";
     }
 
-    tools::PermissionLayer BuildLayer(const nlohmann::json& global_slice,
+    tools::PermissionLayer BuildLayer(const nlohmann::json& operator_slice,
                                       const nlohmann::json& preset_slice,
                                       bool preset_trusted) const override {
         HostLayer layer;
-        ParseSlice(global_slice, "plugins.tools-web", /*from_preset=*/false, layer.global_rules,
+        ParseSlice(operator_slice, "plugins.d/tools-web.json: permissions", /*from_preset=*/false,
+                   layer.global_rules,
                    layer.global_default);
         std::map<std::string, Rule> preset_rules;
         std::optional<PermissionMode> preset_default;
-        ParseSlice(preset_slice, "plugin_permissions.tools-web", /*from_preset=*/true,
+        ParseSlice(preset_slice, "plugins: tools-web", /*from_preset=*/true,
                    preset_rules, preset_default);
         layer.rules = layer.global_rules;
         for (const auto& [glob, rule] : preset_rules) layer.rules[glob] = rule;
@@ -154,44 +153,36 @@ public:
         return std::make_shared<const HostLayer>(std::move(layer));
     }
 
-    tools::PermissionAnswer Resolve(tools::PermissionStage stage,
-                                    const tools::PermissionQuery& query) const override {
-        (void)stage;  // kNetwork is the only stage this model replaces
+    tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         static const HostLayer kEmpty;
         const auto& layer =
             query.layer != nullptr ? *static_cast<const HostLayer*>(query.layer) : kEmpty;
-        const PermissionMode core_network =
-            query.core_policy != nullptr ? query.core_policy->network : PermissionMode::Ask;
         const auto host = HostFor(query);
-
-        Answer answer =
-            Decide(layer.rules, layer.default_mode, layer.default_from_preset, host, core_network);
+        Answer answer = Decide(layer.rules, layer.default_mode, layer.default_from_preset, host);
         if (layer.clamp) {
             // An untrusted preset only narrows the operator's own answer.
-            const Answer global =
-                Decide(layer.global_rules, layer.global_default, false, host, core_network);
+            const Answer global = Decide(layer.global_rules, layer.global_default, false, host);
             if (global.mode < answer.mode) answer = global;
         }
-        // A preset that set `network` itself (plan's deny) is a blanket
-        // statement the operator's host rules must not widen -- the same fold
-        // core applies between a preset category and a global per-tool rule.
-        // Only the preset's OWN host rules speak more specifically than it.
-        if (!answer.from_preset && query.core_policy != nullptr && query.core_policy->layers) {
-            if (const auto preset_network = query.core_policy->layers->preset.network;
-                preset_network && *preset_network < answer.mode) {
-                answer = {*preset_network,
-                          "preset: network=" + std::string(tools::mode_name(*preset_network)),
-                          true};
-            }
-        }
         return {answer.mode, answer.why};
+    }
+
+    nlohmann::json DescribeSlice() const override {
+        return nlohmann::json{
+            {"path", "permissions"},
+            {"type", "json"},
+            {"default", {{"default", std::string(tools::mode_name(kDefaultHostMode))},
+                         {"hosts", nlohmann::json::object()}}},
+            {"doc", "Per-host rules for web_fetch and web_search: \"default\" for an unmatched "
+                    "host, \"hosts\": {glob: allow|ask|deny}; the most specific glob wins. A "
+                    "preset's `plugins:` entry overrides them."},
+            {"apply", "restart"}};
     }
 
     std::string Describe(const void* layer) const override {
         if (layer == nullptr) return {};
         const auto& l = *static_cast<const HostLayer*>(layer);
-        std::string out = "default=" + (l.default_mode ? std::string(tools::mode_name(*l.default_mode))
-                                                        : std::string("network"));
+        std::string out = "default=" + std::string(tools::mode_name(l.default_mode.value_or(kDefaultHostMode)));
         for (const auto& [glob, rule] : l.rules) {
             out += " " + glob + "=" + std::string(tools::mode_name(rule.mode));
         }

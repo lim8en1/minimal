@@ -1,0 +1,44 @@
+#pragma once
+
+// `minimal-server --migrate-config [--dry-run]`: rewrites a config dir written
+// for the category permission model (permissions.json; presets'
+// `allowed_tools`, `permission_mode`, `permission:`, `plugin_permissions`) into
+// the per-plugin one (plugins.d/<plugin>.json "permissions", settings.json
+// "permissions", presets' `tools:`/`plugins:` entries).
+//
+// Not a reinterpretation: for every tool a preset exposes, the old rules are
+// resolved the way the category engine resolved them (a frozen table of the
+// old tool categories lives in the .cpp), compared with what the plugin's
+// spec plus the migrated operator slices now give, and only the difference
+// is written onto the preset's entries. What cannot be carried over exactly
+// is reported, never silently dropped.
+//
+// Beta-only: deleted together with the category model's last users.
+
+#include <filesystem>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "minimal/tools/permission_model.hpp"
+
+namespace minimal::startup {
+
+struct MigrationReport {
+    // Files rewritten (or, under dry_run, that would be), with their new
+    // contents.
+    std::vector<std::pair<std::filesystem::path, std::string>> files;
+    // Rules the new model expresses differently or not at all.
+    std::vector<std::string> notes;
+    // Files that could not be migrated; they are left untouched.
+    std::vector<std::string> errors;
+};
+
+// Migrates `config_dir` in place. Every rewritten file is first copied to
+// `<file>.pre-migrate`; permissions.json is renamed to
+// permissions.json.pre-migrate. `models` must hold every plugin's spec and
+// model (the server's, after plugin load). `dry_run`: write nothing.
+MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
+                              const tools::PermissionModelRegistry& models, bool dry_run);
+
+}  // namespace minimal::startup

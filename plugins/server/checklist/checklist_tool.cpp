@@ -71,7 +71,6 @@ public:
     ChecklistTool(std::shared_ptr<ChecklistStore> store, ChecklistHub* hub)
         : store_(std::move(store)), hub_(hub) {
         spec_.name = kPluginName;
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         // No status for dropped or blocked work: without the rule below the
         // model marked such items completed to look done. And nothing re-shows

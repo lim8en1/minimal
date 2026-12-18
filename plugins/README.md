@@ -20,7 +20,11 @@ Each plugin's own settings live in their own file beside it,
 `plugins.d/<name>.json` (e.g. `plugins.d/tools-fs.json`), passed to the plugin
 verbatim — core imposes no schema; each plugin owns its own, documented in its
 README, and every one treats a missing file or partial config as normal
-(defaults apply). `session-titler` and
+(defaults apply). The one member core reads is `"permissions"`: the
+operator's permission rules for that plugin's tools, lifted out before the
+plugin sees the file. Every plugin that registers tools declares their
+defaults in its `permission.hpp` and lists the keys in its README's
+"Permissions" section (docs/CONFIGURATION.md "Permissions"). `session-titler` and
 `decision-advisor` ship disabled; everything else is load-bearing for the
 default harness.
 
@@ -32,7 +36,8 @@ default harness.
 | tools-search | `grep` (RE2), `glob` | [README](server/tools-search/README.md) |
 | tools-bash | `bash` (sync + background), `/restart-shell`, `/tasks`, shell-state service, before-command hook point | [README](server/tools-bash/README.md) |
 | tools-python | `python_exec`, `python_interrupt`, `/python` (persistent per-session interpreter) | [README](server/tools-python/README.md) |
-| tools-web | `web_fetch`, `web_search` | [README](server/tools-web/README.md) |
+| tools-web | `web_fetch`, `web_search`, ruled per host | [README](server/tools-web/README.md) |
+| mcp | `mcps.json` servers' tools (`mcp__<server>__<tool>`, ruled per server), `channels.json` signal channels, `/mcp` | [README](server/mcp/README.md) |
 | tool-ask | `ask_user` (structured multiple-choice questions to the human, answered through the `ask-view` client plugin's modal) | [README](server/tool-ask/README.md) |
 | ask-view | Client half of tool-ask: the `ask` question modal (prompt renderer) and the `ask` transcript row (display renderer) | [README](client/ask-view/README.md) |
 
@@ -64,9 +69,9 @@ names. Configured in providers.json, not plugins.json
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
 | session-titler | LLM-generated session titles after turn 1. **Ships disabled** — enable in plugins.json | [README](server/session-titler/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |
-| skills | `skill` tool + per-skill permission model (`plugin_permissions.skills`), per-preset listing and preloads | [README](server/skills/README.md) |
+| skills | `skill` tool + per-skill permission model (a preset's `plugins: - skills: ...` entry), per-preset listing and preloads | [README](server/skills/README.md) |
 | project-context | AGENTS.md / CLAUDE.md as the first context section of every session | [README](server/project-context/README.md) |
 | compaction-structured | the `structured` compaction strategy (`record_summary` tool call → typed summary sections) | [README](server/compaction-structured/README.md) |
 | node | pipeline nodes: a preset's `tool_config.node` JSON contracts -- an input gate on the prompt, and `submit_result` whose valid call is the turn's structured result | [README](server/node/README.md) |
 | opencode-compat | opencode-shaped `providers.json` entries, and opencode's `auth.json` as the `secret:opencode-compat:` namespace | [README](server/opencode-compat/README.md) |
-| decision-advisor | Decision-model permission advisor: TypeSafe Jev, or Clef on a local llama-server (auto-allow/auto-deny with abstain-to-human). **Ships disabled** — enable in plugins.json + permissions.json `advisor` | [README](server/decision-advisor/README.md) |
+| decision-advisor | Decision-model permission advisor: TypeSafe Jev, or Clef on a local llama-server (auto-allow/auto-deny with abstain-to-human). **Ships disabled** — enable in plugins.json + settings.json `permissions.advisor` | [README](server/decision-advisor/README.md) |

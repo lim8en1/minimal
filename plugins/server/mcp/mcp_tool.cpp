@@ -93,7 +93,6 @@ McpTool::McpTool(std::string server_name, llm::ToolDefinition definition,
     spec_.name = McpToolName(server_name_, definition_.name);
     spec_.definition = definition_;
     spec_.definition.name = spec_.name;
-    spec_.category = tools::ToolCategory::ReadOnly;
 }
 
 tools::ToolResult McpTool::execute(const nlohmann::json& input, tools::ToolContext& ctx) {

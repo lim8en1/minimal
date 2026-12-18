@@ -32,7 +32,6 @@ tools::ToolSpec MakeSpec() {
     spec.name = kFailureToolName;
     // Same reasoning as submit_result: no side effect, and a headless node
     // (no human to ask) must be able to take this exit unprompted.
-    spec.category = tools::ToolCategory::ReadOnly;
     spec.definition.name = kFailureToolName;
     spec.definition.description = kDescription;
     spec.definition.input_schema = Schema();
@@ -87,7 +86,7 @@ llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext&
 }
 
 bool GrantsReportFailure(const agent::AgentPreset& preset) {
-    const auto& allowed = preset.allowed_tools;
+    const auto& allowed = preset.tools;
     return std::find_if(allowed.begin(), allowed.end(), [](const std::string& name) {
                return name == "*" || name == kFailureToolName;
            }) != allowed.end();

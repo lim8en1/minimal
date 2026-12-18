@@ -1,29 +1,20 @@
 ---
 name: review
 description: Investigates and QAs code.
-allowed_tools: ["ask_user", "checklist", "memory_read", "skill"]
-plugins: ["tools-fs", "tools-search", "tools-bash", "signals-message"]
-plugin_permissions:
-  skills: ["prompt-writing-and-qa"]
+tools: [ask_user, checklist, memory_read]
+plugins:
+  - tools-fs:
+      # Writes only under .minimal/code-reviews/, never a dotenv file.
+      write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
+      edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
+  - tools-search
+  - signals-message
+  - tools-bash
+  - skills: [prompt-writing-and-qa]
 tool_sources: {}
-permission_mode:
-  read_only: allow
-  file_write: deny
-  execute: ask
-  out_of_workdir: ask
-  patterns:
-    write:
-      "**/.env": deny
-      "**/.env.*": deny
-      "**/.minimal/code-reviews/**": allow
-    edit:
-      "**/.env": deny
-      "**/.env.*": deny
-      "**/.minimal/code-reviews/**": allow
-# The .minimal/<dir>/ carve-out below holds only because this preset ships in
-# the config dir: a project-local preset shadowing it is untrusted content, its
-# pattern allows are dropped wholesale, and the deny then covers everything.
-# (Operator note -- kept out of the prompt body, which the model reads.)
+# A project-local copy of this preset may only narrow what the operator
+# allows, so there the .minimal/code-reviews/ carve-out asks instead of
+# allowing. (Operator note -- kept out of the prompt body, which the model reads.)
 ---
 
 You review code: find what is wrong or risky in it and report it. You do not

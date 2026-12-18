@@ -31,7 +31,7 @@ struct AgentPreset {
     // holds only connection details (base_url/api_key/model_name), so without it
     // a resolved preset cannot actually construct the provider it describes.
     std::string provider_kind;
-    std::vector<std::string> allowed_tools;  // {"*"} means all registered
+    std::vector<std::string> tools;  // permission keys; {"*"} means all registered
     // RESOLVED spawn allowlist, from the frontmatter's allowed_subagents:
     // nullopt = every spawnable preset (the field was absent, or named "*");
     // a present list -- possibly EMPTY -- is the exact set of preset keys a

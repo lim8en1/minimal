@@ -26,7 +26,6 @@
 using namespace minimal;
 using namespace minimal::testing;
 using minimal::tools::PermissionRunMode;
-using minimal::tools::ToolCategory;
 using namespace std::chrono_literals;
 
 namespace {
@@ -77,7 +76,6 @@ public:
               std::function<void()> hold)
         : hold_(std::move(hold)), counter_(std::move(counter)), name_(std::move(name)) {
         spec_.name = name_;
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = name_;
         spec_.definition.description = "concurrency probe";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -165,9 +163,10 @@ struct Harness {
     // execute_one's wire events is what keeps that from killing the tool call
     // (and, on a pool worker, the process).
     bool throwing_lifecycle_sink = false;
-    // The policy the executor resolves with; AllowAll unless a test asks for
-    // prompts.
-    tools::PermissionPolicy executor_policy = AllowAllPolicy();
+    // The policy the executor resolves with. Unset: every tool registered by
+    // Build() time is allowed; a test wanting prompts sets it (an empty
+    // policy asks for every tool).
+    std::optional<tools::PermissionPolicy> executor_policy;
     InMemoryHistoryStore store;
     std::unique_ptr<tools::ToolExecutor> executor;
     std::unique_ptr<agent::AgentLoop> loop;
@@ -184,8 +183,8 @@ struct Harness {
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
 
-    FakeTool& AddTool(std::string name, ToolCategory category = ToolCategory::ReadOnly) {
-        auto owned = std::make_unique<FakeTool>(std::move(name), category);
+    FakeTool& AddTool(std::string name) {
+        auto owned = std::make_unique<FakeTool>(std::move(name));
         FakeTool* raw = owned.get();
         registry.Register(std::move(owned));
         return *raw;
@@ -218,14 +217,16 @@ struct Harness {
     void Build(agent::AgentPreset preset = {}, agent::LoopConfig config = {},
                agent::Compactor compactor = {}, agent::ResumeSeed seed = {},
                std::string project_context = {}) {
-        if (preset.allowed_tools.empty()) preset.allowed_tools = {"*"};
+        if (preset.tools.empty()) preset.tools = {"*"};
         if (preset.provider.model_name.empty()) preset.provider.model_name = "test-model";
-        preset.permission_mode = AllowAllPolicy();
+        preset.permission_mode = AllowAllPolicy(registry);
 
         executor = std::make_unique<tools::ToolExecutor>(registry,
                                                          checker_override ? *checker_override
                                                                           : checker,
-                                                         executor_policy,
+                                                         executor_policy
+                                                             ? *executor_policy
+                                                             : AllowAllPolicy(registry),
                                                          tools::PermissionModels{},
                                                          PermissionRunMode::Normal);
         agent::SessionContext session{common::DefaultLogger()};
@@ -269,7 +270,7 @@ namespace {
 // and describes its call through Tool::Summary.
 class BackgroundStarterTool : public testing::FakeTool {
 public:
-    BackgroundStarterTool() : FakeTool("starter", ToolCategory::ReadOnly) {}
+    BackgroundStarterTool() : FakeTool("starter") {}
     std::string Summary(const nlohmann::json& input) const override {
         return "> " + input.value("what", std::string("?"));
     }
@@ -515,9 +516,9 @@ TEST_CASE("a store failure committing a tool round leaves history_ without an or
     testing::FakeLlmProvider provider;
     provider.PushResponse(testing::ToolUseResponse("tu1", "read"));
     tools::ToolRegistry registry;
-    registry.Register(std::make_unique<testing::FakeTool>("read", ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<testing::FakeTool>("read"));
     testing::AlwaysAllowPermissionChecker checker;
-    tools::ToolExecutor executor(registry, checker, testing::AllowAllPolicy(),
+    tools::ToolExecutor executor(registry, checker, testing::AllowAllPolicy(registry),
                                  tools::PermissionModels{}, PermissionRunMode::Normal);
 
     // Append #1 is the seed user message ("go"); the round commit then goes
@@ -527,9 +528,9 @@ TEST_CASE("a store failure committing a tool round leaves history_ without an or
     ThrowsOnAppendN store(/*throw_on_call=*/3);
 
     agent::AgentPreset preset;
-    preset.allowed_tools = {"*"};
+    preset.tools = {"*"};
     preset.provider.model_name = "test-model";
-    preset.permission_mode = testing::AllowAllPolicy();
+    preset.permission_mode = testing::AllowAllPolicy(registry);
     agent::SessionContext session{common::DefaultLogger()};
     session.session_id = "s1";
     session.project_root = ".";
@@ -564,7 +565,7 @@ TEST_CASE("a result over max_tool_result_bytes is truncated with a visible marke
     // covers MCP tools and third-party plugin tools too, not just core's own
     // bash/read caps.
     Harness h;
-    auto owned = std::make_unique<FakeTool>("big", ToolCategory::ReadOnly, std::string(500, 'x'));
+    auto owned = std::make_unique<FakeTool>("big", std::string(500, 'x'));
     FakeTool* tool = owned.get();
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "big"));
@@ -595,7 +596,7 @@ TEST_CASE("a result over max_tool_result_bytes is truncated with a visible marke
 TEST_CASE("a result at or under max_tool_result_bytes is untouched",
          "[agent_loop][invariant]") {
     Harness h;
-    auto owned = std::make_unique<FakeTool>("small", ToolCategory::ReadOnly, std::string(50, 'x'));
+    auto owned = std::make_unique<FakeTool>("small", std::string(50, 'x'));
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "small"));
     h.provider.PushResponse(TextResponse("done"));
@@ -626,7 +627,7 @@ TEST_CASE("the result ceiling is a share of the context window, in bytes at 2 pe
     std::string big;
     big.reserve(300000);
     for (int i = 0; big.size() < 300000; ++i) big += "row " + std::to_string(i) + "\n";
-    auto owned = std::make_unique<FakeTool>("big", ToolCategory::ReadOnly, big);
+    auto owned = std::make_unique<FakeTool>("big", big);
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "big"));
     h.provider.PushResponse(TextResponse("done"));
@@ -659,7 +660,7 @@ TEST_CASE("the result ceiling is a share of the context window, in bytes at 2 pe
 
 TEST_CASE("a tiny window still leaves the floor for a result", "[agent_loop][invariant]") {
     Harness h;
-    auto owned = std::make_unique<FakeTool>("big", ToolCategory::ReadOnly, std::string(10000, 'x'));
+    auto owned = std::make_unique<FakeTool>("big", std::string(10000, 'x'));
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "big"));
     h.provider.PushResponse(TextResponse("done"));
@@ -695,7 +696,7 @@ const llm::ToolResultBlock* LastToolResult(const InMemoryHistoryStore& store) {
 TEST_CASE("a display payload under max_tool_display_bytes is persisted as-is",
          "[agent_loop][display]") {
     Harness h;
-    auto owned = std::make_unique<FakeTool>("t", ToolCategory::ReadOnly, "text");
+    auto owned = std::make_unique<FakeTool>("t", "text");
     owned->set_display({{"kind", "process"}, {"command", "ls"}});
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "t"));
@@ -712,7 +713,7 @@ TEST_CASE("a display payload under max_tool_display_bytes is persisted as-is",
 TEST_CASE("a display payload over max_tool_display_bytes is dropped whole, text kept",
          "[agent_loop][display][invariant]") {
     Harness h;
-    auto owned = std::make_unique<FakeTool>("t", ToolCategory::ReadOnly, "text");
+    auto owned = std::make_unique<FakeTool>("t", "text");
     owned->set_display({{"kind", "file"}, {"lines", std::string(500, 'x')}});
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "t"));
@@ -732,7 +733,7 @@ TEST_CASE("a display payload over max_tool_display_bytes is dropped whole, text 
 TEST_CASE("max_tool_result_bytes == 0 disables the ceiling", "[agent_loop][invariant]") {
     Harness h;
     auto owned =
-        std::make_unique<FakeTool>("big", ToolCategory::ReadOnly, std::string(5000, 'x'));
+        std::make_unique<FakeTool>("big", std::string(5000, 'x'));
     h.registry.Register(std::move(owned));
     h.provider.PushResponse(ToolUseResponse("tu1", "big"));
     h.provider.PushResponse(TextResponse("done"));
@@ -925,7 +926,7 @@ TEST_CASE("the cached system/tools follow registry changes and SetPreset",
     CHECK(h.loop->BuildChatRequest().tools.size() == 2);
 
     agent::AgentPreset narrowed;
-    narrowed.allowed_tools = {"alpha"};
+    narrowed.tools = {"alpha"};
     narrowed.provider.model_name = "test-model";
     narrowed.system_prompt = "narrowed";
     h.loop->SetPreset(std::move(narrowed));
@@ -1027,7 +1028,7 @@ TEST_CASE("a subagent never receives the spawn tool", "[agent_loop][subagent]") 
     // Hard rule keyed on is_subagent, not preset config: a misconfigured preset
     // must not be able to reopen recursion.
     Harness h;
-    h.AddTool(agent::kSpawnSubagentToolName, ToolCategory::Execute);
+    h.AddTool(agent::kSpawnSubagentToolName);
     h.AddTool("read");
 
     SECTION("top-level session gets it") {
@@ -1043,7 +1044,7 @@ TEST_CASE("a subagent never receives the spawn tool", "[agent_loop][subagent]") 
     SECTION("subagent does not, even with an explicit allow-all") {
         agent::AgentPreset preset;
         preset.is_subagent = true;
-        preset.allowed_tools = {"*"};
+        preset.tools = {"*"};
         h.Build(preset);
 
         const auto request = h.loop->BuildChatRequest();
@@ -1055,7 +1056,7 @@ TEST_CASE("a subagent never receives the spawn tool", "[agent_loop][subagent]") 
     SECTION("subagent does not, even when the preset names it explicitly") {
         agent::AgentPreset preset;
         preset.is_subagent = true;
-        preset.allowed_tools = {agent::kSpawnSubagentToolName, "read"};
+        preset.tools = {agent::kSpawnSubagentToolName, "read"};
         h.Build(preset);
 
         const auto request = h.loop->BuildChatRequest();
@@ -1070,7 +1071,7 @@ TEST_CASE("an empty allowed_subagents withholds the spawn tool", "[agent_loop][s
     // absent default that means "all") resolves to "no spawns", and a tool
     // every call of which would be refused must not be advertised.
     Harness h;
-    h.AddTool(agent::kSpawnSubagentToolName, ToolCategory::Execute);
+    h.AddTool(agent::kSpawnSubagentToolName);
 
     SECTION("absent allowlist keeps the tool") {
         h.Build();
@@ -1084,7 +1085,7 @@ TEST_CASE("an empty allowed_subagents withholds the spawn tool", "[agent_loop][s
 
     SECTION("a non-empty allowlist keeps the tool") {
         agent::AgentPreset preset;
-        preset.allowed_tools = {"*"};
+        preset.tools = {"*"};
         preset.allowed_subagents = std::vector<std::string>{"child"};
         h.Build(preset);
         const auto request = h.loop->BuildChatRequest();
@@ -1097,7 +1098,7 @@ TEST_CASE("an empty allowed_subagents withholds the spawn tool", "[agent_loop][s
 
     SECTION("an empty allowlist strips it, even under an explicit allow") {
         agent::AgentPreset preset;
-        preset.allowed_tools = {agent::kSpawnSubagentToolName, "read"};
+        preset.tools = {agent::kSpawnSubagentToolName, "read"};
         preset.allowed_subagents = std::vector<std::string>{};
         h.Build(preset);
         const auto request = h.loop->BuildChatRequest();
@@ -1320,8 +1321,8 @@ TEST_CASE("a tool round's results share the room left in the window, headroom ke
     // window keeps 8192 tokens of compaction headroom, so a round on a
     // near-empty context may add ~(20000 - context - 8192) * 2 bytes.
     Harness h;
-    h.registry.Register(std::make_unique<FakeTool>("big", ToolCategory::ReadOnly, std::string(100000, 'b')));
-    h.registry.Register(std::make_unique<FakeTool>("small", ToolCategory::ReadOnly, std::string(800, 's')));
+    h.registry.Register(std::make_unique<FakeTool>("big", std::string(100000, 'b')));
+    h.registry.Register(std::make_unique<FakeTool>("small", std::string(800, 's')));
     h.provider.PushResponse(MultiToolUseResponse({{"tu-big", "big"}, {"tu-small", "small"}}));
     h.provider.PushResponse(TextResponse("done"));
 
@@ -1356,8 +1357,8 @@ TEST_CASE("after an overflow, compaction elides tool results until its own reque
     // measured at bytes/4 add up past the window at 2 bytes a token; the
     // provider refuses, and the compaction must elide before summarizing.
     Harness h;
-    h.registry.Register(std::make_unique<FakeTool>("one", ToolCategory::ReadOnly, std::string(60000, '1')));
-    h.registry.Register(std::make_unique<FakeTool>("two", ToolCategory::ReadOnly, std::string(30000, '2')));
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.registry.Register(std::make_unique<FakeTool>("two", std::string(30000, '2')));
     h.provider.PushResponse(ToolUseResponse("tu1", "one"));
     h.provider.PushResponse(ToolUseResponse("tu2", "two"));
     h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
@@ -2250,8 +2251,8 @@ TEST_CASE("an empty-named per-preset definition withholds the tool from the requ
                            [&](const llm::ToolDefinition& t) { return t.name == name; });
     };
     Harness h;
-    h.registry.Register(std::make_unique<testing::FakeTool>("probe", ToolCategory::ReadOnly));
-    h.registry.Register(std::make_unique<testing::FakeTool>("kept", ToolCategory::ReadOnly));
+    h.registry.Register(std::make_unique<testing::FakeTool>("probe"));
+    h.registry.Register(std::make_unique<testing::FakeTool>("kept"));
     agent::AgentPreset preset;
     preset.tool_definition_overrides["probe"] = llm::ToolDefinition{};
     h.provider.PushResponse(TextResponse("hi"));
@@ -2457,8 +2458,8 @@ TEST_CASE("gating stays sequential in a parallel round: one ask, and the grant s
           "[agent_loop][parallel][permissions]") {
     Harness h;
     h.checker_override = std::make_unique<GrantingPermissionChecker>();
-    // Ask for the probe's category (ReadOnly) so both calls need gating.
-    h.executor_policy.read_only = tools::PermissionMode::Ask;
+    // No rule for the probe: it asks, so both calls need gating.
+    h.executor_policy = tools::PermissionPolicy{};
 
     auto& tool = h.AddTool("gated");
     tool.set_disclosure(tools::PermissionDisclosure{
@@ -2510,7 +2511,7 @@ std::string ResultText(const llm::Message& message, std::size_t index) {
 // A gated tool whose grant the scripted checker never takes, so every call of
 // it prompts.
 FakeTool& AddGatedTool(Harness& h) {
-    h.executor_policy.read_only = tools::PermissionMode::Ask;
+    h.executor_policy = tools::PermissionPolicy{};  // no rule: every call asks
     auto& tool = h.AddTool("gated");
     tool.set_disclosure(tools::PermissionDisclosure{
         "gated: /usr/bin/probe", {tools::GrantOffer{"k1", "allow /usr/bin/probe this session"}},
@@ -3068,7 +3069,6 @@ public:
     ConfigProbeTool(std::string name, std::string ns)
         : name_(std::move(name)), ns_(std::move(ns)) {
         spec_.name = name_;
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = name_;
         spec_.definition.description = "config probe";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -3127,8 +3127,8 @@ TEST_CASE("Disclose sees the tool_config slice: disclosure is computed from the 
           "[agent_loop][tool_config]") {
     Harness h;
     h.checker_override = std::make_unique<GrantingPermissionChecker>();
-    // Ask for the probe's category so the gate calls Disclose inside Prepare.
-    h.executor_policy.read_only = tools::PermissionMode::Ask;
+    // No rule for the probe: it asks, so the gate calls Disclose inside Prepare.
+    h.executor_policy = tools::PermissionPolicy{};
     h.registry.Register(std::make_unique<ConfigProbeTool>("probe", "python"));
 
     agent::AgentPreset preset;

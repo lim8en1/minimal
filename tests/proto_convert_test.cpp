@@ -310,14 +310,6 @@ TEST_CASE("every enum mapping is exhaustive", "[proto_convert]") {
         }
     }
 
-    SECTION("ToolCategory") {
-        for (const auto value : {tools::ToolCategory::ReadOnly, tools::ToolCategory::FileWrite,
-                                  tools::ToolCategory::Execute}) {
-            CHECK(ToProto(value) != v1::TOOL_CATEGORY_UNSPECIFIED);
-            CHECK(FromProto(ToProto(value)) == value);
-        }
-    }
-
     SECTION("LlmErrorCategory") {
         for (const auto value :
              {llm::LlmErrorCategory::Transport, llm::LlmErrorCategory::RateLimit,
@@ -336,7 +328,7 @@ TEST_CASE("every enum mapping is exhaustive", "[proto_convert]") {
             CHECK(FromProto(ToProto(value)) == value);
         }
         // UNSPECIFIED is not a run mode, it is "the client did not ask" -- the
-        // server resolves it from permissions.json, so it must stay
+        // server resolves it from settings.json, so it must stay
         // distinguishable rather than collapsing into a default.
         CHECK_FALSE(FromProto(v1::PERMISSION_RUN_MODE_UNSPECIFIED).has_value());
     }
@@ -510,7 +502,7 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
 TEST_CASE("a permission request carries its disclosure", "[proto_convert]") {
     tools::PermissionRequest request;
     request.tool_name = "bash";
-    request.category = tools::ToolCategory::Execute;
+    request.plugin = "tools-bash";
     request.tool_input = {{"command", "make 2>&1 | tail -50"}};
     request.disclosure.summary = "make 2>&1 | tail -50";
     request.disclosure.grants = {{"bash:/usr/bin/make", "/usr/bin/make *"},
@@ -521,7 +513,7 @@ TEST_CASE("a permission request carries its disclosure", "[proto_convert]") {
     const v1::PermissionRequest out = ToProto(request);
     CHECK(out.tool_name() == "bash");
     CHECK(out.preview() == "+ added\n");
-    CHECK(out.category() == v1::TOOL_CATEGORY_EXECUTE);
+    CHECK(out.plugin() == "tools-bash");
     CHECK(out.summary() == "make 2>&1 | tail -50");
     CHECK(out.complete());
     REQUIRE(out.grants_size() == 2);

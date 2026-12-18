@@ -444,7 +444,7 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     // The registry is therefore wired for children too; what a child never gets
     // is a MUTATING dispatch. That is the escape hatch closure: /agent re-
     // resolves a preset from disk, and a freshly resolved preset has
-    // is_subagent = false and its own full allowed_tools -- so a child running
+    // is_subagent = false and its own full tools -- so a child running
     // `/agent build` would get spawn_subagent back and reopen the recursion
     // ARCHITECTURE.md calls a hard rule. /agent is not ReadOnly(), so the
     // subagent guard (SessionServiceImpl::DispatchCommand reader-side, and

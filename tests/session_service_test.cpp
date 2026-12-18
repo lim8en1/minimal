@@ -36,7 +36,9 @@
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
+#include "minimal/tools/permission_model.hpp"
 #include "minimal/v1/session_service.grpc.pb.h"
+#include "tools-fs/permission.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -71,8 +73,7 @@ struct ServiceFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        Write("permissions.json", "{}");
-        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nYou help.\n");
+        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
 
         // ONE SHARED SCRIPT, consumed in real time -- the same multi-session
         // determinism ScriptedProviderScript was built for. Provider instances
@@ -153,8 +154,8 @@ struct ServiceFixture {
         catalog = std::make_unique<config::ProvidersConfig>(
             config::LoadProvidersConfig(dir / "providers.json"));
         presets = std::make_unique<agent::AgentPresetRegistry>(
-            dir, config::LoadSettingsConfig(dir / "settings.json"),
-            config::LoadPermissionsConfig(dir / "permissions.json"), *catalog);
+            dir, config::LoadSettingsConfig(dir / "settings.json"), *catalog);
+        presets->SetPermissionModels(&permission_models);
         auto script_copy = script;
         providers.Register("fake", [script_copy](const llm::ProviderConfig&) {
             return std::make_unique<testing::ScriptedProvider>(script_copy);
@@ -174,9 +175,11 @@ struct ServiceFixture {
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
         service_options.signal_router = &signal_router;
+        config::SettingsConfig service_settings = config::LoadSettingsConfig(dir / "settings.json");
+        service_settings.permissions = service_permissions;
         service = std::make_unique<rpc::SessionServiceImpl>(
-            *sessions, *db, config::LoadSettingsConfig(dir / "settings.json"), service_permissions,
-            common::DefaultLogger(), registries, std::move(service_options));
+            *sessions, *db, std::move(service_settings), common::DefaultLogger(), registries,
+            std::move(service_options));
         service->set_on_last_client_detached([this] { last_detach.store(true); });
 
         socket = dir / "test.sock";
@@ -218,6 +221,16 @@ struct ServiceFixture {
     tools::ToolRegistry tools;
     llm::ProviderFactoryRegistry providers;
     std::shared_ptr<testing::ScriptedProviderScript> script;
+    // The permission specs every preset resolves against (presets borrows
+    // it): the real tools-fs spec, so a fake `read` is allowed the way the
+    // shipped one is. Every other fake tool has no rule and asks.
+    tools::PermissionModelRegistry permission_models = [] {
+        tools::PermissionModelRegistry models;
+        models.SetAttribution("tools-fs");
+        models.RegisterSpec(tools_fs::MakePermissionSpec());
+        models.ClearAttribution();
+        return models;
+    }();
     // The model catalog presets borrows; declared first so it outlives it.
     std::unique_ptr<config::ProvidersConfig> catalog;
     std::unique_ptr<agent::AgentPresetRegistry> presets;
@@ -232,8 +245,9 @@ struct ServiceFixture {
     std::atomic<bool> last_detach{false};
     // Signal subscriptions: tests register channels on it before Start().
     agent::SignalRouter signal_router;
-    // Set by tests before Start(): what the service resolves sessions with.
-    config::PermissionsConfig service_permissions;
+    // Set by tests before Start(): settings.json's `permissions` the service
+    // resolves sessions with (the advisor selection).
+    config::PermissionSettings service_permissions;
     tools::PermissionAdvisorRegistry permission_advisors;
 };
 
@@ -515,12 +529,11 @@ TEST_CASE("set_run_mode applies without a turn boundary", "[session_service][run
     // TurnCompleted in between.
     ServiceFixture fixture;
     auto tool =
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+        std::make_unique<testing::FakeTool>("bash", "ran it");
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("built"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -649,7 +662,7 @@ TEST_CASE("CreateSession with no agent and no usable default names the choices",
           "[session_service][defaults]") {
     ServiceFixture fixture;
     fixture.Write("settings.json", nlohmann::json{{"default_model", "main/test-model"}}.dump());
-    fixture.Write("agents/plan.md", "---\nname: plan\nallowed_tools: [\"*\"]\n---\nPlan.\n");
+    fixture.Write("agents/plan.md", "---\nname: plan\ntools: [\"*\"]\n---\nPlan.\n");
     fixture.Start();
 
     grpc::ClientContext context;
@@ -746,12 +759,11 @@ TEST_CASE("a permission prompt is answered over the wire", "[session_service]") 
     // The round-trip the bidi stream exists for: the server pauses mid-turn,
     // asks, and blocks until a human answers.
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("built"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -796,12 +808,11 @@ TEST_CASE("answering a permission prompt dismisses every other subscriber's copy
     // answers first resolves it (Resolve()'s winner tracking), and the OTHER
     // gets PromptResolvedEvent so its modal does not sit on a dead question.
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("built"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -878,12 +889,11 @@ TEST_CASE("a duplicate permission answer from a second client is a harmless no-o
     // The other half of first-answer-wins: B answering AFTER A already did
     // must not crash, double-broadcast, or override A's decision.
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("built"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -931,12 +941,11 @@ TEST_CASE("a duplicate permission answer from a second client is a harmless no-o
 
 TEST_CASE("a denial over the wire produces an error result, not a hang", "[session_service]") {
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("gave up"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -972,13 +981,12 @@ TEST_CASE("a session grant silences the second prompt", "[session_service]") {
     // proven in-process. Two identical tool calls: the first prompts and is
     // granted, the second must run unprompted.
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"run make", {{"bash:/usr/bin/make", "/usr/bin/make *"}}, true});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("built twice"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -1018,13 +1026,12 @@ TEST_CASE("an incomplete disclosure prompts every time", "[session_service]") {
     // cannot be named must never be treated as "nothing to check, so check
     // passed", no matter how many grants are held.
     ServiceFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
     tool->set_disclosure({"eval something", {{"bash:/bin/eval", "/bin/eval *"}}, false});
     fixture.tools.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "eval $X"}}));
     fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "eval $X"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -2324,14 +2331,13 @@ TEST_CASE("CancelTurn over the wire ends the turn and leaves the session usable"
     // point, so "mid-turn" is deterministic rather than a sleep.
     ServiceFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it"));
+        std::make_unique<testing::FakeTool>("bash", "ran it"));
     // Turn 1 makes exactly ONE provider call: the cancel breaks the loop right
     // after the denied tool, before it would ask again. Scripting a second
     // response for it would silently hand that response to turn 2 instead.
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::ToolUseResponse("call-2", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("second turn finished"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -2391,7 +2397,7 @@ TEST_CASE("a turn's ServerEvent payloads arrive in order", "[session_service]") 
     // which is the entire reason it exists.
     ServiceFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "contents"));
+        std::make_unique<testing::FakeTool>("read", "contents"));
     fixture.Script(testing::ToolUseResponse("call-1", "read", {{"path", "a.txt"}}));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
@@ -2448,10 +2454,9 @@ TEST_CASE("a read-only command answers while a turn is in flight",
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::BlockingReadOnlyCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -2596,7 +2601,7 @@ TEST_CASE("a mutating command lands at a turn boundary, never mid-tool-cycle",
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::RecordingCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "contents"));
+        std::make_unique<testing::FakeTool>("read", "contents"));
     fixture.Script(testing::ToolUseResponse("call-1", "read", {{"path", "a.txt"}}));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
@@ -2838,7 +2843,7 @@ TEST_CASE("resume repairs a transcript torn mid-tool-sequence", "[session_servic
     // must persist synthesized error results BEFORE the session runs.
     ServiceFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it"));
+        std::make_unique<testing::FakeTool>("bash", "ran it"));
     fixture.Script(testing::TextResponse("recovered"));
     fixture.Start();
 
@@ -3150,7 +3155,7 @@ TEST_CASE("a resumed session reopens on the preset /agent last switched it to",
     // session if that original preset was later deleted.
     ServiceFixture fixture;
     fixture.Write("agents/other.md",
-                  "---\nname: other\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nYou also help.\n");
+                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou also help.\n");
     for (auto& command : commands_core::MakeCoreCommands()) {
         fixture.commands.Register(std::move(command));
     }
@@ -3228,10 +3233,9 @@ TEST_CASE("an LLM command mid-turn pauses the turn, runs at the boundary, then r
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::RecordingLlmCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -3296,10 +3300,9 @@ TEST_CASE("a second LLM command is refused while the first is still pending",
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::RecordingLlmCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -3382,10 +3385,9 @@ TEST_CASE("an LLM command mid-turn leaves a pause the user already held",
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::RecordingLlmCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -3442,10 +3444,9 @@ TEST_CASE("an LLM command mid-turn leaves a pause the user re-asserted while it 
     ServiceFixture fixture;
     fixture.commands.Register(std::make_unique<testing::RecordingLlmCommand>());
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
     fixture.Script(testing::TextResponse("done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -3565,13 +3566,13 @@ TEST_CASE("observers see every tool call and the turn's tool list",
         std::vector<std::string> executed;
         std::vector<std::string> summarized;
         std::string permission_key;
-        std::string category;
+        std::string plugin;
         void OnToolExecuted(const agent::SessionInfo&,
                             const agent::ToolInvocation& invocation) override {
             std::lock_guard<std::mutex> lock(mu);
             executed.push_back(invocation.tool_name);
             permission_key = invocation.permission_key;
-            category = invocation.category;
+            plugin = invocation.plugin;
         }
         void OnTurnCompleted(const agent::SessionInfo&,
                              const agent::TurnSummary& summary) override {
@@ -3582,8 +3583,11 @@ TEST_CASE("observers see every tool call and the turn's tool list",
 
     ServiceFixture fixture;
     auto recorder = std::make_shared<Recorder>();
-    fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "contents"));
+    // Registered as tools-fs would register it, so the owning-plugin label
+    // has something to report.
+    fixture.tools.SetAttribution("tools-fs");
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("read", "contents"));
+    fixture.tools.ClearAttribution();
     fixture.Script(testing::ToolUseResponse("call-1", "read", {{"path", "a.txt"}}));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
@@ -3605,7 +3609,7 @@ TEST_CASE("observers see every tool call and the turn's tool list",
     // The labels core.post_tool_use filters on (hook_observer_bridge): they
     // were registered as filterable but never produced.
     CHECK(recorder->permission_key == "read");
-    CHECK(recorder->category == "read_only");
+    CHECK(recorder->plugin == "tools-fs");
 }
 
 TEST_CASE("an advisor answers Ask; abstention still reaches the human over the wire",
@@ -3616,18 +3620,13 @@ TEST_CASE("an advisor answers Ask; abstention still reaches the human over the w
     // AllowOnly-forbidden path -- completes the turn.
     ServiceFixture fixture;
     fixture.service_permissions.advisor = "fixture-advisor";
-    fixture.tools.Register(std::make_unique<testing::FakeTool>("auto_tool",
-                                                               tools::ToolCategory::Execute,
-                                                               "auto ran"));
-    fixture.tools.Register(std::make_unique<testing::FakeTool>("manual_tool",
-                                                               tools::ToolCategory::Execute,
-                                                               "manual ran"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("auto_tool", "auto ran"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("manual_tool", "manual ran"));
     fixture.LoadAdvisorPlugin();
     fixture.Script(testing::ToolUseResponse("call-1", "auto_tool", nlohmann::json::object()));
     fixture.Script(testing::TextResponse("auto done"));
     fixture.Script(testing::ToolUseResponse("call-2", "manual_tool", nlohmann::json::object()));
     fixture.Script(testing::TextResponse("manual done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -3681,20 +3680,16 @@ TEST_CASE("an advisor answers Ask; abstention still reaches the human over the w
 
 // The decision-advisor E2E: the SHIPPED advisor -- its own sources behind a
 // fixture .so, registered through the real loader with a config slice, named
-// by permissions.json -- resolves an Ask over a real socket, against a loopback
+// by settings.json's permissions.advisor -- resolves an Ask over a real socket, against a loopback
 // stub standing in for the System One endpoint. This is the full length of the
 // track-J path with the production plugin at the end of it: the same registration
-// attribution permissions.json selects on, the same composition in
+// attribution permissions.advisor selects on, the same composition in
 // FinishSessionWiring, the same thresholds, and the same grant behavior.
 TEST_CASE("the decision-advisor answers a confident Ask and abstains below the margin",
           "[session_service][advisor][typesafe]") {
     ServiceFixture fixture;
-    fixture.tools.Register(std::make_unique<testing::FakeTool>("auto_tool",
-                                                               tools::ToolCategory::Execute,
-                                                               "auto ran"));
-    fixture.tools.Register(std::make_unique<testing::FakeTool>("manual_tool",
-                                                               tools::ToolCategory::Execute,
-                                                               "manual ran"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("auto_tool", "auto ran"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("manual_tool", "manual ran"));
 
     // Two responses consumed in arrival order across the two tool calls:
     // call 1 (auto_tool) -> confident allow (live-fixture shape, 0.91/0.09,
@@ -3712,7 +3707,6 @@ TEST_CASE("the decision-advisor answers a confident Ask and abstains below the m
     fixture.Script(testing::TextResponse("auto done"));
     fixture.Script(testing::ToolUseResponse("call-2", "manual_tool", nlohmann::json::object()));
     fixture.Script(testing::TextResponse("manual done"));
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();

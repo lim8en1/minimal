@@ -11,7 +11,6 @@
 
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/preset_extensions.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -20,35 +19,28 @@ namespace minimal::agent {
 
 // The live ToolRegistry's structural tool-name vocabulary, resolved ONCE
 // (main.cpp, after ToolRegistry::ApplyAliases) and handed down rather than a
-// ToolRegistry& itself -- presets, like permission resolution, must resolve
-// without consulting ToolRegistry directly (see permission_resolution.hpp).
-// Both lists come from ToolRegistry and are always supplied together, hence
-// one struct instead of two loose constructor parameters. Consulted by
-// preset-frontmatter parsing (agent_preset_frontmatter.cpp's
-// AliasKeyIsToolName) and by BuildPermissionPolicy's dotenv defaults.
+// ToolRegistry& itself -- presets must resolve without consulting
+// ToolRegistry directly.
 struct ToolPermissionKeys {
-    std::vector<std::string> all;              // ToolRegistry::PermissionKeys()
-    std::vector<std::string> dotenv_protected;  // ToolRegistry::DotenvProtectedPermissionKeys()
-    std::map<std::string, std::string> config_aliases;  // ToolRegistry::ConfigAliasPermissionKeys()
-    std::vector<std::string> no_pattern_rules;  // ToolRegistry::NoPatternRulePermissionKeys()
+    std::vector<std::string> all;  // ToolRegistry::PermissionKeys()
     // ToolRegistry::PermissionKeysByPlugin(): what a preset's `plugins:` entry expands to.
     std::map<std::string, std::vector<std::string>> by_plugin;
-
-    ToolVocabulary vocabulary() const {
-        ToolVocabulary out(all);
-        out.config_aliases = config_aliases;
-        out.no_pattern_rules = no_pattern_rules;
-        return out;
-    }
 };
 
-// Loads providers.json/permissions.json/agents/*.md into fully resolved
+// The preset's permission slices, plugin name -> slice: its `plugins:`
+// entries' slices, with each `tools:` entry's slice folded into its owning
+// plugin's under the tool's name (`- read: {...}` is tools-fs's `read` key).
+// Throws when a tool entry's slice has no spec-owning plugin to go to.
+nlohmann::json PresetPermissionSlices(const tools::PermissionModelRegistry& models,
+                                      const AgentPresetFrontmatter& raw);
+
+// Loads providers.json/agents/*.md into fully resolved
 // AgentPresets, plus the settings.json handed to it. Config is read once at
 // startup -- there is no hot-reload (see ARCHITECTURE.md's Config section).
 class AgentPresetRegistry final : public PresetCatalog {
 public:
-    // Loads providers.json and permissions.json from config_dir immediately
-    // (throws if either is missing/malformed); settings.json arrives pre-parsed
+    // Loads providers.json from config_dir immediately (throws if it is
+    // missing/malformed); settings.json arrives pre-parsed
     // via the constructor. agents/*.md files are
     // NOT scanned eagerly: each is loaded lazily on first Resolve() for that
     // name and cached, matching "computed once at load/switch time, never
@@ -60,8 +52,8 @@ public:
     // `settings` is passed in rather than parsed here, so the server validates
     // and runs on the same parse (config::LoadConfigBundle in production).
     // `tool_permission_keys` defaults to {} so a caller with no ToolRegistry
-    // handy (most tests) keeps compiling -- dotenv defaults and preset
-    // pattern-map aliases simply see no known tools in that case.
+    // handy (most tests) keeps compiling -- `plugins:` entries then expand to
+    // nothing.
     //
     // `variant_params` defaults to nullptr for the same reason: this
     // constructor's own LoadProvidersConfig call is where a static
@@ -73,22 +65,12 @@ public:
                         ToolPermissionKeys tool_permission_keys = {},
                         const llm::VariantParamsRegistry* variant_params = nullptr);
 
-    // Same as above, but takes an already-parsed PermissionsConfig instead of
-    // loading permissions.json itself. Still loads and owns its own
-    // providers.json -- the self-contained form tests construct directly.
-    AgentPresetRegistry(std::filesystem::path config_dir,
-                        const config::SettingsConfig& settings,
-                        const config::PermissionsConfig& permissions,
-                        ToolPermissionKeys tool_permission_keys = {},
-                        const llm::VariantParamsRegistry* variant_params = nullptr);
-
     // The production form (main.cpp): every config file already loaded once
     // (config::ConfigBundle), and the model catalog BORROWED from its owner,
     // which also injects the catalog's discovery/metadata/variant hooks. The
     // catalog must outlive this registry.
     AgentPresetRegistry(std::filesystem::path config_dir,
                         const config::SettingsConfig& settings,
-                        const config::PermissionsConfig& permissions,
                         const config::ProvidersConfig& providers,
                         ToolPermissionKeys tool_permission_keys = {});
 
@@ -191,12 +173,16 @@ public:
     // Resolve(); must outlive this registry. Null: none.
     void SetExtensions(const PresetExtensionRegistry* extensions) { extensions_ = extensions; }
 
-    // The plugin permission models every resolved preset binds its slices to
-    // (AgentPreset::permission_models). Same startup-only rule as the
-    // builders above: set after plugin load, before the first Resolve(). The
-    // registry must outlive this one. Null (the default) binds nothing.
-    void SetPermissionModels(const tools::PermissionModelRegistry* models) {
+    // The plugins' permission specs and models every resolved preset binds
+    // its slices to (AgentPreset::permission_mode / permission_models), and
+    // the operator's slices: plugin name -> the "permissions" member of its
+    // plugins.d/<plugin>.json. Same startup-only rule as the builders above:
+    // set after plugin load, before the first Resolve(). The registry must
+    // outlive this one. Null (the default) binds nothing: every tool asks.
+    void SetPermissionModels(const tools::PermissionModelRegistry* models,
+                             nlohmann::json operator_slices = nlohmann::json::object()) {
         permission_models_ = models;
+        operator_slices_ = std::move(operator_slices);
     }
 
     const std::string& SubagentPrefix() const { return subagent_prefix_; }
@@ -223,7 +209,6 @@ private:
     // Exactly one of `owned` / `borrowed` is set.
     AgentPresetRegistry(std::filesystem::path config_dir,
                         const config::SettingsConfig& settings,
-                        const config::PermissionsConfig& permissions,
                         std::unique_ptr<config::ProvidersConfig> owned,
                         const config::ProvidersConfig* borrowed,
                         ToolPermissionKeys tool_permission_keys);
@@ -270,9 +255,9 @@ private:
     std::unique_ptr<config::ProvidersConfig> owned_providers_;
     const config::ProvidersConfig& providers_;
     config::SettingsConfig settings_;
-    config::PermissionsConfig permissions_;
     ToolPermissionKeys tool_permission_keys_;
     const tools::PermissionModelRegistry* permission_models_ = nullptr;
+    nlohmann::json operator_slices_ = nlohmann::json::object();
     const PresetExtensionRegistry* extensions_ = nullptr;
     std::string subagent_prefix_;
     std::string default_compression_prompt_;

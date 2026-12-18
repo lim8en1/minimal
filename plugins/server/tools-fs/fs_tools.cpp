@@ -21,7 +21,6 @@ namespace {
 
 using tools::ConfineResult;
 using tools::PermissionDisclosure;
-using tools::ToolCategory;
 using tools::ToolContext;
 using tools::ToolResult;
 using tools::ToolSpec;
@@ -275,7 +274,6 @@ class ReadTool : public tools::Tool {
 public:
     explicit ReadTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "read";
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Read a window of lines from a text file. Each line is `<number><TAB><text>`; the "
@@ -297,7 +295,6 @@ public:
 
     const ToolSpec& spec() const override { return spec_; }
     bool path_confinement_supported() const override { return true; }
-    bool default_dotenv_protected() const override { return true; }
     std::optional<std::string> ExtractPath(const nlohmann::json& input) const override {
         return ExtractPathField(input);
     }
@@ -363,7 +360,6 @@ class WriteTool : public tools::Tool {
 public:
     explicit WriteTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "write";
-        spec_.category = ToolCategory::FileWrite;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Create or overwrite a file with the given content; missing parent directories "
@@ -378,7 +374,6 @@ public:
 
     const ToolSpec& spec() const override { return spec_; }
     bool path_confinement_supported() const override { return true; }
-    bool default_dotenv_protected() const override { return true; }
     // The default (true) assumes independent calls touch independent state;
     // write reads the whole file, applies the model's change, then writes
     // the whole file back with no lock in between, so two calls against the
@@ -444,7 +439,6 @@ class EditTool : public tools::Tool {
 public:
     explicit EditTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "edit";
-        spec_.category = ToolCategory::FileWrite;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "View or modify a file. Commands: view (show lines, formatted as read's), create "
@@ -472,7 +466,6 @@ public:
 
     const ToolSpec& spec() const override { return spec_; }
     bool path_confinement_supported() const override { return true; }
-    bool default_dotenv_protected() const override { return true; }
     // Same race as WriteTool (see its comment): str_replace/insert are also
     // read-modify-write over the whole file with no lock, so two edit calls
     // against the same path in one turn can silently lose one of them.
@@ -485,15 +478,14 @@ public:
     // call's row shows, having no diff to.
     std::string Summary(const nlohmann::json& input) const override { return DisplayPath(input); }
 
-    // `view` reads; the rest mutate. Reporting the narrower category means
+    // `view` reads; the rest mutate. Routing `view` to read's rule means
     // viewing a file never raises a write prompt, which is the same trick that
     // keeps Read cheap.
-    std::optional<ToolCategory> category_for(const nlohmann::json& input) const override {
-        // is_string() first: value() throws on a present-but-wrong-typed key,
-        // and this runs during permission resolution, ahead of any validation
-        // execute() could do. A non-string command falls through to the tool's
-        // declared (write) category, which is the safe direction anyway.
-        if (CommandOf(input) == "view") return ToolCategory::ReadOnly;
+    std::optional<std::string> rule_key_for(const nlohmann::json& input) const override {
+        // CommandOf never throws: this runs during permission resolution,
+        // ahead of any validation execute() could do. A non-string command
+        // falls through to edit's own rule, which is the safe direction anyway.
+        if (CommandOf(input) == "view") return std::string("read");
         return std::nullopt;
     }
 
@@ -551,7 +543,7 @@ public:
 
 private:
     // The command name, or empty when absent or not a string. Never throws --
-    // category_for() reads it before execute() has had a chance to validate.
+    // rule_key_for() reads it before execute() has had a chance to validate.
     static std::string CommandOf(const nlohmann::json& input) {
         const auto it = input.find("command");
         if (it == input.end() || !it->is_string()) return {};

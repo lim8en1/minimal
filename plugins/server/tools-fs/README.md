@@ -53,3 +53,29 @@ or partial config object is normal rather than an error.
 
 Non-positive values fall back to the defaults rather than silently producing
 empty windows.
+
+## Permissions
+
+Each tool's rule takes path patterns, matched against the call's canonical
+absolute path (so `**/.env` matches wherever the file is), and an
+`out_of_workdir` rule for paths that resolve outside the project:
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `allow` / `ask` / `deny` | glob lists; `deny: ["**/.env", "**/.env.*"]` on every tool |
+| `out_of_workdir` | `ask` -- a mode, or `{default, allow, ask, deny}` with absolute-path globs |
+| `read` | `allow` |
+| `write` | `ask` |
+| `edit` | `ask`; its `view` command is a read and follows `read`'s rule |
+
+A key a layer sets replaces the lower layer's value whole: a `deny` list of
+your own replaces the dotenv default, so repeat those globs if you still want
+them. `out_of_workdir` is folded over the tool's rule, never in place of it --
+`out_of_workdir: allow` does not make a `write: deny` writable outside the
+project. Plugin-level keys apply to all three tools; `read: {...}`,
+`write: {...}`, `edit: {...}` set one.
+
+Set by the operator in `plugins.d/tools-fs.json` `"permissions"`, or per
+preset (`plugins: - tools-fs: {...}`, or `tools: - write: allow`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

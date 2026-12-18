@@ -17,7 +17,6 @@
 namespace minimal::tools_web {
 namespace {
 
-using tools::ToolCategory;
 using tools::ToolContext;
 using tools::ToolResult;
 using tools::ToolSpec;
@@ -95,10 +94,6 @@ public:
     WebSearchTool(std::shared_ptr<const common::LiveValue<WebSettings>> live, net::HttpClient http)
         : live_(std::move(live)), http_(std::move(http)) {
         spec_.name = "web_search";
-        // ReadOnly: it runs nothing locally. The network dimension
-        // (network_access_required) is its gate -- as Execute it also
-        // needed `execute: allow`, which allows bash, to run unprompted.
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Search the web; returns numbered results (title, URL, snippet). If a couple of "
@@ -118,9 +113,6 @@ public:
     }
 
     const ToolSpec& spec() const override { return spec_; }
-    bool network_access_required() const override { return true; }
-    std::vector<std::string> config_aliases() const override { return {"websearch"}; }
-    bool accepts_pattern_rules() const override { return false; }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
         const auto settings = live_->Get();
