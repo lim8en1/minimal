@@ -64,7 +64,9 @@
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/session/session_database.hpp"
+#include "minimal/startup/policy.hpp"
 #include "minimal/startup/sanity_check.hpp"
+#include "minimal/startup/startup_deadline.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "plugin_cli.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -196,6 +198,10 @@ static int RunServer(int argc, char** argv) {
             return 2;
         }
     }
+
+    // Armed before the first step that can hang (config, plugin load, the
+    // sanity check); disarmed once listening, or by any return before it.
+    minimal::startup::StartupDeadline startup_deadline(minimal::startup::kStartupDeadline);
 
     const auto config_dir = minimal::common::ConfigDir();
 
@@ -872,6 +878,7 @@ static int RunServer(int argc, char** argv) {
                      socket_path.c_str());
         return 1;
     }
+    startup_deadline.Disarm();
 
     // Every long-lived descriptor this process will ever own is open by NOW
     // (logging, the session database, plugin storage, the signal pipe, and --

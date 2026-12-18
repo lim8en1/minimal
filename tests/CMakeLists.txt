@@ -95,6 +95,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     session_mcp_test.cpp
     mcp_e2e_test.cpp
     sanity_check_test.cpp
+    startup_deadline_test.cpp
     fd_hygiene_test.cpp
     settings_config_test.cpp
     config_reader_test.cpp
