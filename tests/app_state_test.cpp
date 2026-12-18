@@ -1388,6 +1388,51 @@ TEST_CASE("ResumeTab of an unknown session registers a visible error tab",
     }));
 }
 
+TEST_CASE("a resume refused for a deleted preset recovers through /agent on the same tab",
+          "[app_state][resume]") {
+    // The dead end this closes: the refused tab had empty create options, so
+    // its next message minted a NEW session with no project_root ("project_root
+    // is required") and the stored session stayed unopenable. Now the tab
+    // retries the RESUME, carrying the preset the user staged.
+    ClientFixture fixture;
+    fixture.Script("back again");
+    fixture.Start();
+
+    // A stored session whose preset no longer exists.
+    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
+                                               (fixture.dir / "work").string(), "deleted");
+
+    AppState app(fixture.client);
+    const auto tab = app.ResumeTab(row.session_id);
+    REQUIRE_FALSE(tab.empty());
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.latest_notice.has_value() && s.latest_notice->is_error &&
+               s.latest_notice->message.find("deleted") != std::string::npos &&
+               s.latest_notice->message.find("/agent") != std::string::npos;
+    }));
+
+    app.StageAgentPreset(tab, "main");
+    app.SubmitChatTurn(tab, "hello again");
+    REQUIRE(WaitForSession(app, tab));
+
+    // The SAME session came back, on the staged preset -- nothing minted.
+    CHECK(SessionIdOf(app, tab) == row.session_id);
+    CHECK(app.GetAllTabs().size() == 1);
+    const auto stored = fixture.client->GetSession(row.session_id);
+    REQUIRE(stored.status.ok());
+    CHECK(stored.summary.agent_preset() == "main");
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    int count = 0;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto page = fixture.client->GetMessages(row.session_id, std::nullopt, 10);
+        count = page.status.ok() ? page.response.messages_size() : 0;
+        if (count >= 2) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(count == 2);   // the queued message ran on the resumed session
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).size() == 1);
+}
+
 TEST_CASE("OpenTranscriptTab opens a read-only view of a finished session's transcript",
           "[app_state][transcript]") {
     // A finished subagent's transcript: the session row and its messages live

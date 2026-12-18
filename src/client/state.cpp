@@ -1165,7 +1165,17 @@ std::string AppState::ResumeTab(const std::string& session_id) {
             // Focus an empty app on its first tab (OpenTab's rule).
             if (focused_id_.empty()) focused_id_ = entry.info.tab_id;
             if (!live) {
-                entry.info.state->OnError("resume failed: " + stream->status().error_message());
+                // The refused tab RETRIES the resume on its next message
+                // (EnsureSession), carrying whatever /agent or /model the user
+                // stages meanwhile. Left with empty create options it would
+                // instead mint a brand-new session with no project root -- the
+                // dead end a deleted preset used to strand a session in.
+                entry.pending_create.resume_session_id = session_id;
+                std::string notice = "resume failed: " + stream->status().error_message();
+                if (stream->status().error_code() == grpc::StatusCode::FAILED_PRECONDITION) {
+                    notice += " -- pick another with /agent or /model; your next message retries";
+                }
+                entry.info.state->OnError(notice);
             }
             registered = entry.info.tab_id;
             tabs_.push_back(std::move(entry));
@@ -1844,10 +1854,8 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
         // picker-selected on this tab, whenever made before the create
         // resolved) ride the CreateSessionRequest: the session is BORN on
         // them instead of being created on defaults and switched afterwards.
-        // A model named on a RESUME is legal server-side too (an override is
-        // a property of this invocation, not of the stored row); a preset is
-        // not -- the stored row governs it, so a desired preset on a resumed
-        // session converges at the first turn instead (SubmitChatTurn).
+        // On a RESUME (a tab whose resume was refused, retrying) they replace
+        // the stored row's choices -- the way past a preset deleted since.
         const auto desired_model = tab->info.state->DesiredModel();
         const auto desired_agent = tab->info.state->DesiredAgentPreset();
         if (tab->info.state->DesiredModelIsDefault()) {
@@ -1859,7 +1867,7 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
             // when it does not resolve, never silently dropped.
             opts.remembered_selection = false;
         }
-        if (!desired_agent.empty() && opts.resume_session_id.empty()) {
+        if (!desired_agent.empty()) {
             opts.agent_preset = desired_agent;
             opts.remembered_selection = false;
         }
