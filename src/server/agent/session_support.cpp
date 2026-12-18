@@ -1,5 +1,6 @@
 #include "minimal/agent/session_support.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace minimal::agent {
@@ -112,6 +113,37 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
         session->SetName(name);
     }
     return true;
+}
+
+std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery& query) {
+    std::vector<SessionListing> out;
+    if (db_ == nullptr || sessions_ == nullptr) return out;
+    const auto to_listing = [this](const session::SessionSummary& row) {
+        return SessionListing{row.session_id,          row.parent_session_id.value_or(""),
+                              row.name,                row.project_root,
+                              row.agent_preset,        row.updated_at_unix_ms,
+                              sessions_->Find(row.session_id) != nullptr};
+    };
+    if (query.live_only) {
+        // The open set, row by row: a live listing must not scan every stored
+        // session to find the few that are open.
+        for (const auto& id : sessions_->LiveSessionIds()) {
+            const auto row = db_->GetSession(id);
+            if (!row) continue;
+            if (query.project_root && row->project_root != *query.project_root) continue;
+            out.push_back(to_listing(*row));
+        }
+        std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+            return a.updated_at_unix_ms > b.updated_at_unix_ms;
+        });
+        return out;
+    }
+    session::ListSessionsFilter filter;
+    filter.project_root = query.project_root;
+    filter.include_subagents = true;
+    filter.limit = query.limit;
+    for (const auto& row : db_->ListSessions(filter)) out.push_back(to_listing(row));
+    return out;
 }
 
 }  // namespace minimal::agent

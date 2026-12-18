@@ -805,6 +805,7 @@ static int RunServer(int argc, char** argv) {
         std::chrono::seconds(settings.sessions.detached_idle_ttl_seconds);
     session_options.project_commands = &project_commands;
     session_options.signal_router = &signal_router;
+    session_options.session_messages = settings.session_messages;
     // Project context (AGENTS.md/CLAUDE.md): each session loads its own, from
     // its own project_root, at creation/resume/spawn -- never at startup, since
     // the server serves many project roots and no file belongs to all of them.

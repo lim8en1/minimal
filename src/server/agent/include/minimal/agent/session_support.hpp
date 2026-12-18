@@ -42,6 +42,7 @@ public:
     std::shared_ptr<const session::SessionReader> HistoryFor(
         const std::string& session_id) override;
     bool RenameSession(const std::string& session_id, const std::string& name) override;
+    std::vector<SessionListing> ListSessions(const SessionListQuery& query) override;
 
 private:
     common::Logger& logger_;
