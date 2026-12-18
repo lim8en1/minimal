@@ -29,6 +29,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "minimal/config/policy.hpp"
+#include "minimal/config/project_trust.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
@@ -1414,6 +1415,34 @@ TEST_CASE("minimal --workdir that cannot be entered is a usage error", "[headles
     CHECK(run.exit_code == 64);
     CHECK(run.err.find("--workdir no/such/dir") != std::string::npos);
     CHECK(fixture.provider_attempts->load() == 0);
+}
+
+TEST_CASE("an untrusted directory's notice does not fail a minimal -p run",
+          "[headless][trust]") {
+    // The notice that project-local content is ignored is information: sent
+    // as an error, it made every successful run in such a directory exit 3.
+    std::optional<config::ProjectTrust> trust;
+    HeadlessFixture fixture;
+    // One scripted reply per run.
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+    fixture.Start();
+    trust.emplace(fixture.dir / "trusted_projects.json", config::ProjectLocalMode::kTrusted);
+    fixture.presets->SetProjectTrust(&*trust);
+    std::filesystem::create_directories(fixture.dir / "work" / ".minimal" / "agents");
+    std::ofstream(fixture.dir / "work" / ".minimal" / "agents" / "local.md")
+        << "---\nname: local\n---\nA project agent.\n";
+
+    const auto text = RunClient(fixture, {"-p", "hi"});
+    CHECK(text.exit_code == 0);
+    CHECK(text.out.find("hello") != std::string::npos);
+    CHECK(text.err.find("notice: project-local 1 agent") != std::string::npos);
+    CHECK(text.err.find("error:") == std::string::npos);
+
+    const auto jsonl = RunClient(fixture, {"-p", "hi", "--output-format", "jsonl"});
+    CHECK(jsonl.exit_code == 0);
+    CHECK(jsonl.out.find(R"("type":"notice")") != std::string::npos);
+    CHECK(jsonl.out.find(R"("type":"error")") == std::string::npos);
 }
 
 TEST_CASE("minimal -p without detached work ends with its turn", "[headless][background]") {

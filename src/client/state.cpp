@@ -605,6 +605,12 @@ void SessionState::OnError(const std::string& error_message) {
     SetNoticeLocked(std::move(notice));
 }
 
+void SessionState::OnNotice(const std::string& message) {
+    std::lock_guard lk(mtx_);
+    SetNoticeLocked(CommandNotice{message, /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS,
+                                  /*view_hint=*/{}});
+}
+
 void SessionState::OnSendFailed(const std::string& error_message) {
     std::lock_guard lk(mtx_);
     // Same transient-notice surface OnError uses, and nothing else: no
@@ -1468,6 +1474,8 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         if (!tag.empty()) message += " (" + tag + ")";
         if (!err.is_retryable()) message += " [non-retryable]";
         target->OnError(message);
+    } else if (event.has_notice()) {
+        target->OnNotice(event.notice().message());
     } else if (event.has_resync_required()) {
         // S5: this stream's delivery had a hole. The durable record is the
         // transcript; bumping the version makes the next maintain() pass

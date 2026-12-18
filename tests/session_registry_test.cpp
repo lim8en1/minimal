@@ -1096,8 +1096,10 @@ TEST_CASE("a session in an untrusted project that ships its own content is told 
 
     auto notified = [](agent::Session& session) {
         for (const auto& event : testing::DrainEvents(session)) {
-            if (event.has_error() &&
-                event.error().message().find("/trust-directory") != std::string::npos) {
+            // A notice, never an error: the session runs fine without it.
+            CHECK_FALSE(event.has_error());
+            if (event.has_notice() &&
+                event.notice().message().find("/trust-directory") != std::string::npos) {
                 return true;
             }
         }

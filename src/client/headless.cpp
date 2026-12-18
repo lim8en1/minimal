@@ -136,6 +136,10 @@ void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool resu
         PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
     } else if (event.has_error()) {
         std::fprintf(stderr, "error: %s\n", event.error().message().c_str());
+    } else if (event.has_notice()) {
+        // Diagnostics, like an error -- but it fails nothing (TurnOutcome
+        // does not count it).
+        std::fprintf(stderr, "notice: %s\n", event.notice().message().c_str());
     } else if (result_only) {
         // Nothing streams: stdout is the result alone, written at the end.
     } else if (event.has_stream_event() && event.stream_event().has_text_delta()) {

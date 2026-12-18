@@ -140,6 +140,14 @@ TEST_CASE("a partial session_metadata leaves its unchanged fields out", "[headle
     CHECK(line.at("paused") == false);
 }
 
+TEST_CASE("a notice is its own line type, not an error", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    event.mutable_notice()->set_message("content ignored");
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "notice");
+    CHECK(line.at("message") == "content ignored");
+}
+
 TEST_CASE("error says whether it is retryable and what kind it is", "[headless_jsonl]") {
     v1::ServerEvent event;
     auto* error = event.mutable_error();

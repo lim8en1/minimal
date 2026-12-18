@@ -113,6 +113,15 @@ struct SessionError {
     std::string message;
 };
 
+// Something the user should know that is NOT a failure (wire: NoticeEvent):
+// the run goes on, and nothing about it failed. A client shows it, and a
+// headless run neither fails nor exits non-zero for it -- sent as a
+// SessionError, the untrusted-directory notice turned every successful
+// `minimal -p` in such a directory into exit 3.
+struct SessionNotice {
+    std::string message;
+};
+
 // A user turn was ACCEPTED (not yet running -- the seed user row persists
 // only when the worker pops it). The per-session monotonic id is what a
 // client addresses a per-message cancel at.
@@ -146,7 +155,8 @@ using SessionEvent = std::variant<llm::StreamEvent, ToolLifecycleEvent, tools::B
                                   llm::LlmError, SessionCommandResult, ToolOutputDelta,
                                   SubagentStarted, SessionMetadataChanged, SessionEnded,
                                   SessionRewound, TurnCompleted, SessionError, TurnQueued,
-                                  TurnCanceled, TurnStarted, CompactionEvent, SessionIdle>;
+                                  TurnCanceled, TurnStarted, CompactionEvent, SessionIdle,
+                                  SessionNotice>;
 
 // Returns whether the transport accepted the event -- mirrors
 // EventBroadcaster::Publish's own return exactly (false only means the

@@ -556,6 +556,10 @@ message PromptResolvedEvent {
   string request_id = 1;
 }
 
+message NoticeEvent {
+  string message = 1;
+}
+
 message ServerEvent {
   reserved 17;
   reserved "ask_request"; // replaced by plugin_prompt
@@ -609,6 +613,9 @@ message ServerEvent {
     // now the prompt the live output answers, no longer "queued".
     TurnStartedEvent turn_started = 22;
     SessionIdleEvent session_idle = 23;
+    // Information, not a failure (the untrusted-directory notice): shown by
+    // a client, and never a failed run (ErrorEvent is).
+    NoticeEvent notice = 24;
   }
 }
 

@@ -247,6 +247,21 @@ TEST_CASE("turn_in_flight: a first delta arms it without a submit (injected turn
     REQUIRE_FALSE(state.TakeSnapshot().turn_in_flight);   // cleared by the error
 }
 
+TEST_CASE("a notice shows on the notice line and leaves the turn alone",
+          "[session_state][notice]") {
+    // The untrusted-directory notice arrived as an error: the tab went to
+    // Error and the turn in flight was dropped. A notice is information only.
+    SessionState state("s-1");
+    state.AppendStreamingText("working");
+    state.OnNotice("project-local 1 agent in this directory are ignored");
+    const auto snapshot = state.TakeSnapshot();
+    CHECK(snapshot.turn_in_flight);
+    CHECK(snapshot.state != SessionStateKind::Error);
+    REQUIRE(snapshot.latest_notice.has_value());
+    CHECK_FALSE(snapshot.latest_notice->is_error);
+    CHECK(snapshot.latest_notice->message.find("ignored") != std::string::npos);
+}
+
 TEST_CASE("turn_in_flight: thinking-first turns arm it too, cleared by session end",
           "[session_state]") {
     SessionState state("s-1");

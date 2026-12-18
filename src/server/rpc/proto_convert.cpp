@@ -331,6 +331,8 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 completed->set_usage_estimated(value.usage_estimated);
                 completed->set_result_json(value.result_json);
                 completed->set_result_failure(value.result_failure);
+            } else if constexpr (std::is_same_v<T, agent::SessionNotice>) {
+                out.mutable_notice()->set_message(Clean(value.message));
             } else if constexpr (std::is_same_v<T, agent::SessionError>) {
                 auto* error = out.mutable_error();
                 error->set_category(v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
