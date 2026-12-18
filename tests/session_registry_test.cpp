@@ -491,13 +491,14 @@ TEST_CASE(
     CHECK(router.SubscriptionEntriesForTesting() == 0);
 }
 
-TEST_CASE("session_messages: every session, a subagent too, can be messaged undeclared",
+TEST_CASE("a default subscription reaches every session, a subagent too, undeclared",
           "[session_registry][signals]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     agent::SignalRouter router;
     fixture.options.signal_router = &router;
-    fixture.options.session_messages = true;
+    std::string error;
+    REQUIRE(router.AddDefaultSubscription("sessions", error));
     fixture.Build();
 
     // Neither declares a selector: a TUI session declares none, a spawn never.
@@ -520,7 +521,7 @@ TEST_CASE("session_messages: every session, a subagent too, can be messaged unde
     fixture.registry->TerminateAll();
 }
 
-TEST_CASE("session_messages off: only declared subscriptions receive",
+TEST_CASE("without a default subscription only declared ones receive",
           "[session_registry][signals]") {
     RegistryFixture fixture;
     fixture.config.WriteDefaults();

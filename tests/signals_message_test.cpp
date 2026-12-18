@@ -55,6 +55,7 @@ public:
                                           const std::map<std::string, std::string>&) override {
         return agent::SignalDelivery::kInvalid;
     }
+    bool AddDefaultSubscription(const std::string&, std::string&) override { return true; }
 };
 
 struct Fixture {

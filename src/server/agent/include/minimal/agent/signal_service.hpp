@@ -26,8 +26,10 @@
 //     router sees only (channel, signal, content, meta).
 //
 // The receiver side -- subscriptions, the restricted/extended allowlist,
-// provenance framing, wake, delivery -- stays core: a producer can PRODUCE
-// signals, never change who RECEIVES them.
+// provenance framing, wake, delivery -- stays core. Who receives is each
+// session's declared subscriptions plus the defaults a plugin registers at
+// startup (AddDefaultSubscription) for a feature it provides: disabling
+// that plugin is what turns the feature off, so no default outlives it.
 //
 // Find returning null means the host does not offer the seam (an embedded or
 // test harness): degrade, do not error -- the same contract
@@ -140,6 +142,16 @@ public:
     virtual SignalDelivery DeliverExternal(const std::string& channel, const std::string& signal,
                                            const std::string& content,
                                            const std::map<std::string, std::string>& meta) = 0;
+
+    // --- Default subscriptions -----------------------------------------------
+
+    // Subscribes every session created from now on -- top-level, resumed and
+    // subagent, which declares nothing -- to `selector`, on top of what its
+    // request declared. At startup, before serving: a plugin registers the
+    // subscription its feature needs (signals-message: "sessions", so any
+    // session can be messaged), and a disabled plugin registers nothing.
+    // Refused, with `error` set, for a selector a session could not declare.
+    virtual bool AddDefaultSubscription(const std::string& selector, std::string& error) = 0;
 };
 
 }  // namespace minimal::agent

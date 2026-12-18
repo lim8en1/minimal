@@ -104,8 +104,7 @@ public:
                 return tools::ToolResult{
                     false, "NOT delivered: session " + target +
                                " does not exist, is not running, or does not accept messages "
-                               "(session_messages is off and it did not subscribe to "
-                               "\"sessions\")"};
+                               "(it did not subscribe to \"sessions\")"};
             case agent::SignalDelivery::kInvalid:
                 // The router refuses for: empty sender/target/content, or
                 // self-address. This tool has already validated its own

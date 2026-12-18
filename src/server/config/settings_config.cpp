@@ -168,7 +168,6 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.max_concurrent_subagents =
         root.Int("max_concurrent_subagents", config.max_concurrent_subagents, 0, kInt64Max);
     config.background_wake = root.Bool("background_wake", config.background_wake);
-    config.session_messages = root.Bool("session_messages", config.session_messages);
     config.pause_auto_resume_on_submit =
         root.Bool("pause_auto_resume_on_submit", config.pause_auto_resume_on_submit);
     config.memory = ParseMemory(root);
