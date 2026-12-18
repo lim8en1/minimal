@@ -949,10 +949,11 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     //     output answers it, so it reads like the row it is about to become;
     //   * everything still WAITING below it, by the prompt -- above, a long
     //     thinking block pushed the message just sent out of view.
-    // A waiting row says why: "queued" (a click cancels it once the server's
-    // turn id arrived), or "delivers at the next tool boundary" for a
-    // steered message, which no per-message cancel can address. With no
-    // turn running it is about to start and carries no tag at all.
+    // A waiting row says why: "queued", or "delivers at the next tool
+    // boundary" for a steered message -- either one a click cancels once the
+    // server's turn id arrived (a click that loses the race to the pop or
+    // flush is answered removed=false). With no turn running it is about to
+    // start and carries no tag at all.
     // Retired outside this view: a page apply pairs each entry's persisted
     // row with it (FIFO).
     pending_row_boxes_.clear();
@@ -987,12 +988,11 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                 // addressable -- say queued, not clickable.
                 bool cancellable = false;
                 if (!running_pass && snapshot.turn_busy) {
-                    cancellable =
-                        cancel_pending_ != nullptr && pending.turn_id != 0 && !pending.steered;
-                    parts.push_back(text(pending.steered ? "  delivers at the next tool boundary"
-                                         : cancellable   ? "  queued · click to cancel"
-                                                         : "  queued") |
-                                    color(theme_.ColorFor("system_message")));
+                    cancellable = cancel_pending_ != nullptr && pending.turn_id != 0;
+                    std::string tag = pending.steered ? "  delivers at the next tool boundary"
+                                                      : "  queued";
+                    if (cancellable) tag += " · click to cancel";
+                    parts.push_back(text(tag) | color(theme_.ColorFor("system_message")));
                 }
                 // ONE persistent box slot per pending row: the spy records the
                 // row's rendered position every layout pass (last write wins)

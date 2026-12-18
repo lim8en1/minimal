@@ -191,7 +191,7 @@ struct PendingUserMessage {
     std::uint64_t turn_id = 0;
     std::string text;
     // TurnQueuedEvent.steered: on the running turn's injection path, not the
-    // work queue -- nothing for a per-message cancel to address.
+    // work queue -- cancellable the same way until the boundary flush.
     bool steered = false;
     // TurnStartedEvent: the turn popped and runs; the live output answers it.
     bool started = false;
