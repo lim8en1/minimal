@@ -36,6 +36,17 @@
 
 namespace minimal::agent {
 
+// The registered tools a session of `preset` is offered, in registry order:
+// preset.tools (permission keys, "*" = all), minus spawn_subagent where the
+// preset may not spawn (a subagent; an empty allowed_subagents), with its
+// preset-scoped definitions swapped in and the ones they withhold (an empty
+// name) dropped. Not tool-source groups or compaction strategy tools, which
+// RequestBuilder adds. The one definition of "what this preset offers": the
+// request's tools array and what context contributors are told
+// (ContextRequest::tool_keys) are both built from it.
+std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& preset,
+                                                        const tools::ToolRegistry& registry);
+
 class RequestBuilder {
 public:
     RequestBuilder(const AgentPreset& preset, std::string project_context,

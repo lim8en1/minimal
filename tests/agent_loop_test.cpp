@@ -17,6 +17,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/request_builder.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -2316,6 +2317,42 @@ TEST_CASE("an empty-named per-preset definition withholds the tool from the requ
 
     CHECK_FALSE(has(h.provider.requests().front().tools, "probe"));
     CHECK(has(h.provider.requests().front().tools, "kept"));
+}
+
+TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",
+          "[agent_loop]") {
+    // ContextRequest::tool_keys is built from the same function, so what a
+    // context contributor is told the session has must be what the model is
+    // sent: no withheld tool, no spawn tool where the preset may not spawn.
+    const auto names = [](const std::vector<llm::ToolDefinition>& tools) {
+        std::vector<std::string> out;
+        for (const auto& t : tools) out.push_back(t.name);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    Harness h;
+    h.AddTool(agent::kSpawnSubagentToolName);
+    h.registry.Register(std::make_unique<testing::FakeTool>("probe"));
+    h.registry.Register(std::make_unique<testing::FakeTool>("kept"));
+    agent::AgentPreset preset;
+    preset.tools = {"*"};
+    // "*" must not re-admit the spawn tool past an empty allowlist.
+    preset.allowed_subagents = std::vector<std::string>{};
+    preset.tool_definition_overrides["probe"] = llm::ToolDefinition{};
+
+    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
+          std::vector<std::string>{"kept"});
+
+    h.Build(preset);
+    CHECK(names(h.loop->BuildChatRequest().tools) == std::vector<std::string>{"kept"});
+
+    preset.allowed_subagents.reset();
+    preset.is_subagent = true;
+    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
+          std::vector<std::string>{"kept"});
+    preset.is_subagent = false;
+    CHECK(names(agent::OfferedToolDefinitions(preset, h.registry)) ==
+          std::vector<std::string>{"kept", std::string(agent::kSpawnSubagentToolName)});
 }
 
 // --- Resume: seeded history ----------------------------------------------------
