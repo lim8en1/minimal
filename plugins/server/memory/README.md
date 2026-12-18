@@ -67,7 +67,11 @@ so; the next save there fails until something is forgotten.
   context-contributor seam): pinned facts, one line per fact, the names of
   saved skills (their descriptions are in the skill tool), and budget use.
   Rendered once per session, so the prompt cache stays stable; what is saved
-  during a session shows from the next one.
+  during a session shows from the next one. It points only at tools the
+  session's preset offers: "read the full text with `memory_read`" needs
+  `memory_read`, the skill names need the `skill` tool, the budget line needs
+  `memory_save`. A preset with none of them still gets the facts. To keep the
+  section out entirely: `context_contributors: {disable: [memory]}`.
 - **Tools:**
 
 | Tool | Purpose |

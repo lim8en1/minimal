@@ -72,6 +72,12 @@ std::filesystem::path WorktreeRoot(const std::filesystem::path& session_root);
 std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const Entry& candidate,
                                       int budget_tokens);
 
+inline constexpr const char* kMemorySaveToolName = "memory_save";
+inline constexpr const char* kMemoryReadToolName = "memory_read";
+// The skills plugin's tool, which loads a saved skill. Named here rather than
+// included: plugins share only the SDK.
+inline constexpr const char* kSkillToolName = "skill";
+
 std::unique_ptr<tools::Tool> MakeMemorySaveTool(std::shared_ptr<MemoryRuntime> runtime);
 std::unique_ptr<tools::Tool> MakeMemoryReadTool(std::shared_ptr<MemoryRuntime> runtime);
 std::unique_ptr<tools::Tool> MakeMemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime);
@@ -85,9 +91,21 @@ std::unique_ptr<commands::Command> MakeMemoryUnavailableCommand(std::string reas
 // project for the view.
 std::shared_ptr<agent::ContextContributor> MakeMemorySectionContributor(
     std::shared_ptr<MemoryRuntime> runtime);
+
+// The tools the section may point the model at, from ContextRequest::tool_keys
+// (what the session's preset actually offers): a hint naming a tool the model
+// does not have sends it after a call that cannot happen.
+struct OfferedMemoryTools {
+    bool read = true;   // memory_read: "read the full text" of a fact
+    bool save = true;   // memory_save: the budget line, which is about saving
+    bool skill = true;  // skill: saved skills are listed only if loadable
+};
+OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys);
+
 // The same rendering, callable directly (tests). Empty when there is nothing
 // to say.
-std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root);
+std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
+                                const OfferedMemoryTools& offered = {});
 
 // Drops a session's project when the session ends.
 std::shared_ptr<agent::SessionObserver> MakeSessionRootObserver(

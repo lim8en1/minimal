@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/transcript_repair.hpp"
 #include "minimal/config/project_trust.hpp"
@@ -367,12 +368,9 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.permissions_narrowed =
             preset.permission_mode.operator_only != nullptr || params.policy_ceiling.has_value();
         if (registries_.tools != nullptr) {
-            for (const auto& definition : registries_.tools->DefinitionsFor(preset.tools)) {
-                // A subagent is never offered the spawn tool (RequestBuilder).
-                if (definition.name.empty() ||
-                    (request.is_subagent && definition.name == kSpawnSubagentToolName)) {
-                    continue;
-                }
+            // Exactly what the request's tools array will carry
+            // (RequestBuilder builds it from the same function).
+            for (const auto& definition : OfferedToolDefinitions(preset, *registries_.tools)) {
                 request.tool_keys.emplace_back(registries_.tools->PermissionKeyFor(definition.name));
             }
         }

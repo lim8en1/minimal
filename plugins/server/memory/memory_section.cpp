@@ -10,6 +10,7 @@
 // stable; entries saved during the session show from the next one.
 
 #include <algorithm>
+#include <string_view>
 
 #include "memory_runtime.hpp"
 
@@ -23,7 +24,8 @@ public:
 
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
         runtime_->RememberSession(request.session_id, request.project_root);
-        std::string body = RenderMemorySection(*runtime_, request.project_root);
+        std::string body =
+            RenderMemorySection(*runtime_, request.project_root, OfferedFrom(request.tool_keys));
         if (body.empty()) return std::nullopt;
         return agent::ContextSection{"Memory", std::move(body)};
     }
@@ -46,12 +48,30 @@ private:
 
 }  // namespace
 
-std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root) {
+OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys) {
+    const auto offers = [&](std::string_view key) {
+        return std::find(tool_keys.begin(), tool_keys.end(), key) != tool_keys.end();
+    };
+    return {.read = offers(kMemoryReadToolName),
+            .save = offers(kMemorySaveToolName),
+            .skill = offers(kSkillToolName)};
+}
+
+std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
+                                const OfferedMemoryTools& offered) {
     const Locations where = runtime.LocationsFor(session_root);
     std::vector<Entry> entries = ScanVisible(where);
     entries.erase(std::remove_if(entries.begin(), entries.end(),
                                  [](const Entry& e) { return !e.error.empty(); }),
                   entries.end());
+    // Over everything saved, skills included, whatever this session lists:
+    // the budget is what memory_save enforces.
+    const int used = TotalTokens(entries);
+    // A saved skill is only loadable through the skill tool: without it the
+    // name is noise the model can do nothing with.
+    if (!offered.skill) {
+        std::erase_if(entries, [](const Entry& e) { return e.type == EntryType::kSkill; });
+    }
 
     std::string untrusted;
     if (!where.project_root.empty() && !where.project_trusted) {
@@ -79,16 +99,25 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
         }
     }
 
-    const int budget = runtime.Settings()->budget_tokens;
-    const int used = TotalTokens(entries);
-    std::string out =
-        "Facts and skills saved in earlier sessions. Pinned facts are standing rules: follow "
-        "them. Every other fact is shown as its one-line summary; when one bears on what you "
-        "are doing and you need its details, read the full text with memory_read. Load a saved "
-        "skill with the skill tool when its description fits the task.";
+    // Each sentence that names a tool is there only when the session has it.
+    std::string out = offered.skill ? "Facts and skills saved in earlier sessions."
+                                    : "Facts saved in earlier sessions.";
+    out += " Pinned facts are standing rules: follow them. Every other fact is shown as its "
+           "one-line summary";
+    out += offered.read ? "; when one bears on what you are doing and you need its details, "
+                          "read the full text with memory_read."
+                        : ".";
+    if (offered.skill) {
+        out += " Load a saved skill with the skill tool when its description fits the task.";
+    }
     if (any_global) out += " (global) marks an entry saved for every project.";
-    out += "\nBudget: " + std::to_string(used) + " of " + std::to_string(budget) + " tokens used";
-    out += used > budget ? " -- over budget: saving fails until entries are forgotten.\n" : ".\n";
+    out += "\n";
+    if (offered.save) {
+        const int budget = runtime.Settings()->budget_tokens;
+        out += "Budget: " + std::to_string(used) + " of " + std::to_string(budget) + " tokens used";
+        out += used > budget ? " -- over budget: saving fails until entries are forgotten.\n"
+                             : ".\n";
+    }
     out += untrusted;
     if (!pinned.empty()) out += "\nPinned facts:\n" + pinned;
     if (!facts.empty()) out += "\nFacts:\n" + facts;
