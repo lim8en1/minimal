@@ -268,6 +268,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                     execution->set_duration_ms(value.duration.count());
                 }
                 execution->set_started_at_unix_ms(value.started_at_unix_ms);
+                execution->set_command_request_id(value.command_request_id);
             } else if constexpr (std::is_same_v<T, tools::BackgroundTaskEvent>) {
                 auto* message = out.mutable_background_task();
                 message->set_tool_use_id(value.tool_use_id);

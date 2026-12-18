@@ -68,6 +68,10 @@ struct ChatFrame {
     std::string model, agent_preset, desired_model, desired_agent_preset;
     std::vector<ChatPendingMessage> pending_user_messages;
     std::vector<ChatLiveSegment> live_segments;
+    // A /-command's own work (commands-md source scripts), as tool-shaped
+    // rows: running while the command runs, a failed one kept until the next
+    // submit. Not turn content -- never in live_segments, never persisted.
+    std::vector<ToolActivity> command_runs;
     // The latest text segment's block just ended: its markdown must be
     // reparsed authoritatively (MarkdownEngine::Stream::Finalize).
     bool streaming_finalized = false;

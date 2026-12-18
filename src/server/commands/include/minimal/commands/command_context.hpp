@@ -153,6 +153,34 @@ public:
     }
 };
 
+// A command's own long-running work -- a script it runs before it decides
+// what to do -- shown live in the client the way a tool call's row is
+// (spinner, elapsed time, output tail). Keyed by a run id the command picks,
+// unique within one invocation. Display only: never a tool call, never
+// persisted, never a SessionObserver's OnToolExecuted. Calls for one run may
+// come from any single thread; a reporter is used only within the Execute
+// that received it. The default reports nowhere (no session, a test fake).
+class RunReporter {
+public:
+    virtual ~RunReporter() = default;
+    // `label` names the row ("/deploy branch"); `summary` is what runs.
+    virtual void Started(std::string_view run_id, std::string_view label,
+                         std::string_view summary) {
+        (void)run_id;
+        (void)label;
+        (void)summary;
+    }
+    // Raw output as it arrives; a character split across chunks is fine.
+    virtual void Output(std::string_view run_id, std::string_view chunk) {
+        (void)run_id;
+        (void)chunk;
+    }
+    virtual void Finished(std::string_view run_id, bool is_error) {
+        (void)run_id;
+        (void)is_error;
+    }
+};
+
 class CommandContext {
 public:
     // `session` is NULLABLE: a sessionless invocation (DispatchSessionless)
@@ -190,12 +218,21 @@ public:
     common::Logger& logger() { return logger_; }
     const CommandRegistry* project_commands() const { return project_commands_; }
 
+    // Where this invocation's own long-running work is shown (RunReporter).
+    // Always usable: a context nobody wired reports nowhere.
+    RunReporter& runs() {
+        static RunReporter kNowhere;
+        return runs_ != nullptr ? *runs_ : kNowhere;
+    }
+    void set_run_reporter(RunReporter* runs) { runs_ = runs; }
+
 private:
     SessionControl* session_;
     const agent::PresetCatalog& presets_;
     ConfirmationBroker& confirmations_;
     common::Logger& logger_;
     const CommandRegistry* project_commands_;
+    RunReporter* runs_ = nullptr;
 };
 
 }  // namespace minimal::commands

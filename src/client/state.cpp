@@ -71,6 +71,12 @@ void SessionState::FillCommonLocked(Snapshot& s) const {
     s.permission_mode = permission_mode_;
     s.paused = paused_;
     s.context_window_tokens = context_window_tokens_;
+    for (const auto& row : command_runs_.rows()) {
+        if (row.started) {
+            s.running_command = row.tool_name;
+            break;
+        }
+    }
 }
 
 SessionState::Snapshot SessionState::TakeLightSnapshot(bool include_tool_output) {
@@ -129,6 +135,7 @@ SessionState::Snapshot SessionState::TakeSnapshot() {
     // per change (ToolRunTracker::Copy), so a snapshot costs a refcount bump
     // per tool, not a copy of its buffer.
     s.tools = tools_.Copy(/*include_output=*/true);
+    s.command_runs = command_runs_.Copy(/*include_output=*/true);
     s.transcript_version = transcript_version_;
     s.fetch_generation = fetch_generation_;
     s.rewind_epoch = window_.rewind_epoch();
@@ -346,7 +353,7 @@ void SessionState::MaybeGoIdleLocked() {
     // here as "still active" made a backgrounded `npm run dev` pin this
     // whole branch off forever -- state_ simply stopped being re-derived by
     // this function for as long as that background task ran.
-    const bool tool_active = tools_.AnyForegroundRunning();
+    const bool tool_active = tools_.AnyForegroundRunning() || command_runs_.AnyRunning();
     if (!tool_active && !prompts_.Any()) {
         state_ = turn_in_flight_ ? SessionStateKind::Working : SessionStateKind::Idle;
     }
@@ -426,6 +433,43 @@ void SessionState::OnCommandResult(const v1::CommandResult& evt) {
     // status line, dead on arrival.
     SetNoticeLocked(NoticeFromCommandResult(evt));
     commands_in_flight_.erase(evt.request_id());
+    // An interrupt aimed at a command (its scripts running, its prompt up)
+    // ends with the command's answer when no turn is in flight -- the turn
+    // end that otherwise clears it never comes, and "cancelling…" stuck.
+    if (commands_in_flight_.empty() && !turn_in_flight_) cancel_requested_ = false;
+    // Its rows' job is done unless it FAILED: then the red row and its
+    // output tail stay, the "what went wrong" next to the error notice,
+    // until the user moves on (DropFinishedCommandRunsLocked).
+    if (evt.status() != v1::COMMAND_STATUS_ERROR) {
+        const std::string prefix = "cmd:" + evt.request_id() + ":";
+        command_runs_.EraseIf([&prefix](const ToolExecutionState& row) {
+            return row.tool_use_id.rfind(prefix, 0) == 0;
+        });
+    }
+    // No state re-derivation here: OnCommandRunFinished already did it for
+    // this command's rows, and a read-only command can answer mid-turn.
+}
+
+void SessionState::DropFinishedCommandRunsLocked() {
+    command_runs_.EraseIf([](const ToolExecutionState& row) { return !row.started; });
+}
+
+void SessionState::OnCommandRunStarted(const v1::ToolExecutionEvent& evt) {
+    std::lock_guard lk(mtx_);
+    if (command_runs_.Has(evt.tool_use_id())) return;   // a redelivered start
+    command_runs_.Start(evt);
+    // Busy while it runs -- the spinner, "running /cmd source…" -- but no
+    // turn exists yet: nothing is armed, so the turn bookkeeping is untouched.
+    if (state_ == SessionStateKind::Idle || state_ == SessionStateKind::Done ||
+        state_ == SessionStateKind::Error) {
+        state_ = SessionStateKind::Working;
+    }
+}
+
+void SessionState::OnCommandRunFinished(const v1::ToolExecutionEvent& evt) {
+    std::lock_guard lk(mtx_);
+    command_runs_.Finish(evt.tool_use_id(), evt);
+    MaybeGoIdleLocked();
 }
 
 void SessionState::SetNoticeLocked(CommandNotice notice) {
@@ -446,6 +490,7 @@ bool SessionState::DismissPersistentNotice() {
 void SessionState::OnCommandSent(const std::string& request_id) {
     std::lock_guard lk(mtx_);
     commands_in_flight_.insert(request_id);
+    DropFinishedCommandRunsLocked();
 }
 
 bool SessionState::ClearNotice() {
@@ -478,7 +523,11 @@ bool SessionState::IsBusy() const {
 
 std::optional<std::chrono::milliseconds> SessionState::FastestRunningToolElapsedMs() const {
     std::lock_guard lk(mtx_);
-    return tools_.FastestRunningElapsed();
+    const auto tool = tools_.FastestRunningElapsed();
+    const auto command = command_runs_.FastestRunningElapsed();
+    if (!tool) return command;
+    if (!command) return tool;
+    return std::min(*tool, *command);
 }
 
 void SessionState::RequestCancel() {
@@ -529,6 +578,7 @@ void SessionState::OnError(const std::string& error_message) {
     live_.EndTurn();   // the errored turn is over; the next stream is a new one
     EndTurnLocked(/*completed=*/false);   // dead streams end turns too -- the probe must not latch
     commands_in_flight_.clear();   // nothing will answer them on this stream
+    command_runs_.SweepForResync();   // nor finish their running rows
     cancel_requested_ = false;   // a cancel can BE the error path (dead stream)
     prompts_.ClearAll();
     // A queued run-mode change whose turn/stream just errored may never reach
@@ -578,6 +628,7 @@ void SessionState::OnSessionEnded() {
     live_.EndTurn();   // terminal: a final newest-fetch may still swap the partial stream
     EndTurnLocked(/*completed=*/false);   // terminal -- the probe must not survive the session
     commands_in_flight_.clear();
+    command_runs_.EraseIf([](const ToolExecutionState&) { return true; });   // terminal
     cancel_requested_ = false;
     prompts_.ClearAll();
     window_.ClearEchoes();   // same rule as OnError: nothing will retire it
@@ -606,6 +657,7 @@ void SessionState::OnResyncRequired(const std::string& reason) {
     // resync does not touch.
     {
         tools_.SweepForResync();   // bumps ToolsVersion when it swept rows
+        command_runs_.SweepForResync();
     }
     // Nothing else re-derives state_ after a resync otherwise -- a resync
     // that arrived while the tab looked idle-but-actually-Working (or vice
@@ -730,6 +782,10 @@ std::size_t SessionState::BackgroundableToolsRunning() const {
 void SessionState::OnToolOutputDelta(const std::string& tool_use_id, const std::string& chunk) {
     if (chunk.empty()) return;   // ignore empty writes to avoid a spurious space
     std::lock_guard lk(mtx_);
+    if (command_runs_.Has(tool_use_id)) {
+        command_runs_.OutputDelta(tool_use_id, chunk);
+        return;
+    }
     tools_.OutputDelta(tool_use_id, chunk);
 }
 
@@ -800,6 +856,7 @@ void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool
 
 void SessionState::OnChatSubmitted(const std::string& text) {
     std::lock_guard lk(mtx_);
+    DropFinishedCommandRunsLocked();   // a failed command's rows: the user moved on
     // FIFO of echoes: a second submit while the agent is still working is
     // QUEUED server-side (runs after the current turn), and only the oldest
     // echo surviving meant every later queued message was invisible -- and
@@ -1506,6 +1563,14 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
                                             /*allow_exceptions=*/false);
         if (pp->payload.is_discarded()) pp->payload = nullptr;
         target->SetPluginPrompt(std::move(pp));
+    } else if (event.has_tool_execution() && !event.tool_execution().command_request_id().empty()) {
+        // A /-command's own work, not a tool call (see OnCommandRunStarted).
+        const auto& te = event.tool_execution();
+        if (te.started()) {
+            target->OnCommandRunStarted(te);
+        } else {
+            target->OnCommandRunFinished(te);
+        }
     } else if (event.has_tool_execution()) {
         const auto& te = event.tool_execution();
         if (te.started()) {
@@ -2517,6 +2582,7 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         // LIGHT: no scrollback/streaming copies; tool output only when asked.
         const SessionState::Snapshot ss = tab.info.state->TakeLightSnapshot(include_tool_output);
         snap.tools = ss.tools;
+        snap.running_command = ss.running_command;
         snap.tab_id = tab.info.tab_id;
         snap.session_id = tab.info.session_id;
         snap.has_session = tab.stream != nullptr;

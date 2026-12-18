@@ -2497,3 +2497,98 @@ TEST_CASE("a cancelled turn is remembered until the next turn starts",
     state.OnTurnCompleted(done);
     CHECK_FALSE(state.TakeSnapshot().last_turn_cancelled);
 }
+
+namespace {
+v1::ToolExecutionEvent CommandRun(const std::string& request_id, const std::string& source,
+                                  bool started, bool is_error = false) {
+    v1::ToolExecutionEvent evt;
+    evt.set_tool_use_id("cmd:" + request_id + ":" + source);
+    evt.set_tool_name("/t " + source);
+    evt.set_started(started);
+    if (!started) evt.set_is_error(is_error);
+    evt.set_command_request_id(request_id);
+    return evt;
+}
+v1::CommandResult ResultFor(const std::string& request_id, v1::CommandStatus status) {
+    v1::CommandResult result;
+    result.set_request_id(request_id);
+    result.set_status(status);
+    return result;
+}
+}  // namespace
+
+// A /-command's source scripts can run for minutes before any turn exists;
+// they show as tool-shaped rows, but are not turn content.
+TEST_CASE("a command's running script is a busy row, not a turn",
+          "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.OnCommandSent("r1");
+    state.OnCommandRunStarted(CommandRun("r1", "slow", /*started=*/true));
+    state.OnToolOutputDelta("cmd:r1:slow", "started\n");
+
+    auto snap = state.TakeSnapshot();
+    CHECK(snap.state == SessionStateKind::Working);
+    CHECK(snap.running_command == "/t slow");
+    CHECK(snap.tools.empty());            // not a tool call
+    CHECK(snap.live_segments.empty());    // not turn content
+    REQUIRE(snap.command_runs.size() == 1);
+    REQUIRE(snap.command_runs[0].buffered_output != nullptr);
+    CHECK(*snap.command_runs[0].buffered_output == "started\n");
+    CHECK(state.TakeLightSnapshot(false).running_command == "/t slow");
+    CHECK(state.FastestRunningToolElapsedMs().has_value());
+
+    state.OnCommandRunFinished(CommandRun("r1", "slow", /*started=*/false));
+    state.OnCommandResult(ResultFor("r1", v1::COMMAND_STATUS_OK));
+    snap = state.TakeSnapshot();
+    CHECK(snap.command_runs.empty());   // its job is done: the turn takes over
+    CHECK(snap.running_command.empty());
+    CHECK(snap.turns_started == 0);
+}
+
+TEST_CASE("a failed command's rows stay until the user moves on",
+          "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.OnCommandSent("r1");
+    state.OnCommandRunStarted(CommandRun("r1", "bad", true));
+    state.OnToolOutputDelta("cmd:r1:bad", "boom\n");
+    state.OnCommandRunFinished(CommandRun("r1", "bad", false, /*is_error=*/true));
+    state.OnCommandResult(ResultFor("r1", v1::COMMAND_STATUS_ERROR));
+
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.command_runs.size() == 1);
+    CHECK(snap.command_runs[0].is_error);
+    CHECK(snap.state == SessionStateKind::Idle);
+
+    state.OnChatSubmitted("never mind");
+    CHECK(state.TakeSnapshot().command_runs.empty());
+
+    // A new command clears them too; a CANCELLED one leaves none behind.
+    state.OnCommandSent("r2");
+    state.OnCommandRunStarted(CommandRun("r2", "x", true));
+    state.OnCommandRunFinished(CommandRun("r2", "x", false, true));
+    state.OnCommandResult(ResultFor("r2", v1::COMMAND_STATUS_CANCELLED));
+    CHECK(state.TakeSnapshot().command_runs.empty());
+}
+
+TEST_CASE("a dead stream drops running command rows", "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.OnCommandSent("r1");
+    state.OnCommandRunStarted(CommandRun("r1", "slow", true));
+    state.OnError("connection lost");
+    CHECK(state.TakeSnapshot().command_runs.empty());
+}
+
+TEST_CASE("interrupting a command's script ends with the command's answer, not a turn end",
+          "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.OnCommandSent("r1");
+    state.OnCommandRunStarted(CommandRun("r1", "slow", true));
+    state.RequestCancel();
+    REQUIRE(state.TakeSnapshot().cancel_requested);
+
+    state.OnCommandRunFinished(CommandRun("r1", "slow", false, /*is_error=*/true));
+    state.OnCommandResult(ResultFor("r1", v1::COMMAND_STATUS_CANCELLED));
+    const auto snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.cancel_requested);
+    CHECK(snap.state == SessionStateKind::Idle);
+}

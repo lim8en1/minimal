@@ -969,3 +969,109 @@ TEST_CASE("FingerprintCommandDirs changes when a command file is added, edited o
     std::filesystem::remove(dir.path() / "commands" / "a.md");
     CHECK(FingerprintCommandDirs(dirs) != edited);
 }
+
+namespace {
+
+// Records what a command reports about its own work (commands::RunReporter),
+// flattened to one line per call: "start <id> <label> | <summary>",
+// "out <id> <chunk>", "end <id> ok|error". Output chunks of one run are
+// concatenated into a single "out" line (a process's reads split anywhere).
+struct RecordingRuns final : commands::RunReporter {
+    std::vector<std::string> log;
+    void Started(std::string_view id, std::string_view label, std::string_view summary) override {
+        log.push_back("start " + std::string(id) + " " + std::string(label) + " | " +
+                      std::string(summary));
+    }
+    void Output(std::string_view id, std::string_view chunk) override {
+        const std::string head = "out " + std::string(id) + " ";
+        if (!log.empty() && log.back().rfind(head, 0) == 0) {
+            log.back() += chunk;
+        } else {
+            log.push_back(head + std::string(chunk));
+        }
+    }
+    void Finished(std::string_view id, bool is_error) override {
+        log.push_back("end " + std::string(id) + (is_error ? " error" : " ok"));
+    }
+};
+
+commands::CommandResult DispatchWithRuns(commands::CommandRegistry& registry,
+                                         testing::CommandFixture& fixture, RecordingRuns& runs,
+                                         const std::string& name) {
+    fixture.confirmations.answer = "submit";
+    commands::CommandContext context(&fixture, fixture.registry_presets_for_test(),
+                                     fixture.confirmations, common::DefaultLogger());
+    context.set_run_reporter(&runs);
+    return commands::Dispatch(registry, name, {}, context, /*busy=*/false);
+}
+
+}  // namespace
+
+TEST_CASE("commands-md: each source is reported as a live run, with its output",
+          "[commands_md][runs]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(files.path(), "two.md",
+                                 "---\nsources:\n"
+                                 "  greet:\n    run: [\"/bin/echo\", \"hello\"]\n"
+                                 "  bad:\n    sh: \"echo boom >&2; exit 3\"\n"
+                                 "---\n{greet} {bad}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    RecordingRuns runs;
+    const auto result = DispatchWithRuns(registry, fixture, runs, "two");
+
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    // In order, one run per source, ending with how it went; stderr is shown
+    // live too (it is where a failing script says why).
+    REQUIRE(runs.log.size() == 6);
+    CHECK(runs.log[0] == "start greet /two greet | /bin/echo hello");
+    CHECK(runs.log[1] == "out greet hello\n");
+    CHECK(runs.log[2] == "end greet ok");
+    CHECK(runs.log[3] == "start bad /two bad | sh -c \"echo boom >&2; exit 3\"");
+    CHECK(runs.log[4] == "out bad boom\n");
+    CHECK(runs.log[5] == "end bad error");
+}
+
+TEST_CASE("commands-md: the live output is bounded by the source's cap", "[commands_md][runs]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    // 1 token = 4 bytes; `yes` would print forever.
+    auto commands = WriteAndLoad(files.path(), "flood.md",
+                                 "---\nsources:\n  x:\n    run: [\"yes\"]\n"
+                                 "    output_cap: {max: 2, on_exceed: fail}\n---\n{x}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    RecordingRuns runs;
+    const auto result = DispatchWithRuns(registry, fixture, runs, "flood");
+
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    REQUIRE(runs.log.size() == 3);
+    CHECK(runs.log[1] == "out x y\ny\ny\ny\n");   // exactly the 8-byte cap
+    CHECK(runs.log[2] == "end x error");
+}
+
+TEST_CASE("commands-md: a cancelled source's run ends as failed", "[commands_md][runs]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(files.path(), "slow.md",
+                                 "---\nsources:\n  x:\n    sh: \"echo started; sleep 30\"\n"
+                                 "    timeout: 60\n---\n{x}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    std::thread canceller([&fixture] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        fixture.cancel_requested = true;
+    });
+    RecordingRuns runs;
+    const auto result = DispatchWithRuns(registry, fixture, runs, "slow");
+    canceller.join();
+
+    CHECK(result.status == commands::CommandResult::Status::kCancelled);
+    REQUIRE_FALSE(runs.log.empty());
+    CHECK(runs.log.front().rfind("start x /slow x", 0) == 0);
+    CHECK(runs.log.back() == "end x error");
+}

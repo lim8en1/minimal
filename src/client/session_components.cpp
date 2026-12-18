@@ -230,6 +230,12 @@ void ToolRunTracker::SweepForResync() {
     if (rows_.size() != before) BumpVersion();
 }
 
+void ToolRunTracker::EraseIf(const std::function<bool(const ToolExecutionState&)>& drop) {
+    const std::size_t before = rows_.size();
+    std::erase_if(rows_, drop);
+    if (rows_.size() != before) BumpVersion();
+}
+
 bool ToolRunTracker::AnyForegroundRunning() const {
     return std::any_of(rows_.begin(), rows_.end(), [](const ToolExecutionState& row) {
         return row.started && !row.is_background;

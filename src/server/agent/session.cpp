@@ -6,8 +6,13 @@
 #include "minimal/agent/provider_resolver.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <exception>
+#include <functional>
+#include <map>
+#include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "minimal/agent/mention_expansion.hpp"
@@ -532,6 +537,103 @@ void Session::ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provid
     if (run_mode) executor_.SetRunMode(*run_mode);
 }
 
+namespace {
+
+// commands::RunReporter over the session's event stream: each run is a
+// ToolLifecycleEvent pair plus ToolOutputDelta chunks, stamped with the
+// invocation's request_id so a client keeps the rows apart from the turn's.
+// Straight to EmitEvent, never the loop's tool_lifecycle_sink: these are not
+// tool calls, so no SessionObserver hears of them.
+class SessionRunReporter final : public commands::RunReporter {
+public:
+    SessionRunReporter(std::string request_id, std::function<bool(const SessionEvent&)> emit)
+        : request_id_(std::move(request_id)), emit_(std::move(emit)) {}
+
+    void Started(std::string_view run_id, std::string_view label,
+                 std::string_view summary) override {
+        ToolLifecycleEvent event;
+        event.tool_use_id = IdOf(run_id);
+        event.tool_name = std::string(label);
+        event.summary = std::string(summary);
+        event.input = nlohmann::json::object();
+        event.started = true;
+        event.started_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::system_clock::now().time_since_epoch())
+                                       .count();
+        event.command_request_id = request_id_;
+        {
+            std::lock_guard lock(mutex_);
+            runs_[std::string(run_id)] = Run{std::chrono::steady_clock::now(),
+                                             event.started_at_unix_ms, event.tool_name, {}};
+        }
+        emit_(SessionEvent{event});
+    }
+
+    void Output(std::string_view run_id, std::string_view chunk) override {
+        // A process's reads split anywhere, also inside a multi-byte
+        // character: the incomplete tail waits for the next chunk so the
+        // sink's UTF-8 scrub does not turn it into U+FFFD (tool_round.cpp's
+        // emit_output does the same for tools).
+        std::string text;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = runs_.find(std::string(run_id));
+            if (it == runs_.end()) return;
+            text = std::move(it->second.carry);
+            it->second.carry.clear();
+            text.append(chunk);
+            const std::size_t tail = common::IncompleteUtf8Tail(text);
+            it->second.carry.assign(text, text.size() - tail, tail);
+            text.resize(text.size() - tail);
+        }
+        if (!text.empty()) {
+            emit_(SessionEvent{ToolOutputDelta{IdOf(run_id), common::ScrubUtf8(text)}});
+        }
+    }
+
+    void Finished(std::string_view run_id, bool is_error) override {
+        Run run;
+        {
+            std::lock_guard lock(mutex_);
+            auto it = runs_.find(std::string(run_id));
+            if (it == runs_.end()) return;
+            run = std::move(it->second);
+            runs_.erase(it);
+        }
+        ToolLifecycleEvent event;
+        event.tool_use_id = IdOf(run_id);
+        event.tool_name = run.label;
+        event.input = nlohmann::json::object();
+        event.started = false;
+        event.is_error = is_error;
+        event.started_at_unix_ms = run.started_at_unix_ms;
+        event.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - run.started);
+        event.command_request_id = request_id_;
+        emit_(SessionEvent{event});
+    }
+
+private:
+    struct Run {
+        std::chrono::steady_clock::time_point started;
+        std::int64_t started_at_unix_ms = 0;
+        std::string label;
+        std::string carry;   // an incomplete UTF-8 tail held for the next chunk
+    };
+
+    // Unique across the session's stream: the request id is per invocation.
+    std::string IdOf(std::string_view run_id) const {
+        return "cmd:" + request_id_ + ":" + std::string(run_id);
+    }
+
+    const std::string request_id_;
+    const std::function<bool(const SessionEvent&)> emit_;
+    std::mutex mutex_;
+    std::map<std::string, Run> runs_;
+};
+
+}  // namespace
+
 void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
     if (commands_ == nullptr || presets_ == nullptr) {
         // No registry wired: answer rather than drop, or a client waiting on a
@@ -569,6 +671,9 @@ void Session::ExecuteCommand(const QueuedCommand& command, bool busy) {
     }
     commands::CommandContext context(this, *presets_, *confirmations_, logger_,
                                      project_registry);
+    SessionRunReporter runs(command.request_id,
+                            [this](const SessionEvent& event) { return EmitEvent(event); });
+    context.set_run_reporter(&runs);
     auto outcome =
         commands::Dispatch(*commands_, command.name, command.args, context, busy, project_registry);
     EmitCommandResult(std::move(outcome), command);

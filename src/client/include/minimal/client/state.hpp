@@ -112,6 +112,17 @@ public:
         // default) and finish in completion order, not this order.
         std::vector<ToolExecutionState> tools;
 
+        // A /-command's own work (commands-md source scripts), reported while
+        // the command runs (ToolExecutionEvent.command_request_id): the same
+        // row shape as a tool call, but never turn content -- kept apart from
+        // `tools` and the live segments, dropped by the command's OK or
+        // CANCELLED result, a failed one's kept until the next submit.
+        // Full snapshot only, output included.
+        std::vector<ToolExecutionState> command_runs;
+        // The first RUNNING command row's name ("" = none) -- the light
+        // snapshot's share of command_runs, for the status bar.
+        std::string running_command;
+
         // Status-bar occupancy from the LAST turn only (NOT cumulative — see ARCH).
         int64_t input_tokens = 0;
         int64_t output_tokens = 0;
@@ -559,6 +570,12 @@ public:
     void OnToolStarted(const v1::ToolExecutionEvent& evt);
     void OnToolOutputDelta(const std::string& tool_use_id, const std::string& chunk);
     void OnToolFinished(const std::string& tool_use_id, const v1::ToolExecutionEvent& final_evt);
+    // A /-command's own reported work (ToolExecutionEvent.command_request_id
+    // set): a row in command_runs_, never a turn's -- no turn arming, no live
+    // segment, no transcript refresh. Output deltas for it arrive through
+    // OnToolOutputDelta, routed by id.
+    void OnCommandRunStarted(const v1::ToolExecutionEvent& evt);
+    void OnCommandRunFinished(const v1::ToolExecutionEvent& evt);
 
     // ARCHITECTURE.md "Background bash rows": a BackgroundTaskEvent rides the
     // same tool_use_id as the ToolExecutionEvent that acked the original
@@ -706,6 +723,12 @@ private:
     // position). Its version (ToolsVersion) is atomic: the render thread
     // polls it lock-free while the reader threads bump it under mtx_.
     ToolRunTracker tools_;
+    // The /-command rows (Snapshot::command_runs). Mostly empty: a command
+    // with source scripts fills it while it runs.
+    ToolRunTracker command_runs_;
+    // Drops finished command rows: the user moved on (a submit, a new
+    // command). Running ones stay -- their command has not answered yet.
+    void DropFinishedCommandRunsLocked();
 
     int64_t input_tokens_ = 0;   // last turn occupancy
     int64_t output_tokens_ = 0;
@@ -788,6 +811,8 @@ public:
         // running-tools panel renders. Filled by the LIGHT snapshot; before it
         // existed the panel forced a full deep Snapshot of EVERY tab per frame.
         std::vector<ToolExecutionState> tools;
+        // See SessionState::Snapshot::running_command.
+        std::string running_command;
 
         // The focused tab's interrupt request still awaiting its turn end.
         bool cancel_requested = false;
