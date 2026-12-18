@@ -16,9 +16,10 @@ mkdir -p .minimal/agents && cp research.md .minimal/agents/
 ```
 
 Project presets shadow global ones of the same stem (the shadowing is
-logged). The bundled presets (`build`, `plan`, `explore`, `general`, `review`) are
-seeded into the config dir at install time and never overwritten; these
-examples live beside them once copied.
+logged). The bundled presets (`build`, `helper`, `plan`, `explore`,
+`general`, `review`, `review-lead`, `review-node`) are seeded into the config
+dir at install time and never overwritten; these examples live beside them
+once copied.
 
 | File | Demonstrates |
 |---|---|
