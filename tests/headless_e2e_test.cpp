@@ -1385,6 +1385,37 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
     CHECK(text == "launched woken");
 }
 
+TEST_CASE("minimal --workdir runs the session in that directory", "[headless][workdir]") {
+    // For a caller that cannot cd first (an agent's tool call): the session's
+    // project root is the --workdir, relative to where minimal was started.
+    HeadlessFixture fixture;
+    fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
+    fixture.Start();
+    const auto task = fixture.dir / "task";
+    std::filesystem::create_directories(task);
+
+    const auto run = RunClient(fixture, {"--workdir", "../task", "-p", "hi"});
+
+    CHECK(run.exit_code == 0);
+    const std::string session_id = SessionIdFrom(run);
+    REQUIRE_FALSE(session_id.empty());
+    const auto stored = fixture.db->GetSession(session_id);
+    REQUIRE(stored.has_value());
+    CHECK(std::filesystem::weakly_canonical(stored->project_root) ==
+          std::filesystem::weakly_canonical(task));
+}
+
+TEST_CASE("minimal --workdir that cannot be entered is a usage error", "[headless][workdir]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"--workdir", "no/such/dir", "-p", "hi"});
+
+    CHECK(run.exit_code == 64);
+    CHECK(run.err.find("--workdir no/such/dir") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 0);
+}
+
 TEST_CASE("minimal -p without detached work ends with its turn", "[headless][background]") {
     HeadlessFixture fixture;
     fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));

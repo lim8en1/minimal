@@ -71,6 +71,14 @@ struct ParsedArgs {
 
     Action action = Action::Tui;
     HeadlessOptions headless;
+    // --workdir: the directory to run in, as if minimal had been started
+    // there -- the new session's project root (AGENTS.md and its trust,
+    // .minimal/, the commands listed, where --list-sessions looks). For a
+    // caller that cannot cd first (an agent's tool call). Tilde-expanded, not
+    // yet checked: main changes into it before anything else runs. Other
+    // relative paths on the command line (--server) stay relative to where
+    // minimal was started. Empty: the current directory.
+    std::string workdir;
     // Set when action == Error. Already formatted for stderr, possibly several
     // lines: the second line is usually the fix, which is the part that was
     // missing when this silently did the wrong thing.
