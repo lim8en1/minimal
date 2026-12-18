@@ -481,13 +481,30 @@ void Session::ApplyPreset(AgentPreset preset) {
     // Worker thread, between turns: the loop is provably not inside a provider
     // call, so the swap is safe. It takes mutex_ because preset_snapshot() and
     // ProviderSnapshot() read these off the worker (command pool, titler).
+    bool renamed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         preset_ = std::move(preset);
         if (rebuilt) provider_ = std::move(rebuilt);
         // The preset NAME is external-callers' data (SessionInfo): the
         // metadata event and the tab label read it from info_.
-        if (!preset_.name.empty()) info_.agent_preset = preset_.name;
+        if (!preset_.name.empty() && preset_.name != info_.agent_preset) {
+            info_.agent_preset = preset_.name;
+            renamed = true;
+        }
+    }
+    // Durable like /model's choice: a resume reopens on the preset the session
+    // last ran, not the one it was created with. Only commands reach here (a
+    // per-turn borrow never does), so this is always the user's switch.
+    // Best-effort, like set_model_override: a failed write costs a resume the
+    // choice, never this session.
+    if (renamed) {
+        try {
+            store_->PersistAgentPreset(preset_.name);
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: persisting agent preset failed: {}", params_.session_id,
+                         e.what());
+        }
     }
     // The run mode is left alone: it is the user's durable choice, not the
     // preset's (no preset declares one; the registry stamps the global default

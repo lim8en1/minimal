@@ -3143,6 +3143,40 @@ TEST_CASE("a resumed session restores the subagent-model persisted with it",
     CHECK(session->subagent_model_override()->str() == "main/other-model");
 }
 
+TEST_CASE("a resumed session reopens on the preset /agent last switched it to",
+          "[session_service][resume][invariant]") {
+    // /agent used to change only the live session: a resume re-read the row's
+    // CREATION preset, silently reverting the switch -- and stranding the
+    // session if that original preset was later deleted.
+    ServiceFixture fixture;
+    fixture.Write("agents/other.md",
+                  "---\nname: other\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nYou also help.\n");
+    for (auto& command : commands_core::MakeCoreCommands()) {
+        fixture.commands.Register(std::move(command));
+    }
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    {
+        grpc::ClientContext context;
+        auto stream = fixture.stub->OpenSession(&context);
+        const auto set = RunCommand(stream, session_id, "agent", {"other"});
+        REQUIRE(set.has_value());
+        CHECK(set->status() == v1::COMMAND_STATUS_OK);
+        CHECK(fixture.db->GetSession(session_id)->agent_preset == "other");
+
+        REQUIRE(stream->Write(EndSession(session_id, v1::EndSession::TERMINATE)));
+        (void)DrainAndFinish(stream);
+    }
+    WaitForTerminated(*fixture.sessions, session_id);
+
+    // The original preset is gone; the session still opens, on its last one.
+    std::filesystem::remove(fixture.dir / "agents" / "main.md");
+    v1::CreateSessionResponse resumed;
+    REQUIRE(ResumeOverWire(*fixture.stub, session_id, &resumed).ok());
+    CHECK(resumed.session().agent_preset() == "other");
+}
+
 TEST_CASE("a client-supplied page limit is clamped, not trusted",
           "[session_service][scrollback]") {
     // `limit` is a wire int32 with a floor and, until this, no ceiling.

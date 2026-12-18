@@ -78,7 +78,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | Flag | Description |
 |---|---|
 | `-p, --print PROMPT` | headless one turn; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
-| `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its stored preset and project_root |
+| `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
 | `--peek SESSION_ID` | watch a running session's events (`text` or `jsonl`) without taking part: no turn, no prompt answers, and leaving only detaches; stops at the next `turn_completed`, or with `--follow` when the session ends; never starts a server |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
