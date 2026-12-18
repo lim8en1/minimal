@@ -180,9 +180,16 @@ TEST_CASE("staged subjects: allow needs every stage, one ask or deny decides",
     CHECK(policy.mode_for("bash", Stages("git status | wc -l", {"git status", "wc -l"}), false,
                           &why) == PermissionMode::AlwaysAllow);
     CHECK(why == "every command matches an allow pattern");
-    // One stage no allow covers: the default.
-    CHECK(policy.mode_for("bash", Stages("git status; ls", {"git status", "ls"}), false) ==
+    // One stage no allow covers: the default -- and the reason names it, so
+    // the model is not left guessing which part kept the command out.
+    CHECK(policy.mode_for("bash", Stages("git status; ls", {"git status", "ls"}), false, &why) ==
           PermissionMode::Ask);
+    CHECK(why == "test: bash=ask; no allow pattern matches `ls`");
+    // An input the tool cannot vouch for says so instead.
+    PatternSubjects redirected = Stages("git status > out", {"git status"});
+    redirected.allow_eligible = false;
+    CHECK(policy.mode_for("bash", redirected, false, &why) == PermissionMode::Ask);
+    CHECK(why.rfind("test: bash=ask; allow patterns cannot vouch", 0) == 0);
     // One denied stage denies the whole line.
     CHECK(policy.mode_for("bash", Stages("git status; git push -f", {"git status", "git push -f"}),
                           false) == PermissionMode::AlwaysDeny);
@@ -279,7 +286,8 @@ TEST_CASE("the outside-the-project rule", "[permission][out_of_workdir]") {
     std::string why;
     CHECK(policy.outside_mode_for("write", std::filesystem::path("/etc/passwd"), &why) ==
           PermissionMode::AlwaysDeny);
-    CHECK(why == "test: write outside the project=deny");
+    // The reason names the path no allow pattern let out.
+    CHECK(why == "test: write outside the project=deny; no allow pattern matches `/etc/passwd`");
     // Its patterns match the canonical absolute path.
     CHECK(policy.outside_mode_for("write", std::filesystem::path("/tmp/scratch/a.txt")) ==
           PermissionMode::AlwaysAllow);

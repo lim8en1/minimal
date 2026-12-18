@@ -146,10 +146,16 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     };
     bool all_allowed = subjects.allow_eligible;
     std::string allow_why;
+    // The subjects no allow pattern won: what a fall to the rule's mode
+    // names, so a denied or asked call says which part kept it there.
+    std::vector<std::string> unmatched;
     auto judge = [&](const std::string& subject, bool can_allow) {
         const PermissionPatternRule* winner = Winner(rule.patterns, subject, subject_is_path);
         if (winner == nullptr) {
-            if (can_allow) all_allowed = false;
+            if (can_allow) {
+                all_allowed = false;
+                unmatched.push_back(subject);
+            }
             return;
         }
         if (winner->mode == PermissionMode::AlwaysAllow) {
@@ -185,6 +191,23 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     if (all_allowed && !allow_why.empty()) {
         why = allow_why;
         return PermissionMode::AlwaysAllow;
+    }
+    // Fell to the rule's mode past allow patterns that might have let it
+    // through: say why they did not, or the model is left reverse-engineering
+    // the rule from a bare "bash=deny".
+    const bool has_allow =
+        std::any_of(rule.patterns.begin(), rule.patterns.end(),
+                    [](const auto& p) { return p.mode == PermissionMode::AlwaysAllow; });
+    if (has_allow && rule.mode != PermissionMode::AlwaysAllow) {
+        if (!subjects.allow_eligible) {
+            why += "; allow patterns cannot vouch for this input (a shell command that writes "
+                   "a file with `>`, or that cannot be read in full)";
+        } else if (!unmatched.empty()) {
+            why += "; no allow pattern matches ";
+            for (std::size_t i = 0; i < unmatched.size(); ++i) {
+                why += (i == 0 ? "`" : ", `") + unmatched[i] + "`";
+            }
+        }
     }
     return rule.mode;
 }
