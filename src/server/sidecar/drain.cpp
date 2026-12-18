@@ -372,7 +372,16 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     // recycled process group.
     // Not after a reap_error (ECHILD): the child is already gone, so the pid may
     // have been recycled and killpg could hit an unrelated process group.
-    if ((!reaped && !outcome.reap_error) || outcome.detached_grandchild) {
+    // Ask before killing: a timed-out or cancelled run gets SIGTERM and a
+    // grace to wind down (a headless `minimal -p` cancels its turn on the
+    // server; SIGKILL straight away left that turn running with nobody
+    // attached). What is still alive after it is killed.
+    bool group_left = outcome.detached_grandchild;
+    if (!reaped && !outcome.reap_error) {
+        reaped = RequestStop(proc.pid, &status, &outcome.reap_error);
+        group_left = group_left || (reaped && killpg(proc.pid, 0) == 0);
+    }
+    if ((!reaped && !outcome.reap_error) || group_left) {
         KillProcessGroup(proc.pid);
     }
     if (!reaped && !outcome.reap_error) {

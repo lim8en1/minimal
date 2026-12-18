@@ -391,25 +391,33 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             break;
         }
 
+        // The round ceiling: a spawn's bound (config_), else the preset's own
+        // `steps` -- read per turn, so /agent and a per-turn preset borrow
+        // bring theirs. A headless run is bounded like a subagent: a node
+        // preset run by `minimal -p` must not search until a wall clock
+        // kills it with nothing to show.
+        const int max_turns =
+            config_.max_turns > 0 ? config_.max_turns : std::max(0, preset_.steps.value_or(0));
         // Reached only by a preset whose last round ran tools (see below).
-        if (config_.max_turns > 0 && turns >= config_.max_turns) {
+        if (max_turns > 0 && turns >= max_turns) {
             result.hit_max_turns = true;
             break;
         }
         ++turns;
-        // THE LAST ROUND REPORTS. A bounded loop (a subagent's `steps`) that
-        // stopped after its last tool round would end on tool results with no
-        // answer -- everything it had found, lost, and its parent told only
-        // that the limit was hit. So the final round runs with tools disabled,
-        // after a notice asking for the answer from what the loop already has.
+        // THE LAST ROUND REPORTS. A bounded loop (`steps`) that stopped after
+        // its last tool round would end on tool results with no answer --
+        // everything it had found, lost, and its caller told only that the
+        // limit was hit. So the final round runs with tools disabled, after a
+        // notice asking for the answer from what the loop already has.
         // Except a preset that can only answer THROUGH a tool call
         // (tool_choice_required: a node's submit_result): tools off would take
-        // its one way to answer, so its last round runs as any other.
-        const bool final_round = config_.max_turns > 0 && turns == config_.max_turns &&
-                                 !preset_.tool_choice_required;
-        if (final_round) {
-            result.hit_max_turns = true;
-            AppendAndPersist(llm::MakeFinalRoundMessage());
+        // its one way to answer, so its last round keeps them, and the notice
+        // asks for that call instead.
+        const bool last_round = max_turns > 0 && turns == max_turns;
+        const bool final_round = last_round && !preset_.tool_choice_required;
+        if (last_round) {
+            if (final_round) result.hit_max_turns = true;
+            AppendAndPersist(llm::MakeFinalRoundMessage(/*tools_available=*/!final_round));
         }
 
         MaybeCompact();

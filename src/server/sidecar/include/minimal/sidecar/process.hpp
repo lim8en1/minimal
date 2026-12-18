@@ -134,6 +134,14 @@ rlim_t ClampRlimit(rlim_t requested, rlim_t hard_cap, std::string* warnings);
 // such group). Does NOT reap; the caller waitpids.
 void KillProcessGroup(pid_t pid);
 
+// Asks the process group to stop: SIGTERM to the group (the pid alone in the
+// fork-to-setsid window), then waits up to kTerminateGrace for the leader to
+// be reaped and the whole group to be gone. `*status` receives the leader's
+// wait status when it was reaped. Returns whether the leader was reaped; the
+// caller SIGKILLs whatever is left. `*reap_error`: waitpid failed (ECHILD) --
+// nothing is ours to reap, and the status is meaningless.
+bool RequestStop(pid_t pid, int* status, bool* reap_error);
+
 // SIGKILL the process group, then bounded-reap: WNOHANG polling for up to
 // 5 s (a D-state child never becomes reapable, and a blocking waitpid would
 // park a session worker forever). Returns false when the child was not

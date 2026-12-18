@@ -1187,10 +1187,36 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
 
     CHECK(result.hit_max_turns);
     CHECK(h.provider.call_count() == 2);
-    for (const auto& request : h.provider.requests()) {
+    const auto& requests = h.provider.requests();
+    for (const auto& request : requests) {
         CHECK(request.tool_choice.kind == llm::ToolChoiceKind::Required);
-        CHECK_FALSE(llm::TextOf(request.messages.back()).starts_with(llm::kFinalRoundTag));
     }
+    // The last round is announced -- with its tools, asking for the call that
+    // submits the answer -- and only the last.
+    CHECK_FALSE(llm::TextOf(requests.front().messages.back()).starts_with(llm::kFinalRoundTag));
+    const std::string notice = llm::TextOf(requests.back().messages.back());
+    CHECK(notice.starts_with(llm::kFinalRoundTag));
+    CHECK(notice.find("through the tool that submits it") != std::string::npos);
+}
+
+TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
+    // A headless node run (`minimal -p`) has no spawn to bound it: the
+    // preset's own `steps` does, with the last round for the answer.
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushResponse(TextResponse("the answer"));
+    agent::AgentPreset preset;
+    preset.steps = 2;
+    h.Build(preset, agent::LoopConfig{});
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.hit_max_turns);
+    CHECK(h.provider.call_count() == 2);
+    const auto& last = h.provider.requests().back();
+    CHECK(last.tool_choice.kind == llm::ToolChoiceKind::None);
+    CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
 }
 
 TEST_CASE("compaction fires past the threshold and never touches the store",

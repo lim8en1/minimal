@@ -111,9 +111,10 @@ struct AgentPreset {
     AgentMode mode = AgentMode::All;
     bool hidden = false;    // excluded from the picker listing even with mode All
     std::string color;      // "#rrggbb" for the picker; other values render as the default
-    // Ceiling on tool rounds when this preset runs AS A SUBAGENT (spawn
-    // requests may lower it, never raise it). nullopt = unbounded. Applies to
-    // nothing else: a top-level session is the operator's to interrupt.
+    // Ceiling on tool rounds per turn, wherever the preset runs: a subagent
+    // (spawn requests may lower it, never raise it), a headless `minimal -p`
+    // run nobody is watching, a TUI tab. nullopt = unbounded. The last round
+    // is for the answer (AgentLoop).
     std::optional<int> steps;
     // `tool_choice: required` (AgentPresetFrontmatter::tool_choice_required).
     bool tool_choice_required = false;
