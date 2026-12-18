@@ -187,6 +187,12 @@ message ToolExecutionEvent {
   // (alt+b) -- it can move to the background mid-run, its result injected
   // later like a detached task's.
   bool backgroundable = 9;
+  // Non-empty: this row is a /-command's own work (a commands-md source
+  // script), reported while that command runs -- the CommandInvocation's
+  // request_id. Not a tool call and not turn content: never persisted, so a
+  // client keeps it apart from the turn's rows and drops it by the command's
+  // CommandResult. Empty for every model tool call.
+  string command_request_id = 10;
 }
 
 // Live tool output (currently bash stdout/stderr), produced via

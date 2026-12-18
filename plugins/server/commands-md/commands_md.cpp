@@ -85,9 +85,14 @@ struct RunOutcome {
     bool cancelled = false;   // `cancelled` fired: the user cancelled, or the session ended
 };
 
+// `live`: where what the generator prints is ALSO shown while it runs (the
+// command's RunReporter, bound to this source's run id) -- stdout up to the
+// cap, stderr up to kStderrCapBytes, so the live copy is bounded by the same
+// limits as the kept one.
 RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesystem::path& cwd,
                       int timeout_seconds, std::size_t cap_bytes,
-                      const std::function<bool()>& cancelled) {
+                      const std::function<bool()>& cancelled,
+                      const std::function<void(std::string_view)>& live) {
     RunOutcome outcome;
 
     sidecar::LaunchSpec spec;
@@ -120,12 +125,20 @@ RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesyste
         if (exceeded_cap) return;
         const std::size_t room = cap_bytes - out_buf.size();
         out_buf.append(chunk.substr(0, room));
+        if (live) live(chunk.substr(0, room));
         // Zero is a real cap (`output_cap: {max: 0}` = no output tolerated),
         // never "unset": cap_bytes is always concrete.
         if (chunk.size() > room) exceeded_cap = true;
     };
     sinks[1].mode = sidecar::PipeSink::Mode::kCapped;
     sinks[1].cap = kStderrCapBytes;
+    std::size_t live_err = 0;
+    sinks[1].emit = [&](std::string_view chunk) {
+        const auto room = static_cast<std::size_t>(kStderrCapBytes) - live_err;
+        if (room == 0 || !live) return;
+        live(chunk.substr(0, room));
+        live_err += std::min(room, chunk.size());
+    };
 
     // `timeout: 0` is "no deadline", which is DrainOptions' own 0.
     sidecar::DrainOptions options;
@@ -183,6 +196,19 @@ RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesyste
     outcome.ok = true;
     outcome.output = std::move(out_buf);
     return outcome;
+}
+
+// One line saying what a source runs, for its live row: the shell script
+// itself for `sh:` (argv is {"/bin/sh", "-c", script}), the argv joined for
+// `run:`.
+std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
+    if (shell && argv.size() == 3) return "sh -c \"" + argv[2] + "\"";
+    std::string out;
+    for (const auto& piece : argv) {
+        if (!out.empty()) out += ' ';
+        out += piece;
+    }
+    return out;
 }
 
 // --- template rendering --------------------------------------------------------
@@ -542,8 +568,18 @@ public:
 
                 const std::size_t cap_bytes =
                     source.cap_tokens * static_cast<std::size_t>(agent::kEstimatedBytesPerToken);
-                RunOutcome run =
-                    RunProcess(argv, cwd, source.timeout_seconds, cap_bytes, cancelled);
+                // Shown live while it runs (a source can take minutes): the
+                // row names the command and source, and what actually runs --
+                // the argv after substitution, or the substituted script.
+                commands::RunReporter& runs = context.runs();
+                runs.Started(source.name, "/" + spec_.name + " " + source.name,
+                             DescribeArgv(argv, source.use_shell));
+                RunOutcome run = RunProcess(
+                    argv, cwd, source.timeout_seconds, cap_bytes, cancelled,
+                    [&runs, &source](std::string_view chunk) { runs.Output(source.name, chunk); });
+                // Over the cap counts as failed here even when the user then
+                // submits it anyway: the generator WAS killed mid-run.
+                runs.Finished(source.name, !run.ok);
                 if (run.cancelled) {
                     return CommandResult::Cancelled("/" + spec_.name +
                                                     " was cancelled while source '" + source.name +

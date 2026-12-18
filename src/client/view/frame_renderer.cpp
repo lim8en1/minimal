@@ -53,7 +53,11 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
         status.state = StateWord(tab.state);
         // The gate-order-first tool, not necessarily the one that finishes
         // first (parallel dispatch): orientation, not a live ticker.
-        if (!tab.tools.empty()) status.running_tool = tab.tools.front().tool_name;
+        if (!tab.tools.empty()) {
+            status.running_tool = tab.tools.front().tool_name;
+        } else if (!tab.running_command.empty()) {
+            status.running_tool = tab.running_command;   // a /-command's script
+        }
         break;
     }
     return status;
@@ -210,7 +214,8 @@ ftxui::Element FrameRenderer::Render() {
             const bool fresh_session =
                 (!snap.scrollback_page || snap.scrollback_page->empty()) &&
                 !snap.has_streaming_text && !snap.has_earlier_messages &&
-                snap.pending_user_text.empty() && !turn_busy;
+                snap.pending_user_text.empty() && !turn_busy &&
+                snap.command_runs.empty();   // a failed command's rows are content
             // Start views are SESSION-keyed like the status segments (a
             // checklist/cost view caches per session) -- the frame's focused
             // handle is a TAB id, so the snapshot's session id goes out

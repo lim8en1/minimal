@@ -274,7 +274,14 @@ object code.
 - `minimal_plugin_register_provider_factories` — new `backend` kinds for
   providers.json
 - `minimal_plugin_register_session_observer` — fire-and-forget session events
-- `minimal_plugin_register_commands` — `/`-commands
+- `minimal_plugin_register_commands` — `/`-commands. A command that runs
+  something slow before it answers (commands-md's source scripts) reports it
+  through `CommandContext::runs()` (`minimal/commands/command_context.hpp`):
+  `Started`/`Output`/`Finished` per run id, shown in the TUI as a live
+  tool-style row with its output tail. Display only — never a tool call,
+  never persisted; the client drops the rows with the command's result
+  (a failed command's stay until the next submit). Return
+  `CommandResult::Cancelled` when the user declined or interrupted it
 - `minimal_plugin_register_services` — cross-plugin pull services
   (`ServiceRegistry`)
 - `minimal_plugin_register_mention_resolver` — `@`-mentions (exclusive)

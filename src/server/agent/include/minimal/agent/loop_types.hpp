@@ -237,6 +237,9 @@ struct ToolLifecycleEvent {
     // ToolInvocation carries a duration and this is the only place that knows
     // it; the wire event derives its own from the start timestamp.
     std::chrono::milliseconds duration{0};
+    // Set for a /-command's own reported work (commands::RunReporter), never
+    // for a tool call; see ToolExecutionEvent.command_request_id.
+    std::string command_request_id;
 };
 
 // One successful compaction, surfaced to the client as a CompactionEvent and

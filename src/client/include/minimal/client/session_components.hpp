@@ -81,6 +81,8 @@ public:
     // Resync: drops running FOREGROUND rows (a dropped finish event would
     // leave them running forever).
     void SweepForResync();
+    // Drops every row `drop` names (the /-command rows' own lifetime rules).
+    void EraseIf(const std::function<bool(const ToolExecutionState&)>& drop);
 
     // MaybeGoIdle's question: a foreground row still running.
     bool AnyForegroundRunning() const;

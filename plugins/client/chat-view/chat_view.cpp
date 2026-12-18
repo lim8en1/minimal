@@ -1203,6 +1203,18 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                                     GutterColor(ChatRowKind::AgentMarkdown, theme_)));
         column.push_back(text(" "));
     }
+    // A /-command's own work (its source scripts) under everything live: the
+    // same row a tool call gets, with what it printed below it -- the
+    // scripts' output is what the user is waiting on, and a failed one's
+    // stderr tail is the "why" next to the error notice.
+    for (const auto& run : snapshot.command_runs) {
+        Element row = RenderLiveToolRow(run);
+        if (run.output && !run.output->empty()) {
+            row = vbox({std::move(row), LiveOutputTail(*run.output)});
+        }
+        column.push_back(WithGutter(std::move(row), GutterColor(ChatRowKind::ToolActivity, theme_)));
+    }
+    if (!snapshot.command_runs.empty()) column.push_back(text(" "));
     render_pending(/*running_pass=*/false);
 
     // Scroll position: ScrollRegion (the wrapper this returns) applies an
