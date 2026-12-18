@@ -495,6 +495,12 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     CHECK(error_out.category() == v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
     CHECK(error_out.message() == "backlog full");
     CHECK_FALSE(error_out.is_retryable());
+
+    // A notice is its own event, never an error.
+    const auto notice_out = trip(agent::SessionNotice{"content ignored"});
+    CHECK(notice_out.has_notice());
+    CHECK_FALSE(notice_out.has_error());
+    CHECK(notice_out.notice().message() == "content ignored");
 }
 
 // --- Permission round-trip ---------------------------------------------------

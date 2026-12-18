@@ -253,7 +253,9 @@ nothing. A grant takes effect for what is
 resolved afterwards (`/agent`, a new session, the next listing) — the running
 session's current preset is not swapped. A new session in an untrusted project
 that ships such content gets a one-line notice naming `/trust-directory`,
-unless you already answered no.
+unless you already answered no. It is information, not an error: a headless
+run prints it as `notice:` on stderr (a `notice` line in jsonl) and its exit
+code is unaffected.
 Headless runs (`minimal -p`) never ask: in an untrusted checkout they run
 without its `AGENTS.md`, so CI that relies on it sets `"mode": "all"`.
 Presets in the config dir and bundled presets are always

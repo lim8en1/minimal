@@ -338,9 +338,10 @@ void SessionRegistry::AnnounceIgnoredProjectContent(Session& session) const {
     if (trust->Decision(root) != config::TrustDecision::kUndecided) return;
     const config::ProjectLocalInventory found = trust->Inspect(root);
     if (found.empty()) return;
+    // A notice, not an error: the session runs fine without that content.
     session.EmitOrWarn(
-        SessionEvent{SessionError{"project-local " + found.Describe() +
-                                  " in this directory are ignored until you run /trust-directory"}},
+        SessionEvent{SessionNotice{"project-local " + found.Describe() +
+                                   " in this directory are ignored until you run /trust-directory"}},
         "project trust notice");
 }
 

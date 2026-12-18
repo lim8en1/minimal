@@ -153,6 +153,10 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             if (error.has_http_status()) line["http_status"] = error.http_status();
             break;
         }
+        case v1::ServerEvent::kNotice:
+            line["type"] = "notice";
+            line["message"] = event.notice().message();
+            break;
         case v1::ServerEvent::kTurnCompleted:
             TurnCompletedFields(event.turn_completed(), line);
             break;

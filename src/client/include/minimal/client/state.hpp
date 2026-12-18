@@ -390,6 +390,9 @@ public:
     // disconnect surfaces separately, through the reader thread's own
     // on_closed_/OnError path.
     void OnSendFailed(const std::string& error_message);
+    // A NoticeEvent: information on the notice line, nothing else. Unlike
+    // OnError it ends no turn and leaves the session's state alone.
+    void OnNotice(const std::string& message);
 
     // Mid-turn usage (message_start/message_delta). Keeps {tokens} live
     // during a turn; OnTurnCompleted still overwrites with the final tally.
