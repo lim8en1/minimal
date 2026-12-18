@@ -81,6 +81,17 @@ struct ChatFrame {
     bool last_turn_cancelled = false;
 };
 
+// How ChatHost::CopyToClipboard went, for the pane's notice.
+struct ClipboardOutcome {
+    enum class Route {
+        kCommand,   // the system's clipboard command took it
+        kTerminal,  // sent to the terminal (OSC 52), which does not confirm
+        kFailed,
+    };
+    Route route = Route::kFailed;
+    std::string detail;   // the command ("pbcopy"), or why it failed
+};
+
 // What core gives a chat pane. UI thread.
 class ChatHost {
 public:
@@ -98,6 +109,11 @@ public:
     // rows: collapsed (saved)").
     virtual void Notice(const std::string& tab_id, const std::string& text) = 0;
     virtual void RequestRedraw() = 0;
+    // Puts `text` on the user's clipboard: the system's clipboard command
+    // where the client runs locally, the terminal's (OSC 52) over SSH or
+    // when no command takes it. A plugin cannot reach either itself: the
+    // terminal's output belongs to core.
+    virtual ClipboardOutcome CopyToClipboard(const std::string& text) = 0;
 };
 
 // One tab's chat body. Core shows it in the tab's body row and feeds it.

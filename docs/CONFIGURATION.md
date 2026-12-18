@@ -695,7 +695,9 @@ way -- the bundled editor: `prompt.newline`, `prompt.undo`, `prompt.redo`,
 `prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,
 `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`, `chat.toggle_collapse`,
 `chat.toggle_collapse_all`, `chat.toggle_thinking_fold`,
-`chat.toggle_tool_fold`, `chat.toggle_timestamps`.
+`chat.toggle_tool_fold`, `chat.toggle_timestamps`, `chat.copy` (`alt+y`: the
+row cursor's row, or without one the newest reply, as its source text -- see
+the chat-view plugin's README for the clipboard route).
 
 Modifiers: `ctrl` (or `control`), `alt` (or `option`/`opt`/`meta` — the
 macOS key's spelling), `shift`, joined by `+` in any order. macOS: Apple

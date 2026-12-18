@@ -1,0 +1,190 @@
+#include "minimal/client/clipboard.hpp"
+
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <array>
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include "minimal/client/policy.hpp"
+
+extern char** environ;
+
+namespace minimal::client {
+namespace {
+
+bool Set(const std::function<const char*(const char*)>& env, const char* name) {
+    const char* value = env(name);
+    return value != nullptr && *value != '\0';
+}
+
+// Closes on scope exit; -1 is "nothing to close".
+struct Fd {
+    int fd = -1;
+    Fd() = default;
+    explicit Fd(int value) : fd(value) {}
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    ~Fd() { Close(); }
+    void Close() {
+        if (fd >= 0) ::close(fd);
+        fd = -1;
+    }
+};
+
+// Writes all of `text` to non-blocking `fd` by `deadline`. False on an error
+// (the command exited without reading: EPIPE, SIGPIPE being ignored by the
+// client) or when the deadline passed first.
+bool WriteAll(int fd, std::string_view text, std::chrono::steady_clock::time_point deadline) {
+    while (!text.empty()) {
+        const ssize_t n = ::write(fd, text.data(), text.size());
+        if (n > 0) {
+            text.remove_prefix(static_cast<std::size_t>(n));
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && errno != EAGAIN) return false;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) return false;
+        pollfd pfd{.fd = fd, .events = POLLOUT, .revents = 0};
+        if (::poll(&pfd, 1, static_cast<int>(left.count())) < 0 && errno != EINTR) return false;
+    }
+    return true;
+}
+
+// The exit status of `pid` once it exits by `deadline`; killed (and reaped)
+// past it, nullopt then.
+std::optional<int> WaitUntil(pid_t pid, std::chrono::steady_clock::time_point deadline) {
+    int status = 0;
+    for (;;) {
+        const pid_t done = ::waitpid(pid, &status, WNOHANG);
+        if (done == pid) return status;
+        if (done < 0 && errno != EINTR) return std::nullopt;
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(kClipboardCommandPoll);
+    }
+    ::kill(pid, SIGKILL);
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::vector<std::vector<std::string>> ClipboardCommands(
+    const std::function<const char*(const char*)>& env) {
+    // Over SSH the commands below would reach the remote machine's
+    // clipboard (or none); the terminal is the user's.
+    if (Set(env, "SSH_CONNECTION") || Set(env, "SSH_TTY")) return {};
+#ifdef __APPLE__
+    return {{"pbcopy"}};
+#else
+    std::vector<std::vector<std::string>> commands;
+    if (Set(env, "WAYLAND_DISPLAY")) commands.push_back({"wl-copy"});
+    if (Set(env, "DISPLAY")) {
+        commands.push_back({"xclip", "-selection", "clipboard"});
+        commands.push_back({"xsel", "--clipboard", "--input"});
+    }
+    return commands;
+#endif
+}
+
+bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view text,
+                         std::chrono::milliseconds timeout) {
+    if (argv.empty()) return false;
+    std::array<int, 2> pipe_fds{-1, -1};
+    if (::pipe(pipe_fds.data()) != 0) return false;
+    Fd read_end(pipe_fds[0]);
+    Fd write_end(pipe_fds[1]);
+    // The child must not inherit the write end, or its stdin never sees EOF.
+    ::fcntl(write_end.fd, F_SETFD, FD_CLOEXEC);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, read_end.fd, STDIN_FILENO);
+    posix_spawn_file_actions_addclose(&actions, read_end.fd);
+    // Its output would draw over the TUI.
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+
+    std::vector<char*> raw;
+    raw.reserve(argv.size() + 1);
+    for (const auto& arg : argv) raw.push_back(const_cast<char*>(arg.c_str()));
+    raw.push_back(nullptr);
+    pid_t pid = 0;
+    const int error = ::posix_spawnp(&pid, raw[0], &actions, nullptr, raw.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if (error != 0) return false;   // not installed
+    read_end.Close();
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    ::fcntl(write_end.fd, F_SETFL, ::fcntl(write_end.fd, F_GETFL) | O_NONBLOCK);
+    const bool written = WriteAll(write_end.fd, text, deadline);
+    write_end.Close();   // EOF: the command takes what it read
+    const auto status = WaitUntil(pid, deadline);
+    return written && status && WIFEXITED(*status) && WEXITSTATUS(*status) == 0;
+}
+
+// NOLINTBEGIN(readability-magic-numbers): base64's 6-bit groups (RFC 4648 4).
+std::string Osc52Sequence(std::string_view text) {
+    static constexpr std::string_view kAlphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out = "\x1b]52;c;";
+    out.reserve(out.size() + ((text.size() + 2) / 3 * 4) + 2);
+    std::size_t i = 0;
+    for (; i + 3 <= text.size(); i += 3) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        const auto b1 = static_cast<unsigned char>(text[i + 1]);
+        const auto b2 = static_cast<unsigned char>(text[i + 2]);
+        out += kAlphabet[b0 >> 2];
+        out += kAlphabet[((b0 & 0x03) << 4) | (b1 >> 4)];
+        out += kAlphabet[((b1 & 0x0f) << 2) | (b2 >> 6)];
+        out += kAlphabet[b2 & 0x3f];
+    }
+    if (const std::size_t rest = text.size() - i; rest > 0) {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        const auto b1 = rest > 1 ? static_cast<unsigned char>(text[i + 1]) : 0;
+        out += kAlphabet[b0 >> 2];
+        out += kAlphabet[((b0 & 0x03) << 4) | (b1 >> 4)];
+        out += rest > 1 ? kAlphabet[(b1 & 0x0f) << 2] : '=';
+        out += '=';
+    }
+    out += "\x1b\\";   // ST; BEL is the older terminator, ST the standard one
+    return out;
+}
+// NOLINTEND(readability-magic-numbers)
+
+ClipboardResult CopyToClipboard(std::string_view text) {
+    for (const auto& command : ClipboardCommands([](const char* name) { return std::getenv(name); })) {
+        if (RunClipboardCommand(command, text, kClipboardCommandTimeout)) {
+            return {ClipboardResult::Route::kCommand, command.front()};
+        }
+    }
+    if (text.size() > kOsc52MaxBytes) {
+        return {ClipboardResult::Route::kFailed,
+                "too large for the terminal's clipboard (" + std::to_string(text.size()) +
+                    " bytes) and no clipboard command took it"};
+    }
+    const std::string sequence = Osc52Sequence(text);
+    std::string_view rest = sequence;
+    while (!rest.empty()) {
+        const ssize_t n = ::write(STDOUT_FILENO, rest.data(), rest.size());
+        if (n > 0) {
+            rest.remove_prefix(static_cast<std::size_t>(n));
+        } else if (n < 0 && errno != EINTR && errno != EAGAIN) {
+            return {ClipboardResult::Route::kFailed, "could not write to the terminal"};
+        }
+    }
+    return {ClipboardResult::Route::kTerminal, "OSC 52"};
+}
+
+}  // namespace minimal::client

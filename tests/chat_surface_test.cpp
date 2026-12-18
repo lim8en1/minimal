@@ -67,6 +67,10 @@ public:
     }
     void Notice(const std::string&, const std::string& text) override { notices.push_back(text); }
     void RequestRedraw() override {}
+    plugins::ClipboardOutcome CopyToClipboard(const std::string& text) override {
+        copied.push_back(text);
+        return {plugins::ClipboardOutcome::Route::kCommand, "pbcopy"};
+    }
 
     plugins::MarkdownEngineRegistry engines;
     plugins::MessageRendererRegistry messages;
@@ -74,6 +78,7 @@ public:
     plugins::DisplayRendererRegistry displays;
     std::vector<std::pair<std::string, std::uint64_t>> cancelled;
     std::vector<std::string> notices;
+    std::vector<std::string> copied;
 };
 
 minimal::v1::StoredMessage UserText(std::int64_t seq, const std::string& text) {
@@ -83,6 +88,29 @@ minimal::v1::StoredMessage UserText(std::int64_t seq, const std::string& text) {
     stored.mutable_message()->add_content()->mutable_text()->set_text(text);
     return stored;
 }
+
+minimal::v1::StoredMessage AssistantText(std::int64_t seq, const std::string& text) {
+    minimal::v1::StoredMessage stored = UserText(seq, text);
+    stored.mutable_message()->set_role(minimal::v1::ROLE_ASSISTANT);
+    return stored;
+}
+
+// `messages` oldest first, as read; the frame's page is newest first.
+plugins::ChatFrame FrameOf(std::vector<minimal::v1::StoredMessage> messages) {
+    std::reverse(messages.begin(), messages.end());
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page =
+        std::make_shared<const std::vector<minimal::v1::StoredMessage>>(std::move(messages));
+    return frame;
+}
+
+class OneTabFocus final : public plugins::FocusProvider {
+public:
+    std::string FocusedSessionId() const override { return "s"; }
+    std::vector<plugins::TabInfo> Tabs() const override { return {{.tab_id = "tab-a"}}; }
+};
 
 }  // namespace
 
@@ -160,4 +188,77 @@ TEST_CASE("chat pane: draws a frame; the mouse outside the chat falls through",
     wheel.y = 500;   // far below the chat's viewport
     CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", wheel)));
     pane->OnSubmitted();   // no crash, nothing to assert beyond following the newest
+}
+
+TEST_CASE("chat pane: chat.copy copies a row's source, the newest reply without a cursor",
+          "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr);
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+
+    // Nothing drawn yet: nothing to copy, and nothing reaches the clipboard.
+    pane->OnAction("chat.copy");
+    CHECK(host.copied.empty());
+    REQUIRE(host.notices.size() == 1);
+    CHECK(host.notices[0] == "nothing to copy here");
+
+    const std::string reply = "# Plan\n\n- one long line that the pane would wrap at 40 columns\n";
+    RenderElement(pane->Render(FrameOf({UserText(1, "do it"), AssistantText(2, reply)})), 40, 20);
+    pane->OnAction("chat.copy");
+    // The markdown as written: no wrapping, gutter or heading styling.
+    REQUIRE(host.copied.size() == 1);
+    CHECK(host.copied[0] == reply);
+    CHECK(host.notices.back() == "copied the reply (3 lines)");
+
+    // The row cursor picks the row: up from the newest reaches the prompt.
+    pane->OnAction("chat.row_up");
+    pane->OnAction("chat.copy");
+    REQUIRE(host.copied.size() == 2);
+    CHECK(host.copied[1] == "do it");
+    CHECK(host.notices.back() == "copied the message (1 line)");
+}
+
+TEST_CASE("chat pane: the turn in flight's text is the newest reply", "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr);
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+    plugins::ChatFrame frame = FrameOf({UserText(1, "go"), AssistantText(2, "settled")});
+    plugins::ChatLiveSegment live;
+    live.segment_id = 7;
+    live.text = std::make_shared<const std::string>("streaming now");
+    frame.live_segments.push_back(live);
+    RenderElement(pane->Render(frame), 60, 20);
+
+    auto* chat = dynamic_cast<chat_view::Pane*>(pane.get());
+    REQUIRE(chat != nullptr);
+    CHECK(chat->view().ReplyCopySource(1)->text == "streaming now");
+    CHECK(chat->view().ReplyCopySource(2)->text == "settled");
+    CHECK_FALSE(chat->view().ReplyCopySource(3).has_value());
+}
+
+TEST_CASE("chat-view /copy: the focused tab's newest or N-th reply", "[chat_surface]") {
+    FakeChatHost host;
+    OneTabFocus focus;
+    auto link = std::make_shared<chat_view::SurfaceLink>();
+    chat_view::CopyCommand command(link, &focus);
+    // The surface is not there yet (its hook runs after the command's).
+    CHECK(command.Run({}, ""));
+    {
+        chat_view::Surface surface({}, nullptr, link);
+        auto pane = surface.Make(host, "tab-a", TestTheme());
+        RenderElement(pane->Render(FrameOf({AssistantText(1, "older"), UserText(2, "again"),
+                                            AssistantText(3, "newer")})),
+                      60, 20);
+        CHECK(command.Run({}, ""));
+        CHECK(command.Run({"2"}, "2"));
+        CHECK(command.Run({"3"}, "3"));
+        CHECK(command.Run({"x"}, "x"));
+        REQUIRE(host.copied == std::vector<std::string>{"newer", "older"});
+        CHECK(host.notices[2] == "there are fewer than 3 replies loaded");
+        CHECK(host.notices[3].find("usage: /copy") == 0);
+    }
+    // The surface went away: the command finds no pane, and says nothing.
+    CHECK(link->surface == nullptr);
+    CHECK(command.Run({}, ""));
+    CHECK(host.copied.size() == 2);
 }

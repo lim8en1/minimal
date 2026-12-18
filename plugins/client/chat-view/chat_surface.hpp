@@ -6,6 +6,7 @@
 // fold preferences shared by every tab and kept across restarts.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,12 +16,21 @@
 #include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/chat.hpp"
+#include "minimal/client/sdk/views.hpp"
 
 namespace minimal::client::chat_view {
 
 namespace plugins = minimal::client::plugins;
 
 class Pane;
+class Surface;
+
+// The plugin's one Surface, for its /copy command: the two register through
+// different hooks (the command's runs first), so they meet here. Null until
+// the surface registers, and again once it is gone.
+struct SurfaceLink {
+    Surface* surface = nullptr;
+};
 
 // The plugin's config (client-plugins.json): the fold a session starts with,
 // until a toggle (chat.toggle_thinking_fold / chat.toggle_tool_fold) saves
@@ -33,8 +43,12 @@ SurfaceConfig ParseSurfaceConfig(const nlohmann::json& config);
 
 class Surface final : public plugins::ChatSurface {
 public:
-    // `ui` (may be null: nothing persisted) keeps the fold toggles.
-    Surface(SurfaceConfig config, plugins::HostUi* ui);
+    // `ui` (may be null: nothing persisted) keeps the fold toggles; `link`
+    // (may be null) is pointed at this surface for its lifetime.
+    Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link = nullptr);
+    ~Surface() override;
+    Surface(const Surface&) = delete;
+    Surface& operator=(const Surface&) = delete;
     std::vector<plugins::DeclaredAction> Actions() const override;
     std::unique_ptr<plugins::ChatPane> Make(plugins::ChatHost& host, const std::string& tab_id,
                                             const Theme& theme) override;
@@ -43,11 +57,14 @@ public:
     void Attach(Pane* pane);
     void Detach(Pane* pane);
     void ToggleFold(Pane& origin, bool thinking);
+    // Tab `tab_id`'s pane; null before its first frame.
+    Pane* PaneFor(const std::string& tab_id) const;
     int fold_thinking() const { return fold_thinking_; }
     int fold_tools() const { return fold_tools_; }
 
 private:
     plugins::HostUi* ui_;
+    std::shared_ptr<SurfaceLink> link_;
     SurfaceConfig config_;   // as configured: what a saved toggle was made over
     int fold_thinking_;
     int fold_tools_;
@@ -66,6 +83,9 @@ public:
 
     // A transient line on this tab.
     void Notice(const std::string& text);
+    // Copies `source` to the clipboard and says how it went; `missing` is
+    // the notice when there is nothing to copy.
+    void Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing);
     ChatView& view() { return view_; }
     const std::string& tab_id() const { return tab_id_; }
 
@@ -80,6 +100,24 @@ private:
     const Theme& theme_;
     ChatView view_;
     std::vector<LiveTextStreamSlot> streams_;
+};
+
+// `/copy`: the focused tab's row cursor row (or newest reply) -- chat.copy's
+// key as a command -- and `/copy N`, the N-th newest reply.
+class CopyCommand final : public plugins::ClientCommand {
+public:
+    CopyCommand(std::shared_ptr<SurfaceLink> link, plugins::FocusProvider* focus)
+        : link_(std::move(link)), focus_(focus) {}
+    std::string_view name() const override { return "copy"; }
+    std::string_view summary() const override {
+        return "copy the focused row, or the newest reply (/copy N: the N-th newest)";
+    }
+    bool read_only() const override { return true; }
+    bool Run(const std::vector<std::string>& positional, const std::string& raw) override;
+
+private:
+    std::shared_ptr<SurfaceLink> link_;
+    plugins::FocusProvider* focus_;
 };
 
 }  // namespace minimal::client::chat_view
