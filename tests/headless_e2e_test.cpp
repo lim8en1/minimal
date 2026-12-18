@@ -1378,7 +1378,7 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
             }
             return true;
         },
-        /*until_idle=*/true);
+        /*on_handle=*/nullptr, /*until_idle=*/true);
 
     CHECK(status.ok());
     CHECK(turns_at_idle == 2);  // the command's turn, then the one its result woke
@@ -1438,6 +1438,34 @@ TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
 
     const auto started = std::chrono::steady_clock::now();
     const auto run = RunClient(fixture, {"-p", "run it in the background"}, 30s,
+                               [](pid_t pid, const std::filesystem::path& out) {
+                                   REQUIRE(WaitForOutput(out, "launched"));
+                                   kill(pid, SIGINT);
+                               });
+    CHECK(run.exit_code == 4);
+    CHECK(std::chrono::steady_clock::now() - started < 20s);
+    CHECK(fixture.sessions->size() == 0);
+    const std::string session_id = SessionIdFrom(run);
+    REQUIRE_FALSE(session_id.empty());
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (fixture.background_tasks.CountRunning(session_id) > 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(20ms);
+    }
+    CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
+}
+
+TEST_CASE("an interrupted minimal -p /command ends its session and exits cancelled",
+          "[headless][background][command]") {
+    // The command path ran without the cancel wiring: Ctrl-C killed the
+    // client and left the session, and the work its turn started, running.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<SubmitsTurnCommand>());
+    ScriptDetached(fixture, "sleep 60");
+    fixture.Start();
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto run = RunClient(fixture, {"-p", "/ask"}, 30s,
                                [](pid_t pid, const std::filesystem::path& out) {
                                    REQUIRE(WaitForOutput(out, "launched"));
                                    kill(pid, SIGINT);

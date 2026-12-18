@@ -554,8 +554,13 @@ public:
     // to the server's SessionIdleEvent, as RunTurn's `until_idle` -- for a
     // prompt command whose turn starts detached work. `on_event` returning
     // false still ends it (headless does at a turn that started none).
+    // `on_handle`: as RunTurn's. Cancel interrupts the session's turn -- the
+    // one the command submitted, once it runs -- and Terminate ends the
+    // session, whichever phase the command is in.
     grpc::Status RunCommand(const std::string& session_id, const CommandOptions& options,
                             const std::function<bool(const v1::ServerEvent&)>& on_event,
+                            const std::function<void(const std::shared_ptr<TurnHandle>&)>&
+                                on_handle = nullptr,
                             bool until_idle = false);
     // Opens the stream and ATTACHES without submitting a turn -- what a client
     // owes a subagent child announced by SubagentStartedEvent. Attaching
@@ -590,8 +595,17 @@ private:
         bool terminate_pending = false;
     };
 
+    // Builds the control a run's TurnHandle shares, hands the handle to
+    // `on_handle`, then stores `stream` and delivers whatever the handle
+    // latched in between. RunTurn and RunCommand both.
+    std::shared_ptr<TurnControl> PublishTurnControl(
+        const std::string& session_id,
+        grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>* stream,
+        const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle);
+
 public:
-    // Cancels the turn of the RunTurn call that produced this handle. The
+    // Cancels the turn of the RunTurn (or RunCommand) call that produced this
+    // handle. The
     // server ends the turn with a TurnCompletedEvent carrying
     // STOP_REASON_CANCELLED; RunTurn keeps reading until it arrives. Safe to
     // call before the turn's stream exists (the cancel is remembered and
