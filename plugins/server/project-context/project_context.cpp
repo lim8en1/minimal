@@ -166,11 +166,15 @@ namespace {
 
 class ProjectContextContributor final : public minimal::agent::ContextContributor {
 public:
-    explicit ProjectContextContributor(ProjectContextSettings settings)
-        : settings_(std::move(settings)) {}
+    ProjectContextContributor(ProjectContextSettings settings,
+                              const config::ProjectTrustQuery* trust)
+        : settings_(std::move(settings)), trust_(trust) {}
 
     std::optional<minimal::agent::ContextSection> Contribute(
         const minimal::agent::ContextRequest& request) override {
+        // Untrusted: silent here. Core's trust notice names the file
+        // (describe_project_content), once per session, with the fix.
+        if (trust_ != nullptr && !trust_->Allows(request.project_root)) return std::nullopt;
         // Absence is the normal state and silent; a file that exists but
         // cannot be read is worth one warning -- the operator wrote
         // instructions and got silence.
@@ -198,13 +202,14 @@ public:
 
 private:
     ProjectContextSettings settings_;
+    const config::ProjectTrustQuery* trust_;
 };
 
 }  // namespace
 
 std::shared_ptr<agent::ContextContributor> MakeProjectContextContributor(
-    ProjectContextSettings settings) {
-    return std::make_shared<ProjectContextContributor>(std::move(settings));
+    ProjectContextSettings settings, const config::ProjectTrustQuery* trust) {
+    return std::make_shared<ProjectContextContributor>(std::move(settings), trust);
 }
 
 }  // namespace minimal::project_context

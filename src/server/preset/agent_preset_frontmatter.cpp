@@ -97,6 +97,7 @@ bool IsKnownKey(const std::string& key) {
         {"mode", 0},          {"disable", 0},       {"hidden", 0},
         {"color", 0},         {"steps", 0},         {"tool_config", 0},
         {"parameters", 0},    {"tool_choice", 0},
+        {"context_contributors", 0},
     };
     return kKnown.count(key) != 0;
 }
@@ -217,6 +218,53 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node) {
         }
     }
     return extras;
+}
+
+// context_contributors: {enable: [...]} or {disable: [...]}. Present-vs-absent
+// is semantic for `enable` (`enable: []` = no sections at all), so it is an
+// optional, not an empty list. Both at once is refused: "exactly these, minus
+// some of them" is a shorter `enable`, and accepting it would leave a reader
+// guessing which list wins.
+config::ContextContributorSelection DecodeContextContributors(const YAML::Node& node) {
+    config::ContextContributorSelection result;
+    const YAML::Node block = node["context_contributors"];
+    if (!block) return result;
+    if (!block.IsMap()) {
+        throw std::runtime_error(
+            "agent preset: context_contributors must be a map: {enable: [...]} or "
+            "{disable: [...]}");
+    }
+    const auto names = [](const YAML::Node& list, const std::string& key) {
+        if (!list.IsSequence()) {
+            throw std::runtime_error("agent preset: context_contributors." + key +
+                                     " must be a list of plugin names");
+        }
+        std::vector<std::string> out;
+        for (const auto& item : list) {
+            if (!item.IsScalar() || item.as<std::string>().empty()) {
+                throw std::runtime_error("agent preset: context_contributors." + key +
+                                         " must contain non-empty plugin names");
+            }
+            out.push_back(item.as<std::string>());
+        }
+        return out;
+    };
+    for (const auto& entry : block) {
+        const std::string key = entry.first.as<std::string>();
+        if (key == "enable") {
+            result.enable = names(entry.second, key);
+        } else if (key == "disable") {
+            result.disable = names(entry.second, key);
+        } else {
+            throw std::runtime_error("agent preset: unknown context_contributors field '" + key +
+                                     "' (enable or disable)");
+        }
+    }
+    if (result.enable && block["disable"]) {
+        throw std::runtime_error(
+            "agent preset: context_contributors takes enable OR disable, not both");
+    }
+    return result;
 }
 
 // tool_config: {<namespace>: {...}} -- per-tool plugin configuration, carried
@@ -373,6 +421,7 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     }
     result.extra_parameters = DecodeExtraParameters(node);
     result.tool_config = DecodeToolConfig(node);
+    result.context_contributors = DecodeContextContributors(node);
 
     result.body = parsed.body;
     return result;

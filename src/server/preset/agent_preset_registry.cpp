@@ -455,6 +455,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.color = raw.color;
     preset.steps = raw.steps;
     preset.tool_choice_required = raw.tool_choice_required;
+    preset.context_contributors = raw.context_contributors;
     // Plugin prompt appendices (preloaded skill bodies) join below, once the
     // preset's permission models are bound -- they read them.
     preset.system_prompt = raw.body;

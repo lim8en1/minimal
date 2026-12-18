@@ -95,6 +95,8 @@ std::string JoinContextSections(std::vector<RenderedContextSection> sections);
 // settings.json context_contributors: {disabled: [plugin names],
 // max_bytes_per_section}.
 using ContextContributorSettings = config::ContextContributorSettings;
+// A preset's narrowing of that set (AgentPreset::context_contributors).
+using ContextContributorSelection = config::ContextContributorSelection;
 
 // Additive: every plugin may register any number of contributors. Sections
 // render by declared priority, then registration order (plugins.json load
@@ -126,9 +128,14 @@ public:
 
     // Every enabled contributor's section, rendered, in registration order
     // with its priority (the caller merges in core sections and orders).
-    std::vector<RenderedContextSection> RenderSections(const ContextRequest& request) const;
+    // Enabled = not in the operator's `disabled` AND allowed by the session's
+    // preset `selection`; a name the selection lists that no registered
+    // contributor carries is logged (a typo, or the plugin is not running).
+    std::vector<RenderedContextSection> RenderSections(
+        const ContextRequest& request, const ContextContributorSelection& selection = {}) const;
     // RenderSections, ordered and joined; "" when none contributed.
-    std::string Render(const ContextRequest& request) const;
+    std::string Render(const ContextRequest& request,
+                       const ContextContributorSelection& selection = {}) const;
 
 private:
     struct Entry {
