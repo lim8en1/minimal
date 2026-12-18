@@ -290,7 +290,8 @@ void minimal_plugin_check_config(const nlohmann::json& config,
                 continue;
             }
         }
-        const auto probe = minimal::plugins::ProbeHttp(source.url, bearer, timeout, context.cancelled);
+        const auto probe = minimal::plugins::ProbeHttp(
+            source.url, bearer.empty() ? "" : "Bearer " + bearer, timeout, context.cancelled);
         if (!probe.ok) {
             report.Fail(at + (probe.status == 401 || probe.status == 403 ? "api_key" : "url"),   // NOLINT(readability-magic-numbers): HTTP status codes
                         probe.problem);

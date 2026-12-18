@@ -28,7 +28,7 @@ const auto kNever = [] { return false; };
 TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
     {
         test::LoopbackHttpServer server({Response(200, R"({"data": []})")});
-        const auto probe = plugins::ProbeHttp(server.url("/v1/x"), "k", 2s, kNever);
+        const auto probe = plugins::ProbeHttp(server.url("/v1/x"), "Bearer k", 2s, kNever);
         CHECK(probe.ok);
         CHECK(probe.body.contains("data"));
         CHECK_THAT(server.requests().at(0), ContainsSubstring("Authorization: Bearer k"));

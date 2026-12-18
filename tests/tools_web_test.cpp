@@ -21,6 +21,7 @@
 #include "fetch_tool.hpp"
 #include "html_text.hpp"
 #include "loopback_http_server.hpp"
+#include "temp_dir.hpp"
 #include "search_tool.hpp"
 #include "url_policy.hpp"
 #include "web_settings.hpp"
@@ -846,6 +847,71 @@ TEST_CASE("ParseWebSettings: a fractional or absurdly large value is refused, ne
     CHECK_THROWS_WITH(
         ParseWebSettings(nlohmann::json{{"fetch", {{"max_redirects", 4294967297LL}}}}),
         ContainsSubstring("fetch.max_redirects: must be at most"));
+}
+
+// Basic credentials come from the secret store: a literal `alice:s3cret` in
+// the config reads as a typo'd `alice:` reference scheme and is refused.
+struct BasicSecret {
+    minimal::testing::TempDir dir;
+    config::SecretResolver resolver{dir.path() / "secrets.json"};
+
+    WebSettings Parse(const std::string& api_url, const std::string& value,
+                      const char* auth = "basic") {
+        std::ofstream(dir.path() / "secrets.json")
+            << nlohmann::json{{"searx", {{"value", value}}}}.dump();
+        return ParseWebSettings(
+            {{"search", {{"api_url", api_url}, {"auth", auth}, {"api_key", "secret:searx"}}}},
+            &resolver);
+    }
+};
+
+TEST_CASE("ParseWebSettings: search.auth is bearer or basic, and basic needs a key",
+          "[tools_web][settings]") {
+    using Catch::Matchers::ContainsSubstring;
+    const nlohmann::json url = "http://example.com/search";
+    BasicSecret secret;
+    CHECK(ParseWebSettings({{"search", {{"api_url", url}}}}).search_auth == SearchAuth::kBearer);
+    CHECK(secret.Parse(url, "u:p").search_auth == SearchAuth::kBasic);
+    CHECK_THROWS_WITH(ParseWebSettings({{"search", {{"api_url", url}, {"auth", "digest"}}}}),
+                      ContainsSubstring("search.auth"));
+    CHECK_THROWS_WITH(ParseWebSettings({{"search", {{"api_url", url}, {"auth", "basic"}}}}),
+                      ContainsSubstring("search.auth: basic needs search.api_key"));
+}
+
+TEST_CASE("SearchAuthorization: the key as Bearer, or user:password as padded Basic",
+          "[tools_web][settings]") {
+    BasicSecret secret;
+    const auto header = [&](const std::string& value, const char* auth = "basic") {
+        return SearchAuthorization(secret.Parse("http://example.com/", value, auth));
+    };
+    CHECK(SearchAuthorization(ParseWebSettings({{"search", {{"api_url", "http://e.com/"}}}})).empty());
+    CHECK(header("k", "bearer") == "Bearer k");
+    CHECK(header("alice:s3cret") == "Basic YWxpY2U6czNjcmV0");
+    // Every padding length: 2, 1 and 0 '=' characters.
+    CHECK(header("a:") == "Basic YTo=");
+    CHECK(header("ab:c") == "Basic YWI6Yw==");
+    CHECK(header("abc:") == "Basic YWJjOg==");
+}
+
+TEST_CASE("web_search: basic auth reaches the backend; a key with no ':' is refused unsent",
+          "[tools_web][search]") {
+    using Catch::Matchers::ContainsSubstring;
+    LoopbackServer server({HttpResponseOf(
+        200, "OK", "application/json", R"({"results":[{"title":"T","url":"https://e.com"}]})")});
+    BasicSecret secret;
+    auto ctx = Context();
+    const auto ok = MakeWebSearchTool(secret.Parse(server.url(), "alice:s3cret"), net::HttpClient{})
+                        ->execute({{"query", "q"}}, ctx);
+    CHECK_FALSE(ok.is_error);
+    CHECK_THAT(server.requests().at(0),
+               ContainsSubstring("Authorization: Basic YWxpY2U6czNjcmV0"));
+
+    const auto bad = MakeWebSearchTool(secret.Parse(server.url(), "nocolon"), net::HttpClient{})
+                         ->execute({{"query", "q"}}, ctx);
+    CHECK(bad.is_error);
+    CHECK_THAT(bad.content_text, ContainsSubstring("user:password"));
+    CHECK(bad.content_text.find("nocolon") == std::string::npos);   // the secret is never echoed
+    CHECK(server.requests().size() == 1);
 }
 
 TEST_CASE("tools-web: web_search is registered only with a search backend",
