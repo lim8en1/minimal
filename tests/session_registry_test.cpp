@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -488,6 +489,63 @@ TEST_CASE(
 
     fixture.registry->TerminateAll();
     CHECK(router.SubscriptionEntriesForTesting() == 0);
+}
+
+TEST_CASE("session_messages: every session, a subagent too, can be messaged undeclared",
+          "[session_registry][signals]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    agent::SignalRouter router;
+    fixture.options.signal_router = &router;
+    fixture.options.session_messages = true;
+    fixture.Build();
+
+    // Neither declares a selector: a TUI session declares none, a spawn never.
+    fixture.registry->Create(Params("top"));
+    auto child = Params("child");
+    child.parent_session_id = "top";
+    fixture.registry->Create(std::move(child));
+
+    CHECK(router.DeliverInternal("top", "child", "status?") == agent::SignalDelivery::kDelivered);
+    CHECK(router.DeliverInternal("child", "top", "done") == agent::SignalDelivery::kDelivered);
+
+    // A declared selector keeps its place beside the default, without a
+    // second subscription entry.
+    auto declared = Params("declared");
+    declared.signal_router = &router;
+    declared.signal_selectors = {"sessions"};
+    fixture.registry->Create(std::move(declared));
+    CHECK(router.SubscriptionEntriesForTesting() == 3);
+    // Before `router` goes: the registry unsubscribes what it terminates.
+    fixture.registry->TerminateAll();
+}
+
+TEST_CASE("session_messages off: only declared subscriptions receive",
+          "[session_registry][signals]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    agent::SignalRouter router;
+    fixture.options.signal_router = &router;
+    fixture.Build();
+
+    fixture.registry->Create(Params("quiet"));
+    CHECK(router.DeliverInternal("x", "quiet", "hi") == agent::SignalDelivery::kNoSubscriber);
+    fixture.registry->TerminateAll();
+}
+
+TEST_CASE("LiveSessionIds lists the open sessions", "[session_registry]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+
+    fixture.registry->Create(Params("a"));
+    fixture.registry->Create(Params("b"));
+    auto ids = fixture.registry->LiveSessionIds();
+    std::sort(ids.begin(), ids.end());
+    CHECK(ids == std::vector<std::string>{"a", "b"});
+
+    fixture.registry->Terminate("a");
+    CHECK(fixture.registry->LiveSessionIds() == std::vector<std::string>{"b"});
 }
 
 TEST_CASE("sessions are independent", "[session_registry]") {

@@ -22,9 +22,11 @@
 // Find returning null means the host does not offer the seam (an embedded or
 // test harness); degrade, do not error.
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "minimal/llm/provider.hpp"
 #include "minimal/session/session_reader.hpp"
@@ -41,6 +43,25 @@ struct SessionLlm {
     // contract and shared across sessions through ProviderInstanceCache.
     std::shared_ptr<llm::LlmProvider> provider;
     std::string model;  // ChatRequest::model
+};
+
+// One session as SessionSupportService::ListSessions reports it.
+struct SessionListing {
+    std::string session_id;
+    std::string parent_session_id;  // empty: a top-level session
+    std::string name;
+    std::string project_root;
+    std::string agent_preset;
+    std::int64_t updated_at_unix_ms = 0;  // last activity
+    bool live = false;                    // open in this server now
+};
+
+struct SessionListQuery {
+    std::optional<std::string> project_root;  // nullopt: every project
+    bool live_only = true;
+    // Stored sessions grow without bound; a stored listing stops at this many
+    // (newest activity first). <= 0: no bound. A live listing is the open set.
+    int limit = 0;
 };
 
 class SessionSupportService {
@@ -79,6 +100,14 @@ public:
     // name -- a user's choice is never clobbered by a generated title (the
     // same protection the free default-name rule's `name = ''` guard gives it).
     virtual bool RenameSession(const std::string& session_id, const std::string& name) = 0;
+
+    // Sessions -- subagents included, each with its parent -- newest activity
+    // first: the open ones (live_only), or the stored ones with each marked
+    // live when it is open. Empty when the host cannot list (a test harness).
+    virtual std::vector<SessionListing> ListSessions(const SessionListQuery& query) {
+        (void)query;
+        return {};
+    }
 };
 
 }  // namespace minimal::agent

@@ -48,6 +48,7 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       reaper_config_(options.reaper) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
+    session_messages_ = options.session_messages;
     if (!options.small_model.empty()) ApplySmallModel(options.small_model);
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
@@ -219,9 +220,22 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     } guard{*this, session_id};
 
     // Read before params is moved from.
-    SignalRouter* const signal_router = params.signal_router;
-    const std::vector<std::string> signal_selectors = std::move(params.signal_selectors);
+    SignalRouter* signal_router = params.signal_router;
+    std::vector<std::string> signal_selectors = std::move(params.signal_selectors);
     const bool resume = params.resume;
+    // The default subscription (settings.json session_messages): here, in
+    // the one funnel, so a subagent -- whose spawn declares nothing -- can be
+    // messaged by its parent like any session. It does not force
+    // wake_on_injection the way a declared subscription does: a signal is
+    // user text, which wakes an idle worker on its own (wake_policy.hpp), so
+    // background_wake keeps governing background results.
+    if (session_messages_ && signal_router_ != nullptr) {
+        signal_router = signal_router_;
+        if (std::find(signal_selectors.begin(), signal_selectors.end(),
+                      kInternalSignalSource) == signal_selectors.end()) {
+            signal_selectors.emplace_back(kInternalSignalSource);
+        }
+    }
 
     // S5.3: same funnel, same reasoning -- a producer that built its own
     // permission_checker (an advised session) owns its own timeout policy, so
@@ -477,6 +491,14 @@ std::shared_ptr<Session> SessionRegistry::Find(const std::string& session_id) co
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = sessions_.find(session_id);
     return it == sessions_.end() ? nullptr : it->second;
+}
+
+std::vector<std::string> SessionRegistry::LiveSessionIds() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> ids;
+    ids.reserve(sessions_.size());
+    for (const auto& [id, session] : sessions_) ids.push_back(id);
+    return ids;
 }
 
 std::size_t SessionRegistry::ChildCount(const std::string& parent_id) const {

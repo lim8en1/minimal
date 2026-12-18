@@ -100,6 +100,11 @@ public:
         // left its entry behind for the life of the process). Optional: unset
         // (tests) means no signal cleanup runs.
         SignalRouter* signal_router = nullptr;
+        // settings.json session_messages: every session this funnel creates
+        // subscribes to the internal "sessions" source on top of what its
+        // request declared -- subagents included, which declare nothing.
+        // Needs signal_router; off (tests) leaves subscriptions as declared.
+        bool session_messages = false;
         // small_model (settings.json): a <provider>/<model> reference resolved
         // ONCE against providers.json and the shared provider cache and stamped
         // into the loop config, so every session compacts on it. Empty or
@@ -192,6 +197,8 @@ public:
                                             std::optional<int> max_turns_override = std::nullopt);
 
     std::shared_ptr<Session> Find(const std::string& session_id) const;
+    // Every session open in this process, subagents included, in no order.
+    std::vector<std::string> LiveSessionIds() const;
 
     // The model -> provider path every session uses. Borrowed by
     // SessionSupportService so a plugin-configured model lands on the same
@@ -275,6 +282,7 @@ private:
     plugins::HostRegistries registries_;
     const commands::ProjectCommandSource* project_commands_ = nullptr;
     SignalRouter* signal_router_ = nullptr;
+    bool session_messages_ = false;
     tools::ToolRegistry& tools_;
     ProviderResolver resolver_;
     SessionObserverRegistry& observers_;

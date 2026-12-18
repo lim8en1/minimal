@@ -172,14 +172,15 @@ struct SessionParams {
     // Pre-rendered signal-channel context (each subscribed channel's
     // instructions), composed by the session service from the router and
     // APPENDED to project_context by the registry's create funnel. Empty for
-    // sessions with no subscriptions -- which is every subagent, since
-    // subagents cannot subscribe. Travels alongside signal_router and
+    // sessions with no declared subscriptions -- every subagent among them
+    // (a spawn declares none). Travels alongside signal_router and
     // signal_selectors below as one group: all three are populated together
     // by ApplySignals and consumed together by CreateResolved.
     std::string signal_context;
     // Borrowed; outlives every session. Set by ApplySignals only when the request
-    // declared selectors and a router is configured; null otherwise --
-    // including every subagent, since subagents cannot subscribe.
+    // declared selectors and a router is configured; null otherwise.
+    // CreateResolved adds the default "sessions" subscription on top
+    // (SessionRegistry::Options::session_messages), subagents included.
     // CreateResolved uses this to register the session's subscriptions
     // atomically with making it findable (inside the same registry-mutex
     // critical section as the sessions_ insertion), closing the window
