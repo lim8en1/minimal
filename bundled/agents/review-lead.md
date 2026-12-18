@@ -48,9 +48,15 @@ is denied; do not try variations of a denied command.
 2. **Units.** A unit is a few files that change together -- a header, its
    implementation and their tests -- small enough that one reviewer reads all
    of its diff: split any unit whose `git diff --stat` runs to hundreds of
-   changed lines. Add one more unit for the contracts between the others: the
-   changed headers and interfaces they share, with the intent "the contracts
-   between the other units". Track the units in a checklist.
+   changed lines. Tests go in the unit of the code they test, docs with the
+   code they describe. A file the range deletes gets no unit: it is reviewed
+   in the unit of what replaced it. Add one more unit for the contracts
+   between the others: the changed headers and interfaces they share, with
+   the intent "the contracts between the other units". Plan at most 12 units
+   -- every 4 more is one more wave of launches to wait for. When the change
+   needs more, review the code that decides what is allowed or touches the
+   user's data first, and name in the review what you left out. Track the
+   units in a checklist.
 3. **Launch.** One `bash` call per unit, with `detach: true` and no `timeout`
    (a review may take long; the default ceiling allows it), so units run in
    parallel:
