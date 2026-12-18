@@ -79,14 +79,15 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
     context.set_deadline(In(kCreateDeadline));
     v1::CreateSessionRequest request;
     if (!options.resume_session_id.empty()) {
-        // Resume: the stored session keeps its name, preset, and project_root.
+        // Resume: the stored session keeps its name and project_root.
         // Sending them would be refused server-side, so they are not sent.
         request.set_session_id(options.resume_session_id);
     } else {
         request.set_project_root(options.project_root);
-        request.set_agent_preset(options.agent_preset);
         request.set_name(options.name);
     }
+    // Sent either way: on a resume, a named preset replaces the stored one.
+    request.set_agent_preset(options.agent_preset);
     // Sent either way -- see CreateOptions::model.
     request.set_model(options.model);
     request.set_run_mode(options.run_mode);
@@ -630,21 +631,22 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
     context.set_deadline(In(kCreateDeadline));
     v1::CreateSessionRequest request;
     if (!opts.resume_session_id.empty()) {
-        // RESUME of a stored session: the stored row governs name, agent_preset
-        // and project_root, and the server REJECTS a resume carrying any of
-        // them (SessionServiceImpl::ResumeSession) -- only the id (and the
-        // client-owned run_mode) go out. Mirrors the headless --resume path;
-        // the TUI's picker resume rides the same branch. Skipping this step
-        // and only naming the bidi was the "picked a past session, then
+        // RESUME of a stored session: the stored row governs name and
+        // project_root, and the server REJECTS a resume carrying either --
+        // so the id goes out in their place. Mirrors the headless --resume
+        // path; the TUI's picker resume rides the same branch. Skipping this
+        // step and only naming the bidi was the "picked a past session, then
         // typing did nothing" bug: OpenSession resolves its id against the
         // LIVE registry only, answered NOT_FOUND, and the dead stream
         // swallowed every prompt.
         request.set_session_id(opts.resume_session_id);
     } else {
         request.set_project_root(opts.project_root);
-        request.set_agent_preset(opts.agent_preset);
         request.set_name(opts.name);
     }
+    // Sent either way: on a resume, a named preset replaces the stored one --
+    // the way back into a session whose stored preset was deleted.
+    request.set_agent_preset(opts.agent_preset);
     request.set_run_mode(opts.run_mode);
     // Sent either way -- see CreateOptions::model/signals. A /model choice
     // staged on a sessionless tab rides these; dropping them here silently

@@ -199,14 +199,16 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
 }
 
 session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest& request) {
-    // The stored row governs name, agent_preset and project_root: a resumed
-    // session keeps the identity and confinement boundary it was created
-    // with. Rejecting a conflicting field beats silently ignoring it.
-    // run_mode is the exception -- a property of the CLIENT, not the session.
-    if (!request.name.empty() || !request.agent_preset.empty() || !request.project_root.empty()) {
+    // The stored row governs name and project_root: a resumed session keeps
+    // the identity and confinement boundary it was created with. Rejecting a
+    // conflicting field beats silently ignoring it. run_mode is a property of
+    // the CLIENT, not the session. agent_preset and model are choices the
+    // resume may make: a session whose stored preset was since deleted is
+    // otherwise unopenable, its transcript stranded.
+    if (!request.name.empty() || !request.project_root.empty()) {
         throw LaunchError(Code::kInvalidArgument,
-                          "resume carries session_id (and run_mode) only; the stored session "
-                          "keeps its name, agent_preset, and project_root");
+                          "resume cannot change a session's name or project_root; the stored "
+                          "session keeps both");
     }
     const auto stored = ReadRow(context, request.session_id);
     if (!stored) {
@@ -227,7 +229,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     SessionParams params;
     params.session_id = stored->session_id;
     params.name = stored->name;
-    params.agent_preset = stored->agent_preset;
+    params.agent_preset = request.agent_preset.empty() ? stored->agent_preset : request.agent_preset;
     params.project_root = stored->project_root;
     params.run_mode_override = request.run_mode;
     params.resume = true;
@@ -261,19 +263,28 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     } catch (const std::exception& e) {
         // NO ROLLBACK: the row is the user's existing session. The failure
         // (the stored preset no longer resolves, its provider kind is gone) is
-        // reported and the transcript survives.
+        // reported and the transcript survives; a resume naming another
+        // preset (or model) is the way back in.
         context.logger.warn("resume of session {} failed: {}", stored->session_id, e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
     }
 
-    // The request's model now governs; make the row say so, so the NEXT
-    // model-less resume keeps this choice. Only after construction succeeded,
-    // and best-effort like the runtime persistence.
+    // The request's model and preset now govern; make the row say so, so the
+    // NEXT resume that names neither keeps these choices. Only after
+    // construction succeeded, and best-effort like the runtime persistence.
     if (request_model) {
         try {
             context.db.UpdateSessionModel(stored->session_id, request_model->str());
         } catch (const std::exception& e) {
             context.logger.warn("resume of session {}: persisting model override failed: {}",
+                                stored->session_id, e.what());
+        }
+    }
+    if (!request.agent_preset.empty() && request.agent_preset != stored->agent_preset) {
+        try {
+            context.db.UpdateSessionAgentPreset(stored->session_id, request.agent_preset);
+        } catch (const std::exception& e) {
+            context.logger.warn("resume of session {}: persisting agent preset failed: {}",
                                 stored->session_id, e.what());
         }
     }
