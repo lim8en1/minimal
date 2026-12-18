@@ -17,6 +17,8 @@ namespace minimal::client::app {
 // distinguish "the model finished" from "it was cut off" from "the call failed".
 enum ExitCode {
     kOk = 0,
+    kRefused = 1,     // `minimal plugin call|subscribe`: the plugin turned the call
+                      // down -- `minimal plugin`'s code for a refused operation
     kTruncated = 2,   // max_tokens / stop_sequence: output is incomplete
     kModelError = 3,  // an ErrorEvent reached us
     kCancelled = 4,
