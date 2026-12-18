@@ -59,8 +59,9 @@ struct LaunchContext {
 };
 
 // A new session (session_id empty) or a RESUME of a stored one (session_id
-// set). A resume carries only session_id, run_mode, model and signals: the
-// stored row governs name, agent_preset and project_root.
+// set). A resume carries only session_id, run_mode, model, agent_preset and
+// signals: the stored row governs name and project_root, and agent_preset
+// unless the resume names one.
 struct LaunchRequest {
     std::string session_id;
     std::string name;

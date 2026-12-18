@@ -50,8 +50,9 @@ public:
         // ALLOW_ONLY explicitly, because it has no human to answer a prompt.
         v1::PermissionRunMode run_mode = v1::PERMISSION_RUN_MODE_UNSPECIFIED;
         // Non-empty means RESUME this stored session instead of creating a new
-        // one. The stored row's name/preset/project_root govern, so the three
-        // fields above are not sent with it; only run_mode still applies.
+        // one. The stored row's name/project_root govern, so those are not
+        // sent with it; agent_preset (like model) is, and replaces the stored
+        // preset when set.
         std::string resume_session_id;
         // Signal subscriptions ("ci/build.completed", "sessions", ...). Sent
         // either way -- like run_mode, a property of this invocation, never of
@@ -75,8 +76,8 @@ public:
 
         // Creates a fresh session -- or, when opts.resume_session_id is set,
         // RESUMES that stored session (CreateSession carries the id; the
-        // stored row's name/preset/project_root govern, so the other identity
-        // fields must stay empty) -- and names the bidi with a ClientEvent
+        // stored row's name/project_root govern, so those are not sent) --
+        // and names the bidi with a ClientEvent
         // carrying the id and an empty Attach{} payload (the documented
         // no-work naming mechanism; a payload-less event draws the server's
         // "no payload" warning), so the stream is attached even before the

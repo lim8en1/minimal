@@ -2764,7 +2764,7 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
         grpc::ClientContext context;
         v1::CreateSessionRequest request;
         request.set_session_id(session_id);
-        request.set_agent_preset("main");  // the stored preset governs
+        request.set_project_root((fixture.dir / "work").string());  // the stored root governs
         v1::CreateSessionResponse response;
         const auto status = fixture.stub->CreateSession(&context, request, &response);
         CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
@@ -2794,6 +2794,39 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
         const auto status = ResumeOverWire(*fixture.stub, child.session_id, &response);
         CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
     }
+}
+
+TEST_CASE("a session whose stored preset was deleted resumes on a preset the resume names",
+          "[session_service][resume]") {
+    // Without this a deleted preset stranded its sessions: every resume
+    // re-resolved the stored name and failed, and nothing could name another.
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("hi"));
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("orphaned", std::nullopt,
+                                               (fixture.dir / "work").string(), "deleted");
+
+    v1::CreateSessionResponse response;
+    {
+        const auto status = ResumeOverWire(*fixture.stub, row.session_id, &response);
+        CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+        CHECK(fixture.db->GetSession(row.session_id)->agent_preset == "deleted");  // untouched
+    }
+
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_session_id(row.session_id);
+    request.set_agent_preset("main");
+    REQUIRE(fixture.stub->CreateSession(&context, request, &response).ok());
+    CHECK(response.session().session_id() == row.session_id);
+    CHECK(response.session().agent_preset() == "main");
+
+    // Durable: the next plain resume reopens on the named preset.
+    fixture.sessions->Terminate(row.session_id);
+    WaitForTerminated(*fixture.sessions, row.session_id);
+    v1::CreateSessionResponse again;
+    REQUIRE(ResumeOverWire(*fixture.stub, row.session_id, &again).ok());
+    CHECK(again.session().agent_preset() == "main");
 }
 
 TEST_CASE("resume repairs a transcript torn mid-tool-sequence", "[session_service][resume]") {

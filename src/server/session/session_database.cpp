@@ -929,6 +929,20 @@ bool SessionDatabase::UpdateSessionSubagentModel(const std::string& session_id,
     return sqlite3_changes(db_) == 1;
 }
 
+bool SessionDatabase::UpdateSessionAgentPreset(const std::string& session_id,
+                                               const std::string& agent_preset) {
+    std::lock_guard lock(mu_);
+    // No updated_at touch, same reasoning as UpdateSessionModel.
+    Stmt update(db_, "UPDATE sessions SET agent_preset = ? WHERE id = ?;",
+                "failed to update session agent preset");
+    sqlite3_bind_text(update.stmt, 1, agent_preset.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.stmt, 2, session_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(update.stmt) != SQLITE_DONE) {
+        ThrowSqliteError(db_, "failed to update session agent preset");
+    }
+    return sqlite3_changes(db_) == 1;
+}
+
 bool SessionDatabase::IsExplicitlyNamed(const std::string& session_id) const {
     std::lock_guard lock(mu_);
     CachedStmt query(db_, prepared_,

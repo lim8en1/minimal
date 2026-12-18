@@ -272,6 +272,12 @@ public:
     bool UpdateSessionSubagentModel(const std::string& session_id,
                                     const std::optional<std::string>& model);
 
+    // Replaces the preset a resume reopens the session with: a resume naming a
+    // preset (the stored one deleted, or simply a different choice) makes that
+    // choice stick for the next resume too. No updated_at touch, same
+    // reasoning as UpdateSessionModel. Returns false for an unknown id.
+    bool UpdateSessionAgentPreset(const std::string& session_id, const std::string& agent_preset);
+
     // True when the session was created WITH an explicit name
     // (CreateSessionRequest.name) rather than receiving the free default or a
     // later observer title. The rename seam consults this so an LLM titler can
