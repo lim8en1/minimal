@@ -282,6 +282,20 @@ TEST_CASE("DrainAndReap kills a group that ignores the stop request after the gr
     CHECK(WTERMSIG(outcome.wait_status) == SIGKILL);
 }
 
+TEST_CASE("DrainAndReap keeps reading while a stopped child winds down", "[sidecar][drain]") {
+    // A child that answers SIGTERM by writing more than a pipe holds: with
+    // nobody reading, it blocked until the grace ended and was killed, and
+    // what it wrote was lost.
+    const auto started = std::chrono::steady_clock::now();
+    const auto outcome = RunToCompletion(
+        "trap 'head -c 300000 /dev/zero; exit 0' TERM; sleep 60 & wait", 200);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(outcome.timed_out);
+    CHECK(elapsed < kTerminateGrace);
+    CHECK(outcome.sinks[0].total >= 300000);
+    CHECK(WIFEXITED(outcome.wait_status));
+}
+
 TEST_CASE("DrainAndReap honors the stop check (cancellation)", "[sidecar][drain]") {
     std::atomic<bool> stop_now{false};
     // Flip the stop flag shortly after the child starts.

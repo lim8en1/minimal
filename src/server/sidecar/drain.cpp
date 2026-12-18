@@ -180,6 +180,18 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         fcntl(fd, F_SETNOSIGPIPE, 1);  // EPIPE instead of SIGPIPE where the OS allows
 #endif
     }
+    // One chunk read from an output pipe, into its sink.
+    const auto feed = [&](std::size_t i, std::string_view view) {
+        switch (outcome.sinks[i].mode) {
+            case PipeSink::Mode::kCapped:
+                capped[i].Append(view);
+                if (outcome.sinks[i].emit) outcome.sinks[i].emit(view);
+                break;
+            default:
+                FeedSink(outcome.sinks[i], view);
+                break;
+        }
+    };
     bool any_open = !open.empty();
     // idle_after_reap_ms > 0 only: PEEK at the shell each slice -- waitid with
     // WNOWAIT reports "exited (status ready)" WITHOUT reaping, so the pid
@@ -256,16 +268,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                 const ssize_t n = read(proc.parent_fds[i].get(), chunk, sizeof(chunk));
                 if (n > 0) {
                     got_data = true;
-                    const std::string_view view(chunk, static_cast<std::size_t>(n));
-                    switch (outcome.sinks[i].mode) {
-                        case PipeSink::Mode::kCapped:
-                            capped[i].Append(view);
-                            if (outcome.sinks[i].emit) outcome.sinks[i].emit(view);
-                            break;
-                        default:
-                            FeedSink(outcome.sinks[i], view);
-                            break;
-                    }
+                    feed(i, std::string_view(chunk, static_cast<std::size_t>(n)));
                 } else if (n == 0 || errno != EINTR) {
                     open[i] = false;  // EOF (or a persistent error): this pipe is done
                 }
@@ -376,10 +379,40 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     // grace to wind down (a headless `minimal -p` cancels its turn on the
     // server; SIGKILL straight away left that turn running with nobody
     // attached). What is still alive after it is killed.
+    //
+    // The pipes are read through the grace: a child that writes on its way out
+    // would otherwise block on a full pipe until the grace ends (and be
+    // killed), and what it wrote would be lost.
+    const auto pump = [&] {
+        std::vector<pollfd> poll_fds;
+        std::vector<std::size_t> index_by_slot;
+        for (std::size_t i = 0; i < outcome.sinks.size(); ++i) {
+            if (!open[i] || outcome.sinks[i].mode == PipeSink::Mode::kSource) continue;
+            poll_fds.push_back(pollfd{proc.parent_fds[i].get(), POLLIN, 0});
+            index_by_slot.push_back(i);
+        }
+        const int rc = poll(poll_fds.empty() ? nullptr : poll_fds.data(),
+                            static_cast<nfds_t>(poll_fds.size()),
+                            static_cast<int>(kReapPollInterval.count()));
+        if (rc <= 0) return;
+        char chunk[kPipeReadChunkBytes];
+        for (std::size_t slot = 0; slot < poll_fds.size(); ++slot) {
+            if (!(poll_fds[slot].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            const std::size_t i = index_by_slot[slot];
+            const ssize_t n = read(proc.parent_fds[i].get(), chunk, sizeof(chunk));
+            if (n > 0) {
+                feed(i, std::string_view(chunk, static_cast<std::size_t>(n)));
+            } else if (n == 0 || errno != EINTR) {
+                open[i] = false;
+            }
+        }
+    };
     bool group_left = outcome.detached_grandchild;
     if (!reaped && !outcome.reap_error) {
-        reaped = RequestStop(proc.pid, &status, &outcome.reap_error);
-        group_left = group_left || (reaped && killpg(proc.pid, 0) == 0);
+        const StopResult stop = RequestStop(proc.pid, &status, pump);
+        reaped = stop.reaped;
+        outcome.reap_error = stop.reap_error;
+        group_left = group_left || stop.group_left;
     }
     if ((!reaped && !outcome.reap_error) || group_left) {
         KillProcessGroup(proc.pid);

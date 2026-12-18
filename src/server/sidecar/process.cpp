@@ -163,40 +163,46 @@ bool ReapAfterKill(pid_t pid) {
     return false;
 }
 
-bool RequestStop(pid_t pid, int* status, bool* reap_error) {
+StopResult RequestStop(pid_t pid, int* status, const std::function<void()>& wait_slice) {
     if (killpg(pid, SIGTERM) != 0) kill(pid, SIGTERM);
-    bool reaped = false;
+    StopResult result;
     const auto deadline = std::chrono::steady_clock::now() + kTerminateGrace;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (!reaped) {
+        if (!result.reaped) {
             const pid_t rc = waitpid(pid, status, WNOHANG);
             if (rc == pid) {
-                reaped = true;
+                result.reaped = true;
             } else if (rc < 0 && errno != EINTR) {
-                *reap_error = true;
-                return false;
+                result.reap_error = true;
+                return result;
             }
         }
         // Done once the leader is reaped and no member of its group remains;
         // the group id cannot be reused while a member is alive.
-        if (reaped && killpg(pid, 0) != 0) return true;
-        poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
+        if (result.reaped && killpg(pid, 0) != 0) return result;
+        if (wait_slice) {
+            wait_slice();
+        } else {
+            poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
+        }
     }
-    return reaped;
+    // The last probe found a member alive (or the leader unreaped, which
+    // holds the id on its own).
+    result.group_left = result.reaped;
+    return result;
 }
 
 bool TerminateGroup(pid_t pid) {
     // Ask first, then force: what is left after the grace is killed.
     int status = 0;
-    bool reap_error = false;
-    const bool reaped = RequestStop(pid, &status, &reap_error);
-    if (reap_error) {
+    const StopResult stop = RequestStop(pid, &status);
+    if (stop.reap_error) {
         ForgetPgid(pid);
         return true;  // ECHILD: gone already
     }
-    if (reaped) {
+    if (stop.reaped) {
         // The leader exited; a member that outlived the grace is killed.
-        if (killpg(pid, 0) == 0) killpg(pid, SIGKILL);
+        if (stop.group_left) killpg(pid, SIGKILL);
         ForgetPgid(pid);
         return true;
     }
@@ -239,7 +245,11 @@ bool Child::TerminateAfter(std::chrono::milliseconds grace) {
         if (std::chrono::steady_clock::now() >= deadline) break;
         poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
     }
-    return Terminate();  // SIGKILL the group, bounded reap, forget the pgid
+    const pid_t pid = pid_.exchange(-1);
+    if (pid <= 0) return true;
+    const bool killed = ReapAfterKill(pid);
+    ForgetPgid(pid);
+    return killed;
 }
 
 std::string ResolveOnPath(const std::string& name) {

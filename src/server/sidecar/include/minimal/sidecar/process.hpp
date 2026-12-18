@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -137,10 +138,23 @@ void KillProcessGroup(pid_t pid);
 // Asks the process group to stop: SIGTERM to the group (the pid alone in the
 // fork-to-setsid window), then waits up to kTerminateGrace for the leader to
 // be reaped and the whole group to be gone. `*status` receives the leader's
-// wait status when it was reaped. Returns whether the leader was reaped; the
-// caller SIGKILLs whatever is left. `*reap_error`: waitpid failed (ECHILD) --
-// nothing is ours to reap, and the status is meaningless.
-bool RequestStop(pid_t pid, int* status, bool* reap_error);
+// wait status when it was reaped. The caller SIGKILLs what is left:
+//   reaped      -- the leader was reaped;
+//   group_left  -- a member outlived the grace (probed while the group still
+//                  held its id, so the caller never re-probes an id that may
+//                  have been reused once the group was gone);
+//   reap_error  -- waitpid failed (ECHILD): nothing is ours to reap, and the
+//                  status is meaningless.
+// `wait_slice`, when given, replaces the plain sleep between probes and must
+// return within about kReapPollInterval: DrainAndReap reads the pipes there,
+// so a child writing on its way out is not blocked on a full pipe until the
+// grace ends, and what it wrote is kept.
+struct StopResult {
+    bool reaped = false;
+    bool group_left = false;
+    bool reap_error = false;
+};
+StopResult RequestStop(pid_t pid, int* status, const std::function<void()>& wait_slice = {});
 
 // SIGKILL the process group, then bounded-reap: WNOHANG polling for up to
 // 5 s (a D-state child never becomes reapable, and a blocking waitpid would
@@ -159,11 +173,12 @@ bool ReapAfterKill(pid_t pid);
 void TrackPgid(pid_t pid);
 void ForgetPgid(pid_t pid);
 
-// The whole end-of-life for a child that is still ours: SIGKILL its group,
-// bounded reap, and unregister its pgid -- the pair every owner used to spell
-// out by hand (and which, split, leaves a stale pgid that pid reuse turns into
-// a wrong-target kill at process exit). True when the child was reaped (or was
-// already gone); false when it outlived the post-kill budget (a D-state child).
+// The whole end-of-life for a child that is still ours: RequestStop (SIGTERM,
+// a grace), SIGKILL what is left, bounded reap, and unregister its pgid -- the
+// steps every owner used to spell out by hand (and which, split, leave a stale
+// pgid that pid reuse turns into a wrong-target kill at process exit). True
+// when the child was reaped (or was already gone); false when it outlived the
+// post-kill budget (a D-state child).
 // The pgid is forgotten either way. Call only while the pid is still ours --
 // never after an external waitpid reaped it, when the number may be recycled.
 bool TerminateGroup(pid_t pid);
@@ -220,8 +235,10 @@ public:
     bool Signal(int sig);
 
     // Waits up to `grace` for the child to exit on its own (after a Signal), then
-    // Terminate()s whatever is left. Never signals a pid that is no longer our
-    // child. True when the child is gone (exited within the grace, or reaped).
+    // SIGKILLs whatever is left -- the caller's signal and this grace were the
+    // ask, so no second SIGTERM and grace (Terminate's) follow. Never signals a
+    // pid that is no longer our child. True when the child is gone (exited
+    // within the grace, or reaped).
     bool TerminateAfter(std::chrono::milliseconds grace);
 
 private:
