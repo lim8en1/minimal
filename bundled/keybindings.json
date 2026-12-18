@@ -23,6 +23,7 @@
   "panel.focus.prev": "ctrl+alt+p",
   "tab.close": "ctrl+w",
   "chat.load_older": "pageup",
+  "notice.dismiss": "alt+x",
   "turn.cancel": "escape",
   "turn.background": "alt+b",
   "session.pause": "alt+p",

@@ -527,6 +527,9 @@ CommandNotice NoticeFromCommandResult(const v1::CommandResult& result) {
     CommandNotice notice;
     notice.message = result.message();
     notice.is_error = result.status() == v1::COMMAND_STATUS_ERROR;
+    // A failed command stays readable until closed; a CANCELLED one (the
+    // user's own decline or interrupt) is neither an error nor persistent.
+    notice.persistent = notice.is_error;
     notice.display = result.display();
     notice.view_hint = result.view_hint();
     return notice;

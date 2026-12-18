@@ -229,6 +229,10 @@ struct KeyContext {
     // The tab whose tab-bar cell is at screen (x, y), "" for none: a left
     // press there focuses it. Null: the tab bar takes no clicks.
     std::function<std::string(int x, int y)> tab_at;
+    // Whether screen (x, y) is on the persistent notice's [x]: a left press
+    // there closes it. Null: the notice takes no clicks (notice.dismiss
+    // still closes it).
+    std::function<bool(int x, int y)> notice_close_at;
 };
 
 // The global-keybinding CatchEvent body (app.cpp's with_keys), as a function

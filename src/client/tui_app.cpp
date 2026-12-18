@@ -602,7 +602,8 @@ KeyContext TuiApp::MakeKeyContext() {
             auto* editor = prompt_editors_.Editor(tab);
             return editor != nullptr && editor->Claims(event);
         },
-        [this](int x, int y) { return frame_renderer_->TabAt(x, y); }};
+        [this](int x, int y) { return frame_renderer_->TabAt(x, y); },
+        [this](int x, int y) { return frame_renderer_->NoticeCloseAt(x, y); }};
 }
 
 void TuiApp::StartBackground() {

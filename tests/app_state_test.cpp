@@ -1932,6 +1932,60 @@ TEST_CASE("HandleGlobalKey: an idle Escape clears a lingering notice, but only "
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
 }
 
+TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persistent notice",
+          "[app_state][keybinding_dispatch][notice]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    // A refused resume errors the tab -- the OnError path, a persistent notice.
+    const auto tab = app.ResumeTab("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.persistent_notice.has_value();
+    }));
+
+    const auto keys = minimal::client::Keybindings::Parse(R"({"notice.dismiss": "alt+x"})");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    bool on_close = false;   // whether (x, y) is on the [x], as the renderer would say
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr, nullptr,
+        [](const ftxui::Event&) { return false; },
+        nullptr,
+        [&](int, int) { return on_close; }};
+
+    // The key closes it, and is consumed only while there was one to close.
+    const auto alt_x = ftxui::Event::Special("\x1b" "x");
+    CHECK(minimal::client::HandleGlobalKey(ctx, alt_x));
+    CHECK_FALSE(app.GetDetails(tab).persistent_notice.has_value());
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, alt_x));
+
+    // A left press on the [x] closes the next one; a press elsewhere does not.
+    app.SendChatTurn("01ARZ3NDEKTSV4RRFFQ69G5FAV", "hello?");   // "cannot send": persistent
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.persistent_notice.has_value();
+    }));
+    ftxui::Mouse mouse;
+    mouse.button = ftxui::Mouse::Left;
+    mouse.motion = ftxui::Mouse::Pressed;
+    const auto press = ftxui::Event::Mouse("", mouse);
+    on_close = false;
+    minimal::client::HandleGlobalKey(ctx, press);
+    CHECK(app.GetDetails(tab).persistent_notice.has_value());
+    on_close = true;
+    CHECK(minimal::client::HandleGlobalKey(ctx, press));
+    CHECK_FALSE(app.GetDetails(tab).persistent_notice.has_value());
+}
+
 TEST_CASE("HandleGlobalKey: an open suggestion list gets Tab before a "
           "focused plugin panel claims it",
           "[app_state][keybinding_dispatch]") {

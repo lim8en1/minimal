@@ -476,9 +476,16 @@ public:
                 request.detail = std::move(detail);
                 request.options = {"run", "cancel"};
                 const auto answer = context.confirmations().RequestConfirmation(request);
-                if (answer.chosen_option != "run") {
+                // A declined prompt is the user's choice (Cancelled: shown
+                // transiently); NO answer means the turn was cancelled or the
+                // session is going away -- reported, as the dispatcher's own
+                // confirmation does.
+                if (!answer.answered()) {
                     return CommandResult::Error("/" + spec_.name +
                                                 " was not confirmed; nothing was run");
+                }
+                if (answer.chosen_option != "run") {
+                    return CommandResult::Cancelled("/" + spec_.name + " cancelled; nothing was run");
                 }
             }
 
@@ -494,8 +501,8 @@ public:
 
             for (const auto& source : spec_.sources) {
                 if (cancelled()) {
-                    return CommandResult::Error("/" + spec_.name +
-                                                " was cancelled; nothing was submitted");
+                    return CommandResult::Cancelled("/" + spec_.name +
+                                                    " was cancelled; nothing was submitted");
                 }
                 std::vector<std::string> argv;
                 if (source.use_shell) {
@@ -538,8 +545,9 @@ public:
                 RunOutcome run =
                     RunProcess(argv, cwd, source.timeout_seconds, cap_bytes, cancelled);
                 if (run.cancelled) {
-                    return CommandResult::Error("/" + spec_.name + " was cancelled while source '" +
-                                                source.name + "' ran; nothing was submitted");
+                    return CommandResult::Cancelled("/" + spec_.name +
+                                                    " was cancelled while source '" + source.name +
+                                                    "' ran; nothing was submitted");
                 }
                 if (run.exceeded_cap) {
                     if (source.on_exceed == CapAction::Fail) {
@@ -558,9 +566,14 @@ public:
                                      " tokens. Submit the composed prompt anyway?";
                     request.options = {"submit", "cancel"};
                     const auto answer = context.confirmations().RequestConfirmation(request);
-                    if (answer.chosen_option != "submit") {
+                    if (!answer.answered()) {
                         return CommandResult::Error("output cap confirmed nothing; nothing was "
                                                     "submitted");
+                    }
+                    if (answer.chosen_option != "submit") {
+                        return CommandResult::Cancelled("/" + spec_.name +
+                                                        " cancelled at the output cap; nothing "
+                                                        "was submitted");
                     }
                     // Submit the FIRST run's output, already bounded by the
                     // cap and kept by RunProcess on the cap path: a second,
@@ -632,8 +645,8 @@ public:
                 return CommandResult::Error("the composed prompt is empty; nothing was submitted");
             }
             if (!spec_.sources.empty() && cancelled()) {
-                return CommandResult::Error("/" + spec_.name +
-                                            " was cancelled; nothing was submitted");
+                return CommandResult::Cancelled("/" + spec_.name +
+                                                " was cancelled; nothing was submitted");
             }
 
             // The ONE sanctioned path: the composed text becomes the turn itself,

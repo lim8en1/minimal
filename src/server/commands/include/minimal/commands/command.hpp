@@ -43,7 +43,12 @@ enum class CommandDisplay {
 };
 
 struct CommandResult {
-    enum class Status { kOk, kError };
+    // kCancelled: the user chose not to go ahead (declined a prompt the
+    // command asked, or interrupted it) and nothing happened. Neither a
+    // success -- for a PromptShorthandCommand kOk MEANS a turn was submitted
+    // (submitted_turn below) -- nor a failure the user has to read later: a
+    // client shows it transiently, never as a persistent error.
+    enum class Status { kOk, kError, kCancelled };
 
     Status status = Status::kOk;
     std::string message;
@@ -70,6 +75,12 @@ struct CommandResult {
     static CommandResult Error(std::string message) {
         CommandResult result;
         result.status = Status::kError;
+        result.message = std::move(message);
+        return result;
+    }
+    static CommandResult Cancelled(std::string message) {
+        CommandResult result;
+        result.status = Status::kCancelled;
         result.message = std::move(message);
         return result;
     }

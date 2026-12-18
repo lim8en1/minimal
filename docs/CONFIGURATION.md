@@ -680,8 +680,16 @@ renames it). Bundled actions (see `bundled/keybindings.json`):
 number the tab bar shows), `group.previous`, `group.next`, `jump.attention`,
 `session.picker`, `agent.picker`, `model.picker`,
 `permission.cycle`, `panel.focus.next`, `panel.focus.prev`,
-`tab.close`, `chat.load_older`, `turn.cancel`, `turn.background`, `session.pause`,
-`app.quit`.
+`tab.close`, `chat.load_older`, `notice.dismiss` (`alt+x`: closes the error
+notice, like clicking its `[x]`), `turn.cancel`, `turn.background`,
+`session.pause`, `app.quit`.
+
+Notices above the prompt come in two kinds. A **temporary** one (a command's
+result, a cancelled command) clears itself once you carry on working. An
+**error** (a failed command, a turn's provider/gateway error, a lost stream,
+a transcript that keeps failing to refresh) is **persistent**: it stays,
+marked `[x]`, until you close it -- so a failure that happened while you were
+away is still there to read.
 The prompt editor and the chat view declare their own actions, bound the same
 way -- the bundled editor: `prompt.newline`, `prompt.undo`, `prompt.redo`,
 `prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,

@@ -284,8 +284,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                         std::fputs(result.message().c_str(), stdout);
                         if (result.message().back() != '\n') std::fputc('\n', stdout);
                     }
-                    return result.status() == minimal::v1::COMMAND_STATUS_ERROR ? kModelError
-                                                                                : kOk;
+                    // Cancelled too: a script asked for the command's effect
+                    // and did not get it.
+                    return result.status() == minimal::v1::COMMAND_STATUS_OK ? kOk
+                                                                             : kModelError;
                 }
             }
         }
@@ -389,7 +391,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     std::fputs(result.message().c_str(), stdout);
                     if (result.message().back() != '\n') std::fputc('\n', stdout);
                 }
-                if (result.status() == minimal::v1::COMMAND_STATUS_ERROR) outcome.saw_error = true;
+                // Cancelled counts: the run did not do what was asked.
+                if (result.status() != minimal::v1::COMMAND_STATUS_OK) outcome.saw_error = true;
                 submitted_turn = result.submitted_turn();
                 return true;
             });

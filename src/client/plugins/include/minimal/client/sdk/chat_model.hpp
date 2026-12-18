@@ -275,11 +275,16 @@ struct CommandNotice {
     v1::CommandDisplay display = v1::COMMAND_DISPLAY_STATUS;
     std::string view_hint;
     // Counts down in SessionState::TickNotice; the notice clears itself at
-    // zero. Every construction site (NoticeFromCommandResult, OnError's and
-    // OnSendFailed's and NoteRefreshFailed's aggregate-inits) leaves this at
-    // its default -- there is exactly one lifetime policy, not one per call
-    // site.
+    // zero. Every construction site leaves this at its default -- one
+    // countdown policy for every TEMPORARY notice.
     int ticks_remaining = kNoticeTicksDefault;
+    // A failure the user has to be able to read later (a turn's gateway
+    // error, a failed command): besides the temporary line it is kept in the
+    // tab's persistent slot until the user closes it ([x], notice.dismiss).
+    // The countdown, a newer temporary notice, and a new submit never clear
+    // it -- the scenario is coming back to an errored tab after the line
+    // timed out. Errors only; a user's own cancellation is not one.
+    bool persistent = false;
     // When the notice was raised -- the kNoticeMinVisible floor.
     std::chrono::steady_clock::time_point shown_at = std::chrono::steady_clock::now();
 };
