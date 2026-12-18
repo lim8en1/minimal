@@ -31,8 +31,9 @@ namespace {
 // The disposition is the load-bearing half of the unread-payload fix: the
 // poll→write window can never be closed by gating alone.
 struct ScopedSignalIgnore {
-    ScopedSignalIgnore() { std::signal(SIGPIPE, SIG_IGN); }
-    ~ScopedSignalIgnore() { std::signal(SIGPIPE, SIG_DFL); }
+    ScopedSignalIgnore() : previous(std::signal(SIGPIPE, SIG_IGN)) {}
+    ~ScopedSignalIgnore() { std::signal(SIGPIPE, previous); }
+    void (*previous)(int);
 };
 
 // A temp dir whose lifetime is the scope; hook scripts and their side-effect
