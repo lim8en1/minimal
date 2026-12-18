@@ -426,71 +426,13 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         return outcome.exit_code;
     };
 
-    if (options.command) {
-        minimal::client::SessionClient::CommandOptions invocation;
-        invocation.name = options.command->name;
-        invocation.positional = options.command->positional;
-        invocation.raw = options.command->raw;
-        // No human is attached, so a confirmation cannot be answered -- the same
-        // situation AllowOnly exists for on the permission side, and the same
-        // answer: decline, and say so, rather than block on a prompt nobody can
-        // see. --dangerously-bypass says "assume yes" here too, consistently.
-        invocation.on_confirm = [&options](const minimal::v1::ConfirmationRequest& request) {
-            if (!options.bypass) return std::string();
-            return request.options_size() > 0 ? request.options(0) : std::string();
-        };
-
-        // One stream for the command AND the turn it may submit (RunCommand
-        // follows it to its TurnCompletedEvent), so a prompt command's turn is
-        // observed -- output, exit code, structured result -- exactly as if
-        // `-p` had been given the composed prompt directly.
-        //
-        // KNOWN LIMITATION: SIGINT/SIGTERM is wired to RunTurn's TurnHandle,
-        // which only a turn STARTED by this process produces -- a signal here
-        // kills the process rather than cancelling the run server-side.
-        bool submitted_turn = false;
-        bool command_failed = false;
-        const auto command_status = client.RunCommand(
-            created.session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
-                if (!event.has_command_result()) return on_turn_event(event);
-                const auto& result = event.command_result();
-                submitted_turn = result.submitted_turn();
-                // Cancelled counts: the run did not do what was asked.
-                if (result.status() != minimal::v1::COMMAND_STATUS_OK) command_failed = true;
-                if (options.jsonl) {
-                    PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
-                } else if (!result.message().empty()) {
-                    // A command that answers with text (/help) -- its message
-                    // IS the output. A prompt command's "submitted ..." note,
-                    // a failure, or anything in result mode is narrative:
-                    // stdout stays the turn's output (or the result alone).
-                    const bool is_output = !options.result_only && !submitted_turn &&
-                                           result.status() == minimal::v1::COMMAND_STATUS_OK;
-                    std::FILE* sink = is_output ? stdout : stderr;
-                    std::fputs(result.message().c_str(), sink);
-                    if (result.message().back() != '\n') std::fputc('\n', sink);
-                }
-                return true;
-            },
-            // A prompt command's turn is a turn like any: detached work it
-            // starts keeps the run open until the session is idle (the
-            // on_turn_event above ends at a turn that started none).
-            /*until_idle=*/true);
-        if (submitted_turn) return finish(command_status);
-        if (!command_status.ok()) {
-            std::fprintf(stderr, "stream ended with an error: %s\n",
-                         command_status.error_message().c_str());
-            return kUnavailable;
-        }
-        return command_failed || outcome.saw_error ? kModelError : kOk;
-    }
-
-    // Wire SIGINT/SIGTERM to a protocol-level cancel before the turn starts.
-    // Before this point (connection, CreateSession) the default disposition
-    // applies: dying mid-setup is fine, there is no turn to abandon.
+    // Wire SIGINT/SIGTERM to a protocol-level cancel before the run starts:
+    // the turn's, or a command's and the turn it submits. Before this point
+    // (connection, CreateSession) the default disposition applies: dying
+    // mid-setup is fine, there is no turn to abandon.
     const bool cancel_wired = pipe(g_cancel_pipe) == 0;
     if (!cancel_wired) g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
-    // Published by the RunTurn thread through on_handle, then flagged
+    // Published by the run's thread through on_handle, then flagged
     // release-style: the watcher acquires the flag before reading the
     // shared_ptr. Polling the shared_ptr itself was a data race -- the
     // watcher thread read what the turn thread was writing, with only a
@@ -507,7 +449,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 n = read(g_cancel_pipe[0], &byte, 1);
             } while (n == -1 && errno == EINTR);
             if (n != 1 || byte != 'c') return;
-            // RunTurn publishes the handle before its first event; allow a
+            // The run publishes the handle before its first event; allow a
             // short window for that rather than dropping a cancel that raced
             // the turn's start.
             for (std::chrono::milliseconds waited{0};
@@ -536,21 +478,81 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             turn_handle = handle;
             turn_handle_ready.store(true, std::memory_order_release);
         };
-    const auto status = client.RunTurn(created.session_id, options.prompt, on_turn_event,
-                                       publish_turn_handle, /*until_idle=*/true);
-
-    if (cancel_wired) {
-        // Wake the watcher (it exits without cancelling on 'q') and take the
-        // signal disposition back down: past this point there is no turn to
-        // abandon, and a late signal should kill, not defer.
+    // Wakes the watcher (it exits without cancelling on 'q') and takes the
+    // signal disposition back down: past the run there is no turn to
+    // abandon, and a late signal should kill, not defer.
+    const auto unwire = [&] {
+        if (!cancel_wired) return;
         const char wake = 'q';
         const ssize_t ignored = write(g_cancel_pipe[1], &wake, 1);
         (void)ignored;
         cancel_watcher.join();
         RestoreDefaultHandlers();
         CloseCancelPipe();
+    };
+
+    if (options.command) {
+        minimal::client::SessionClient::CommandOptions invocation;
+        invocation.name = options.command->name;
+        invocation.positional = options.command->positional;
+        invocation.raw = options.command->raw;
+        // No human is attached, so a confirmation cannot be answered -- the same
+        // situation AllowOnly exists for on the permission side, and the same
+        // answer: decline, and say so, rather than block on a prompt nobody can
+        // see. --dangerously-bypass says "assume yes" here too, consistently.
+        invocation.on_confirm = [&options](const minimal::v1::ConfirmationRequest& request) {
+            if (!options.bypass) return std::string();
+            return request.options_size() > 0 ? request.options(0) : std::string();
+        };
+
+        // One stream for the command AND the turn it may submit (RunCommand
+        // follows it to its TurnCompletedEvent), so a prompt command's turn is
+        // observed -- output, exit code, structured result -- exactly as if
+        // `-p` had been given the composed prompt directly -- Ctrl-C
+        // included: the handle cancels the submitted turn and ends the
+        // session, whichever phase the command is in.
+        bool submitted_turn = false;
+        bool command_failed = false;
+        const auto command_status = client.RunCommand(
+            created.session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
+                if (!event.has_command_result()) return on_turn_event(event);
+                const auto& result = event.command_result();
+                submitted_turn = result.submitted_turn();
+                // Cancelled counts: the run did not do what was asked.
+                if (result.status() != minimal::v1::COMMAND_STATUS_OK) command_failed = true;
+                if (options.jsonl) {
+                    PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+                } else if (!result.message().empty()) {
+                    // A command that answers with text (/help) -- its message
+                    // IS the output. A prompt command's "submitted ..." note,
+                    // a failure, or anything in result mode is narrative:
+                    // stdout stays the turn's output (or the result alone).
+                    const bool is_output = !options.result_only && !submitted_turn &&
+                                           result.status() == minimal::v1::COMMAND_STATUS_OK;
+                    std::FILE* sink = is_output ? stdout : stderr;
+                    std::fputs(result.message().c_str(), sink);
+                    if (result.message().back() != '\n') std::fputc('\n', sink);
+                }
+                return true;
+            },
+            // A prompt command's turn is a turn like any: detached work it
+            // starts keeps the run open until the session is idle (the
+            // on_turn_event above ends at a turn that started none).
+            publish_turn_handle, /*until_idle=*/true);
+        unwire();
+        if (submitted_turn) return finish(command_status);
+        if (!command_status.ok()) {
+            std::fprintf(stderr, "stream ended with an error: %s\n",
+                         command_status.error_message().c_str());
+            return kUnavailable;
+        }
+        if (interrupted.load(std::memory_order_acquire)) return kCancelled;
+        return command_failed || outcome.saw_error ? kModelError : kOk;
     }
 
+    const auto status = client.RunTurn(created.session_id, options.prompt, on_turn_event,
+                                       publish_turn_handle, /*until_idle=*/true);
+    unwire();
     return finish(status);
 }
 

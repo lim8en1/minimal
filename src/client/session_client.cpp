@@ -386,6 +386,40 @@ SessionClient::SuggestPathsResult SessionClient::SuggestPathsForRoot(
     return result;
 }
 
+// Published (on the calling thread) before the first read so a cancel can
+// land at any point of the run. The stream is cleared before the run returns,
+// which turns every later Cancel into a no-op rather than a write on a
+// finished stream.
+std::shared_ptr<SessionClient::TurnControl> SessionClient::PublishTurnControl(
+    const std::string& session_id,
+    grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>* stream,
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle) {
+    auto control = std::make_shared<TurnControl>();
+    control->cancel_event.set_session_id(session_id);
+    control->cancel_event.mutable_cancel();
+    control->terminate_event.set_session_id(session_id);
+    control->terminate_event.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
+    if (on_handle) {
+        on_handle(std::make_shared<TurnHandle>(control, TurnHandle::Token{}));
+    }
+    std::lock_guard<std::mutex> lock(control->mu);
+    control->stream = stream;
+    // Deferred-cancel handoff: a Cancel published by on_handle (above) ran
+    // before the stream was stored and latched cancel_pending instead of
+    // no-op'ing. Deliver it now, BEFORE the first Read(), so the interrupt
+    // cannot be lost to the publication window.
+    if (control->cancel_pending && !stream->Write(control->cancel_event)) {
+        minimal::common::DefaultLogger().warn(
+            "deferred turn cancel could not be written (stream already dead)");
+    }
+    if (control->terminate_pending) {
+        stream->Write(control->terminate_event);
+        stream->WritesDone();
+        control->half_closed = true;
+    }
+    return control;
+}
+
 grpc::Status SessionClient::RunTurn(
     const std::string& session_id, const std::string& text,
     const std::function<bool(const ServerEvent&)>& on_event,
@@ -405,35 +439,7 @@ grpc::Status SessionClient::RunTurn(
         return stream->Finish();
     }
 
-    // Published (on THIS thread) before the first read so a cancel can land at
-    // any point of the turn. The handle is cleared before RunTurn returns,
-    // which turns every later Cancel into a no-op rather than a write on a
-    // finished stream.
-    auto control = std::make_shared<TurnControl>();
-    control->cancel_event.set_session_id(session_id);
-    control->cancel_event.mutable_cancel();
-    control->terminate_event.set_session_id(session_id);
-    control->terminate_event.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
-    if (on_handle) {
-        on_handle(std::make_shared<TurnHandle>(control, TurnHandle::Token{}));
-    }
-    {
-        std::lock_guard<std::mutex> lock(control->mu);
-        control->stream = stream.get();
-        // Deferred-cancel handoff: a Cancel published by on_handle (above)
-        // ran before the stream was stored and latched cancel_pending
-        // instead of no-op'ing. Deliver it now, BEFORE the first Read(), so
-        // the interrupt cannot be lost to the publication window.
-        if (control->cancel_pending && !stream->Write(control->cancel_event)) {
-            minimal::common::DefaultLogger().warn(
-                "deferred turn cancel could not be written (stream already dead)");
-        }
-        if (control->terminate_pending) {
-            stream->Write(control->terminate_event);
-            stream->WritesDone();
-            control->half_closed = true;
-        }
-    }
+    const auto control = PublishTurnControl(session_id, stream.get(), on_handle);
 
     v1::ServerEvent event;
     const auto closed = [&control] {
@@ -512,7 +518,8 @@ grpc::Status SessionClient::RunTurn(
 
 grpc::Status SessionClient::RunCommand(
     const std::string& session_id, const CommandOptions& options,
-    const std::function<bool(const v1::ServerEvent&)>& on_event, bool until_idle) {
+    const std::function<bool(const v1::ServerEvent&)>& on_event,
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle, bool until_idle) {
     grpc::ClientContext context;
     auto stream = stub_->OpenSession(&context);
 
@@ -534,14 +541,22 @@ grpc::Status SessionClient::RunCommand(
         return stream->Finish();
     }
 
+    const auto control = PublishTurnControl(session_id, stream.get(), on_handle);
+    const auto closed = [&control] {
+        std::lock_guard<std::mutex> lock(control->mu);
+        return control->half_closed;
+    };
+
     v1::ServerEvent event;
-    bool half_closed = false;
     // A prompt command's CommandResult (submitted_turn) is not the end: the
     // turn it queued runs next, and its events arrive on THIS stream. Stopping
     // at the CommandResult drained them unseen -- and a caller re-attaching
     // afterwards waited forever for a turn_completed already gone by.
     bool following_turn = false;
     while (stream->Read(&event)) {
+        // Read once per event: a Terminate() from another thread may close
+        // the write side at any point.
+        const bool half_closed = closed();
         if (!half_closed && event.has_confirmation_request()) {
             // Answered on the stream, mid-flight. The server's worker is blocked
             // in RequestConfirmation until this lands.
@@ -552,7 +567,8 @@ grpc::Status SessionClient::RunCommand(
             response->set_chosen_option(options.on_confirm
                                             ? options.on_confirm(event.confirmation_request())
                                             : std::string());
-            stream->Write(answer);
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (!control->half_closed) stream->Write(answer);
         }
 
         bool done = false;
@@ -576,14 +592,22 @@ grpc::Status SessionClient::RunCommand(
             done = !on_event(event) || terminal;
         }
         if (done && !half_closed) {
-            stream->WritesDone();
-            half_closed = true;
+            // Under the handle's mutex, as in RunTurn: a Cancel or Terminate
+            // from another thread is the stream's other writer.
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (!control->half_closed) stream->WritesDone();
+            control->half_closed = true;
             // Keep reading, for the same reason RunTurn does: half-closing
             // says we are done SENDING, and abandoning the read side would
             // wedge the server's writer mid-Write().
         }
     }
-    if (!half_closed) stream->WritesDone();
+    {
+        std::lock_guard<std::mutex> lock(control->mu);
+        if (!control->half_closed) stream->WritesDone();
+        control->half_closed = true;
+        control->stream = nullptr;
+    }
     return stream->Finish();
 }
 
