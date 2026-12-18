@@ -165,7 +165,17 @@ inline std::string PluginEndpointServiceName(std::string_view plugin_name) {
 class PluginSubscriptionSink {
 public:
     virtual ~PluginSubscriptionSink() = default;
-    virtual bool Push(std::string json_payload) = 0;
+    // One payload to the subscriber (JSON, or text a method offers -- see
+    // PluginCallResponse.payload). False once the subscriber is gone.
+    virtual bool Push(std::string payload) = 0;
+    // True once the subscriber is gone (or End ran): a producer with nothing
+    // to push for a while -- a watched session sitting idle -- polls this to
+    // stop instead of holding its resources until its next Push fails.
+    virtual bool Closed() const { return false; }
+    // Ends the subscription from the producer's side: the subscriber's
+    // stream completes normally once what was pushed is out. For a
+    // subscription with a natural end (peek's one turn). Idempotent.
+    virtual void End() {}
 };
 
 // What a plugin Provides under PluginEndpointServiceName(its own name) to

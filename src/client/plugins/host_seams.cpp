@@ -76,7 +76,7 @@ public:
         if (client_ == nullptr) return std::nullopt;
         const auto result = client_->PluginCall(plugin_name, method, json_payload);
         if (!result.status.ok()) return std::nullopt;
-        return result.json_payload;
+        return result.payload;
     }
 
     std::optional<v1::ListModelsResponse> ListModels(bool refresh_discovery,

@@ -2000,12 +2000,12 @@ TEST_CASE("the generic plugin channel dispatches PluginCall to the named endpoin
 
     const auto ping = client.PluginCall("fixture-endpoint", "ping", "1");
     REQUIRE(ping.status.ok());
-    CHECK(ping.json_payload == "{\"pong\":1}");
+    CHECK(ping.payload == "{\"pong\":1}");
 
     // Payloads are plugin-owned JSON; core transports, never interprets.
     const auto echo = client.PluginCall("fixture-endpoint", "echo.hello", "x");
     REQUIRE(echo.status.ok());
-    CHECK(echo.json_payload == "x/hello");
+    CHECK(echo.payload == "x/hello");
 
     // An unknown pair is NOT_FOUND, not an empty answer.
     const auto ghost = client.PluginCall("no-such-plugin", "ping", "1");
@@ -2017,7 +2017,7 @@ TEST_CASE("the generic plugin channel dispatches PluginCall to the named endpoin
     CHECK(boom.status.error_code() == grpc::StatusCode::INTERNAL);
     const auto after = client.PluginCall("fixture-endpoint", "ping", "2");
     REQUIRE(after.status.ok());
-    CHECK(after.json_payload == "{\"pong\":2}");
+    CHECK(after.payload == "{\"pong\":2}");
 }
 
 TEST_CASE("the generic plugin channel streams PluginSubscribe payloads",

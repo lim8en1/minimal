@@ -63,6 +63,7 @@ names. Configured in providers.json, not plugins.json
 | config-view | `/config [plugin]`: every plugin's `plugins.d` settings as an editable form (live/restart, pending changes), over core's `plugins` endpoint | [README](client/config-view/README.md) |
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
 | session-titler | LLM-generated session titles after turn 1. **Ships disabled** — enable in plugins.json | [README](server/session-titler/README.md) |
+| peek | watch a live session from a shell, read-only (`minimal plugin subscribe peek watch ...`) | [README](server/peek/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |
 | skills | `skill` tool + per-skill permission model (`plugin_permissions.skills`), per-preset listing and preloads | [README](server/skills/README.md) |
 | project-context | AGENTS.md / CLAUDE.md as the first context section of every session | [README](server/project-context/README.md) |

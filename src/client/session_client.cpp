@@ -288,7 +288,7 @@ SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plu
     PluginCallResult result;
     v1::PluginCallResponse response;
     result.status = stub_->PluginCall(&context, request, &response);
-    if (result.status.ok()) result.json_payload = response.json_payload();
+    if (result.status.ok()) result.payload = response.payload();
     return result;
 }
 
@@ -337,7 +337,7 @@ SubscribeOutcome SessionClient::PluginSubscribe(
     auto reader = stub->PluginSubscribe(&context, request);
     v1::PluginCallResponse response;
     while (reader->Read(&response)) {
-        if (on_payload && !on_payload(response.json_payload())) {
+        if (on_payload && !on_payload(response.payload())) {
             context.TryCancel();
             const grpc::Status cancel_status = reader->Finish();
             {
@@ -571,8 +571,7 @@ grpc::Status SessionClient::RunCommand(
 }
 
 grpc::Status SessionClient::Attach(const std::string& session_id,
-                                   const std::function<bool(const v1::ServerEvent&)>& on_event,
-                                   AttachRole role) {
+                                   const std::function<bool(const v1::ServerEvent&)>& on_event) {
     grpc::ClientContext context;
     auto stream = stub_->OpenSession(&context);
 
@@ -590,7 +589,7 @@ grpc::Status SessionClient::Attach(const std::string& session_id,
     v1::ServerEvent event;
     bool half_closed = false;
     while (stream->Read(&event)) {
-        if (!half_closed && role == AttachRole::kParticipant && event.has_plugin_prompt()) {
+        if (!half_closed && event.has_plugin_prompt()) {
             // Same headless rule as RunTurn's: a plugin prompt has no
             // headless answer, and a subagent asking on its own stream would
             // block this whole run's teardown on input that cannot come.

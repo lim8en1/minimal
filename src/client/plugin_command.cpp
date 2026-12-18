@@ -73,7 +73,7 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
                      result.status.error_message().c_str());
         return std::nullopt;
     }
-    auto answer = nlohmann::json::parse(result.json_payload, nullptr, /*allow_exceptions=*/false);
+    auto answer = nlohmann::json::parse(result.payload, nullptr, /*allow_exceptions=*/false);
     if (!answer.is_object()) {
         std::fprintf(stderr,
                      "minimal: the running server answered something unreadable -- editing the "

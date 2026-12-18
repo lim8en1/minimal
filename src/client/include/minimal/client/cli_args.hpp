@@ -42,12 +42,6 @@ struct HeadlessOptions {
     // Non-empty means resume this stored session instead of creating a new one.
     // Mutually exclusive with agent_preset: the stored session keeps its preset.
     std::string resume_session_id;
-    // --peek: watch this LIVE session's events without taking part -- no turn,
-    // no prompt answers, no cancel; leaving detaches. Its own action (Peek).
-    std::string peek_session_id;
-    // --follow (with --peek): keep watching across turns until the session
-    // ends, instead of stopping at the next turn_completed.
-    bool follow = false;
     // Signal subscriptions for the session, comma-separated selectors
     // ("ci/build.completed", "reminder", "sessions"). Validated server-side at
     // session start; works on resume too (subscriptions never persist).
@@ -73,7 +67,7 @@ struct HeadlessOptions {
 };
 
 struct ParsedArgs {
-    enum class Action { Tui, Headless, ListSessions, Peek, Usage, Version, Error };
+    enum class Action { Tui, Headless, ListSessions, Usage, Version, Error };
 
     Action action = Action::Tui;
     HeadlessOptions headless;

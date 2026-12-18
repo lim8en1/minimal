@@ -27,6 +27,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`) — `/mcp` is the `mcp` plugin's |
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir, project, and `.opencode/commands/`; opencode-syntax desugaring — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
 | `checklist` | Tool `checklist` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to |
+| `peek` | Watch a live session from a shell, read-only: `minimal plugin subscribe peek watch '{"session_id": …}'` (`follow`, `"format": "text"`), on core's `core.session_events`. See its README |
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
 | `cost-tracker` | Command `/cost`; startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to |
 | `session-titler` | Session observer that auto-titles sessions (~100 tokens/session spend). **Ships disabled** |
@@ -231,17 +232,19 @@ value is shown as `****`; a `secret:`/`env:` reference is shown as written.
 ### Calling a plugin from a shell: `minimal plugin call|subscribe`
 
 ```
-minimal plugin call <plugin> <method> [<json>]       # one PluginCall; prints the JSON answer
-minimal plugin subscribe <plugin> <method> [<json>]  # one PluginSubscribe; a JSON line per push
+minimal plugin call <plugin> <method> [<json>]       # one PluginCall; prints the answer
+minimal plugin subscribe <plugin> <method> [<json>]  # one PluginSubscribe; each push as sent
 ```
 
 Both reach the plugin's endpoint (or `.rpc` handler) through the running
 server — spawned if none runs, like `minimal -p` — so they work beside live
-sessions and see their state. The payload defaults to `{}`. `subscribe` runs
-until the server ends the stream or stdout closes, and prints every payload as
-sent -- a plugin's keep-alive lines too (cost-tracker's and checklist's
-`{"type":"heartbeat"}`), which a script filters. A refused call exits 1, no
-server 69. Example: the
+sessions and see their state. The arguments are JSON and default to `{}`; the
+answer is the plugin's -- JSON for most, or text where a method offers it (peek's
+`"format": "text"`) -- printed as sent, with a newline after a payload that does
+not end a line. `subscribe` runs until the plugin or server ends the stream or
+stdout closes, and prints every payload -- a plugin's keep-alive lines too
+(cost-tracker's and checklist's `{"type":"heartbeat"}`), which a script
+filters. A refused call exits 1, no server 69. Example: the
 cost of a running `-p` session (cost-tracker's README, "From a shell").
 
 ## Writing a third-party plugin

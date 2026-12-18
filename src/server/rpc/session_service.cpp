@@ -1079,7 +1079,7 @@ grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext* context,
         service != nullptr) {
         auto* endpoint = static_cast<plugins::PluginEndpoint*>(service);
         try {
-            response->set_json_payload(endpoint->Call(request->method(), request->json_payload()));
+            response->set_payload(endpoint->Call(request->method(), request->json_payload()));
             return grpc::Status::OK;
         } catch (const std::exception& e) {
             logger_.warn("plugin '{}' Call('{}') threw: {}", request->plugin_name(),
@@ -1113,7 +1113,7 @@ grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext* context,
                                                     request->method(), request->json_payload());
     switch (result.outcome) {
         case plugins::RpcOutcome::kOk:
-            response->set_json_payload(result.payload);
+            response->set_payload(result.payload);
             return grpc::Status::OK;
         case plugins::RpcOutcome::kNotFound:
             return grpc::Status(grpc::StatusCode::NOT_FOUND, result.error);
@@ -1316,11 +1316,11 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
         explicit WriterSink(grpc::ServerWriter<v1::PluginCallResponse>* writer)
             : writer_(writer) {}
 
-        bool Push(std::string json_payload) override {
+        bool Push(std::string payload) override {
             std::lock_guard<std::mutex> lock(mtx_);
             if (closed_.load(std::memory_order_acquire)) return false;
             v1::PluginCallResponse response;
-            response.set_json_payload(std::move(json_payload));
+            response.set_payload(std::move(payload));
             if (!writer_->Write(response)) {
                 closed_.store(true, std::memory_order_release);
                 cv_.notify_all();
@@ -1338,6 +1338,8 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
             cv_.notify_all();
         }
         bool closed() const { return closed_.load(std::memory_order_acquire); }
+        bool Closed() const override { return closed(); }
+        void End() override { Close(); }
 
         // Blocks the handler thread until Push()/Close() sets closed_, or
         // `timeout` elapses (the caller's IsCancelled() backstop, since that

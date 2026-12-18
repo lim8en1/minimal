@@ -72,12 +72,29 @@ EventBroadcaster::Handle EventBroadcaster::Subscribe() {
     return sub;
 }
 
+EventBroadcaster::Handle EventBroadcaster::SubscribeObserver() {
+    auto sub = std::make_shared<SubscriberState>();
+    {
+        std::lock_guard<std::mutex> lock(set_mutex_);
+        std::lock_guard<std::mutex> sub_lock(sub->mutex);
+        if (closed_) {
+            sub->closed = true;   // closed-and-empty: the reader exits at once
+            return sub;
+        }
+        TakeResyncLocked(*sub, "late_attach");
+        observers_.push_back(sub);
+    }
+    sub->cv.notify_one();
+    return sub;
+}
+
 void EventBroadcaster::Unsubscribe(const Handle& handle) {
     if (handle == nullptr) return;
     {
         std::lock_guard<std::mutex> lock(set_mutex_);
         std::erase_if(subscribers_,
                       [&handle](const Handle& h) { return h == handle; });
+        std::erase_if(observers_, [&handle](const Handle& h) { return h == handle; });
         std::lock_guard<std::mutex> sub_lock(handle->mutex);
         handle->closed = true;
     }
@@ -85,6 +102,16 @@ void EventBroadcaster::Unsubscribe(const Handle& handle) {
 }
 
 bool EventBroadcaster::Publish(v1::ServerEvent event) {
+    std::vector<Handle> observers;
+    {
+        std::lock_guard<std::mutex> lock(set_mutex_);
+        if (closed_) return false;
+        observers = observers_;
+    }
+    // Watchers first, each its own copy: the streams' share below may move
+    // the event. A watcher changes nothing about where the streams' copy goes.
+    for (auto& observer : observers) (void)Deliver(*observer, event);
+
     std::vector<Handle> targets;
     {
         std::lock_guard<std::mutex> lock(set_mutex_);
@@ -153,6 +180,27 @@ std::optional<v1::ServerEvent> EventBroadcaster::Pop(const Handle& handle) {
     return event;
 }
 
+std::optional<v1::ServerEvent> EventBroadcaster::PopFor(const Handle& handle,
+                                                        std::chrono::milliseconds wait,
+                                                        bool& ended) {
+    ended = false;
+    if (handle == nullptr) {
+        ended = true;
+        return std::nullopt;
+    }
+    std::unique_lock<std::mutex> lock(handle->mutex);
+    handle->cv.wait_for(lock, wait,
+                        [&] { return !handle->events.empty() || handle->closed; });
+    if (handle->events.empty()) {
+        ended = handle->closed;
+        return std::nullopt;
+    }
+    auto event = std::move(handle->events.front().event);
+    handle->bytes -= handle->events.front().bytes;
+    handle->events.pop_front();
+    return event;
+}
+
 std::optional<v1::ServerEvent> EventBroadcaster::TryPop(const Handle& handle) {
     if (handle == nullptr) return std::nullopt;
     std::lock_guard<std::mutex> lock(handle->mutex);
@@ -172,6 +220,7 @@ void EventBroadcaster::CloseAll() {
         backlog_.clear();
         backlog_bytes_ = 0;
         targets = subscribers_;
+        targets.insert(targets.end(), observers_.begin(), observers_.end());
         for (auto& sub : targets) {
             std::lock_guard<std::mutex> sub_lock(sub->mutex);
             sub->closed = true;

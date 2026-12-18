@@ -79,7 +79,6 @@ seeding): **[BUILD.md](BUILD.md)**.
 |---|---|
 | `-p, --print PROMPT` | headless one turn; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
 | `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
-| `--peek SESSION_ID` | watch a running session's events (`text` or `jsonl`) without taking part: no turn, no prompt answers, and leaving only detaches; stops at the next `turn_completed`, or with `--follow` when the session ends; never starts a server |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
@@ -102,12 +101,13 @@ client prints as `{"type": "event"}`.
 ```sh
 id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
 minimal --resume "$id"    # attach to the session (and its live subagents)
-minimal --peek "$id" --output-format jsonl | grep tool_execution   # watch it, read-only
+minimal plugin subscribe peek watch "{\"session_id\": \"$id\", \"format\": \"text\"}"   # watch it, read-only
 ```
 
 `minimal plugin call <plugin> <method> [<json>]` calls a plugin through the
-running server (spawning one if none runs) and prints its JSON answer;
-`minimal plugin subscribe ...` prints its pushes, one line each. The cost of a
+running server (spawning one if none runs) and prints its answer;
+`minimal plugin subscribe ...` prints its pushes as sent (JSON one per line, or
+the text a plugin offers). The cost of a
 `-p` run, live and final:
 
 ```sh
@@ -157,7 +157,7 @@ What ships in the box, every piece of it removable or replaceable:
 | Models | `provider-openai`, `provider-anthropic` |
 | Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `decision-advisor`\*, `session-titler`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
-| Other | `cost-tracker`, `opencode-compat` (reads an existing opencode setup) |
+| Other | `cost-tracker`, `peek` (watch a live session from a shell), `opencode-compat` (reads an existing opencode setup) |
 
 | | Client plugins |
 |---|---|

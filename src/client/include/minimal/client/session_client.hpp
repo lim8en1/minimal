@@ -493,7 +493,7 @@ public:
     // method / endpoint throw -- the message names which. `deadline` is the
     // UI's bound by default; a shell caller waiting on real work passes its own.
     struct PluginCallResult {
-        std::string json_payload;
+        std::string payload;   // the plugin's answer: JSON, or text a method offers
         grpc::Status status;
     };
     PluginCallResult PluginCall(const std::string& plugin_name, const std::string& method,
@@ -546,22 +546,14 @@ public:
     // same stream.
     grpc::Status RunCommand(const std::string& session_id, const CommandOptions& options,
                             const std::function<bool(const v1::ServerEvent&)>& on_event);
-    // What an attached stream may say after naming the session.
-    //   kParticipant: answers a plugin prompt UNAVAILABLE, the headless rule --
-    //     right for the client that owns the session's run (a subagent child
-    //     of this -p run), which would otherwise block its own teardown.
-    //   kObserver: writes nothing at all (--peek). The prompt belongs to
-    //     whoever owns the run; an observer answering it would steal it.
-    enum class AttachRole { kParticipant, kObserver };
     // Opens the stream and ATTACHES without submitting a turn -- what a client
-    // owes a subagent child announced by SubagentStartedEvent, and all a peek
-    // does. Attaching lifts the initial-attach guard; the session is otherwise
-    // untouched, so its events simply flow to `on_event`. Same read-to-end
+    // owes a subagent child announced by SubagentStartedEvent. Attaching
+    // lifts the initial-attach guard; the session is otherwise untouched, so
+    // its events simply flow to `on_event`. Same read-to-end
     // discipline as RunTurn: returning false from `on_event` half-closes and
     // drains. Closing DETACHES -- the session and its turn keep running.
     grpc::Status Attach(const std::string& session_id,
-                        const std::function<bool(const v1::ServerEvent&)>& on_event,
-                        AttachRole role = AttachRole::kParticipant);
+                        const std::function<bool(const v1::ServerEvent&)>& on_event);
 
 private:
     // Shared between RunTurn's thread (which reads) and a Cancel() caller

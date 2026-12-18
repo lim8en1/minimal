@@ -929,17 +929,23 @@ message ForkSessionResponse {
 // --- Generic plugin channel ---
 //
 // A UI plugin is usually a pair: a server-side data source plus a client-side
-// view. Rather than adding a bespoke core RPC per plugin, this carries opaque
-// JSON that core neither defines nor interprets.
+// view, and a shell reaches the same plugins (`minimal plugin call|subscribe`).
+// Rather than adding a bespoke core RPC per plugin, this carries plugin-owned
+// payloads that core neither defines nor interprets.
 
 message PluginCallRequest {
   string plugin_name = 1;
   string method = 2;
+  // The call's arguments: a JSON document (an object by convention).
   string json_payload = 3;
 }
 
 message PluginCallResponse {
-  string json_payload = 1;
+  // Whatever the plugin answers or pushes: JSON for a client plugin that
+  // parses it, or text a plugin produces for a shell (a method offering it
+  // says so in its arguments). `minimal plugin` prints it as sent and ends a
+  // payload that does not end a line.
+  string payload = 1;
 }
 
 // Client presence heartbeat. A client that is alive but holds no session --

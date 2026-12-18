@@ -34,6 +34,8 @@ public:
 
     EventBroadcaster& queue() const { return transport_->queue; }
     PendingRequests& pending() const { return transport_->pending; }
+    // The block itself, for a holder that must outlive the session (a watch).
+    const std::shared_ptr<TransportChannels>& channels() const { return transport_; }
 
 private:
     std::string session_id_;
