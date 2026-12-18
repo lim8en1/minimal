@@ -31,4 +31,17 @@ inline constexpr std::chrono::milliseconds kDoubleClickWindow{400};
 // see what it is doing now; the tools panel (ctrl+t) holds the rest.
 inline constexpr std::size_t kLiveToolOutputLines = 12;
 
+// --- copy (clipboard.cpp) ---
+
+// A clipboard command (pbcopy, wl-copy, xclip) is given this long to take the
+// text and exit before it is killed and the terminal (OSC 52) asked instead:
+// they finish in milliseconds, and the copy runs on the UI thread.
+inline constexpr std::chrono::milliseconds kClipboardCommandTimeout{1500};
+// How often the wait for that command's exit checks on it.
+inline constexpr std::chrono::milliseconds kClipboardCommandPoll{5};
+// Most terminals drop an OSC 52 sequence past a size limit of their own
+// (xterm 100k, iTerm2 and kitty more), silently. Larger text is not sent that
+// way: the copy reports the size instead of a success nothing confirmed.
+inline constexpr std::size_t kOsc52MaxBytes = 100 * common::kKiB;
+
 }  // namespace minimal::client::chat_view

@@ -15,7 +15,6 @@
 #include <ftxui/dom/elements.hpp>
 
 #include "client_entry.hpp"
-#include "minimal/client/clipboard.hpp"
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/client/plugins/plugin_discovery.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
@@ -383,15 +382,6 @@ void TuiApp::CancelQueued(const std::string& tab_id, std::uint64_t turn_id) {
 }
 void TuiApp::Notice(const std::string& tab_id, const std::string& text) {
     app_->TabNotice(tab_id, text);
-}
-
-plugins::ClipboardOutcome TuiApp::CopyToClipboard(const std::string& text) {
-    using Route = plugins::ClipboardOutcome::Route;
-    ClipboardResult result = client::CopyToClipboard(text);
-    const Route route = result.route == ClipboardResult::Route::kCommand    ? Route::kCommand
-                        : result.route == ClipboardResult::Route::kTerminal ? Route::kTerminal
-                                                                            : Route::kFailed;
-    return {route, std::move(result.detail)};
 }
 
 std::unique_ptr<plugins::ChatPane> TuiApp::MakeChatPane(const std::string& tab_id) {

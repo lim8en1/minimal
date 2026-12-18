@@ -152,7 +152,6 @@ private:
     std::string KeyFor(std::string_view action) const override;
     void CancelQueued(const std::string& tab_id, std::uint64_t turn_id) override;
     void Notice(const std::string& tab_id, const std::string& text) override;
-    plugins::ClipboardOutcome CopyToClipboard(const std::string& text) override;
     // A tab's pane (the chat surface's Make, contained); the tab's existing
     // one; a contained call into one.
     std::unique_ptr<plugins::ChatPane> MakeChatPane(const std::string& tab_id);

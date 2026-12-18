@@ -6,6 +6,7 @@
 // fold preferences shared by every tab and kept across restarts.
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -15,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "chat_view.hpp"
+#include "clipboard.hpp"
 #include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/chat.hpp"
@@ -45,9 +47,15 @@ SurfaceConfig ParseSurfaceConfig(const nlohmann::json& config);
 
 class Surface final : public plugins::ChatSurface {
 public:
-    // `ui` (may be null: nothing persisted) keeps the fold toggles; `link`
-    // (may be null) is pointed at this surface for its lifetime.
-    Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link = nullptr);
+    // Puts text on the clipboard (clipboard.hpp); a test passes its own, so
+    // no test touches the real one.
+    using CopyFn = std::function<ClipboardResult(const std::string& text)>;
+
+    // `ui` (may be null: nothing persisted, no terminal) keeps the fold
+    // toggles and carries the OSC 52 copy; `link` (may be null) is pointed at
+    // this surface for its lifetime; `copy` empty means the real clipboard.
+    Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link = nullptr,
+            CopyFn copy = {});
     ~Surface() override;
     Surface(const Surface&) = delete;
     Surface& operator=(const Surface&) = delete;
@@ -63,9 +71,11 @@ public:
     Pane* PaneFor(const std::string& tab_id) const;
     int fold_thinking() const { return fold_thinking_; }
     int fold_tools() const { return fold_tools_; }
+    ClipboardResult Copy(const std::string& text) const { return copy_(text); }
 
 private:
     plugins::HostUi* ui_;
+    CopyFn copy_;
     std::shared_ptr<SurfaceLink> link_;
     SurfaceConfig config_;   // as configured: what a saved toggle was made over
     int fold_thinking_;

@@ -1,4 +1,4 @@
-// The client's clipboard route: which command an environment gets, running
+// chat-view's clipboard route: which command an environment gets, running
 // one with the text on its stdin (bounded), and the OSC 52 fallback's bytes.
 
 #include <catch2/catch_test_macros.hpp>
@@ -10,11 +10,11 @@
 #include <sstream>
 #include <string>
 
-#include "minimal/client/clipboard.hpp"
+#include "clipboard.hpp"
 
-using minimal::client::ClipboardCommands;
-using minimal::client::Osc52Sequence;
-using minimal::client::RunClipboardCommand;
+using minimal::client::chat_view::ClipboardCommands;
+using minimal::client::chat_view::Osc52Sequence;
+using minimal::client::chat_view::RunClipboardCommand;
 
 namespace {
 

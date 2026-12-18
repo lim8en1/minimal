@@ -1,6 +1,6 @@
 #pragma once
 
-// Putting text on the user's clipboard from the TUI. The client usually runs
+// chat-view's copy: putting text on the user's clipboard. The client usually runs
 // on the machine the user sits at, where the system's clipboard command
 // (pbcopy, wl-copy, xclip, xsel) is reliable and says whether it worked. Over
 // SSH that command would fill the REMOTE machine's clipboard, so there -- and
@@ -14,7 +14,11 @@
 #include <string_view>
 #include <vector>
 
-namespace minimal::client {
+namespace minimal::client::plugins {
+class HostUi;
+}
+
+namespace minimal::client::chat_view {
 
 // How a copy went: through which route, for the notice that tells the user.
 struct ClipboardResult {
@@ -42,8 +46,9 @@ bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view 
 std::string Osc52Sequence(std::string_view text);
 
 // Copies `text`: the first of ClipboardCommands(getenv) that succeeds, else
-// OSC 52 written to stdout (the terminal the TUI draws on). UI thread: the
-// OSC 52 bytes go out between frames, never inside one.
-ClipboardResult CopyToClipboard(std::string_view text);
+// OSC 52 through the host's terminal (HostUi::WriteToTerminal). UI thread,
+// from an action: the bytes go out between frames, never inside one. A null
+// `ui`, or a host with no terminal, leaves only the commands.
+ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui);
 
-}  // namespace minimal::client
+}  // namespace minimal::client::chat_view

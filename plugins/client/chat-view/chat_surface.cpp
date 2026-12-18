@@ -54,8 +54,11 @@ SurfaceConfig ParseSurfaceConfig(const nlohmann::json& config) {
 
 // --- Surface --------------------------------------------------------------------
 
-Surface::Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link)
+Surface::Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link,
+                 CopyFn copy)
     : ui_(ui),
+      copy_(copy ? std::move(copy)
+                 : CopyFn([ui](const std::string& text) { return CopyToClipboard(text, ui); })),
       link_(std::move(link)),
       config_(config),
       fold_thinking_(config.fold_thinking),
@@ -184,8 +187,8 @@ void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::st
     if (!text.empty() && text.back() != '\n') ++lines;
     const std::string what =
         "the " + source->what + " (" + std::to_string(lines) + (lines == 1 ? " line)" : " lines)");
-    using Route = plugins::ClipboardOutcome::Route;
-    const plugins::ClipboardOutcome outcome = host_.CopyToClipboard(text);
+    using Route = ClipboardResult::Route;
+    const ClipboardResult outcome = surface_.Copy(text);
     switch (outcome.route) {
         case Route::kCommand:
             Notice("copied " + what + hint);

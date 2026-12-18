@@ -1,4 +1,4 @@
-#include "minimal/client/clipboard.hpp"
+#include "clipboard.hpp"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -14,11 +14,12 @@
 #include <string>
 #include <thread>
 
-#include "minimal/client/policy.hpp"
+#include "minimal/client/sdk/host.hpp"
+#include "policy.hpp"
 
 extern char** environ;
 
-namespace minimal::client {
+namespace minimal::client::chat_view {
 namespace {
 
 bool Set(const std::function<const char*(const char*)>& env, const char* name) {
@@ -163,7 +164,7 @@ std::string Osc52Sequence(std::string_view text) {
 }
 // NOLINTEND(readability-magic-numbers)
 
-ClipboardResult CopyToClipboard(std::string_view text) {
+ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui) {
     for (const auto& command : ClipboardCommands([](const char* name) { return std::getenv(name); })) {
         if (RunClipboardCommand(command, text, kClipboardCommandTimeout)) {
             return {ClipboardResult::Route::kCommand, command.front()};
@@ -174,17 +175,11 @@ ClipboardResult CopyToClipboard(std::string_view text) {
                 "too large for the terminal's clipboard (" + std::to_string(text.size()) +
                     " bytes) and no clipboard command took it"};
     }
-    const std::string sequence = Osc52Sequence(text);
-    std::string_view rest = sequence;
-    while (!rest.empty()) {
-        const ssize_t n = ::write(STDOUT_FILENO, rest.data(), rest.size());
-        if (n > 0) {
-            rest.remove_prefix(static_cast<std::size_t>(n));
-        } else if (n < 0 && errno != EINTR && errno != EAGAIN) {
-            return {ClipboardResult::Route::kFailed, "could not write to the terminal"};
-        }
+    if (ui == nullptr || !ui->WriteToTerminal(Osc52Sequence(text))) {
+        return {ClipboardResult::Route::kFailed,
+                "no clipboard command took it and the terminal could not be written to"};
     }
     return {ClipboardResult::Route::kTerminal, "OSC 52"};
 }
 
-}  // namespace minimal::client
+}  // namespace minimal::client::chat_view

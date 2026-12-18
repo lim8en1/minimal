@@ -388,6 +388,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-view/chat_scroll_region.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-view/chat_surface.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/chat-view/code_blocks.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/chat-view/clipboard.cpp"
     chat_surface_test.cpp
     code_blocks_test.cpp
     # chat-renderers: every chat row and display payload kind.

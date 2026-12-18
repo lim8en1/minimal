@@ -2,7 +2,10 @@
 
 #include "minimal/client/config_file_io.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -201,6 +204,18 @@ std::vector<CommandCatalogEntry> HostFocusProvider::CommandCatalog() const {
     return reads_.command_catalog ? reads_.command_catalog() : std::vector<CommandCatalogEntry>{};
 }
 
+bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
+    while (!bytes.empty()) {
+        const ssize_t n = ::write(STDOUT_FILENO, bytes.data(), bytes.size());
+        if (n > 0) {
+            bytes.remove_prefix(static_cast<std::size_t>(n));
+        } else if (n < 0 && errno != EINTR && errno != EAGAIN) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::shared_ptr<const TabActivitySnapshot> HostFocusProvider::Activity() const {
     std::shared_lock lk(mtx_);
     if (reads_.activity) {
@@ -361,6 +376,7 @@ public:
     std::shared_ptr<const TabActivitySnapshot> Activity() const override {
         return host_.Activity();
     }
+    bool WriteToTerminal(std::string_view bytes) override { return host_.WriteToTerminal(bytes); }
     void RequestRedrawAfter(std::chrono::milliseconds delay) override {
         host_.RequestRedrawAfter(delay);
     }
