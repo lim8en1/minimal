@@ -557,10 +557,12 @@ narrow**, then the run mode and the answerers, in this order:
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
   touching a deny), `allow-only` turns ask into deny. With the bundled
-  `permissions-brief` plugin, an `allow-only` session (every `minimal -p` run
-  without `--dangerously-bypass`) also gets a **Permissions** section in its
-  system context, rendered once from these same rules: what each offered tool
-  may do, so the model does not find the edges by being denied;
+  `permissions-brief` plugin, every session also gets a **Permissions**
+  section in its system context, rendered once from these same rules, so the
+  model does not find the edges by being denied: under `allow-only` (every
+  `minimal -p` run without `--dangerously-bypass`) what each offered tool may
+  do, in any other run mode only what is denied outright (an ask reaches the
+  user there), and no section when nothing is;
 - then a `core.pre_tool_use` hook may veto, a session grant may answer an
   ask, then the advisor, and last the human.
 

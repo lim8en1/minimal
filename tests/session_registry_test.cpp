@@ -809,7 +809,7 @@ TEST_CASE("ChildCount counts only live sessions of that parent", "[session_regis
 
 // --- Permissions brief ---------------------------------------------------------
 
-TEST_CASE("an allow-only session's context states its permission rules",
+TEST_CASE("a session's context states its permission rules",
           "[session_registry][permissions_brief]") {
     // The permissions-brief plugin's contributor, fed by the funnel the
     // session's own rules: the preset's spec rules, for the tools it offers,
@@ -850,8 +850,13 @@ TEST_CASE("an allow-only session's context states its permission rules",
     CHECK(allow_only.find("- `write`: denied") != std::string::npos);
     // Only what the preset offers.
     CHECK(allow_only.find("`edit`") == std::string::npos);
-    CHECK(system_of("s2", tools::PermissionRunMode::Normal).find("## Permissions") ==
-          std::string::npos);
+    // Any other run mode: only what is denied outright -- the default
+    // .env patterns, not the whole rule set.
+    const std::string normal = system_of("s2", tools::PermissionRunMode::Normal);
+    CHECK(normal.find("## Permissions") != std::string::npos);
+    CHECK(normal.find("- `read`: paths matching `**/.env`") != std::string::npos);
+    CHECK(normal.find("allowed, except") == std::string::npos);
+    CHECK(normal.find("`edit`") == std::string::npos);
 }
 
 // --- Project context (AGENTS.md / CLAUDE.md) ---------------------------------

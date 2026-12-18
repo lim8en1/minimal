@@ -162,6 +162,9 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
 // Describe), once per model; every other key by its spec rule.
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
                               const std::vector<std::string>& keys, bool narrowed);
+// DescribeDenied (permission_spec.hpp), the same way.
+std::string DescribeDenied(const PermissionPolicy& policy, const PermissionModels& models,
+                           const std::vector<std::string>& keys, bool narrowed);
 
 // The owner name core's own spec registrations (spawn_subagent) carry.
 inline constexpr std::string_view kCorePermissionOwner = "core";

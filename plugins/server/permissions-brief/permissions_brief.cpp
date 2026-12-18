@@ -8,16 +8,21 @@ namespace {
 class PermissionsBrief final : public agent::ContextContributor {
 public:
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
-        // Normal asks a human and bypass approves: only allow-only leaves the
-        // model alone with the rules.
-        if (request.run_mode != tools::PermissionRunMode::AllowOnly) return std::nullopt;
         if (request.permission_policy == nullptr || request.permission_models == nullptr) {
             return std::nullopt;
         }
-        return agent::ContextSection{
-            "Permissions",
-            tools::DescribeAllowOnly(*request.permission_policy, *request.permission_models,
-                                     request.tool_keys, request.permissions_narrowed)};
+        // Allow-only leaves the model alone with the rules: all of them.
+        // Elsewhere an ask reaches a human (or bypass approves it), so what
+        // the model cannot learn by asking is only what is denied outright.
+        std::string body =
+            request.run_mode == tools::PermissionRunMode::AllowOnly
+                ? tools::DescribeAllowOnly(*request.permission_policy,
+                                           *request.permission_models, request.tool_keys,
+                                           request.permissions_narrowed)
+                : tools::DescribeDenied(*request.permission_policy, *request.permission_models,
+                                        request.tool_keys, request.permissions_narrowed);
+        if (body.empty()) return std::nullopt;
+        return agent::ContextSection{"Permissions", std::move(body)};
     }
 };
 
