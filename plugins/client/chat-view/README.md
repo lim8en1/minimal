@@ -12,10 +12,24 @@ row folding, timestamps, and line-granular scrolling that holds still while
 you read. Its keys are rebindable in `keybindings.json`: `chat.scroll_up`,
 `chat.scroll_down`, `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`,
 `chat.toggle_collapse`, `chat.toggle_collapse_all`, `chat.toggle_timestamps`,
-`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`. The row cursor
-(`chat.row_up`/`chat.row_down`) runs through the turn in flight too: from the
-bottom it starts on the newest live row, and `chat.toggle_collapse` on a live
-tool row shows the tail of its output.
+`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`, `chat.copy`. The row
+cursor (`chat.row_up`/`chat.row_down`) runs through the turn in flight too:
+from the bottom it starts on the newest live row, and `chat.toggle_collapse`
+on a live tool row shows the tail of its output.
+
+## Copying
+
+`chat.copy` (`alt+y`) copies the row cursor's row -- or, with no cursor, the
+newest reply -- as its source: the markdown as the model wrote it, a tool's
+output (its input while it has none), never the screen's wrapped, guttered
+drawing. `/copy` does the same; `/copy N` copies the N-th newest reply. A
+notice says what was copied and how.
+
+The clipboard is core's (`ChatHost::CopyToClipboard`): the system's command
+(`pbcopy`; `wl-copy`, `xclip` or `xsel` on Linux) when the TUI runs on your
+machine, the terminal's OSC 52 over SSH or when no command takes it. OSC 52
+cannot confirm: Terminal.app ignores it, iTerm2 needs "Applications in
+terminal may access clipboard", and tmux needs `set-clipboard on`.
 
 Core keeps the data -- the transcript window, scrollback paging
 (`chat.load_older`), the live turn -- and hands each tab's pane a `ChatFrame`

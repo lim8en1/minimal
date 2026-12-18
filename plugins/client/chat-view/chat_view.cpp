@@ -1075,8 +1075,13 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // The live rows join the row cursor: each drawn segment, in order, and
     // the focused one wears the cursor's bar.
     std::vector<std::uint64_t> live_order;
-    const auto live_gutter = [&](std::uint64_t segment_id, Element body) {
+    std::vector<LiveCopy> live_copy;
+    const auto live_gutter = [&](const plugins::ChatLiveSegment& segment, Element body) {
+        const std::uint64_t segment_id = segment.segment_id;
         live_order.push_back(segment_id);
+        live_copy.push_back(segment.kind == plugins::ChatLiveSegment::Kind::Tool && segment.tool
+                                ? LiveCopy{segment.kind, segment.tool->output, segment.tool->input}
+                                : LiveCopy{segment.kind, segment.text, nullptr});
         if (focused_live_ == segment_id) {
             return WithGutter(std::move(body), theme_.ColorForOr("cursor", "row_focused"),
                               kCursorGutterGlyph);
@@ -1130,7 +1135,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                 block.push_back(text("(render failed)") | Muted(theme_));
             }
             column.push_back(
-                spy_live(segment.segment_id, live_gutter(segment.segment_id, vbox(std::move(block)))));
+                spy_live(segment.segment_id, live_gutter(segment, vbox(std::move(block)))));
             column.push_back(text(" "));
         } else if (segment.kind == plugins::ChatLiveSegment::Kind::Thinking) {
             // Reasoning streams as plain quiet text, same look as the persisted
@@ -1146,14 +1151,14 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             ChatRow live_row{.kind = ChatRowKind::Thinking, .text = (*segment.text)};
             if (Element plugin_row = RenderLiveWithPlugin(live_row)) {
                 column.push_back(spy_live(segment.segment_id,
-                                          live_gutter(segment.segment_id, std::move(plugin_row))));
+                                          live_gutter(segment, std::move(plugin_row))));
                 column.push_back(text(" "));
                 continue;
             }
             ftxui::Element thinking_body = RenderLiveThinking(segment);
             column.push_back(spy_live(
                 segment.segment_id,
-                live_gutter(segment.segment_id,
+                live_gutter(segment,
                             vbox({text("thinking") | color(theme_.ColorFor("thinking")),
                                   thinking_body}))));
             column.push_back(text(" "));
@@ -1175,7 +1180,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     tool_row = vbox({std::move(tool_row), LiveOutputTail(*tool->output)});
                 }
                 column.push_back(spy_live(segment.segment_id,
-                                          live_gutter(segment.segment_id, std::move(tool_row))));
+                                          live_gutter(segment, std::move(tool_row))));
                 // Consecutive calls stack as a list, like the settled rows.
                 const bool next_is_tool = i + 1 < snapshot.live_segments.size() &&
                                           snapshot.live_segments[i + 1].kind ==
@@ -1188,6 +1193,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // A segment that left (the turn ended, the transcript took it over)
     // takes the cursor with it: back to the bottom pin.
     live_order_ = std::move(live_order);
+    live_copy_ = std::move(live_copy);
     if (focused_live_ &&
         std::find(live_order_.begin(), live_order_.end(), *focused_live_) == live_order_.end()) {
         focused_live_.reset();
@@ -1435,6 +1441,72 @@ void ChatView::MoveRowFocus(int delta) {
         focused_live_ = live_order_[static_cast<std::size_t>(index - rows)];
         focused_row_.reset();
     }
+}
+
+namespace {
+
+// A tool row's copy: its output, else (a call still running, or one that
+// printed nothing) the arguments it was called with.
+ChatView::CopySource ToolCopy(const std::string& output, const nlohmann::json& input) {
+    if (!output.empty()) return {output, "tool output"};
+    if (input.is_null() || input.empty()) return {};
+    return {input.dump(2), "tool input"};
+}
+
+std::optional<ChatView::CopySource> NonEmpty(ChatView::CopySource source) {
+    if (source.text.empty()) return std::nullopt;
+    return source;
+}
+
+}  // namespace
+
+std::optional<ChatView::CopySource> ChatView::FocusedCopySource() const {
+    if (focused_live_.has_value()) {
+        const auto it = std::find(live_order_.begin(), live_order_.end(), *focused_live_);
+        if (it == live_order_.end()) return std::nullopt;
+        const LiveCopy& live = live_copy_[static_cast<std::size_t>(it - live_order_.begin())];
+        switch (live.kind) {
+            case plugins::ChatLiveSegment::Kind::Text:
+                return NonEmpty({live.text ? *live.text : "", "reply"});
+            case plugins::ChatLiveSegment::Kind::Thinking:
+                return NonEmpty({live.text ? *live.text : "", "thinking"});
+            case plugins::ChatLiveSegment::Kind::Tool:
+                return NonEmpty(ToolCopy(live.text ? *live.text : "",
+                                         live.input ? *live.input : nlohmann::json()));
+        }
+        return std::nullopt;
+    }
+    if (!focused_row_.has_value()) return ReplyCopySource(1);
+    const auto at = row_key_index_.find(*focused_row_);
+    if (at == row_key_index_.end() || at->second >= materialized_rows_.size()) return std::nullopt;
+    const ChatRow& row = materialized_rows_[at->second];
+    switch (row.kind) {
+        case ChatRowKind::UserText:       return NonEmpty({row.text, "message"});
+        case ChatRowKind::UserAttachment: return NonEmpty({row.text, "attachment"});
+        case ChatRowKind::AgentMarkdown:  return NonEmpty({row.text, "reply"});
+        case ChatRowKind::Thinking:       return NonEmpty({row.text, "thinking"});
+        case ChatRowKind::ToolActivity:   return NonEmpty(ToolCopy(row.text, row.tool_input));
+        case ChatRowKind::System:         return NonEmpty({row.text, "notice"});
+        case ChatRowKind::Compaction:     return NonEmpty({row.text, "compaction summary"});
+        case ChatRowKind::Switch:         return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::optional<ChatView::CopySource> ChatView::ReplyCopySource(int n) const {
+    if (n < 1) return std::nullopt;
+    // Newest first: the turn in flight, then the transcript.
+    for (auto it = live_copy_.rbegin(); it != live_copy_.rend(); ++it) {
+        if (it->kind != plugins::ChatLiveSegment::Kind::Text || !it->text || it->text->empty()) {
+            continue;
+        }
+        if (--n == 0) return CopySource{*it->text, "reply"};
+    }
+    for (auto it = materialized_rows_.rbegin(); it != materialized_rows_.rend(); ++it) {
+        if (it->kind != ChatRowKind::AgentMarkdown || it->text.empty()) continue;
+        if (--n == 0) return CopySource{it->text, "reply"};
+    }
+    return std::nullopt;
 }
 
 void ChatView::ToggleCollapseFocused() {

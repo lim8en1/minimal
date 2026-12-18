@@ -1,6 +1,7 @@
 #include "chat_surface.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <utility>
 
@@ -50,8 +51,13 @@ SurfaceConfig ParseSurfaceConfig(const nlohmann::json& config) {
 
 // --- Surface --------------------------------------------------------------------
 
-Surface::Surface(SurfaceConfig config, plugins::HostUi* ui)
-    : ui_(ui), config_(config), fold_thinking_(config.fold_thinking), fold_tools_(config.fold_tools) {
+Surface::Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<SurfaceLink> link)
+    : ui_(ui),
+      link_(std::move(link)),
+      config_(config),
+      fold_thinking_(config.fold_thinking),
+      fold_tools_(config.fold_tools) {
+    if (link_) link_->surface = this;
     // A toggle saved last session wins over the configured start -- while
     // the configuration is still the one it was made over. A config edited
     // since (here or in /config) wins: two sources of truth, and the newer
@@ -66,6 +72,10 @@ Surface::Surface(SurfaceConfig config, plugins::HostUi* ui)
     };
     restore(kFoldThinkingKey, config_.fold_thinking, fold_thinking_);
     restore(kFoldToolsKey, config_.fold_tools, fold_tools_);
+}
+
+Surface::~Surface() {
+    if (link_ && link_->surface == this) link_->surface = nullptr;
 }
 
 std::vector<plugins::DeclaredAction> Surface::Actions() const {
@@ -87,6 +97,8 @@ std::vector<plugins::DeclaredAction> Surface::Actions() const {
         {"chat.toggle_thinking_fold", "ctrl+alt+t", "auto-fold / unfold thinking rows"},
         {"chat.toggle_tool_fold", "ctrl+alt+o", "auto-fold / unfold tool rows"},
         {"chat.toggle_timestamps", "alt+t", "show / hide timestamps"},
+        // y for yank. No cursor: the newest reply, the copy wanted most.
+        {"chat.copy", "alt+y", "copy the focused row (or the newest reply)"},
     };
 }
 
@@ -98,6 +110,13 @@ std::unique_ptr<plugins::ChatPane> Surface::Make(plugins::ChatHost& host, const 
 void Surface::Attach(Pane* pane) { panes_.push_back(pane); }
 
 void Surface::Detach(Pane* pane) { std::erase(panes_, pane); }
+
+Pane* Surface::PaneFor(const std::string& tab_id) const {
+    for (Pane* pane : panes_) {
+        if (pane->tab_id() == tab_id) return pane;
+    }
+    return nullptr;
+}
 
 void Surface::ToggleFold(Pane& origin, bool thinking) {
     // A preference for every tab: the toggled tab decides the value (from
@@ -149,6 +168,33 @@ Pane::~Pane() { surface_.Detach(this); }
 
 void Pane::Notice(const std::string& text) { host_.Notice(tab_id_, text); }
 
+void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing) {
+    if (!source) {
+        Notice(missing);
+        return;
+    }
+    const std::string& text = source->text;
+    std::size_t lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+    if (!text.empty() && text.back() != '\n') ++lines;
+    const std::string what =
+        "the " + source->what + " (" + std::to_string(lines) + (lines == 1 ? " line)" : " lines)");
+    using Route = plugins::ClipboardOutcome::Route;
+    const plugins::ClipboardOutcome outcome = host_.CopyToClipboard(text);
+    switch (outcome.route) {
+        case Route::kCommand:
+            Notice("copied " + what);
+            break;
+        case Route::kTerminal:
+            // Nothing confirms it: say where it went, so a terminal that
+            // ignores OSC 52 is recognisable as the reason.
+            Notice("sent " + what + " to the terminal's clipboard (OSC 52)");
+            break;
+        case Route::kFailed:
+            Notice("could not copy " + what + ": " + outcome.detail);
+            break;
+    }
+}
+
 ftxui::Element Pane::Render(const plugins::ChatFrame& frame) {
     using namespace ftxui;
     MaintainStreams(frame);
@@ -176,6 +222,7 @@ void Pane::OnAction(std::string_view action) {
     else if (action == "chat.toggle_timestamps") view_.ToggleTimestamps();
     else if (action == "chat.toggle_thinking_fold") surface_.ToggleFold(*this, /*thinking=*/true);
     else if (action == "chat.toggle_tool_fold") surface_.ToggleFold(*this, /*thinking=*/false);
+    else if (action == "chat.copy") Copy(view_.FocusedCopySource(), "nothing to copy here");
 }
 
 bool Pane::OnMouse(const ftxui::Event& event) {
@@ -334,6 +381,30 @@ void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
         }
     }
 
+}
+
+// --- CopyCommand ----------------------------------------------------------------
+
+bool CopyCommand::Run(const std::vector<std::string>& positional, const std::string&) {
+    Surface* surface = link_ ? link_->surface : nullptr;
+    if (surface == nullptr || focus_ == nullptr) return true;
+    const auto tabs = focus_->Tabs();   // focused first
+    Pane* pane = tabs.empty() ? nullptr : surface->PaneFor(tabs.front().tab_id);
+    if (pane == nullptr) return true;   // no frame drawn yet: nothing shown to copy
+    if (positional.empty()) {
+        pane->Copy(pane->view().FocusedCopySource(), "nothing to copy yet");
+        return true;
+    }
+    int n = 0;
+    const std::string& arg = positional.front();
+    const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), n);
+    if (positional.size() > 1 || error != std::errc() || end != arg.data() + arg.size() || n < 1) {
+        pane->Notice("usage: /copy [N] -- the focused row (or newest reply); N: the N-th newest reply");
+        return true;
+    }
+    pane->Copy(pane->view().ReplyCopySource(n),
+               n == 1 ? "no reply to copy yet" : "there are fewer than " + arg + " replies loaded");
+    return true;
 }
 
 }  // namespace minimal::client::chat_view

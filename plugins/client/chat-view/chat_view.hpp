@@ -25,6 +25,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -195,6 +196,21 @@ public:
     // take the one value the toggled tab arrived at.
     void SetThinkingFold(int fold);
     void SetToolFold(int fold);
+
+    // chat.copy and /copy: what goes on the clipboard -- a row's SOURCE (the
+    // markdown as the model wrote it, a tool's output), never the drawing,
+    // whose wrapping, gutters and borders a screen copy drags along. `what`
+    // names it for the notice ("reply", "tool output").
+    struct CopySource {
+        std::string text;
+        std::string what;
+    };
+    // The row cursor's row; without a cursor, the newest reply. nullopt when
+    // there is none, or the row has no text (a model-switch divider).
+    std::optional<CopySource> FocusedCopySource() const;
+    // The n-th newest reply (1 = the newest): the assistant's text rows,
+    // the turn in flight's included, in the order the chat shows them.
+    std::optional<CopySource> ReplyCopySource(int n) const;
 
     // Mouse-click collapse: maps a screen y (the click row) to the rendered
     // row under it and flips that row's collapse state, exactly as
@@ -385,6 +401,15 @@ private:
     // the last frame's drawn segments, oldest first.
     std::optional<std::uint64_t> focused_live_;
     std::vector<std::uint64_t> live_order_;
+    // live_order_'s copyable content, same order -- the pane's /copy runs
+    // between frames, when the snapshot is gone. Shared with the frame, not
+    // copied: a live text runs to megabytes and this is kept every frame.
+    struct LiveCopy {
+        plugins::ChatLiveSegment::Kind kind = plugins::ChatLiveSegment::Kind::Text;
+        std::shared_ptr<const std::string> text;      // a tool's: its output so far, or null
+        std::shared_ptr<const nlohmann::json> input;  // a tool's call arguments
+    };
+    std::vector<LiveCopy> live_copy_;
     // Live tool rows toggled open: they show the tail of their output.
     std::set<std::uint64_t> live_expanded_;
     bool HasRowCursor() const { return focused_row_.has_value() || focused_live_.has_value(); }

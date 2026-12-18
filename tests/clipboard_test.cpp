@@ -1,0 +1,81 @@
+// The client's clipboard route: which command an environment gets, running
+// one with the text on its stdin (bounded), and the OSC 52 fallback's bytes.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+
+#include "minimal/client/clipboard.hpp"
+
+using minimal::client::ClipboardCommands;
+using minimal::client::Osc52Sequence;
+using minimal::client::RunClipboardCommand;
+
+namespace {
+
+auto EnvOf(std::map<std::string, std::string> vars) {
+    return [vars = std::move(vars)](const char* name) -> const char* {
+        const auto it = vars.find(name);
+        return it == vars.end() ? nullptr : it->second.c_str();
+    };
+}
+
+}  // namespace
+
+TEST_CASE("clipboard: OSC 52 carries the text base64'd", "[clipboard]") {
+    CHECK(Osc52Sequence("") == "\x1b]52;c;\x1b\\");
+    CHECK(Osc52Sequence("f") == "\x1b]52;c;Zg==\x1b\\");
+    CHECK(Osc52Sequence("fo") == "\x1b]52;c;Zm8=\x1b\\");
+    CHECK(Osc52Sequence("foo") == "\x1b]52;c;Zm9v\x1b\\");
+    CHECK(Osc52Sequence("line 1\nl\xc3\xa9") == "\x1b]52;c;bGluZSAxCmzDqQ==\x1b\\");
+}
+
+TEST_CASE("clipboard: over SSH no command is tried -- the clipboard is the terminal's",
+          "[clipboard]") {
+    CHECK(ClipboardCommands(EnvOf({{"SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22"},
+                                   {"DISPLAY", ":0"},
+                                   {"WAYLAND_DISPLAY", "wayland-0"}}))
+              .empty());
+    CHECK(ClipboardCommands(EnvOf({{"SSH_TTY", "/dev/pts/1"}})).empty());
+#ifdef __APPLE__
+    CHECK(ClipboardCommands(EnvOf({})) == std::vector<std::vector<std::string>>{{"pbcopy"}});
+#else
+    CHECK(ClipboardCommands(EnvOf({})).empty());
+    const auto wayland = ClipboardCommands(EnvOf({{"WAYLAND_DISPLAY", "wayland-0"}}));
+    REQUIRE(wayland.size() == 1);
+    CHECK(wayland[0][0] == "wl-copy");
+    CHECK(ClipboardCommands(EnvOf({{"DISPLAY", ":0"}})).front().front() == "xclip");
+#endif
+}
+
+TEST_CASE("clipboard: a command gets the text on stdin and must exit 0", "[clipboard]") {
+    const auto dir = std::filesystem::temp_directory_path() / "minimal_clipboard_test";
+    std::filesystem::create_directories(dir);
+    const auto out = dir / "copied.txt";
+    std::filesystem::remove(out);
+    const std::string text = "first line\nsecond line\n";
+    CHECK(RunClipboardCommand({"sh", "-c", "cat > " + out.string()}, text,
+                              std::chrono::seconds(5)));
+    std::ifstream in(out);
+    std::stringstream read;
+    read << in.rdbuf();
+    CHECK(read.str() == text);
+
+    CHECK_FALSE(RunClipboardCommand({"sh", "-c", "cat > /dev/null; exit 3"}, text,
+                                    std::chrono::seconds(5)));
+    CHECK_FALSE(RunClipboardCommand({"minimal-no-such-clipboard-command"}, text,
+                                    std::chrono::seconds(5)));
+    CHECK_FALSE(RunClipboardCommand({}, text, std::chrono::seconds(5)));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("clipboard: a command that hangs is killed at the timeout", "[clipboard]") {
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(RunClipboardCommand({"sleep", "10"}, "x", std::chrono::milliseconds(100)));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
