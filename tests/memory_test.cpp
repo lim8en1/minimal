@@ -12,6 +12,7 @@
 
 #include "memory_runtime.hpp"
 #include "memory_settings.hpp"
+#include "memory/permission.hpp"
 #include "skill_registry.hpp"
 #include "temp_dir.hpp"
 
@@ -121,8 +122,20 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
     auto save = MakeMemorySaveTool(f.rt);
     auto read = MakeMemoryReadTool(f.rt);
     auto forget = MakeMemoryForgetTool(f.rt);
-    CHECK(save->spec().category == minimal::tools::ToolCategory::FileWrite);
-    CHECK(read->spec().category == minimal::tools::ToolCategory::ReadOnly);
+    // The plugin's spec, not the tools, says how they are permissioned: with
+    // the default writes_prompt a save (and a forget) reaches the system
+    // prompt, so it asks; a read is harmless.
+    const auto spec = minimal::memory::MakePermissionSpec(MemorySettings{}.writes_prompt);
+    auto mode_of = [&](std::string_view tool) {
+        for (const auto& entry : spec.tools) {
+            if (entry.tool == tool) return entry.mode;
+        }
+        FAIL("no spec entry for " << tool);
+        return minimal::tools::PermissionMode::AlwaysDeny;
+    };
+    CHECK(mode_of(save->spec().name) == minimal::tools::PermissionMode::Ask);
+    CHECK(mode_of(forget->spec().name) == minimal::tools::PermissionMode::Ask);
+    CHECK(mode_of(read->spec().name) == minimal::tools::PermissionMode::AlwaysAllow);
 
     const auto saved = f.Run(*save, Fact("deploy-target", "the service runs on fly.io: app adr-prod",
                                          "Staging is adr-stg."));

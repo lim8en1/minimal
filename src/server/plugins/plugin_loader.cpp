@@ -428,8 +428,14 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     // before any hook runs.
     PluginRegistrationContext context;
     // Always an object: "no config" is {}, never null, so every plugin parser
-    // sees one shape.
-    context.config = candidate.config.is_null() ? nlohmann::json::object() : candidate.config;
+    // sees one shape. The `permissions` member is core's -- the operator's
+    // permission slice for this plugin's tools (permission_spec.hpp) -- so it
+    // is lifted out before the plugin's own parser could refuse it.
+    context.config = candidate.config.is_object() ? candidate.config : nlohmann::json::object();
+    if (auto it = context.config.find("permissions"); it != context.config.end()) {
+        operator_permission_slices_[record.name] = *it;
+        context.config.erase(it);
+    }
     // The consumer side of the service channel: the same registry that
     // register_services below dispatches into, so a plugin capturing this
     // pointer at registration resolves services from this process's registry.

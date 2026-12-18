@@ -23,7 +23,6 @@ namespace minimal::tools_search {
 namespace {
 
 using tools::PermissionDisclosure;
-using tools::ToolCategory;
 using tools::ToolContext;
 using tools::ToolResult;
 using tools::ToolSpec;
@@ -253,7 +252,6 @@ class GrepTool : public tools::Tool {
 public:
     explicit GrepTool(std::shared_ptr<const common::LiveValue<SearchSettings>> live) : live_(std::move(live)) {
         spec_.name = "grep";
-        spec_.category = ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Search file contents with a regex (RE2 syntax: no backreferences or "
@@ -310,7 +308,6 @@ public:
     // ROOTED at a dotenv file hits the default deny like read does, and a
     // directory walk withholds dotenv files through ctx.path_permitted -- the
     // same default rules, applied per walked file.
-    bool default_dotenv_protected() const override { return true; }
     std::optional<std::string> ExtractPath(const nlohmann::json& input) const override {
         if (!input.contains("path") || !input.at("path").is_string()) return std::nullopt;
         return input.at("path").get<std::string>();

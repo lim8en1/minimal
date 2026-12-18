@@ -20,6 +20,9 @@
 // a question. See ARCHITECTURE.md "Asking the user".
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include "ask_tool.hpp"
 
@@ -33,6 +36,13 @@ void minimal_plugin_register_tools(
     (void)context;  // no config yet; the tool reads nothing from plugins.json
 
     registry.Register(minimal::tool_ask::MakeAskTool());
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::tool_ask::MakePermissionSpec());
 }
 
 }  // extern "C"

@@ -11,7 +11,6 @@
 #include <vector>
 
 #include "minimal/config/hooks_config.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
 
@@ -29,12 +28,10 @@ struct CheckResult {
 struct ConfigBundle {
     SettingsConfig settings;
     bool settings_loaded = false;
-    PermissionsConfig permissions;
-    bool permissions_loaded = false;
     ProvidersConfig providers;
     bool providers_loaded = false;
     HooksConfig hooks;
-    // What went wrong loading, in file order. settings/permissions/providers/
+    // What went wrong loading, in file order. settings/providers/
     // hooks failures are Fatal (serving depends on them, or -- hooks -- a
     // silently dropped guard would be the dangerous outcome); a malformed
     // plugins.json degrades with a Warning. (mcps.json and channels.json

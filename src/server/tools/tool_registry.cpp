@@ -133,44 +133,6 @@ std::vector<std::string> ToolRegistry::PermissionKeys() const {
     return keys;
 }
 
-std::vector<std::string> ToolRegistry::DotenvProtectedPermissionKeys() const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::vector<std::string> keys;
-    for (const auto& [name, tool] : tools_) {
-        if (group_owners_.count(name)) continue;
-        if (tool && tool->default_dotenv_protected()) {
-            keys.push_back(std::string(PermissionKeyForUnlocked(name)));
-        }
-    }
-    std::sort(keys.begin(), keys.end());
-    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-    return keys;
-}
-
-std::map<std::string, std::string> ToolRegistry::ConfigAliasPermissionKeys() const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::map<std::string, std::string> out;
-    for (const auto& [name, tool] : tools_) {
-        if (group_owners_.count(name) || !tool) continue;
-        for (const auto& alias : tool->config_aliases()) {
-            out.emplace(alias, std::string(PermissionKeyForUnlocked(name)));
-        }
-    }
-    return out;
-}
-
-std::vector<std::string> ToolRegistry::NoPatternRulePermissionKeys() const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::vector<std::string> keys;
-    for (const auto& [name, tool] : tools_) {
-        if (group_owners_.count(name) || !tool || tool->accepts_pattern_rules()) continue;
-        keys.push_back(std::string(PermissionKeyForUnlocked(name)));
-    }
-    std::sort(keys.begin(), keys.end());
-    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-    return keys;
-}
-
 std::map<std::string, std::vector<std::string>> ToolRegistry::PermissionKeysByPlugin() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     // The live key set, exactly as PermissionKeys() computes it. A plugin's
@@ -263,12 +225,12 @@ std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsFor(
 
     for (const auto& [name, tool] : tools_) {
         // Reserved-namespace (tool group) names are NEVER governed by
-        // allowed_tools -- they belong to the preset's tool_sources and the
+        // the preset's tools -- they belong to the preset's tool_sources and the
         // source's live set, and are added by DefinitionsForGroups(). Letting
         // "*" sweep them in here would advertise a dead or de-scoped group's
         // tools to the model.
         if (ReservedNamespaceOfUnlocked(name) != nullptr) continue;
-        // Filter on the PERMISSION key, not the map key: allowed_tools never
+        // Filter on the PERMISSION key, not the map key: preset tools never
         // references an alias (ARCHITECTURE.md, "Name collisions and aliases"),
         // so an aliased tool is addressed by its original/qualified name while
         // the model sees the surface name.
@@ -336,6 +298,19 @@ std::optional<std::string> ToolRegistry::ReservedOwnerOf(std::string_view name) 
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto* ns = ReservedNamespaceOfUnlocked(name);
     return ns != nullptr ? std::optional<std::string>(ns->owner) : std::nullopt;
+}
+
+std::string ToolRegistry::PluginOf(std::string_view permission_key) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    // A contested name's permission key is qualified ("plugin.name").
+    for (const auto& attribution : attributions_) {
+        if (attribution.tool_name == permission_key ||
+            attribution.plugin_name + "." + attribution.tool_name == permission_key) {
+            return attribution.plugin_name;
+        }
+    }
+    const auto* ns = ReservedNamespaceOfUnlocked(permission_key);
+    return ns != nullptr ? ns->owner : std::string();
 }
 
 const ToolRegistry::ReservedNamespace* ToolRegistry::ReservedNamespaceOfUnlocked(

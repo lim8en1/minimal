@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <fstream>
+#include <memory>
 #include <string>
 
 #include <unistd.h>
@@ -12,12 +13,14 @@
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_spawn.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "tools-bash/permission.hpp"
+#include "tools-fs/permission.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::agent;
 using minimal::tools::PermissionMode;
-using minimal::tools::ToolCategory;
 
 namespace {
 
@@ -62,7 +65,6 @@ struct TempConfigDir {
         // A primary session runs default_model; a preset's own `model:`
         // applies only when it is spawned as a subagent.
         WriteJson("settings.json", {{"default_model", "openai-main/gpt-4o-mini"}});
-        WriteJson("permissions.json", nlohmann::json::object());
         Write("agents/build.md",
               "---\n"
               "name: build\n"
@@ -353,12 +355,10 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model resolves through d
                           {"url", "http://localhost:8000/v1"},
                           {"discover", true}}}}}});
     config.WriteJson("settings.json", {{"default_model", "disc/served-model"}});
-    config.WriteJson("permissions.json", nlohmann::json::object());
     config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
     auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"),
-                                 config::LoadPermissionsConfig(config.dir / "permissions.json"),
                                  catalog);
 
     int calls = 0;
@@ -404,94 +404,136 @@ TEST_CASE("AgentPresetRegistry: unknown preset name throws", "[agent_preset_regi
     CHECK_THROWS_AS(registry.Resolve("nonexistent"), std::runtime_error);
 }
 
-TEST_CASE("AgentPresetRegistry: permission chain layers take effect in priority order",
-          "[agent_preset_registry]") {
+namespace {
+
+// The bundled specs whose rules these tests observe, registered the way the
+// plugin loader does: keyed by the plugin's name.
+std::unique_ptr<tools::PermissionModelRegistry> BundledSpecs() {
+    auto models = std::make_unique<tools::PermissionModelRegistry>();
+    auto add = [&](const std::string& plugin, tools::PermissionSpec spec) {
+        models->SetAttribution(plugin);
+        REQUIRE(models->RegisterSpec(std::move(spec)));
+        models->ClearAttribution();
+    };
+    add("tools-bash", tools_bash::MakePermissionSpec());
+    add("tools-fs", tools_fs::MakePermissionSpec());
+    return models;
+}
+
+PermissionMode ModeOf(const AgentPreset& preset, const std::string& key) {
+    return preset.permission_mode.mode_for(key, {}, false);
+}
+
+}  // namespace
+
+TEST_CASE("AgentPresetRegistry: spec rules layer preset over operator over default",
+          "[agent_preset_registry][permissions]") {
     TempConfigDir config;
     config.WriteDefaults();
-    config.WriteJson("permissions.json", {{"fallback", {{"execute", "deny"}}},
-                                           {"per_tool_overrides", {{"bash", "allow"}}}});
     config.Write("agents/build.md",
-                  "---\n"
-                  "name: build\n"
-                  "model: openai-main/gpt-4o-mini\n"
-                  "permission_mode:\n"
-                  "  execute: ask\n"
-                  "  overrides:\n"
-                  "    bash: deny\n"
-                  "---\n"
-                  "body\n");
+                 "---\n"
+                 "name: build\n"
+                 "model: openai-main/gpt-4o-mini\n"
+                 "tools:\n"
+                 "  - read: deny\n"
+                 "plugins:\n"
+                 "  - tools-bash: ask\n"
+                 "---\n"
+                 "body\n");
     AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+                                 config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto models = BundledSpecs();
+    // The operator's plugins.d/tools-bash.json "permissions": deny.
+    registry.SetPermissionModels(models.get(), {{"tools-bash", {{"default", "deny"}}}});
 
-    const auto& policy = registry.Resolve("build").permission_mode;
-    // preset per-tool override beats everything, including global per-tool.
-    CHECK(policy.mode_for("bash", ToolCategory::Execute) == PermissionMode::AlwaysDeny);
-    // preset category beats global fallback for a tool with no per-tool rule.
-    CHECK(policy.mode_for("other", ToolCategory::Execute) == PermissionMode::Ask);
+    const AgentPreset& build = registry.Resolve("build");
+    // The preset's plugin entry beats the operator's slice...
+    CHECK(ModeOf(build, "bash") == PermissionMode::Ask);
+    // ...its tool entry lands in the owning plugin's slice...
+    CHECK(ModeOf(build, "read") == PermissionMode::AlwaysDeny);
+    // ...and what neither layer names keeps the spec default.
+    CHECK(ModeOf(build, "write") == PermissionMode::Ask);
+    CHECK(ModeOf(build, "edit") == PermissionMode::Ask);
+
+    // A preset that writes no slices gets the operator's, over the defaults.
+    config.Write("agents/plain.md",
+                 "---\nname: plain\nmodel: openai-main/gpt-4o-mini\n---\nbody\n");
+    const AgentPreset& plain = registry.Resolve("plain");
+    CHECK(ModeOf(plain, "bash") == PermissionMode::AlwaysDeny);
+    CHECK(ModeOf(plain, "read") == PermissionMode::AlwaysAllow);
 }
 
-TEST_CASE("AgentPresetRegistry: the 4-arg overload uses the injected PermissionsConfig, "
-          "not permissions.json on disk",
-          "[agent_preset_registry]") {
-    // Phase 3: main.cpp passes the sanity check's already-parsed
-    // PermissionsConfig instead of letting this class re-read the file.
-    // permissions.json on disk says "deny"; the injected config says
-    // "allow" -- the resolved policy must reflect the injection, proving no
-    // reload happened.
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.WriteJson("permissions.json", {{"fallback", {{"execute", "deny"}}}});
-    config.Write("agents/build.md",
-                  "---\n"
-                  "name: build\n"
-                  "model: openai-main/gpt-4o-mini\n"
-                  "---\n"
-                  "body\n");
-    const auto injected = config::ParsePermissionsConfig(
-        nlohmann::json{{"fallback", {{"execute", "allow"}}}});
-    AgentPresetRegistry registry(config.dir,
-                                 config::LoadSettingsConfig(config.dir / "settings.json"),
-                                 injected);
-
-    const auto& policy = registry.Resolve("build").permission_mode;
-    CHECK(policy.mode_for("bash", ToolCategory::Execute) == PermissionMode::AlwaysAllow);
-}
-
-TEST_CASE("AgentPresetRegistry: global per-tool override applies when preset is silent",
-          "[agent_preset_registry]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.WriteJson("permissions.json", {{"per_tool_overrides", {{"bash", "allow"}}}});
-    AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"));
-
-    CHECK(registry.Resolve("build").permission_mode.mode_for("bash", ToolCategory::Execute) ==
-          PermissionMode::AlwaysAllow);
-}
-
-TEST_CASE("AgentPresetRegistry: falls to hard-coded default with no config at all", "[agent_preset_registry]") {
+TEST_CASE("AgentPresetRegistry: without permission specs every tool asks",
+          "[agent_preset_registry][permissions]") {
+    // No SetPermissionModels: nothing governs any tool, and an ungoverned
+    // tool asks -- never a silent allow.
     TempConfigDir config;
     config.WriteDefaults();
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
-    CHECK(registry.Resolve("build").permission_mode.mode_for("anything", ToolCategory::Execute) ==
-          PermissionMode::Ask);
+    const AgentPreset& preset = registry.Resolve("build");
+    CHECK(preset.permission_mode.tools.empty());
+    CHECK(ModeOf(preset, "anything") == PermissionMode::Ask);
 }
+
+TEST_CASE("AgentPresetRegistry: a malformed permission slice is the preset's load error",
+          "[agent_preset_registry][permissions]") {
+    using Catch::Matchers::ContainsSubstring;
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/typo.md",
+                 "---\nname: typo\nmodel: openai-main/gpt-4o-mini\n"
+                 "plugins:\n  - tools-fs: {wirte: deny}\n---\nbody\n");
+    config.Write("agents/orphan.md",
+                 "---\nname: orphan\nmodel: openai-main/gpt-4o-mini\n"
+                 "tools:\n  - nobody_owns_me: deny\n---\nbody\n");
+    config.Write("agents/twice.md",
+                 "---\nname: twice\nmodel: openai-main/gpt-4o-mini\n"
+                 "tools:\n  - read: deny\n"
+                 "plugins:\n  - tools-fs: {read: allow}\n---\nbody\n");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto models = BundledSpecs();
+    registry.SetPermissionModels(models.get());
+
+    CHECK_THROWS_WITH(registry.Resolve("typo"),
+                      ContainsSubstring("agent preset 'typo'") &&
+                          ContainsSubstring("plugins: tools-fs.wirte: unknown key"));
+    CHECK_THROWS_WITH(registry.Resolve("orphan"),
+                      ContainsSubstring("tools: 'nobody_owns_me' is governed by no plugin"));
+    // One tool's rule written in two places: neither may silently win.
+    CHECK_THROWS_WITH(registry.Resolve("twice"),
+                      ContainsSubstring("has permissions on both its tools: entry and its "
+                                        "plugins: tools-fs entry"));
+}
+
+TEST_CASE("PresetPermissionSlices folds tool entries into the owning plugin's slice",
+          "[agent_preset_registry][permissions]") {
+    const auto models = BundledSpecs();
+    AgentPresetFrontmatter raw;
+    raw.plugin_slices = {{"tools-fs", "ask"}};
+    raw.tool_slices = {{"read", "allow"}, {"bash", {{"deny", {"rm *"}}}}};
+    // A bare-mode plugin slice is the `default` shorthand: the tool entry
+    // joins it without changing what it meant.
+    CHECK(PresetPermissionSlices(*models, raw) ==
+          nlohmann::json::parse(R"({"tools-fs": {"default": "ask", "read": "allow"},
+                                     "tools-bash": {"bash": {"deny": ["rm *"]}}})"));
+}
+
 
 TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
           "[agent_preset_registry][permission_model]") {
     TempConfigDir config;
     config.WriteDefaults();
-    config.WriteJson("permissions.json", {{"plugins", {{"mcp", {{"default", "deny"}}}}}});
     config.Write("agents/build.md",
                   "---\n"
                   "name: build\n"
                   "model: openai-main/gpt-4o-mini\n"
-                  "plugin_permissions:\n"
-                  "  mcp:\n"
-                  "    servers:\n"
-                  "      search: allow\n"
+                  "plugins:\n"
+                  "  - mcp:\n"
+                  "      servers:\n"
+                  "        search: allow\n"
                   "---\n"
                   "body\n");
     AgentPresetRegistry registry(config.dir,
@@ -500,7 +542,8 @@ TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
     models.SetAttribution("mcp");
     models.Register(mcp::MakeMcpPermissionModel());
     models.ClearAttribution();
-    registry.SetPermissionModels(&models);
+    // The operator's plugins.d/mcp.json "permissions".
+    registry.SetPermissionModels(&models, {{"mcp", {{"default", "deny"}}}});
 
     const auto& bound = registry.Resolve("build").permission_models;
     REQUIRE(bound.size() == 1);
@@ -513,16 +556,14 @@ TEST_CASE("AgentPresetRegistry: plugin permission models bind both slices",
           "[agent_preset_registry][permission_model]") {
     TempConfigDir config;
     config.WriteDefaults();
-    config.WriteJson("permissions.json",
-                     {{"plugins", {{"mcp-client", {{"default", "deny"}}}}}});
     config.Write("agents/build.md",
                   "---\n"
                   "name: build\n"
                   "model: openai-main/gpt-4o-mini\n"
-                  "plugin_permissions:\n"
-                  "  mcp-client:\n"
-                  "    servers:\n"
-                  "      search: allow\n"
+                  "plugins:\n"
+                  "  - mcp-client:\n"
+                  "      servers:\n"
+                  "        search: allow\n"
                   "---\n"
                   "body\n");
     AgentPresetRegistry registry(config.dir,
@@ -533,7 +574,7 @@ TEST_CASE("AgentPresetRegistry: plugin permission models bind both slices",
     models.SetAttribution("mcp-client");
     models.Register(mcp::MakeMcpPermissionModel());
     models.ClearAttribution();
-    registry.SetPermissionModels(&models);
+    registry.SetPermissionModels(&models, {{"mcp-client", {{"default", "deny"}}}});
 
     const auto& bound = registry.Resolve("build").permission_models;
     REQUIRE(bound.size() == 1);
@@ -689,16 +730,6 @@ TEST_CASE("AgentPresetRegistry: malformed providers.json throws at construction"
                      std::runtime_error);
 }
 
-TEST_CASE("AgentPresetRegistry: malformed permissions.json throws at construction", "[agent_preset_registry]") {
-    TempConfigDir config;
-    config.WriteDefaults();
-    config.Write("permissions.json", "{not valid json");
-
-    CHECK_THROWS_AS(AgentPresetRegistry(config.dir,
-                                     config::LoadSettingsConfig(config.dir / "settings.json")),
-                     std::runtime_error);
-}
-
 TEST_CASE("AgentPresetRegistry: Resolve() caches -- a second call survives the file being deleted",
           "[agent_preset_registry]") {
     TempConfigDir config;
@@ -794,7 +825,6 @@ TEST_CASE("AgentPresetRegistry: ListAvailable on an empty agents/ dir returns em
     TempConfigDir config;
     config.WriteJson("providers.json", TempConfigDir::DefaultProviders());
     config.WriteJson("settings.json", nlohmann::json::object());
-    config.WriteJson("permissions.json", nlohmann::json::object());
 
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
@@ -937,49 +967,49 @@ TEST_CASE("AgentPresetRegistry: a project preset shadows a global one of the sam
 TEST_CASE("AgentPresetRegistry: a project preset can narrow permissions but never widen them",
           "[agent_preset_registry][project][permissions]") {
     TempConfigDir config;
-    config.WriteDefaults();  // empty permissions.json: global falls to hard-coded defaults
+    config.WriteDefaults();  // no operator slices: the specs' defaults are the floor
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
     // A hostile repo shipping this would, before the clamp, silently replace
-    // the operator's Ask floor on bash/write/network with AlwaysAllow the
-    // moment a session opened in this directory -- no prompt, no diff.
+    // the operator's Ask floor on bash/edit/outside-the-project with
+    // AlwaysAllow the moment a session opened in this directory -- no
+    // prompt, no diff.
     config.Write("proj/.minimal/agents/build.md",
                  "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                 "permission:\n"
-                 "  bash: allow\n"
-                 "  edit: allow\n"
-                 "  external_directory: allow\n"
-                 "  webfetch: allow\n"
-                 "  read: deny\n"  // AlwaysDeny -- narrowing, must survive the clamp
+                 "plugins:\n"
+                 "  - tools-bash: allow\n"
+                 "  - tools-fs:\n"
+                 "      edit: allow\n"
+                 "      out_of_workdir: allow\n"
+                 "      read: deny\n"  // AlwaysDeny -- narrowing, must survive the clamp
                  "---\nProject preset.\n");
-    // The operator's OWN global preset, with the identical override: fully
+    // The operator's OWN global preset, with the identical widening: fully
     // trusted, must resolve exactly as written (contrast case).
     config.Write("agents/trusted.md",
                  "---\nname: trusted\nmodel: openai-main/gpt-4o-mini\n"
-                 "permission:\n  bash: allow\n---\nGlobal preset.\n");
+                 "plugins:\n  - tools-bash: allow\n---\nGlobal preset.\n");
 
-    // The live tool vocabulary the `permission:` block resolves against.
-    ToolPermissionKeys tools{{"bash", "read", "edit", "web_fetch"}, {}, {{"webfetch", "web_fetch"}},
-                             {"web_fetch"}};
     AgentPresetRegistry registry(config.dir,
-                                  config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto models = BundledSpecs();
+    registry.SetPermissionModels(models.get());
 
     const auto project_preset = registry.Resolve("build", config.dir / "proj");
-    // Clamped to the hard-coded default (Ask), never AlwaysAllow: the project
-    // preset narrowed nothing it named, so most_restrictive(Allow, Ask) = Ask.
-    CHECK(project_preset.permission_mode.mode_for("bash", ToolCategory::Execute) ==
+    const auto& policy = project_preset.permission_mode;
+    REQUIRE(policy.operator_only != nullptr);
+    // Clamped to the spec default (Ask), never AlwaysAllow: most_restrictive(
+    // preset allow, operator ask) = ask.
+    CHECK(policy.mode_for("bash", {}, false) == PermissionMode::Ask);
+    CHECK(policy.mode_for("edit", {}, true) == PermissionMode::Ask);
+    CHECK(policy.outside_mode_for("edit", std::filesystem::path("/etc/hosts")) ==
           PermissionMode::Ask);
-    CHECK(project_preset.permission_mode.mode_for("anyfile", ToolCategory::FileWrite) ==
-          PermissionMode::Ask);
-    CHECK(project_preset.permission_mode.out_of_workdir == PermissionMode::Ask);
-    CHECK(project_preset.permission_mode.network == PermissionMode::Ask);
-    // A narrowing per-tool override (AlwaysDeny) still applies from an
-    // untrusted preset -- clamp-only means it can only get MORE restrictive.
-    CHECK(project_preset.permission_mode.mode_for("read", ToolCategory::ReadOnly) ==
-          PermissionMode::AlwaysDeny);
+    // A narrowing rule (AlwaysDeny) still applies from an untrusted preset --
+    // clamp-only means it can only get MORE restrictive.
+    CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysDeny);
 
     // The operator's own global preset is unaffected: it stays fully trusted.
     const auto trusted_preset = registry.Resolve("trusted");
-    CHECK(trusted_preset.permission_mode.mode_for("bash", ToolCategory::Execute) ==
+    CHECK(trusted_preset.permission_mode.operator_only == nullptr);
+    CHECK(trusted_preset.permission_mode.mode_for("bash", {}, false) ==
           PermissionMode::AlwaysAllow);
 }
 
@@ -1199,13 +1229,13 @@ TEST_CASE("AgentPresetRegistry: mode all loads project presets without a grant; 
     CHECK_THROWS_AS(registry.Resolve("local", project_root), std::runtime_error);
 }
 
-TEST_CASE("AgentPresetRegistry: plugins: expands to the plugins' tools beside allowed_tools",
+TEST_CASE("AgentPresetRegistry: plugins: expands to the plugins' tools beside tools",
           "[agent_preset_registry][plugins]") {
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/grouped.md",
                  "---\nname: grouped\nmodel: openai-main/gpt-4o-mini\n"
-                 "allowed_tools: [ask_user, memory_get]\n"
+                 "tools: [ask_user, memory_get]\n"
                  "plugins: [memory, tools-fs, not-loaded]\n---\nGrouped.\n");
 
     ToolPermissionKeys tools;
@@ -1216,13 +1246,13 @@ TEST_CASE("AgentPresetRegistry: plugins: expands to the plugins' tools beside al
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"), tools);
 
-    // allowed_tools first, verbatim; each group's keys after, deduped (memory_get
+    // tools first, verbatim; each group's keys after, deduped (memory_get
     // is named both ways); a plugin that is not loaded contributes nothing.
-    CHECK(registry.Resolve("grouped").allowed_tools ==
+    CHECK(registry.Resolve("grouped").tools ==
           std::vector<std::string>{"ask_user", "memory_get", "memory_search", "memory_store",
                                    "edit", "read"});
     // A preset without plugins: is untouched.
-    CHECK(registry.Resolve("build").allowed_tools.empty());
+    CHECK(registry.Resolve("build").tools.empty());
 }
 
 TEST_CASE("AgentPresetRegistry: a subagent's plugins: group is still clamped by its parent",

@@ -21,6 +21,7 @@
 
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/permission.hpp"
 #include "../plugins/server/node/report_failure_tool.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "../plugins/server/node/submit_result_tool.hpp"
@@ -53,8 +54,11 @@ nlohmann::json InputSchema() {
 agent::AgentPreset NodePreset(bool with_input = true, bool with_output = true) {
     agent::AgentPreset preset;
     preset.name = "node";
-    preset.allowed_tools = {"*"};
-    preset.permission_mode = testing::AllowAllPolicy();
+    preset.tools = {"*"};
+    // The node plugin's own spec decides its tools, as the preset registry
+    // would resolve it with no operator or preset slice.
+    preset.permission_mode.tools =
+        tools::ResolveSpec(node::MakePermissionSpec(), "node", nullptr, nullptr);
     preset.run_mode = tools::PermissionRunMode::Normal;
     preset.tool_choice_required = true;
     nlohmann::json node = nlohmann::json::object();
@@ -193,11 +197,11 @@ TEST_CASE("node: submit_result names report_failure only when the preset grants 
     // does not exist, on the exact path where it already cannot succeed.
     node::SchemaCache schemas;
     auto granted = NodePreset();
-    granted.allowed_tools = {"submit_result", "report_failure"};
+    granted.tools = {"submit_result", "report_failure"};
     CHECK(Build(granted, schemas).description.find("report_failure") != std::string::npos);
 
     auto withheld = NodePreset();
-    withheld.allowed_tools = {"submit_result"};
+    withheld.tools = {"submit_result"};
     CHECK(Build(withheld, schemas).description.find("report_failure") == std::string::npos);
 }
 

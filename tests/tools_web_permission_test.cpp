@@ -11,6 +11,7 @@
 #include "fakes.hpp"
 #include "fetch_tool.hpp"
 #include "host_permission_model.hpp"
+#include "tools-web/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -38,27 +39,13 @@ struct Web {
         models.ClearAttribution();
     }
 
-    // The core policy the way BuildPermissionPolicy shapes it: two layers,
-    // `network` resolved into the scalar.
-    static tools::PermissionPolicy Policy(std::optional<PermissionMode> preset_network = {},
-                                          PermissionMode network = PermissionMode::Ask,
-                                          bool trusted = true) {
-        tools::PermissionOverrideLayer preset;
-        preset.network = preset_network;
-        tools::PermissionPolicy policy;
-        policy.network = preset_network.value_or(network);
-        policy.layers = std::make_shared<const tools::ToolModeLayers>(
-            tools::ToolModeLayers{preset, tools::PermissionOverrideLayer{}, trusted});
-        return policy;
-    }
-
     tools::ToolExecutor::Verdict Explain(const nlohmann::json& global,
                                          const nlohmann::json& preset, const std::string& tool,
-                                         const nlohmann::json& input,
-                                         tools::PermissionPolicy policy = Policy(),
-                                         bool trusted = true) {
+                                         const nlohmann::json& input, bool trusted = true) {
+        // No spec rules at all: the host model owns the whole verdict for
+        // its tools, so core's policy has nothing to say about them.
         tools::ToolExecutor executor(
-            registry, checker, std::move(policy),
+            registry, checker, tools::PermissionPolicy{},
             models.Bind({{"tools-web", global}}, {{"tools-web", preset}}, trusted),
             PermissionRunMode::Normal);
         tools::ToolContext ctx{common::DefaultLogger()};
@@ -77,11 +64,13 @@ TEST_CASE("HostOf: the host, lowercased, userinfo and brackets stripped", "[tool
     CHECK_FALSE(tools_web::HostOf("not a url").has_value());
 }
 
-TEST_CASE("host model: no slice falls back to core's network mode", "[tools_web][hosts]") {
+TEST_CASE("host model: no slice falls back to the plugin's default host mode",
+          "[tools_web][hosts]") {
     Web web;
     const auto verdict = web.Explain(nullptr, nullptr, "web_fetch", Url("https://a.example/"));
-    CHECK(verdict.mode == PermissionMode::Ask);
-    CHECK(verdict.reason == "network access: network=ask");
+    CHECK(tools_web::kDefaultHostMode == PermissionMode::Ask);
+    CHECK(verdict.mode == tools_web::kDefaultHostMode);
+    CHECK(verdict.reason == "tools-web default=ask");
 }
 
 TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") {
@@ -95,8 +84,8 @@ TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") 
           PermissionMode::Ask);
     const auto internal = web.Explain(global, nullptr, "web_fetch", Url("http://db.internal/"));
     CHECK(internal.mode == PermissionMode::AlwaysDeny);
-    CHECK(internal.reason == "network access: host db.internal matches `*.internal`=deny");
-    // Unmatched: the slice's default, else core's network.
+    CHECK(internal.reason == "host db.internal matches `*.internal`=deny");
+    // Unmatched: the slice's default, else the plugin's.
     CHECK(web.Explain({{"default", "deny"}}, nullptr, "web_fetch", Url("https://x.org/")).mode ==
           PermissionMode::AlwaysDeny);
 }
@@ -113,30 +102,34 @@ TEST_CASE("host model: a preset's rule replaces the operator's for the same glob
 TEST_CASE("host model: an untrusted preset only narrows", "[tools_web][hosts]") {
     Web web;
     const nlohmann::json preset = {{"hosts", {{"*", "allow"}}}};
-    CHECK(web.Explain(nullptr, preset, "web_fetch", Url("https://x.org/"),
-                      Web::Policy({}, PermissionMode::Ask, false), /*trusted=*/false)
+    CHECK(web.Explain(nullptr, preset, "web_fetch", Url("https://x.org/"), /*trusted=*/false)
               .mode == PermissionMode::Ask);
     const nlohmann::json narrowing = {{"hosts", {{"x.org", "deny"}}}};
     CHECK(web.Explain({{"default", "allow"}}, narrowing, "web_fetch", Url("https://x.org/"),
-                      Web::Policy({}, PermissionMode::Ask, false), /*trusted=*/false)
+                      /*trusted=*/false)
               .mode == PermissionMode::AlwaysDeny);
 }
 
-TEST_CASE("host model: a preset's own network setting beats the operator's host allow",
+TEST_CASE("host model: a preset's default replaces the operator's, its host rules stand",
           "[tools_web][hosts]") {
-    // plan-style `network: deny` in the preset: the operator's global host
-    // allow must not widen it; only the preset's own host rules may.
+    // Key replacement, the same as a standard slice: a preset that sets
+    // `default` replaces the operator's default for unmatched hosts, but
+    // does not erase host rules it did not restate -- a preset that wants a
+    // host denied names it.
     Web web;
-    const nlohmann::json global = {{"hosts", {{"docs.example.com", "allow"}}}};
-    const auto denied = web.Explain(global, nullptr, "web_fetch", Url("https://docs.example.com/"),
-                                    Web::Policy(PermissionMode::AlwaysDeny));
-    CHECK(denied.mode == PermissionMode::AlwaysDeny);
-    CHECK(denied.reason == "network access: preset: network=deny");
+    const nlohmann::json global = {{"default", "allow"},
+                                   {"hosts", {{"docs.example.com", "allow"}}}};
+    const nlohmann::json preset = {{"default", "deny"}};
+    const auto unmatched = web.Explain(global, preset, "web_fetch", Url("https://x.org/"));
+    CHECK(unmatched.mode == PermissionMode::AlwaysDeny);
+    CHECK(unmatched.reason == "preset: tools-web default=deny");
+    CHECK(web.Explain(global, preset, "web_fetch", Url("https://docs.example.com/")).mode ==
+          PermissionMode::AlwaysAllow);
 
-    const nlohmann::json preset = {{"hosts", {{"docs.example.com", "allow"}}}};
-    CHECK(web.Explain(global, preset, "web_fetch", Url("https://docs.example.com/"),
-                      Web::Policy(PermissionMode::AlwaysDeny))
-              .mode == PermissionMode::AlwaysAllow);
+    const nlohmann::json denying = {{"default", "deny"}, {"hosts", {{"docs.example.com", "deny"}}}};
+    const auto named = web.Explain(global, denying, "web_fetch", Url("https://docs.example.com/"));
+    CHECK(named.mode == PermissionMode::AlwaysDeny);
+    CHECK(named.reason == "preset: host docs.example.com matches `docs.example.com`=deny");
 }
 
 TEST_CASE("host model: web_search is judged by its backend's host", "[tools_web][hosts]") {
@@ -151,14 +144,14 @@ TEST_CASE("host model: web_search is judged by its backend's host", "[tools_web]
 TEST_CASE("host model: the parent's host rules are a ceiling", "[tools_web][hosts]") {
     Web web;
     tools::ToolExecutor executor(
-        web.registry, web.checker, Web::Policy(),
+        web.registry, web.checker, tools::PermissionPolicy{},
         web.models.Bind({{"tools-web", {{"default", "allow"}}}}, nullptr, true),
-        PermissionRunMode::Normal, Web::Policy(),
+        PermissionRunMode::Normal, tools::PermissionPolicy{},
         web.models.Bind({{"tools-web", {{"hosts", {{"x.org", "deny"}}}}}}, nullptr, true));
     tools::ToolContext ctx{common::DefaultLogger()};
     const auto verdict = executor.Explain(*web.registry.Find("web_fetch"), Url("https://x.org/"), ctx);
     CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-    CHECK(verdict.reason.rfind("parent session, network access:", 0) == 0);
+    CHECK(verdict.reason == "parent session: host x.org matches `x.org`=deny");
 }
 
 TEST_CASE("host model: claims only its own tools; a bad slice names itself",
@@ -170,8 +163,8 @@ TEST_CASE("host model: claims only its own tools; a bad slice names itself",
         FAIL("expected a throw");
     } catch (const std::exception& e) {
         CHECK(std::string(e.what()) ==
-              "permission model 'tools-web': plugins.tools-web.hosts[\"x\"] must be "
-              "\"allow\", \"ask\" or \"deny\"");
+              "permissions for 'tools-web': plugins.d/tools-web.json: "
+              "permissions.hosts[\"x\"] must be \"allow\", \"ask\" or \"deny\"");
     }
     CHECK_THROWS(web.models.Bind({{"tools-web", {{"hostz", {}}}}}, nullptr, true));
 }

@@ -12,6 +12,9 @@
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include "message_tool.hpp"
 #include "session_search_tool.hpp"
@@ -42,6 +45,13 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     registry.Register(
         minimal::signals_message::MakeMessageSessionTool(context.services));
     registry.Register(minimal::signals_message::MakeSearchSessionsTool(context.services));
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::signals_message::MakePermissionSpec());
 }
 
 }  // extern "C"

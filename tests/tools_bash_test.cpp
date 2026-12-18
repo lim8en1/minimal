@@ -18,6 +18,7 @@
 #include "minimal/config/hooks_config.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/tools/permission_spec.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -30,6 +31,7 @@
 #include "bash_process.hpp"
 #include "minimal/sidecar/memory_scope.hpp"
 #include "temp_dir.hpp"
+#include "tools-bash/permission.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;
@@ -140,6 +142,17 @@ bool Offers(const tools::PermissionDisclosure& disclosure, const std::string& su
                                   offer.key.compare(offer.key.size() - suffix.size(),
                                                     suffix.size(), suffix) == 0;
                        });
+}
+
+// The bash rules production builds: the plugin's real spec (bash: ask,
+// command-line patterns) under an operator slice as plugins.d/tools-bash.json
+// would carry it.
+tools::PermissionPolicy BashPolicy(const nlohmann::json& operator_slice = nullptr) {
+    const auto spec = tools_bash::MakePermissionSpec();
+    const auto slice = tools::ParseStandardSlice(spec, operator_slice, "plugins.d/tools-bash.json");
+    tools::PermissionPolicy policy;
+    policy.tools = tools::ResolveSpec(spec, "tools-bash", &slice, nullptr);
+    return policy;
 }
 
 }  // namespace
@@ -565,13 +578,8 @@ TEST_CASE("staged pattern allow runs a pipeline unprompted through the real gate
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
 
     testing::GrantingPermissionChecker checker;
-    tools::PermissionPolicy policy;
-    policy.execute = tools::PermissionMode::Ask;
-    auto& rules = policy.pattern_overrides["bash"];
-    rules.push_back({"ls", tools::PermissionMode::AlwaysAllow});
-    rules.push_back({"wc -l", tools::PermissionMode::AlwaysAllow});
-    rules.push_back({"sort", tools::PermissionMode::AlwaysAllow});
-    rules.push_back({"rm *", tools::PermissionMode::AlwaysDeny});
+    const auto policy = BashPolicy(
+        {{"allow", {"ls", "wc -l", "sort"}}, {"deny", nlohmann::json::array({"rm *"})}});
     tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
 
     tools::ToolContext ctx{common::DefaultLogger()};
@@ -619,10 +627,9 @@ TEST_CASE("a deny rule catches the respellings of its program through the real g
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
 
     testing::AlwaysAllowPermissionChecker checker;
-    tools::PermissionPolicy policy;
-    policy.execute = tools::PermissionMode::AlwaysAllow;
-    policy.pattern_overrides["bash"].push_back({"rm *", tools::PermissionMode::AlwaysDeny});
-    policy.pattern_overrides["bash"].push_back({"ls *", tools::PermissionMode::AlwaysAllow});
+    const auto policy = BashPolicy({{"default", "allow"},
+                                    {"deny", nlohmann::json::array({"rm *"})},
+                                    {"allow", nlohmann::json::array({"ls *"})}});
     tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
 
     tools::ToolContext ctx{common::DefaultLogger()};
@@ -638,7 +645,7 @@ TEST_CASE("a deny rule catches the respellings of its program through the real g
         CHECK(verdict(command) == tools::PermissionMode::AlwaysDeny);
     }
     // Variants never feed the allow conjunction: an allow rule on `ls *`
-    // does not start allowing `/bin/ls -la` (it stays the category default).
+    // does not start allowing `/bin/ls -la` (it stays the rule's default).
     CHECK(verdict("ls -la") == tools::PermissionMode::AlwaysAllow);
     CHECK(verdict("rmdir x") == tools::PermissionMode::AlwaysAllow);  // not `rm *`
 }
@@ -1344,8 +1351,7 @@ TEST_CASE("granting a real pipeline silences the prompt for the next one",
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
 
     testing::GrantingPermissionChecker checker;
-    tools::PermissionPolicy policy;
-    policy.execute = tools::PermissionMode::Ask;
+    const auto policy = BashPolicy();  // the spec default: bash asks
     tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
 
     tools::ToolContext ctx{common::DefaultLogger()};
@@ -1387,8 +1393,7 @@ TEST_CASE("a keyword-hidden program is not silenced by an unrelated grant",
     registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
 
     testing::GrantingPermissionChecker checker;
-    tools::PermissionPolicy policy;
-    policy.execute = tools::PermissionMode::Ask;
+    const auto policy = BashPolicy();  // the spec default: bash asks
     tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
 
     tools::ToolContext ctx{common::DefaultLogger()};

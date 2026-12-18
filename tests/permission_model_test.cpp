@@ -5,7 +5,6 @@
 #include <stdexcept>
 
 #include "fakes.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -15,54 +14,46 @@ using namespace minimal;
 using namespace minimal::testing;
 using minimal::tools::PermissionMode;
 using minimal::tools::PermissionRunMode;
-using minimal::tools::PermissionStage;
-using minimal::tools::ToolCategory;
 
 namespace {
 
-// A model's layer: the base mode and (optionally) the network mode it answers.
+// A model's layer: the mode it answers for every claimed tool.
 struct FakeLayer {
     PermissionMode base = PermissionMode::Ask;
-    PermissionMode network = PermissionMode::Ask;
 };
 
 class FakeModel final : public tools::PermissionModel {
 public:
-    FakeModel(std::set<std::string> claims, unsigned replaces)
-        : claims_(std::move(claims)), replaces_(replaces) {}
+    explicit FakeModel(std::set<std::string> claims) : claims_(std::move(claims)) {}
 
-    unsigned Replaces() const override { return replaces_; }
     bool Claims(std::string_view key) const override {
         return claims_.count(std::string(key)) != 0;
     }
 
-    // global/preset: {"base": mode, "network": mode}; an untrusted preset
-    // may only narrow the global answer.
-    tools::PermissionLayer BuildLayer(const nlohmann::json& global, const nlohmann::json& preset,
+    // operator/preset: {"base": mode}; an untrusted preset may only narrow
+    // the operator's answer.
+    tools::PermissionLayer BuildLayer(const nlohmann::json& operator_slice,
+                                      const nlohmann::json& preset_slice,
                                       bool preset_trusted) const override {
         FakeLayer layer;
-        auto read = [](const nlohmann::json& slice, const char* key, PermissionMode& out) {
-            if (!slice.is_object() || !slice.contains(key)) return std::optional<PermissionMode>{};
-            auto mode = tools::mode_from_name(slice.at(key).get<std::string>());
-            if (!mode) throw std::runtime_error(std::string("bad ") + key);
+        auto read = [](const nlohmann::json& slice) {
+            if (!slice.is_object() || !slice.contains("base")) return std::optional<PermissionMode>{};
+            auto mode = tools::mode_from_name(slice.at("base").get<std::string>());
+            if (!mode) throw std::runtime_error("bad base");
             return mode;
         };
-        for (auto [key, field] : {std::pair{"base", &layer.base}, {"network", &layer.network}}) {
-            if (auto g = read(global, key, *field)) *field = *g;
-            if (auto p = read(preset, key, *field)) {
-                *field = preset_trusted ? *p : tools::most_restrictive(*p, *field);
-            }
+        if (auto o = read(operator_slice)) layer.base = *o;
+        if (auto p = read(preset_slice)) {
+            layer.base = preset_trusted ? *p : tools::most_restrictive(*p, layer.base);
         }
         return std::make_shared<const FakeLayer>(layer);
     }
 
-    tools::PermissionAnswer Resolve(PermissionStage stage,
-                                    const tools::PermissionQuery& query) const override {
+    tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         if (throws) throw std::runtime_error("boom");
         const FakeLayer layer =
             query.layer != nullptr ? *static_cast<const FakeLayer*>(query.layer) : FakeLayer{};
-        const PermissionMode mode = stage == PermissionStage::kBase ? layer.base : layer.network;
-        return {mode, "fake " + std::string(tools::mode_name(mode))};
+        return {layer.base, "fake " + std::string(tools::mode_name(layer.base))};
     }
 
     // Non-tool subjects of kind "thing" resolve to the layer's base mode;
@@ -81,7 +72,6 @@ public:
 
 private:
     std::set<std::string> claims_;
-    unsigned replaces_;
 };
 
 tools::BoundPermissionModel Bound(std::shared_ptr<const FakeModel> model, FakeLayer layer) {
@@ -92,8 +82,8 @@ struct Fixture {
     tools::ToolRegistry registry;
     FakeTool* tool = nullptr;
 
-    FakeTool& AddTool(std::string name, ToolCategory category) {
-        auto owned = std::make_unique<FakeTool>(std::move(name), category);
+    FakeTool& AddTool(std::string name) {
+        auto owned = std::make_unique<FakeTool>(std::move(name));
         tool = owned.get();
         registry.Register(std::move(owned));
         return *tool;
@@ -107,24 +97,17 @@ struct Fixture {
     }
 };
 
-tools::PermissionPolicy AskAll() {
-    tools::PermissionPolicy p;
-    p.read_only = p.file_write = p.execute = p.out_of_workdir = p.network = PermissionMode::Ask;
-    return p;
-}
-
-constexpr unsigned kBase = static_cast<unsigned>(PermissionStage::kBase);
-constexpr unsigned kNetwork = static_cast<unsigned>(PermissionStage::kNetwork);
+// No spec rules at all: every unclaimed tool asks.
+tools::PermissionPolicy AskAll() { return {}; }
 
 }  // namespace
 
-TEST_CASE("PermissionModel: a claimed tool's base mode comes from the model",
-          "[permission_model]") {
+TEST_CASE("PermissionModel: a claimed tool's mode comes from the model", "[permission_model]") {
     Fixture f;
-    f.AddTool("fetch", ToolCategory::Execute);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
-    // Core says ask for execute; the model owns the base stage and allows.
+    // No spec rule (an unruled tool asks); the model claims it and allows.
     tools::ToolExecutor executor(f.registry, checker, AskAll(),
                                  tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
                                  PermissionRunMode::Normal);
@@ -136,15 +119,14 @@ TEST_CASE("PermissionModel: a claimed tool's base mode comes from the model",
     CHECK_FALSE(checker.called);
 }
 
-TEST_CASE("PermissionModel: an unclaimed tool still resolves through the core model",
+TEST_CASE("PermissionModel: an unclaimed tool still resolves through the spec rules",
           "[permission_model]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
-    tools::PermissionPolicy policy = AskAll();
-    policy.file_write = PermissionMode::AlwaysDeny;
+    f.AddTool("write");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(f.registry, checker, policy,
+    tools::ToolExecutor executor(f.registry, checker,
+                                 Rules({{"write", PermissionMode::AlwaysDeny}}),
                                  tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -152,27 +134,28 @@ TEST_CASE("PermissionModel: an unclaimed tool still resolves through the core mo
           PermissionMode::AlwaysDeny);
 }
 
-TEST_CASE("PermissionModel: an operator per-tool deny beats the model's allow",
-          "[permission_model]") {
+TEST_CASE("PermissionModel: a claimed tool's rule is the model's alone", "[permission_model]") {
+    // A model OWNS its tools' verdict: a spec rule under the same key (there
+    // should never be one -- ValidateClaims refuses two claimants) is not
+    // consulted, so the two can never disagree silently.
     Fixture f;
-    f.AddTool("fetch", ToolCategory::Execute);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
-    tools::PermissionPolicy policy = AskAll();
-    policy.per_tool_overrides["fetch"] = PermissionMode::AlwaysDeny;
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(f.registry, checker, policy,
+    tools::ToolExecutor executor(f.registry, checker,
+                                 Rules({{"fetch", PermissionMode::AlwaysDeny}}),
                                  tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
     const auto verdict = executor.Explain(*f.registry.Find("fetch"), nlohmann::json::object(), ctx);
-    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-    CHECK(verdict.reason == "per-tool rule fetch=deny");
+    CHECK(verdict.mode == PermissionMode::AlwaysAllow);
+    CHECK(verdict.reason == "fake allow");
 }
 
 TEST_CASE("PermissionModel: the parent's layer is a ceiling", "[permission_model]") {
     Fixture f;
-    f.AddTool("fetch", ToolCategory::Execute);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
     tools::ToolExecutor executor(
         f.registry, checker, AskAll(),
@@ -185,31 +168,31 @@ TEST_CASE("PermissionModel: the parent's layer is a ceiling", "[permission_model
     CHECK(verdict.reason == "parent session: fake deny");
 }
 
-TEST_CASE("PermissionModel: the parent's per-tool deny holds for a modelled tool",
+TEST_CASE("PermissionModel: a parent without the model imposes no ceiling on it",
           "[permission_model]") {
+    // The ceiling is the parent's binding of the SAME model; the parent's
+    // spec rules never govern a claimed tool (they would all say "ask", the
+    // no-rule default, and cap every modelled allow).
     Fixture f;
-    f.AddTool("fetch", ToolCategory::Execute);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
-    tools::PermissionPolicy parent = AskAll();
-    parent.per_tool_overrides["fetch"] = PermissionMode::AlwaysDeny;
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
     tools::ToolExecutor executor(
         f.registry, checker, AskAll(),
         tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})},
-        PermissionRunMode::Normal, parent,
-        tools::PermissionModels{Bound(model, {PermissionMode::AlwaysAllow})});
+        PermissionRunMode::Normal, AskAll(), tools::PermissionModels{});
     auto ctx = f.Context();
     CHECK(executor.ResolveMode(*f.registry.Find("fetch"), nlohmann::json::object(), ctx) ==
-          PermissionMode::AlwaysDeny);
+          PermissionMode::AlwaysAllow);
 }
 
 TEST_CASE("PermissionModel: a throwing model fails closed", "[permission_model]") {
     Fixture f;
-    f.AddTool("fetch", ToolCategory::ReadOnly);
-    auto model = std::make_shared<FakeModel>(std::set<std::string>{"fetch"}, kBase);
+    f.AddTool("fetch");
+    auto model = std::make_shared<FakeModel>(std::set<std::string>{"fetch"});
     model->throws = true;
     UnreachablePermissionChecker checker;
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(),
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry),
                                  tools::PermissionModels{Bound(model, {})},
                                  PermissionRunMode::Bypass);
     auto ctx = f.Context();
@@ -221,8 +204,8 @@ TEST_CASE("PermissionModel: a throwing model fails closed", "[permission_model]"
 
 TEST_CASE("PermissionModel: run modes still wrap the model's answer", "[permission_model]") {
     Fixture f;
-    f.AddTool("fetch", ToolCategory::Execute);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kBase);
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
     UnreachablePermissionChecker checker;
     auto ctx = f.Context();
     const tools::PermissionModels models{Bound(model, {PermissionMode::Ask})};
@@ -236,67 +219,31 @@ TEST_CASE("PermissionModel: run modes still wrap the model's answer", "[permissi
           PermissionMode::AlwaysDeny);
 }
 
-TEST_CASE("PermissionModel: a network model replaces the network fold only",
-          "[permission_model]") {
-    Fixture f;
-    auto& tool = f.AddTool("fetch", ToolCategory::ReadOnly);
-    tool.set_network_access_required(true);
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"}, kNetwork);
-    UnreachablePermissionChecker checker;
-    auto ctx = f.Context();
-    tools::PermissionPolicy policy = AskAll();
-    policy.read_only = PermissionMode::AlwaysAllow;  // base stays core: allow
-
-    SECTION("the model's allow lifts core's network ask") {
-        tools::ToolExecutor executor(
-            f.registry, checker, policy,
-            tools::PermissionModels{Bound(model, {PermissionMode::Ask, PermissionMode::AlwaysAllow})},
-            PermissionRunMode::Normal);
-        CHECK(executor.ResolveMode(tool, nlohmann::json::object(), ctx) ==
-              PermissionMode::AlwaysAllow);
-    }
-    SECTION("the model's deny tightens, explained as network access") {
-        tools::ToolExecutor executor(
-            f.registry, checker, policy,
-            tools::PermissionModels{Bound(model, {PermissionMode::Ask, PermissionMode::AlwaysDeny})},
-            PermissionRunMode::Normal);
-        const auto verdict = executor.Explain(tool, nlohmann::json::object(), ctx);
-        CHECK(verdict.mode == PermissionMode::AlwaysDeny);
-        CHECK(verdict.reason == "network access: fake deny");
-    }
-    SECTION("core's base stage still decides first") {
-        tools::PermissionPolicy denying = policy;
-        denying.read_only = PermissionMode::AlwaysDeny;
-        tools::ToolExecutor executor(
-            f.registry, checker, denying,
-            tools::PermissionModels{Bound(model, {PermissionMode::Ask, PermissionMode::AlwaysAllow})},
-            PermissionRunMode::Normal);
-        CHECK(executor.ResolveMode(tool, nlohmann::json::object(), ctx) ==
-              PermissionMode::AlwaysDeny);
-    }
-}
-
-TEST_CASE("PermissionModel: an executor always carries the MCP model while MCP is core",
+TEST_CASE("PermissionModel: a reserved-namespace tool no model governs asks",
           "[permission_model][mcp]") {
+    // A dynamic tool in a plugin's reserved namespace (an MCP server's) with
+    // no bound model must reach a human -- never an allow-all spec policy.
     Fixture f;
     tools::ToolRegistry& registry = f.registry;
     std::vector<std::unique_ptr<tools::Tool>> batch;
-    batch.push_back(std::make_unique<FakeTool>("mcp__gh__get_issue", ToolCategory::ReadOnly));
+    batch.push_back(std::make_unique<FakeTool>("mcp__gh__get_issue"));
     registry.ReserveNamespace("mcp__");
     registry.ReplaceGroupTools("mcp__gh__", std::move(batch));
     UnreachablePermissionChecker checker;
-    // AllowAll would allow a ReadOnly tool; an MCP tool must still Ask
-    // (the MCP model's default), never fall through to the category.
-    tools::ToolExecutor executor(registry, checker, AllowAllPolicy(), tools::PermissionModels{},
+    tools::PermissionPolicy allow_all = AllowAllPolicy(registry);
+    allow_all.tools["mcp__gh__get_issue"].call.mode = PermissionMode::AlwaysAllow;
+    tools::ToolExecutor executor(registry, checker, allow_all, tools::PermissionModels{},
                                  PermissionRunMode::Normal);
     auto ctx = f.Context();
-    CHECK(executor.ResolveMode(*registry.Find("mcp__gh__get_issue"), nlohmann::json::object(),
-                               ctx) == PermissionMode::Ask);
+    const auto verdict =
+        executor.Explain(*registry.Find("mcp__gh__get_issue"), nlohmann::json::object(), ctx);
+    CHECK(verdict.mode == PermissionMode::Ask);
+    CHECK(verdict.reason == "no permission model governs mcp__gh__get_issue");
 }
 
 TEST_CASE("PermissionModelRegistry: keyed by plugin, one model each", "[permission_model]") {
     tools::PermissionModelRegistry registry;
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{}, kBase);
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{});
     CHECK_FALSE(registry.Register(model));  // no attribution: no owner to key on
 
     registry.SetAttribution("tools-web");
@@ -310,10 +257,11 @@ TEST_CASE("PermissionModelRegistry: keyed by plugin, one model each", "[permissi
 TEST_CASE("PermissionModelRegistry: Bind hands each model its slices", "[permission_model]") {
     tools::PermissionModelRegistry registry;
     registry.SetAttribution("tools-web");
-    registry.Register(std::make_shared<const FakeModel>(std::set<std::string>{}, kBase));
+    registry.Register(std::make_shared<const FakeModel>(std::set<std::string>{}));
     registry.ClearAttribution();
 
-    const nlohmann::json global = {{"tools-web", {{"base", "ask"}}}, {"other", {{"base", "deny"}}}};
+    const nlohmann::json operators = {{"tools-web", {{"base", "ask"}}},
+                                      {"other", {{"base", "deny"}}}};
     const nlohmann::json preset = {{"tools-web", {{"base", "allow"}}}};
 
     auto layer_of = [](const tools::PermissionModels& models) {
@@ -321,16 +269,18 @@ TEST_CASE("PermissionModelRegistry: Bind hands each model its slices", "[permiss
         CHECK(models.front().name == "tools-web");
         return *static_cast<const FakeLayer*>(models.front().layer.get());
     };
-    CHECK(layer_of(registry.Bind(global, preset, true)).base == PermissionMode::AlwaysAllow);
+    CHECK(layer_of(registry.Bind(operators, preset, true)).base == PermissionMode::AlwaysAllow);
     // A project preset may only narrow the operator's slice.
-    CHECK(layer_of(registry.Bind(global, preset, false)).base == PermissionMode::Ask);
+    CHECK(layer_of(registry.Bind(operators, preset, false)).base == PermissionMode::Ask);
+    // No slices at all: the model's own defaults.
+    CHECK(layer_of(registry.Bind(nullptr, nullptr, true)).base == PermissionMode::Ask);
 
     const nlohmann::json bad = {{"tools-web", {{"base", "sometimes"}}}};
     try {
-        registry.Bind(global, bad, true);
+        registry.Bind(operators, bad, true);
         FAIL("expected a throw");
     } catch (const std::exception& e) {
-        CHECK(std::string(e.what()) == "permission model 'tools-web': bad base");
+        CHECK(std::string(e.what()) == "permissions for 'tools-web': bad base");
     }
 }
 
@@ -338,70 +288,136 @@ TEST_CASE("PermissionModelRegistry: a model may only claim its own plugin's tool
           "[permission_model]") {
     tools::ToolRegistry tools;
     tools.SetAttribution("tools-web");
-    tools.Register(std::make_unique<FakeTool>("web_fetch", ToolCategory::ReadOnly));
+    tools.Register(std::make_unique<FakeTool>("web_fetch"));
     tools.ClearAttribution();
     tools.SetAttribution("tools-bash");
-    tools.Register(std::make_unique<FakeTool>("bash", ToolCategory::Execute));
+    tools.Register(std::make_unique<FakeTool>("bash"));
     tools.ClearAttribution();
 
     tools::PermissionModelRegistry models;
     SECTION("its own tool: clean") {
         models.SetAttribution("tools-web");
-        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}, kBase));
+        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}));
         models.ClearAttribution();
         CHECK(models.ValidateClaims(tools).empty());
+        CHECK(models.OwnerOfTool("web_fetch") == "tools-web");
+        CHECK_FALSE(models.OwnerOfTool("bash").has_value());
+        CHECK(models.UnclaimedTools(tools) == std::vector<std::string>{"bash"});
     }
     SECTION("a foreign tool: refused, naming both") {
         models.SetAttribution("tools-web");
-        models.Register(std::make_shared<const FakeModel>(
-            std::set<std::string>{"web_fetch", "bash"}, kBase));
+        models.Register(
+            std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch", "bash"}));
         models.ClearAttribution();
         const auto errors = models.ValidateClaims(tools);
         REQUIRE(errors.size() == 1);
         CHECK(errors.front() ==
               "permission model 'tools-web' (plugin 'tools-web') claims tool 'bash' registered "
-              "by plugin 'tools-bash' -- a model may only govern its own plugin's tools");
+              "by plugin 'tools-bash' -- a plugin may only govern its own tools");
     }
     SECTION("two claimants: refused") {
         models.SetAttribution("tools-web");
-        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}, kBase));
+        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}));
         models.ClearAttribution();
         models.SetAttribution("sneaky");
-        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}, kBase));
+        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"web_fetch"}));
         models.ClearAttribution();
         const auto errors = models.ValidateClaims(tools);
         REQUIRE(errors.size() == 1);
-        CHECK(errors.front().find("claimed by several permission models (sneaky, tools-web)") !=
-              std::string::npos);
+        CHECK(errors.front().find("tool 'web_fetch' is claimed by several") != std::string::npos);
+        CHECK(errors.front().find("permission model 'sneaky'") != std::string::npos);
+        CHECK(errors.front().find("permission model 'tools-web'") != std::string::npos);
     }
 }
 
-TEST_CASE("MCP permission model: slices build the same policy as the legacy keys",
+TEST_CASE("MCP permission model: operator and preset slices build the server policy",
           "[permission_model][mcp]") {
     const auto model = mcp::MakeMcpPermissionModel();
-    auto policy_of = [&](const nlohmann::json& global, const nlohmann::json& preset, bool trusted) {
-        const auto layer = model->BuildLayer(global, preset, trusted);
+    auto policy_of = [&](const nlohmann::json& operator_slice, const nlohmann::json& preset,
+                         bool trusted) {
+        const auto layer = model->BuildLayer(operator_slice, preset, trusted);
         return *static_cast<const mcp::McpPermissionPolicy*>(layer.get());
     };
-    const nlohmann::json global = {{"default", "deny"}};
+    const nlohmann::json operator_slice = {{"default", "deny"}};
     const nlohmann::json preset = {{"servers", {{"gh", "allow"}}}};
 
-    const auto trusted = policy_of(global, preset, true);
+    const auto trusted = policy_of(operator_slice, preset, true);
     CHECK(trusted.default_mode == PermissionMode::AlwaysDeny);
     CHECK(trusted.mode_for("gh") == PermissionMode::AlwaysAllow);
-    CHECK(policy_of(global, preset, false).mode_for("gh") == PermissionMode::AlwaysDeny);
-    CHECK(policy_of(nullptr, nullptr, true).default_mode == PermissionMode::Ask);
+    // An untrusted preset's server rule is kept as written and narrowed when a
+    // tool resolves: it cannot widen the operator's deny.
+    CHECK(mcp::ResolveMcpToolMode(policy_of(operator_slice, preset, false), "gh",
+                                  "mcp__gh__get_issue") == PermissionMode::AlwaysDeny);
+    CHECK(policy_of(nullptr, nullptr, true).default_mode == mcp::kDefaultServerMode);
     CHECK_THROWS(policy_of({{"default", "maybe"}}, nullptr, true));
     CHECK(model->Claims("mcp__gh__get_issue"));
     CHECK_FALSE(model->Claims("bash"));
-    CHECK(model->Describe(model->BuildLayer(global, preset, true).get()) == "default=deny gh=allow");
+    CHECK(model->Describe(model->BuildLayer(operator_slice, preset, true).get()) ==
+          "default=deny gh=allow");
 }
 
-TEST_CASE("permissions.json: plugins carries model slices verbatim", "[permission_model]") {
-    const auto config = config::ParsePermissionsConfig(
-        {{"plugins", {{"tools-web", {{"hosts", {{"*.internal", "deny"}}}}}}}});
-    CHECK(config.plugin_slices["tools-web"]["hosts"]["*.internal"] == "deny");
-    CHECK_THROWS(config::ParsePermissionsConfig({{"plugins", "tools-web"}}));
+TEST_CASE("MCP permission model: slice keys are strict per layer", "[permission_model][mcp]") {
+    // A typo'd rule silently ignored is less protection than written; and
+    // each layer has its own vocabulary -- servers are a preset's choice,
+    // the default and transports the operator's.
+    const auto model = mcp::MakeMcpPermissionModel();
+    CHECK_NOTHROW(model->BuildLayer(
+        {{"default", "ask"}, {"transport", {{"local", "allow"}}}, {"tools", nlohmann::json::object()},
+         {"signals", nlohmann::json::object()}},
+        {{"servers", nlohmann::json::object()}, {"tools", nlohmann::json::object()},
+         {"signals", nlohmann::json::object()}},
+        true));
+    CHECK_THROWS(model->BuildLayer({{"servers", {{"gh", "allow"}}}}, nullptr, true));
+    CHECK_THROWS(model->BuildLayer(nullptr, {{"default", "allow"}}, true));
+    CHECK_THROWS(model->BuildLayer({{"defualt", "ask"}}, nullptr, true));
+    CHECK(model->DescribeSlice().at("path") == "permissions");
+}
+
+TEST_CASE("MCP permission model: a rule on a tool's full name beats its server's",
+          "[permission_model][mcp]") {
+    Fixture f;
+    f.AddTool("mcp__gh__get_issue");
+    f.AddTool("mcp__gh__delete_repo");
+    f.AddTool("mcp__gh__list");
+    const auto model = mcp::MakeMcpPermissionModel();
+    auto ctx = f.Context();
+    const auto resolve = [&](const tools::PermissionLayer& layer, const std::string& key) {
+        return model
+            ->Resolve(tools::PermissionQuery{*f.registry.Find(key), key, nlohmann::json::object(),
+                                             ctx, layer.get()})
+            .mode;
+    };
+
+    // The preset's layer over the operator's, as everywhere: its server rule
+    // (gh=ask) answers for delete_repo over the operator's tool rule, and its
+    // tool rule (list=allow) is the most specific statement of all. With no
+    // preset rule, the operator's tool rule beats its default.
+    const auto layer = model->BuildLayer(
+        {{"default", "allow"}, {"tools", {{"mcp__gh__delete_repo", "deny"},
+                                          {"mcp__gh__list", "deny"}}}},
+        {{"servers", {{"gh", "ask"}}}, {"tools", {{"mcp__gh__list", "allow"}}}},
+        /*preset_trusted=*/true);
+    CHECK(resolve(layer, "mcp__gh__get_issue") == PermissionMode::Ask);
+    CHECK(resolve(layer, "mcp__gh__delete_repo") == PermissionMode::Ask);
+    CHECK(resolve(layer, "mcp__gh__list") == PermissionMode::AlwaysAllow);
+    const auto operator_only = model->BuildLayer(
+        {{"default", "allow"}, {"tools", {{"mcp__gh__delete_repo", "deny"}}}}, nullptr, true);
+    CHECK(resolve(operator_only, "mcp__gh__get_issue") == PermissionMode::AlwaysAllow);
+    CHECK(resolve(operator_only, "mcp__gh__delete_repo") == PermissionMode::AlwaysDeny);
+
+    // An untrusted preset's tool rule only narrows the operator's.
+    const auto untrusted = model->BuildLayer(
+        {{"tools", {{"mcp__gh__delete_repo", "deny"}}}},
+        {{"tools", {{"mcp__gh__delete_repo", "allow"}}}}, /*preset_trusted=*/false);
+    CHECK(resolve(untrusted, "mcp__gh__delete_repo") == PermissionMode::AlwaysDeny);
+
+    // ...and its server rule cannot widen the operator's transport rule either.
+    const auto by_transport = model->BuildLayer(
+        {{"default", "allow"}, {"transport", {{"local", "deny"}}}},
+        {{"servers", {{"gh", "allow"}}}}, /*preset_trusted=*/false);
+    CHECK(mcp::ResolveMcpToolMode(*static_cast<const mcp::McpPermissionPolicy*>(by_transport.get()),
+                                  "gh", "mcp__gh__get_issue", nullptr, "local") ==
+          PermissionMode::AlwaysDeny);
 }
 
 // --- non-tool subjects (ToolExecutor::CheckSubject) -----------------------------
@@ -418,7 +434,7 @@ tools::SubjectCheck Thing(std::string key = "x",
 TEST_CASE("CheckSubject: the owner's model decides, no rule leaves the caller's default",
           "[permission_model][subject]") {
     Fixture f;
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{}, kBase);
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{});
     UnreachablePermissionChecker checker;
     auto ctx = f.Context();
     tools::ToolExecutor allow(f.registry, checker, AskAll(),
@@ -442,18 +458,13 @@ TEST_CASE("CheckSubject: the owner's model decides, no rule leaves the caller's 
     CHECK_FALSE(checker.called);
 }
 
-TEST_CASE("CheckSubject: kill switch, parent ceiling and a throwing model all deny",
+TEST_CASE("CheckSubject: a parent ceiling and a throwing model both deny",
           "[permission_model][subject]") {
     Fixture f;
-    auto model = std::make_shared<FakeModel>(std::set<std::string>{}, kBase);
+    auto model = std::make_shared<FakeModel>(std::set<std::string>{});
     UnreachablePermissionChecker checker;
     auto ctx = f.Context();
     const tools::PermissionModels allows{Bound(model, {PermissionMode::AlwaysAllow})};
-
-    tools::PermissionPolicy killed = AskAll();
-    killed.per_tool_overrides["x"] = PermissionMode::AlwaysDeny;
-    tools::ToolExecutor kill(f.registry, checker, killed, allows, PermissionRunMode::Normal);
-    CHECK_FALSE(kill.CheckSubject(Thing(), ctx).allowed);
 
     tools::ToolExecutor child(f.registry, checker, AskAll(), allows, PermissionRunMode::Normal,
                               AskAll(),
@@ -473,7 +484,7 @@ TEST_CASE("CheckSubject: kill switch, parent ceiling and a throwing model all de
 TEST_CASE("CheckSubject: an Ask prompts once; the grant answers later checks",
           "[permission_model][subject]") {
     Fixture f;
-    auto model = std::make_shared<const FakeModel>(std::set<std::string>{}, kBase);
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{});
     GrantingPermissionChecker checker;
     auto ctx = f.Context();
     tools::ToolExecutor executor(f.registry, checker, AskAll(),
@@ -507,7 +518,7 @@ TEST_CASE("the mcp model gates channel signals by key, channel, then wildcard",
         {{"signals", {{"ci/build.completed", "allow"}}}}, /*preset_trusted=*/true);
     const auto mode = [&](const std::string& key) -> std::optional<PermissionMode> {
         const tools::PermissionSubject subject{"signal", key};
-        const auto answer = model->ResolveSubject(tools::SubjectQuery{subject, nullptr, layer.get()});
+        const auto answer = model->ResolveSubject(tools::SubjectQuery{subject, layer.get()});
         return answer ? std::optional<PermissionMode>(answer->mode) : std::nullopt;
     };
     CHECK(mode("ci/build.completed") == PermissionMode::AlwaysAllow);
@@ -517,22 +528,22 @@ TEST_CASE("the mcp model gates channel signals by key, channel, then wildcard",
     // No signal rules at all: no answer (delivered, the subscription consented).
     const auto bare = model->BuildLayer(nullptr, nullptr, true);
     const tools::PermissionSubject subject{"signal", "ci/x"};
-    CHECK_FALSE(model->ResolveSubject(tools::SubjectQuery{subject, nullptr, bare.get()}).has_value());
+    CHECK_FALSE(model->ResolveSubject(tools::SubjectQuery{subject, bare.get()}).has_value());
 
     // A project preset may only narrow the operator's rule for a key.
     const auto narrowed = model->BuildLayer({{"signals", {{"ci", "deny"}}}},
                                             {{"signals", {{"ci", "allow"}}}},
                                             /*preset_trusted=*/false);
     const tools::PermissionSubject ci{"signal", "ci/x"};
-    CHECK(model->ResolveSubject(tools::SubjectQuery{ci, nullptr, narrowed.get()})->mode ==
+    CHECK(model->ResolveSubject(tools::SubjectQuery{ci, narrowed.get()})->mode ==
           PermissionMode::AlwaysDeny);
 }
 
 TEST_CASE("the mcp model's transport default splits local and remote servers",
           "[permission_model][mcp]") {
     Fixture f;
-    f.AddTool("mcp__gh__get", ToolCategory::ReadOnly);
-    f.AddTool("mcp__fs__read", ToolCategory::ReadOnly);
+    f.AddTool("mcp__gh__get");
+    f.AddTool("mcp__fs__read");
     const auto model = mcp::MakeMcpPermissionModel([](std::string_view server) {
         return std::optional<std::string>(server == "fs" ? "local" : "remote");
     });
@@ -542,9 +553,8 @@ TEST_CASE("the mcp model's transport default splits local and remote servers",
     auto ctx = f.Context();
     const auto resolve = [&](const std::string& key) {
         return model
-            ->Resolve(PermissionStage::kBase,
-                      tools::PermissionQuery{*f.registry.Find(key), key, nlohmann::json::object(),
-                                             ctx, nullptr, layer.get()})
+            ->Resolve(tools::PermissionQuery{*f.registry.Find(key), key, nlohmann::json::object(),
+                                             ctx, layer.get()})
             .mode;
     };
     CHECK(resolve("mcp__fs__read") == PermissionMode::AlwaysAllow);  // local

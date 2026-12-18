@@ -18,7 +18,7 @@
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/name_resolution.hpp"
 #include "minimal/plugins/plugin_config_endpoint.hpp"
-#include "minimal/config/permissions_config.hpp"
+#include "minimal/config/settings_config.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
@@ -613,7 +613,7 @@ TEST_CASE("an alias resolves a collision: both implementations survive",
     CHECK(std::string(h.tool_registry.PermissionKeyFor("ftool2")) ==
           "fixture-collision.fixture_tool");
 
-    // allowed_tools addresses the permission key, never the surface name.
+    // A preset's tools address the permission key, never the surface name.
     const auto only_aliased = h.tool_registry.DefinitionsFor({"fixture-collision.fixture_tool"});
     REQUIRE(only_aliased.size() == 1);
     CHECK(only_aliased[0].name == "ftool2");
@@ -658,7 +658,7 @@ TEST_CASE("an alias naming nothing registered is dangling, not fatal", "[plugin_
     CHECK(resolution.dangling_aliases[1] == "some-other-plugin.tool");
 }
 
-TEST_CASE("per_tool_overrides govern an aliased tool through its permission key",
+TEST_CASE("a permission rule governs an aliased tool through its permission key",
           "[plugin_loader][alias][permission]") {
     AliasHarness h;
     h.aliases = {{"fixture-collision.fixture_tool", "ftool2"}};
@@ -666,11 +666,11 @@ TEST_CASE("per_tool_overrides govern an aliased tool through its permission key"
     const auto resolution = plugins::ResolveRegistrationNames(h.tool_registry, h.aliases);
     h.tool_registry.SetPermissionKeys(resolution.permission_keys);
 
-    // Deny ONLY the aliased tool's qualified key. A bare "fixture_tool" override
+    // Deny ONLY the aliased tool's qualified key. A bare "fixture_tool" rule
     // would be ambiguous (two plugins provide that original name) and must not
     // govern either one.
-    tools::PermissionPolicy policy = AllowAllPolicy();
-    policy.per_tool_overrides["fixture-collision.fixture_tool"] = PermissionMode::AlwaysDeny;
+    tools::PermissionPolicy policy = AllowAllPolicy(h.tool_registry);
+    policy.tools["fixture-collision.fixture_tool"].call.mode = PermissionMode::AlwaysDeny;
 
     UnreachablePermissionChecker checker;  // a prompt would mean the key was missed
     tools::ToolExecutor executor(h.tool_registry, checker, policy, {},
@@ -696,8 +696,7 @@ TEST_CASE("a reserved core tool name collides with a plugin claiming it",
     // reservation feeds the name into the check as the built-in it is.
     tools::ToolRegistry registry;
     registry.SetAttribution("bash_over_ssh");
-    registry.Register(std::make_unique<testing::FakeTool>("spawn_subagent",
-                                                          tools::ToolCategory::Execute));
+    registry.Register(std::make_unique<testing::FakeTool>("spawn_subagent"));
     registry.ClearAttribution();
 
     const auto resolution =
@@ -719,11 +718,9 @@ TEST_CASE("a late-registered duplicate does not silently shadow the incumbent",
     // diagnostic and the loser was destroyed. First-wins everywhere: the
     // duplicate is parked as shadowed and the incumbent stays served.
     tools::ToolRegistry registry;
-    auto first = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute,
-                                                     "first");
+    auto first = std::make_unique<testing::FakeTool>("bash", "first");
     auto* first_ptr = first.get();
-    auto second = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute,
-                                                      "second");
+    auto second = std::make_unique<testing::FakeTool>("bash", "second");
     registry.Register(std::move(first));
     registry.ApplyAliases({});  // closes the pre-alias path
     registry.Register(std::move(second));
@@ -764,6 +761,27 @@ TEST_CASE("an unreadable plugins.d file fails its plugin, naming the file",
     CHECK(records.front().name == "fixture-good");
     CHECK(records.front().error.find("plugins.d/fixture-good.json") != std::string::npos);
     CHECK(h.tool_registry.size() == 0);  // no hook ran
+}
+
+TEST_CASE("a plugins.d file's permissions member is lifted out before the plugin parses it",
+          "[plugin_loader][config][permission]") {
+    // `permissions` is core's (the operator's permission slice for the
+    // plugin's tools): a strict plugin parser must never see it, or every
+    // plugin would have to know to ignore it.
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-config");
+    candidate.config = {{"limit", 7}, {"permissions", {{"default", "deny"}}}};
+    const auto records = h.loader.LoadAll({candidate});
+
+    REQUIRE(records.size() == 1);
+    INFO(records.front().error);
+    CHECK(records.front().status == LoadStatus::Loaded);
+    CHECK(h.loader.OperatorPermissionSlices() ==
+          nlohmann::json{{"fixture-config", {{"default", "deny"}}}});
+    // The rest of the file still reached the plugin.
+    tools::ToolContext ctx(common::DefaultLogger());
+    REQUIRE(h.tool_registry.Find("fixture_config_values") != nullptr);
+    CHECK(h.tool_registry.Find("fixture_config_values")->execute({}, ctx).content_text == "7 fast");
 }
 
 TEST_CASE("a throwing plugin's registrations are rolled back out of the registries",
@@ -822,11 +840,11 @@ TEST_CASE("RemoveByAttribution strips one plugin's registrations and leaves the 
           "[plugin_loader]") {
     tools::ToolRegistry tools;
     tools.SetAttribution("plugin-a");
-    tools.Register(std::make_unique<testing::FakeTool>("a_one", tools::ToolCategory::ReadOnly));
-    tools.Register(std::make_unique<testing::FakeTool>("a_two", tools::ToolCategory::ReadOnly));
+    tools.Register(std::make_unique<testing::FakeTool>("a_one"));
+    tools.Register(std::make_unique<testing::FakeTool>("a_two"));
     tools.ClearAttribution();
     tools.SetAttribution("plugin-b");
-    tools.Register(std::make_unique<testing::FakeTool>("b_one", tools::ToolCategory::ReadOnly));
+    tools.Register(std::make_unique<testing::FakeTool>("b_one"));
     tools.ClearAttribution();
 
     tools.RemoveByAttribution("plugin-a");
@@ -989,7 +1007,7 @@ TEST_CASE("a service name does not collide with an equal tool name",
     Harness h;
     h.tool_registry.SetAttribution("fixture-service");
     h.tool_registry.Register(
-        std::make_unique<testing::FakeTool>("fixture.service", tools::ToolCategory::ReadOnly));
+        std::make_unique<testing::FakeTool>("fixture.service"));
     h.tool_registry.ClearAttribution();
     REQUIRE(h.loader.LoadAll({Enabled("fixture-service")}).front().status == LoadStatus::Loaded);
 
@@ -1453,16 +1471,18 @@ TEST_CASE("the plugins endpoint checks a saved config off the request, newest sa
     REQUIRE(wait_done());
 }
 
-// --- core files in the endpoint (permissions.json) ---------------------------
+// --- core files in the endpoint (settings.json) ------------------------------
 
 namespace {
 
-plugins::CoreConfigFile PermissionsCoreFile(const std::filesystem::path& dir) {
-    return {.name = "permissions.json",
-            .path = dir / "permissions.json",
-            .schema = config::DescribePermissionsConfig(),
-            .validate = config::ValidatePermissionsConfig,
-            .plugin_choices = {{"advisor", "advisor"}}};
+// What main.cpp hands the endpoint: settings.json, whose permissions.advisor
+// is chosen among the plugins that registered an advisor.
+plugins::CoreConfigFile SettingsCoreFile(const std::filesystem::path& dir) {
+    return {.name = "settings.json",
+            .path = dir / "settings.json",
+            .schema = config::DescribeSettingsConfig(),
+            .validate = config::ValidateSettingsConfig,
+            .plugin_choices = {{"permissions.advisor", "advisor"}}};
 }
 
 // A running plugin that registered an advisor -- a record, not a module: the
@@ -1478,13 +1498,14 @@ plugins::PluginRecord AdvisorRecord(const std::string& name) {
 
 }  // namespace
 
-TEST_CASE("the plugins endpoint edits permissions.json as a core entry",
+TEST_CASE("the plugins endpoint edits settings.json as a core entry",
           "[plugin_loader][config_endpoint][core_config]") {
     TempDir config_dir;
-    std::ofstream(config_dir.path() / "permissions.json") << R"({"default_run_mode": "normal"})";
+    std::ofstream(config_dir.path() / "settings.json")
+        << R"({"permissions": {"default_run_mode": "normal"}})";
     const std::vector<plugins::PluginRecord> records = {AdvisorRecord("decision-advisor")};
     plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, {}, {}, nullptr,
-                                           {PermissionsCoreFile(config_dir.path())});
+                                           {SettingsCoreFile(config_dir.path())});
 
     // Listed as core, configurable; the advisor plugin is flagged unselected.
     auto list = CallJson(endpoint, "list", {});
@@ -1496,70 +1517,74 @@ TEST_CASE("the plugins endpoint edits permissions.json as a core entry",
         FAIL("no row " << name);
         return nlohmann::json();
     };
-    CHECK(row("permissions.json").at("kind") == "core");
-    CHECK(row("permissions.json").at("configurable") == true);
+    CHECK(row("settings.json").at("kind") == "core");
+    CHECK(row("settings.json").at("configurable") == true);
     CHECK(row("decision-advisor").at("kind") == "plugin");
     CHECK(row("decision-advisor").at("unselected") ==
-          nlohmann::json::array({{{"file", "permissions.json"}, {"field", "advisor"}}}));
+          nlohmann::json::array({{{"file", "settings.json"}, {"field", "permissions.advisor"}}}));
 
-    // The schema: every field described, enums from the spelling tables, and
-    // the advisor a choice of the plugins that registered one.
-    auto described = CallJson(endpoint, "describe", {{"name", "permissions.json"}});
+    // The permissions section's schema: enums from the spelling tables, and
+    // the advisor a choice of the plugins that registered one. The rules
+    // themselves are not here -- each plugin's slice is on its own form.
+    auto described = CallJson(endpoint, "describe", {{"name", "settings.json"}});
     std::map<std::string, nlohmann::json> fields;
     for (const auto& field : described.at("schema").at("fields")) fields[field.at("path")] = field;
-    CHECK(fields.at("default_run_mode").at("choices") ==
+    CHECK(fields.at("permissions.default_run_mode").at("choices") ==
           nlohmann::json::array({"normal", "bypass", "allow-only"}));
-    CHECK(fields.at("fallback.execute").at("choices") ==
-          nlohmann::json::array({"allow", "ask", "deny"}));
-    CHECK(fields.at("pattern_overrides").at("type") == "json");
-    CHECK(fields.at("advisor").at("type") == "enum");
-    CHECK(fields.at("advisor").at("choices") == nlohmann::json::array({"decision-advisor"}));
-    CHECK(fields.count("plugins") == 0);   // each plugin's slice is on its own form
+    CHECK(fields.at("permissions.advisor").at("type") == "enum");
+    CHECK(fields.at("permissions.advisor").at("choices") ==
+          nlohmann::json::array({"decision-advisor"}));
+    CHECK(fields.count("permissions.advisor_inherit") == 1);
+    CHECK(fields.count("permissions.advisor_timeout_ms") == 1);
     for (const auto& [path, field] : fields) {
+        if (path.rfind("permissions.", 0) != 0) continue;
         INFO(path);
-        CHECK(field.at("apply") == "restart");
         CHECK(!field.value("doc", "").empty());
     }
 
     // Selecting it: written, pending until a restart, and the flag clears.
-    auto answer = CallJson(endpoint, "set", {{"name", "permissions.json"}, {"key", "advisor"},
+    auto answer = CallJson(endpoint, "set", {{"name", "settings.json"},
+                                             {"key", "permissions.advisor"},
                                              {"text", "decision-advisor"}});
     CHECK(answer.at("applied") == "restart");
-    described = CallJson(endpoint, "describe", {{"name", "permissions.json"}});
-    CHECK(described.at("pending") == nlohmann::json::array({"advisor"}));
+    described = CallJson(endpoint, "describe", {{"name", "settings.json"}});
+    CHECK(described.at("pending") == nlohmann::json::array({"permissions.advisor"}));
     list = CallJson(endpoint, "list", {});
     CHECK(!row("decision-advisor").contains("unselected"));
 
     // Refused by the parser: an error, and nothing written.
-    answer = CallJson(endpoint, "set", {{"name", "permissions.json"}, {"key", "fallback.execute"},
-                                        {"value", "sometimes"}});
+    answer = CallJson(endpoint, "set", {{"name", "settings.json"},
+                                        {"key", "permissions.advisor_timeout_ms"},
+                                        {"value", -1}});
     CHECK(answer.contains("error"));
-    CHECK(!CallJson(endpoint, "describe", {{"name", "permissions.json"}})
+    CHECK(!CallJson(endpoint, "describe", {{"name", "settings.json"}})
                .at("config")
-               .contains("fallback"));
+               .at("permissions")
+               .contains("advisor_timeout_ms"));
 
     // Unsetting everything leaves {} on disk: the server needs the file.
-    CallJson(endpoint, "unset", {{"name", "permissions.json"}, {"key", "advisor"}});
-    CallJson(endpoint, "unset", {{"name", "permissions.json"}, {"key", "default_run_mode"}});
-    REQUIRE(std::filesystem::exists(config_dir.path() / "permissions.json"));
-    CHECK(nlohmann::json::parse(common::ReadFileOrEmpty(config_dir.path() / "permissions.json")) ==
+    CallJson(endpoint, "unset", {{"name", "settings.json"}, {"key", "permissions.advisor"}});
+    CallJson(endpoint, "unset",
+             {{"name", "settings.json"}, {"key", "permissions.default_run_mode"}});
+    REQUIRE(std::filesystem::exists(config_dir.path() / "settings.json"));
+    CHECK(nlohmann::json::parse(common::ReadFileOrEmpty(config_dir.path() / "settings.json")) ==
           nlohmann::json::object());
 
     // Not a plugin: no on/off.
-    CHECK(CallJson(endpoint, "enable", {{"name", "permissions.json"}, {"enabled", false}})
+    CHECK(CallJson(endpoint, "enable", {{"name", "settings.json"}, {"enabled", false}})
               .contains("error"));
 }
 
-TEST_CASE("the plugins endpoint keeps a permissions.json advisor no plugin provides choosable",
+TEST_CASE("the plugins endpoint keeps a settings.json advisor no plugin provides choosable",
           "[plugin_loader][config_endpoint][core_config]") {
     TempDir config_dir;
-    std::ofstream(config_dir.path() / "permissions.json") << R"({"advisor": "gone"})";
+    std::ofstream(config_dir.path() / "settings.json") << R"({"permissions": {"advisor": "gone"}})";
     plugins::PluginConfigEndpoint endpoint(config_dir.path(), {}, {}, {}, nullptr,
-                                           {PermissionsCoreFile(config_dir.path())});
-    const auto described = CallJson(endpoint, "describe", {{"name", "permissions.json"}});
+                                           {SettingsCoreFile(config_dir.path())});
+    const auto described = CallJson(endpoint, "describe", {{"name", "settings.json"}});
     nlohmann::json advisor;
     for (const auto& field : described.at("schema").at("fields")) {
-        if (field.at("path") == "advisor") advisor = field;
+        if (field.at("path") == "permissions.advisor") advisor = field;
     }
     CHECK(advisor.value("choices", nlohmann::json()) == nlohmann::json::array({"gone"}));
 }

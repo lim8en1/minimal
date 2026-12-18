@@ -1,21 +1,25 @@
 #pragma once
 
 // The MCP permission model (tools/permission_model.hpp): claims every
-// mcp__<server>__<tool> name and replaces core's base stage with the server's
-// mode refined by the operator's per-tool rules on the full name. Core folds
-// everything else around it (per-tool deny kill switch, subagent ceiling,
-// run modes, grants, advisor, the human).
+// mcp__<server>__<tool> name and answers with the server's mode, refined by a
+// rule on the tool's full name. Core folds everything else around it
+// (subagent ceiling, run modes, grants, advisor, the human).
 //
 // Slices, keyed by this plugin's name ("mcp"):
-//   permissions.json   plugins.mcp            {"default": "<mode>",
-//                                              "transport": {"local": "<mode>", "remote": "<mode>"},
-//                                              "signals": {"<channel>/<signal>|<channel>|*": "<mode>"}}
-//   preset frontmatter plugin_permissions.mcp {"servers": {"<server>": "<mode>"},
-//                                              "signals": {...}}
-// A server's mode: its preset rule, else its transport's (local = stdio,
-// remote = http), else the default. A channel signal (ResolveSubject, kind
-// "signal") resolves by its own key, then its channel, then "*"; no rule =
-// delivered (the subscription consented).
+//   plugins.d/mcp.json "permissions"  {"default": "<mode>",
+//                                      "transport": {"local": "<mode>", "remote": "<mode>"},
+//                                      "tools": {"mcp__<server>__<tool>": "<mode>"},
+//                                      "signals": {"<channel>/<signal>|<channel>|*": "<mode>"}}
+//   preset `plugins: - mcp: {...}`    {"servers": {"<server>": "<mode>"},
+//                                      "tools": {...}, "signals": {...}}
+// A tool's mode: the preset's rule on its full name, else the preset's rule
+// on its server; else the operator's rule on its full name, else its
+// server's transport (local = stdio, remote = http), else the default
+// (permission.hpp). An untrusted (project-local) preset's answer only
+// narrows the operator's. A
+// channel signal (ResolveSubject, kind "signal") resolves by its own key,
+// then its channel, then "*"; no rule = delivered (the subscription
+// consented). An untrusted (project-local) preset only narrows.
 
 #include <functional>
 #include <memory>
@@ -27,13 +31,19 @@
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 
+#include "../../../permission.hpp"
+
 namespace minimal::mcp {
 
 struct McpPermissionPolicy {
     std::unordered_map<std::string, tools::PermissionMode> per_server;
     std::unordered_map<std::string, tools::PermissionMode> per_transport;  // "local"/"remote"
     std::unordered_map<std::string, tools::PermissionMode> signals;
-    tools::PermissionMode default_mode = tools::PermissionMode::Ask;
+    // Rules on a tool's full mcp__ name: the preset's, and the operator's.
+    std::unordered_map<std::string, tools::PermissionMode> preset_tools;
+    std::unordered_map<std::string, tools::PermissionMode> operator_tools;
+    bool preset_trusted = true;
+    tools::PermissionMode default_mode = kDefaultServerMode;
 
     // `locality` ("local"/"remote") when known.
     tools::PermissionMode mode_for(std::string_view server_name,
@@ -43,24 +53,19 @@ struct McpPermissionPolicy {
                                                      std::string_view signal) const;
 };
 
-// Seeds an McpPermissionPolicy from its two config layers. For an UNTRUSTED
-// (project-local) preset each per-server mode is folded with
-// most_restrictive() against the global default, so the preset may only
-// narrow -- `{server: allow}` under an Ask/Deny global floor cannot
-// auto-approve that server's calls.
+// Seeds an McpPermissionPolicy from its two config layers. An UNTRUSTED
+// (project-local) preset's rules are kept as written and folded at resolve
+// time with the operator's whole answer, so the preset may only narrow --
+// `{server: allow}` cannot auto-approve what the operator's default,
+// transport or tool rule holds back.
 McpPermissionPolicy BuildMcpPolicy(
     const std::unordered_map<std::string, tools::PermissionMode>& preset_per_server,
     tools::PermissionMode global_default_mode, bool preset_trusted);
 
-// One MCP tool's mode: the server's mode refined by a per-tool rule keyed by
-// the full tool name (`mcp__<server>__<tool>`) in `policy`'s per-tool rules --
-// so `get_issue` can be allowed while `delete_repo` asks. Same shape as a
-// built-in's tool-vs-category precedence: a preset per-tool rule wins; a
-// global per-tool rule and a preset per-server rule that both speak fold
-// most-restrictively; a global per-tool rule beats the global default; an
-// untrusted preset only narrows.
-tools::PermissionMode ResolveMcpToolMode(const tools::PermissionPolicy& policy,
-                                         const McpPermissionPolicy& mcp_policy,
+// One MCP tool's mode (see the precedence above): a rule on the full name
+// (`mcp__<server>__<tool>`) lets `get_issue` be allowed while `delete_repo`
+// asks.
+tools::PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
                                          std::string_view server_name,
                                          std::string_view tool_name,
                                          std::string* reason = nullptr,

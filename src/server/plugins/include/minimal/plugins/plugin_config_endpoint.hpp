@@ -76,7 +76,7 @@ inline constexpr const char* kPluginConfigEndpointName = "plugins";
 
 // A core config file the endpoint edits beside the plugins' own.
 struct CoreConfigFile {
-    std::string name;             // its file name, the entry's name ("permissions.json")
+    std::string name;             // its file name, the entry's name ("settings.json")
     std::filesystem::path path;   // absolute
     nlohmann::json schema;        // config::DescribeConfig over the file's own parser
     // "" when the parser accepts the value, else its message.
@@ -84,6 +84,18 @@ struct CoreConfigFile {
     // Fields naming a plugin: {field path: registry label} ("advisor":
     // "advisor"), offered as a choice of the plugins registered under it.
     std::map<std::string, std::string> plugin_choices;
+};
+
+// The `"permissions"` member every plugins.d/<plugin>.json may carry: the
+// operator's permission slice for that plugin's tools. Core peels it off
+// before the plugin's own parser sees the file, so the plugin's schema and
+// validator never meet it; these supply its form field and its check.
+struct PermissionsField {
+    // The field (DescribeConfig shape) for `plugin`, or null when the plugin
+    // owns no tools' permissions.
+    std::function<nlohmann::json(const std::string& plugin)> describe;
+    // "" when `slice` is valid for `plugin`, else why not.
+    std::function<std::string(const std::string& plugin, const nlohmann::json& slice)> validate;
 };
 
 class PluginConfigEndpoint final : public PluginEndpoint {
@@ -99,7 +111,8 @@ public:
                          const std::vector<PluginCandidate>& candidates,
                          BackendsInUse backends_in_use = {},
                          const ServiceRegistry* services = nullptr,
-                         std::vector<CoreConfigFile> core_files = {});
+                         std::vector<CoreConfigFile> core_files = {},
+                         PermissionsField permissions = {});
     // Cancels the check in flight and waits for it (Stop).
     ~PluginConfigEndpoint() override;
     // Cancels the check in flight, drops the queued ones and joins the check
@@ -130,6 +143,9 @@ private:
         PluginConfigSymbols symbols;
         // "" when the value is accepted, else why not. Unset: anything goes.
         std::function<std::string(const nlohmann::json&)> validate;
+        // The `permissions` member's form field (null: none) and its check.
+        nlohmann::json permissions_field;
+        std::function<std::string(const nlohmann::json&)> validate_permissions;
         std::map<std::string, std::string> plugin_choices;  // CoreConfigFile's
         nlohmann::json schema;   // null: the plugin takes no configuration
         nlohmann::json applied;  // the config the plugin is running with

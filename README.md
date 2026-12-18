@@ -36,8 +36,12 @@ harness runs a research agent, an ops assistant, or something else.
   - Tools can be renamed through aliases, or replaced outright: disable the
     bundled plugin and load your own of the same name.
   - Most capabilities can be switched off: a whole plugin in `plugins.json`,
-    a single tool per agent preset (`allowed_tools`), or refused everywhere
-    by a `deny` rule in `permissions.json`.
+    a single tool per agent preset (by leaving it out of `tools:`), or
+    refused everywhere by a `deny` rule in that plugin's `plugins.d` file.
+  - Every plugin owns its tools' permissions: their defaults sit in one
+    file per plugin, and you override them per plugin
+    (`plugins.d/<plugin>.json`) or per agent preset — no central category
+    table.
 - **Light.** A native C++ server and client. The running server uses tens of
   MiB of RAM (about 25 MiB typical). Built for long conversations: 512k–1M
   token histories without holding or re-rendering full history; compaction is
@@ -130,15 +134,14 @@ you never edited; see BUILD.md).
 
 | File | Status | Purpose |
 |---|---|---|
-| `settings.json` | required | compaction, tools, subagents, project context, logging, session/server lifetimes |
+| `settings.json` | required | compaction, tools, subagents, project context, logging, session/server lifetimes, run mode and permission advisor |
 | `providers.json` | required | LLM backends and models (addressed as `<provider>/<model>`) |
-| `permissions.json` | required | permission fallbacks per tool category, per-tool overrides |
 | `hooks.json` | optional | shell-command hooks at named points (veto via exit code 2) |
 | `mcps.json` | optional | MCP servers (stdio/http) |
 | `cost-rates.json` | optional | cost-tracker's fallback price table |
 | `channels.json` | optional | external signal channels |
 | `plugins.json` | optional | plugin enable/disable, aliases |
-| `plugins.d/<name>.json` | optional | one plugin's own settings |
+| `plugins.d/<name>.json` | optional | one plugin's own settings, and its `permissions` (the rules for its tools) |
 | `agents/*.md` | ≥ 1 required | agent presets (frontmatter + markdown) |
 | `prompts/*.md` | optional | system prompt fragments |
 | `keybindings.json`, `ui.json`, `themes/` | optional (client) | keymap, status bar, theme |

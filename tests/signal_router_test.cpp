@@ -30,8 +30,7 @@ namespace {
 struct RouterSessionFixture {
     RouterSessionFixture() : observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.allowed_tools = {"*"};
-        preset.permission_mode = testing::AllowAllPolicy();
+        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
@@ -50,6 +49,9 @@ struct RouterSessionFixture {
         params.wake_on_injection = wake_on_injection;
         rpc::FinishSessionWiring(params);
 
+        // Every tool the test registered, allowed: resolved here, after
+        // registration, since a tool without a rule would ask.
+        preset.permission_mode = testing::AllowAllPolicy(tools_registry);
         session = std::make_shared<agent::Session>(std::move(params), preset,
                                                    std::move(owned_provider),
                                                    std::move(owned_store), tools_registry,

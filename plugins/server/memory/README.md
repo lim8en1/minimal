@@ -39,7 +39,7 @@ whole body in every session -- for standing rules and preferences.
 
 A **skill** is an ordinary SKILL.md with `learned: true` in its frontmatter;
 the skills plugin loads it with the `skill` tool, and its `@learned` access
-selector (allowed in the bundled `permissions.json`) is what lets it through.
+selector (allowed by the skills plugin's default) is what lets it through.
 Deleting the `learned:` line hands the skill over to you: it leaves the
 memory budget and the memory view. Memory only manages learned skills in the
 two directories above.
@@ -108,3 +108,19 @@ and deletion. `/memory status` answers in text.
 
 `budget_tokens` and `max_body_bytes` apply live; `writes_prompt` on restart.
 An invalid config disables the plugin for that run, and `/memory` says why.
+
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `memory_read` | `allow` |
+| `memory_save` | `ask` while `writes_prompt` is true (the default), else `allow` |
+| `memory_forget` | same as `memory_save` |
+
+Saving and forgetting ask while saved memory is written into the system
+prompt: a save then steers every later turn. No tool takes patterns.
+
+Set by the operator in `plugins.d/memory.json` `"permissions"`, or per preset
+(`plugins: - memory: {...}`, or `tools: - memory_save: allow`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

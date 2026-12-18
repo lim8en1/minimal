@@ -1,14 +1,20 @@
 ---
 name: ctf
 description: Full toolkit for capture-the-flag challenges -- binary exploitation, reversing, forensics, crypto.
-allowed_tools: [bash, read, write, edit, grep, glob, python_exec, python_interrupt, skill, ask_user]
-plugin_permissions:
-  skills: ["*"]
-permission_mode:
-  read_only: allow
-  file_write: allow
-  execute: allow
-  out_of_workdir: ask
+# A tool entry may carry its permissions: these run without asking (writes
+# still never touch a dotenv file -- tools-fs's default deny stands).
+tools:
+  - read
+  - grep
+  - glob
+  - ask_user
+  - bash: allow
+  - write: allow
+  - edit: allow
+  - python_exec: allow
+  - python_interrupt: allow
+plugins:
+  - skills: ["*"]
 tool_config:
   python:
     packages: [pwntools]

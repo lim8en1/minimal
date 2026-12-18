@@ -54,7 +54,6 @@ struct SupportFixture {
                                  {"models", {{"test-model", nlohmann::json::object()}}}}}}}}
                   .dump());
         Write("settings.json", R"({"default_model": "main/test-model"})");
-        Write("permissions.json", "{}");
         Write("agents/build.md",
               "---\nname: build\nmodel: main/test-model\n---\nYou are a build agent.\n");
         presets = std::make_unique<agent::AgentPresetRegistry>(

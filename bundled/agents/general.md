@@ -2,9 +2,9 @@
 name: general
 description: General-purpose child for multi-step research and tasks that may change files.
 mode: subagent
-allowed_tools: ["*"]
-plugin_permissions:
-  skills: ["*"]
+tools: ["*"]
+plugins:
+  - skills: ["*"]
 steps: 25
 ---
 

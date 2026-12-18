@@ -1538,7 +1538,7 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         auto pp = std::make_unique<PendingPermission>();
         pp->request_id = pr.request_id();
         pp->tool_name = pr.tool_name();
-        pp->category = pr.category();
+        pp->plugin = pr.plugin();
         pp->summary = pr.summary();
         pp->complete = pr.complete();
         pp->reason = pr.reason();

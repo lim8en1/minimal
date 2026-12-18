@@ -19,6 +19,9 @@
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include "glob_tool.hpp"
 #include "grep_tool.hpp"
@@ -70,6 +73,13 @@ bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error
         error = e.what();
         return false;
     }
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::tools_search::MakePermissionSpec());
 }
 
 }  // extern "C"

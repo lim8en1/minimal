@@ -20,7 +20,6 @@
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "fakes.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/agent/agent_loop.hpp"
 #include "minimal/commands/command_context.hpp"
@@ -73,7 +72,6 @@ public:
                    "models":{"fast":{"context_window_tokens":1000},
                              "slow":{"context_window_tokens":2000}}}}})");
         Write("settings.json", R"({"default_model":"main/fast"})");
-        Write("permissions.json", "{}");
         Write("prompts/compression.md", "SUMMARIZE.\n");
         Write("prompts/terse.md", "TERSE.\n");
         Write("agents/build.md", "---\nname: build\nmodel: main/fast\n---\nbody\n");
@@ -82,7 +80,7 @@ public:
         BuildPresets();
         preset_ = presets_->Resolve("build");
 
-        executor_ = std::make_unique<tools::ToolExecutor>(tools_, checker_, AllowAllPolicy(),
+        executor_ = std::make_unique<tools::ToolExecutor>(tools_, checker_, AllowAllPolicy(tools_),
                                                         tools::PermissionModels{},
                                                         tools::PermissionRunMode::Normal);
         agent::SessionContext context{common::DefaultLogger()};
@@ -287,8 +285,7 @@ private:
         catalog_ = std::make_unique<config::ProvidersConfig>(
             config::LoadProvidersConfig(dir_.path() / "providers.json"));
         presets_ = std::make_unique<agent::AgentPresetRegistry>(
-            dir_.path(), config::LoadSettingsConfig(dir_.path() / "settings.json"),
-            config::LoadPermissionsConfig(dir_.path() / "permissions.json"), *catalog_);
+            dir_.path(), config::LoadSettingsConfig(dir_.path() / "settings.json"), *catalog_);
     }
     agent::AgentPreset preset_;
     std::unique_ptr<agent::AgentLoop> loop_;

@@ -73,8 +73,7 @@ struct ClientFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        Write("permissions.json", "{}");
-        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nYou help.\n");
+        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
 
     }
 
@@ -143,8 +142,7 @@ struct ClientFixture {
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();  // RunSessionlessCommand dispatches against these
         service = std::make_unique<rpc::SessionServiceImpl>(
-            *sessions, *db, config::SettingsConfig{}, config::PermissionsConfig{},
-            common::DefaultLogger(), registries, std::move(service_options));
+            *sessions, *db, config::SettingsConfig{}, common::DefaultLogger(), registries, std::move(service_options));
 
         socket = dir / "test.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
@@ -1099,12 +1097,12 @@ TEST_CASE("INVARIANT: closing a tab while its turn streams cannot use-after-free
 TEST_CASE("SendCancel ends a busy turn and the session stays usable", "[app_state][cancel]") {
     // An Ask-gated tool parks the turn at a deterministic point (the same
     // rendezvous session_service_test uses); the cancel instead of an answer.
+    // No permission rule governs the fake bash here, so it asks.
     ClientFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it"));
+        std::make_unique<testing::FakeTool>("bash", "ran it"));
     fixture.ScriptSteps({testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
                          testing::TextResponse("second turn finished")});
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     AppState app(fixture.client);
@@ -1187,10 +1185,9 @@ TEST_CASE("AnswerPermission unwedges the tab immediately, before the tool's own 
     // glyph) for the whole tool run that follows.
     ClientFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran it"));
+        std::make_unique<testing::FakeTool>("bash", "ran it"));
     fixture.ScriptSteps({testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
                          testing::TextResponse("done")});
-    fixture.Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
     fixture.Start();
 
     AppState app(fixture.client);
@@ -1635,7 +1632,7 @@ TEST_CASE("staged /agent rides the eventual CreateSession", "[app_state][session
     // the session" is provable from the metadata event (the server default is
     // also "main", which would make the assertion vacuous).
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
     fixture.Script("hi");
     fixture.Start();
 
@@ -1708,7 +1705,7 @@ TEST_CASE("a sessioned /agent selection converges at the next turn start, not be
     // A SECOND preset distinct from the default ("main"), so the switch is
     // provable from the metadata event.
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
     fixture.ScriptTwo("first reply", "second reply");
     fixture.Start();
 
@@ -1749,7 +1746,7 @@ TEST_CASE("agent and model staged on the first tab both reach the created sessio
           "[app_state][desired]") {
     ClientFixture fixture;
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
     fixture.Script("hi");
     fixture.Start();
 

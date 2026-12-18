@@ -45,6 +45,7 @@
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_event_tap.hpp"
 #include "minimal/rpc/session_service.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 #include "titler.hpp"
 
@@ -97,10 +98,8 @@ struct HeadlessFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        // execute is Ask, so AllowOnly has something to auto-deny.
-        Write("permissions.json", nlohmann::json{{"fallback", {{"execute", "ask"}}}}.dump());
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/test-model\nallowed_tools: [\"*\"]\n---\nYou help.\n");
+              "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
     }
 
     void Write(const std::filesystem::path& relative, const std::string& contents) const {
@@ -134,6 +133,7 @@ struct HeadlessFixture {
     void Start() {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             dir, config::LoadSettingsConfig(dir / "settings.json"));
+        presets->SetPermissionModels(&permission_models);
         auto scripted = std::make_shared<decltype(steps)>(steps);
         auto attempts = provider_attempts;
         providers.Register("fake", [scripted, attempts](const llm::ProviderConfig&) {
@@ -179,7 +179,6 @@ struct HeadlessFixture {
         }
         service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
                                                              config::SettingsConfig{},
-                                                             config::PermissionsConfig{},
                                                              common::DefaultLogger());
         socket = dir / "headless.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
@@ -223,6 +222,10 @@ struct HeadlessFixture {
     // same SessionRegistry funnel main uses.
     std::unique_ptr<minimal::hooks::HookDispatcher> hook_dispatcher;
     std::vector<Step> steps;
+    // The permission specs every preset resolves against. Empty unless a test
+    // registers one BEFORE Start(): then no tool has a rule, so every call asks
+    // (what AllowOnly auto-denies). Declared before presets, which borrow it.
+    tools::PermissionModelRegistry permission_models;
     std::unique_ptr<agent::AgentPresetRegistry> presets;
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<plugins::PluginStorage> plugin_storage;
@@ -387,7 +390,7 @@ TEST_CASE("AllowOnly auto-denies instead of blocking", "[headless]") {
     // here is a hang, not a wrong answer.
     HeadlessFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "ls"}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
@@ -429,7 +432,7 @@ TEST_CASE("bypass runs an Ask-gated tool without prompting", "[headless]") {
     // runs, and still nothing is asked.
     HeadlessFixture fixture;
     fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "ls"}}),
                    {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
                     llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
@@ -793,10 +796,14 @@ TEST_CASE("a parallel tool round streams per-call lifecycle events and answers e
     // correlation key is tool_use_id, which is what makes interleaved events
     // from concurrent executions renderable -- and the turn ends cleanly.
     HeadlessFixture fixture;
-    fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("probe1", tools::ToolCategory::ReadOnly, "one"));
-    fixture.tools.Register(
-        std::make_unique<testing::FakeTool>("probe2", tools::ToolCategory::ReadOnly, "two"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("probe1", "one"));
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("probe2", "two"));
+    // Both allowed by a spec, so neither parks on a prompt nobody answers.
+    fixture.permission_models.SetAttribution("probes");
+    fixture.permission_models.RegisterSpec(
+        {.tools = {{"probe1", tools::PermissionMode::AlwaysAllow},
+                   {"probe2", tools::PermissionMode::AlwaysAllow}}});
+    fixture.permission_models.ClearAttribution();
 
     llm::ChatResponse two_calls;
     two_calls.content.push_back(llm::ToolUseBlock{"call-1", "probe1", nlohmann::json::object()});
@@ -982,7 +989,6 @@ class WatchGateTool : public tools::Tool {
 public:
     explicit WatchGateTool(std::shared_ptr<std::atomic<bool>> open) : open_(std::move(open)) {
         spec_.name = "gate";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "parks until the test opens it";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -1001,6 +1007,13 @@ private:
     tools::ToolSpec spec_;
 };
 
+// A test tool allowed by a spec, so its call never parks on a prompt.
+void AllowTool(HeadlessFixture& fixture, const char* name) {
+    fixture.permission_models.SetAttribution(name);
+    fixture.permission_models.RegisterSpec({.tools = {{name, tools::PermissionMode::AlwaysAllow}}});
+    fixture.permission_models.ClearAttribution();
+}
+
 client::SessionClient::CreateOptions WatchSessionOptions(const HeadlessFixture& fixture) {
     client::SessionClient::CreateOptions options;
     options.project_root = (fixture.dir / "work").string();
@@ -1018,6 +1031,7 @@ TEST_CASE("a watch joins a running turn mid-way and sees the rest of it",
     fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
     auto open = std::make_shared<std::atomic<bool>>(false);
     fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
     fixture.Start();
     rpc::SessionEventTap tap;
     tap.Wire(*fixture.sessions);
@@ -1072,6 +1086,7 @@ TEST_CASE("dropping a watch mid-turn is something the run never notices",
     fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
     auto open = std::make_shared<std::atomic<bool>>(false);
     fixture.tools.Register(std::make_unique<WatchGateTool>(open));
+    AllowTool(fixture, "gate");
     fixture.Start();
     rpc::SessionEventTap tap;
     tap.Wire(*fixture.sessions);

@@ -24,12 +24,11 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 |---|---|---|---|
 | `settings.json` | server | **required** | missing or malformed → **fatal** |
 | `providers.json` | server | **required** | malformed → **fatal**; `{}` is valid but "no usable model" is fatal |
-| `permissions.json` | server | **required** | malformed → **fatal** |
 | `hooks.json` | server | optional | missing → no hooks; empty file treated as absent; malformed → **fatal** |
 | `mcps.json` | server (`mcp` plugin) | optional | read by the `mcp` plugin; missing → no MCP; an invalid entry (unknown field included) → warning naming it, that server is skipped, the others load |
 | `channels.json` | server (`mcp` plugin) | optional | same degrade-to-warning behavior as `mcps.json` |
 | `plugins.json` | server | optional | malformed, or any entry invalid → **fatal**, no plugin loads and the file is not rewritten (see docs/PLUGINS.md) |
-| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field) |
+| `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field); a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
 | `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa` |
@@ -163,6 +162,11 @@ always compact instead of being stuck past its window.
 
 ### Per-plugin tool settings (`plugins.d/<name>.json`)
 
+Any of these files may also carry a `"permissions"` member: the operator's
+permission rules for that plugin's tools, described under
+[Permissions](#permissions) rather than here, because core reads it, not the
+plugin.
+
 **`tools-fs`** — object with one sub-object per tool
 (`{"read": {...}, "edit": {...}}`; every field optional):
 
@@ -288,6 +292,25 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.initial_attach_guard_seconds` | int | `10` | guard for sessions that never attach a client |
 | `server.idle_shutdown_seconds` | int | `5` | exit after this long with zero attached clients and no live session still doing work (a detached-but-busy session holds the server until it finishes); `0` = never (daemon) |
 | `server.discovery_warmup_timeout_seconds` | int | `15` | wall-clock budget for the background warm-up of `discover: true` providers started right after the server begins listening, so the `/model` picker lists discovered models without a manual ctrl+r; startup never waits on the fetch, and a fetch exceeding the budget keeps running in the background; `0` = disabled (static models only until ctrl+r or first use) |
+
+### `permissions.*` (run mode and advisor)
+
+How sessions treat the permission rules, not the rules themselves — those
+belong to the plugins that own the tools ([Permissions](#permissions)).
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `default_run_mode` | string | `"normal"` | the run mode a new session starts in: `"normal"` asks, `"bypass"` approves every prompt (never a deny), `"allow-only"` denies every prompt (headless runs). shift+tab changes it for one session |
+| `advisor` | string | — | plugin name of a permission advisor that answers prompts before you do (whatever it is unsure of still reaches you); unknown name → warning. `/config` offers the running plugins that registered one |
+| `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints session grants |
+| `advisor_timeout_ms` | int | `30000` | ≥ 0; how long the advisor gets per prompt before you are asked instead; `0` disables the budget |
+
+**Editing it in the TUI.** `/config` lists `settings.json` under **core**,
+above the plugins (`/config settings.json` opens it directly), so the
+advisor a plugin provides is chosen next to where the plugin is enabled. A
+save is validated by the same parser the server starts with, and applies at
+the next server start (the form says **restart pending** until then).
+Saving rewrites the file: keys come back sorted, `//` comment keys first.
 
 ---
 
@@ -456,111 +479,271 @@ consent.
 
 ---
 
-## permissions.json
+## Permissions
 
-```json
-{
-  "default_run_mode": "normal",
-  "fallback": {
-    "read_only": "allow",
-    "file_write": "ask",
-    "execute": "ask",
-    "out_of_workdir": "ask",
-    "network": "ask"
-  },
-  "per_tool_overrides": {},
-  "plugins": {
-    "mcp": { "default": "ask" },
-    "tools-web": { "hosts": { "*.internal": "deny" } }
-  }
-}
-```
+There is no central permission file. **Every tool's rule belongs to the plugin
+that registers it**, because only that plugin knows what its tools touch: a
+path for the fs tools, a command line for `bash`, a host for the web tools, a
+server for MCP tools. Core owns the machinery — layering, the folds that can
+only narrow, the prompt — and none of the rules.
 
 Mode vocabulary:
 
 - **Permission mode** (what a rule assigns): `"allow"` | `"ask"` | `"deny"`
-- **Run mode** (how the session treats the substrate): `"normal"` | `"bypass"` | `"allow-only"`
+- **Run mode** (how a session treats the rules): `"normal"` | `"bypass"` |
+  `"allow-only"` — `settings.json` [`permissions.*`](#permissions-run-mode-and-advisor)
 
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `default_run_mode` | string | `"normal"` | one of the run modes |
-| `fallback` | object | harness defaults | five categories, each a permission mode: `read_only`, `file_write`, `execute`, `out_of_workdir`, `network`. Unset categories keep the harness default (bundled: `read_only=allow`, rest `ask`) |
-| `per_tool_overrides` | object | `{}` | tool permission key (bare tool name or `plugin.tool`) → permission mode (`allow`/`ask`/`deny`, lower-case). Keys that resolve to no registered tool → warning. Aliased tools keep their **original** name here (see docs/PLUGINS.md). MCP tools are keyed by their full name (`mcp__<server>__<tool>`) and refine the server's mode. Precedence: a preset's per-tool rule wins; a preset's category (or per-server MCP mode) and a global per-tool rule that both apply resolve to the **more restrictive** of the two; then the global category |
-| `pattern_overrides` | object | `{}` | tool permission key → **glob → mode** rules matched against the tool's subject (bash: the command line **and its stages** — see below; `read`/`write`/`edit`/`grep`/`glob`: the canonical path). Semantics: when any rule matches, the **most restrictive matching rule** replaces the category default, folded most-restrictively with an exact `per_tool_overrides` entry if there is one (so `"bash": "allow"` cannot defeat a matching deny); zero matches leave the exact entry or category default. Downstream folds (out-of-workdir, network, subagent ceilings, run modes) apply as always — a pattern can never bypass the substrate. An `ask` rule is never satisfied by a session grant: a held grant on `/usr/bin/git` does not carry `git push --force` past `"git push *": ask`. What most-restrictive folding cannot express: a strict broad rule plus a more-specific allow (`"git *": ask` + `"git status": allow` stays ask) — set `pattern_precedence: "specific"` for that |
-| `pattern_precedence` | string | `"restrictive"` | how matching pattern rules for one tool combine. `"restrictive"`: the most restrictive match wins. `"specific"`: a matching **deny** still wins outright; otherwise the most specific match wins (most literal characters; ties go to the stricter rule), so `"git *": ask` + `"git status": allow` allows `git status` and asks for everything else. For bash, every stage needs an allow winner and any ask or deny winner decides; normalized respellings still only tighten. Also settable per preset (`permission_mode.pattern_precedence`); a project-local preset cannot choose `"specific"` |
-| `external_directory_patterns` | object | `{}` | glob → mode rules on the `out_of_workdir` dimension, matched against the canonical **absolute** path of an invocation that resolved outside the project root; the most restrictive matching rule replaces the scalar `out_of_workdir` for that invocation |
-| `plugins` | object | `{}` | plugin name → that plugin's permission-model slice, verbatim (core checks only that it is an object). `mcp`: `{"default": mode, "transport": {"local": mode, "remote": mode}, "signals": {"<channel>/<signal>"|"<channel>"|"*": mode}}` — `default` is the mode for MCP servers a preset does not name, `transport` overrides it by how the server is reached (`local` = stdio, `remote` = http), and `signals` gates `channels.json` notifications per receiving session (most specific key wins; no rule = delivered; a preset's `plugin_permissions.mcp.signals` refines it and a project preset may only narrow). `tools-web`: `{"default": mode, "hosts": {glob: mode}}` — per-host network rules for `web_fetch`/`web_search` (most specific glob wins; unmatched → `default`, else `fallback.network`) |
-| `advisor` | string | — | plugin name of a permission advisor; unknown name → warning |
-| `advisor_inherit` | bool | `false` | also let the advisor answer inside subagent sessions. An advisor decides one invocation at a time and never mints session grants |
-| `advisor_timeout_ms` | int | `30000` | ≥ 0; `0` disables the advisor budget |
+### Layers
 
-**Editing it in the TUI.** `/config` lists `permissions.json` under **core**,
-above the plugins (`/config permissions.json` opens it directly). Every field
-above except `plugins` is on its form — each plugin's slice belongs on that
-plugin's own form. `advisor` is a choice of the running plugins that
-registered an advisor; the per-tool and pattern maps are edited as JSON.
-A save is validated by the same parser the server starts with, and
-everything applies at the next server start (the form says **restart
-pending** until then). Saving rewrites the file: keys come back sorted, `//`
-comment keys first. Clearing every field leaves `{}`, never a missing file.
+Each plugin's tools resolve over three layers, the more specific winning:
 
-**Seeing what applies.** Every denial and every permission prompt names the
-rule that decided it (`preset: file_write=deny`, ``pattern `git push *`=ask``,
-`outside the project: out_of_workdir=ask`, `parent session: …`, `run mode
-allow-only …`). `/permissions` shows the session's effective rules and held
-grants; `/permissions check <tool> <json-input>` dry-runs a call through the
-real gate (e.g. `/permissions check bash {"command":"git push"}`);
-`/permissions revoke <key>|all` drops grants.
+1. **The plugin's default** — declared in one file, the plugin's
+   `permission.hpp` (core's `spawn_subagent`:
+   `src/server/agent/include/minimal/agent/permission.hpp`); summarized in
+   the table below and in each plugin's README.
+2. **The operator** — the `"permissions"` member of
+   `plugins.d/<plugin>.json`, for every agent:
 
-Glob rules (`pattern_overrides` / `external_directory_patterns`): `*` and `?`
-stay within one path component, `**` crosses them, `\` escapes, and a pattern
-matches the whole subject. For bash command lines `/` is an ordinary character
-(so `git *` covers `git status src/x.cpp`); for paths it is a component
-boundary.
+   ```json
+   {
+     "timeout_s": 120,
+     "permissions": { "default": "ask", "allow": ["git status", "git diff *"] }
+   }
+   ```
+
+   Core lifts this member out before the plugin's own parser sees the file,
+   so it is valid in any plugin's file, is checked against that plugin's
+   rules instead, and shows up as a `permissions` field on the plugin's
+   `/config` form (applied at the next server start).
+3. **The preset** — the slice on a `plugins:` entry (the whole plugin) or a
+   `tools:` entry (one tool) in `agents/<name>.md`
+   ([agents/](#agents-and-prompts)):
+
+   ```yaml
+   tools:
+     - bash: allow                 # = tools-bash: {bash: allow}
+   plugins:
+     - tools-fs: {write: deny, edit: deny}
+   ```
+
+   A tool entry's slice is folded into its plugin's slice under the tool's
+   name, so it reads exactly like `<plugin>: {<tool>: ...}`; giving one tool
+   permissions in both places is an error.
+
+**A key a layer sets replaces the lower layer's value for that key** — lists
+are never merged, so what a preset writes for `deny` is the whole deny list.
+Keys resolve independently: a preset that sets only `allow` keeps the
+operator's `deny`. Within one layer a tool-level key beats the plugin-level
+one. So for each key the order is: preset tool key, preset plugin key,
+operator tool key, operator plugin key, the plugin's default.
+
+On top of whatever the layers answer, core folds in what can **only
+narrow**, then the run mode and the answerers, in this order:
+
+- a **project-local preset** (`<project>/.minimal/agents/`, even in a trusted
+  directory) is folded most-restrictively with what the operator's layers
+  alone answer: it may tighten your rules, never loosen them (the `skills`
+  slice excepted, below);
+- a path outside the project folds in the tool's `out_of_workdir` rule;
+- a **subagent** resolves the same call against its parent's rules too and
+  takes the stricter answer — a child is never more permissive than its
+  parent;
+- a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
+- the **run mode** wraps the result: `bypass` turns ask into allow (never
+  touching a deny), `allow-only` turns ask into deny;
+- then a `core.pre_tool_use` hook may veto, a session grant may answer an
+  ask, then the advisor, and last the human.
+
+A registered tool no plugin declares rules for asks on every call (a startup
+warning names it).
+
+### The standard slice
+
+Most plugins declare their defaults as a permission *spec*
+(`minimal/tools/permission_spec.hpp`, whose header comment is the
+authoritative description) and take this slice shape, the same in
+`plugins.d` and in a preset:
+
+| Key | Value | Notes |
+|---|---|---|
+| (the whole slice as a string) | mode | `"ask"` is shorthand for `{"default": "ask"}` |
+| `default` | mode | the mode when no pattern rule wins |
+| `allow`, `ask`, `deny` | glob or list of globs | pattern rules; only for tools whose calls have a subject — a path (`read`, `write`, `edit`, `grep`, `glob`) or a command line (`bash`) |
+| `out_of_workdir` | mode, or `{default, allow, ask, deny}` | the rule for paths outside the project root; its globs match the canonical **absolute** path. Path tools only. One key: the layer that sets it sets all of it |
+| `<tool>` | mode, or an object with the keys above | one tool of this plugin (`{"write": "deny"}`); beats the plugin-level keys of the same layer |
+
+An unknown key, a pattern list on a tool that takes none, or `out_of_workdir`
+on a plugin with no path tool is an error naming the key — a typo never
+silently stops protecting anything.
+
+**Which pattern wins.** Among the rules that match a subject a `deny` wins
+outright; otherwise the most **specific** rule wins (most literal characters;
+a tie goes to the stricter), so `"default": "deny"` + `"allow": ["git
+status"]` carves out exactly that command, and `"ask": ["git *"]` + `"allow":
+["git status"]` allows `git status` and asks for the rest. No match leaves
+`default`. Path tools match the canonical absolute path, so write `**/.env`,
+not `.env`. An `ask` pattern is never satisfied by a session grant: a held
+grant on `/usr/bin/git` does not carry `git push --force` past `"ask": ["git
+push *"]`.
+
+Glob syntax: `*` and `?` stay within one path component, `**` crosses them,
+`\` escapes, and a pattern matches the whole subject. For bash command lines
+`/` is an ordinary character (so `git *` covers `git status src/x.cpp`); for
+paths it is a component boundary.
 
 **Bash stages.** The scanner (tree-sitter-bash) decomposes the command line
 into one subject per `command` node — pipeline stages, `;`/`&&`/`||` list
 members, subshell and `$(...)` bodies, `env-prefix` command after the
 assignments. Rules apply per mode:
 
-- **allow**: a conjunction — *every* stage must match some allow rule, or no
-  rule applies at all. `"git status" + "wc *"` covers `git status | wc -l`;
-  `git status | tee out` prompts (the `tee` stage is uncovered). An allow rule
-  can no longer match through a whole-line prefix: `git diff; make install`
-  never rides `git diff *`.
-- **ask / deny**: match the whole line **or any stage** — `"rm *": deny`
+- **allow**: a conjunction — *every* stage must be won by an allow rule, or
+  no allow applies at all. `"git status" + "wc *"` covers `git status | wc
+  -l`; `git status | tee out` prompts (the `tee` stage is uncovered). An
+  allow rule cannot match through a whole-line prefix: `git diff; make
+  install` never rides `git diff *`.
+- **ask / deny**: match the whole line **or any stage** — `"rm *"` in `deny`
   denies `ls | rm -rf /` even though `ls` matches nothing.
 
 Inert output (`2>/dev/null`, `2>&1`, `2>&-`) does not affect matching. A real
 output redirect (`>`, `>>`, `&>`, `2>` to a path) or an **incomplete** parse
 (`$X args`, `eval "$CMD"`) makes allow rules inert for the whole command —
-`"git log *": allow` does not cover `git log > f` — while ask/deny rules still
-match the line and every stage. `time`/`coproc` in the command slot are demoted
-(their real program is the stage); a quoted spelling (`'time' make`) is not a
-keyword and stays in the stage. **ask/deny rules also see normalized
+`"git log *"` in `allow` does not cover `git log > f` — while ask/deny rules
+still match the line and every stage. `time`/`coproc` in the command slot are
+demoted (their real program is the stage); a quoted spelling (`'time' make`)
+is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — words unquoted, the program by its basename, and
-wrapper programs (`sudo`, `env`, `command`, `builtin`, `exec`, `nice`, `nohup`,
-`time`, `timeout`, `stdbuf`, `ionice`, `xargs`) peeled off with their flags —
-so `"rm *": deny` also catches `/bin/rm x`, `'rm' x`, `\rm x`, `sudo rm x` and
-`ls | xargs rm -f`. Allow rules never see these spellings (they could only
-widen through them). Still a guardrail against mistakes, not a boundary:
-`sh -c 'rm x'`, `$(echo rm) x` and `find -exec rm` stay out of reach of any
-string rule.
-
-**Built-in defaults**: `read`, `write`, `edit` and `grep` deny `**/.env` and
-`**/.env.*`. They merge per glob with operator rules: a rule on the same glob
-replaces the default (`"**/.env": "allow"` lifts it), and rules on other globs
-leave it in force.
+wrapper programs (`sudo`, `env`, `command`, `builtin`, `exec`, `nice`,
+`nohup`, `time`, `timeout`, `stdbuf`, `ionice`, `xargs`) peeled off with
+their flags — so a `"rm *"` deny also catches `/bin/rm x`, `'rm' x`, `\rm x`,
+`sudo rm x` and `ls | xargs rm -f`. Allow rules never see these spellings
+(they could only widen through them). Still a guardrail against mistakes, not
+a boundary: `sh -c 'rm x'`, `$(echo rm) x` and `find -exec rm` stay out of
+reach of any string rule.
 
 **Walks honor path rules per file.** A path rule is matched against the path a
 call names, and for `grep`/`glob` that is the directory the walk starts from.
-So the rules for those tools are also applied to **every file the walk reaches**.
-A file is withheld when its rules are stricter than the call's own: a `deny`
-match, or an `ask` match (a walk cannot prompt for each file). The output says
-how many were withheld. To reach one, name the file itself as the call's
-`path`; that call prompts, or is denied, like any other. The dotenv defaults
-work the same way, so `grep` over `.` never reads `.env`. A tool with no
-pattern rules pays nothing for this.
+So the rules for those tools are also applied to **every file the walk
+reaches**. A file is withheld when its rules are stricter than the call's own:
+a `deny` match, or an `ask` match (a walk cannot prompt for each file). The
+output says how many were withheld. To reach one, name the file itself as the
+call's `path`; that call prompts, or is denied, like any other. The dotenv
+defaults work the same way, so `grep` over `.` never reads `.env`. A tool with
+no pattern rules pays nothing for this.
+
+### Defaults, per plugin
+
+The authoritative values are each plugin's `permission.hpp`; its README
+lists the keys.
+
+| Plugin | Tool | Default | Patterns match | Notes |
+|---|---|---|---|---|
+| `tools-fs` | `read` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
+| | `write`, `edit` | ask | path | same; edit's `view` command is governed by `read`'s rule |
+| `tools-search` | `grep` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
+| | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
+| `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
+| `tools-python` | `python_exec`, `python_interrupt`, `python_input` | ask | — | |
+| | `python_output` | allow | — | reading what a run printed changes nothing |
+| `memory` | `memory_read` | allow | — | |
+| | `memory_save`, `memory_forget` | ask | — | allow when the plugin's `writes_prompt` is off: a save steers every later turn only while it is written into the prompt |
+| `checklist` | `checklist` | allow | — | |
+| `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
+| `node` | `submit_result`, `report_failure` | allow | — | |
+| `signals-message` | `message_session` | ask | — | the message lands in another session's conversation |
+| core | `spawn_subagent` | allow | — | a child is clamped to its parent; `allowed_subagents` limits who may be spawned |
+| `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
+| `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
+| `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
+
+The dotenv denies are the default **`deny` list**: a layer that sets `deny`
+replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
+(the bundled `plan` and `review` presets do).
+
+Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
+(`tools: [{spawn_subagent: ask}]`).
+
+### Plugins with their own slice shape
+
+Three plugins rule on something other than a path or a command and register
+their own permission *model*, which owns its slice whole:
+
+- **`tools-web`** — per host:
+  `{"default": mode, "hosts": {"<glob>": mode}}`. Host globs match the whole
+  host case-insensitively (`*` crosses dots); the most specific glob wins (a
+  tie goes to the stricter), so `"*.example.com": "ask"` can carve out
+  `"api.example.com": "allow"`. A preset's rule replaces the operator's for
+  the same glob; distinct globs coexist. An unmatched host takes `default`
+  (the preset's, else the operator's), else **ask**. `web_fetch` is judged by
+  its URL's host, `web_search` by the configured backend's host; a redirect
+  to another host is handed back to the model as a new fetch, gated on its
+  own. Details: the plugin's README.
+- **`mcp`** — operator (`plugins.d/mcp.json`): `{"default": mode,
+  "transport": {"local": mode, "remote": mode}, "tools":
+  {"mcp__<server>__<tool>": mode}, "signals": {"<channel>/<signal>" |
+  "<channel>" | "*": mode}}`; preset: `{"servers": {"<server>": mode},
+  "tools": {...}, "signals": {...}}`. A tool's mode is the preset's rule on
+  its full name, else the preset's `servers` entry for its server; else the
+  operator's rule on its full name, else its server's transport (`local` =
+  stdio, `remote` = http), else `default`, else **ask** -- the preset layer
+  beats the operator's, as everywhere. `signals` gates `channels.json`
+  notifications per receiving session (most specific key wins; no rule =
+  delivered — subscribing was the consent). A preset's `tools:` entry cannot
+  carry an MCP tool's permissions: put them on the `mcp` plugin entry.
+- **`skills`** — `{"<skill>" | "*" | "@learned": "allow" | "ask" | "deny" |
+  "preload"}`, or a list (every entry `allow`). A skill's mode is its own
+  entry, else `@learned` for a learned skill, else `*`, else deny; a preset's
+  entry replaces the operator's for that name. Default `{"@learned":
+  "allow"}`: the model may load what it taught itself, nothing else until a
+  slice names it. See [Skill access](#agents-and-prompts).
+
+A project-local preset only narrows the `tools-web` and `mcp` rules; its
+`skills` slice stands as written (a skill is prompt content, not reach — what
+the model then does with it is gated tool by tool). Under all three, a
+subagent's answer is folded with its parent's.
+
+### Seeing what applies
+
+Every denial and every permission prompt names the rule that decided it
+(`preset: write=deny`, ``pattern `git push *`=ask``, `outside the project:
+…`, `project preset may only narrow: …`, `parent session: …`, `run mode
+allow-only …`); a prompt also names the plugin that owns the tool.
+`/permissions` shows the session's run mode, every rule with where it came
+from, each plugin model's own summary, and the held grants:
+
+```
+run mode: normal
+bash=deny (preset), `git status`=allow, `git log *`=allow
+read=allow (tools-fs default), `**/.env`=deny, `**/.env.*`=deny; outside the project=ask (tools-fs default)
+write=ask (plugins.d/tools-fs.json), ...
+```
+
+`/permissions check <tool> <json-input>` dry-runs a call through
+the real gate (e.g. `/permissions check bash {"command":"git push"}`);
+`/permissions revoke <key>|all` drops grants.
+
+### Upgrading from `permissions.json`
+
+Earlier versions kept the rules in `permissions.json`, by tool *category*
+(`read_only`, `file_write`, `execute`, `network`, `out_of_workdir`), and in
+preset fields (`allowed_tools`, `permission_mode`, opencode's `permission:`
+block, `plugin_permissions`). Those are gone: a preset that still uses one
+fails to load with an error naming the replacement, and `permissions.json` is
+no longer read. To convert a config dir:
+
+```sh
+cmake --build build --target update-config   # first: replaces the bundled files you never edited
+minimal-server --migrate-config --dry-run      # shows what would change
+minimal-server --migrate-config
+```
+
+It rewrites the resolved config dir (set `MINIMAL_CONFIG_DIR` for another
+one): `permissions.json` becomes `"permissions"` members in
+`plugins.d/<plugin>.json` plus the `settings.json` `permissions` block
+(`permissions.json` is renamed `permissions.json.pre-migrate`), and each
+old-syntax `agents/*.md` is rewritten to `tools:`/`plugins:` entries that
+keep every verdict the old rules gave (backed up as `<file>.pre-migrate`;
+comments in its frontmatter are not carried over). Whatever cannot be
+expressed exactly is reported, never silently dropped.
 
 ---
 
@@ -604,15 +787,15 @@ Core hook points (plugins may register more, e.g. `tools-bash.before_command`):
 
 | Point | Filterable fields |
 |---|---|
-| `core.pre_tool_use` (veto-capable) | `tool_name`, `permission_key`, `category` (`read_only` \| `file_write` \| `execute` \| `mcp`) |
-| `core.post_tool_use` | `tool_name`, `permission_key`, `category` |
+| `core.pre_tool_use` (veto-capable) | `tool_name`, `permission_key`, `plugin` (the plugin that owns the tool: `tools-bash`, `mcp` for every MCP tool, `""` for core's own) |
+| `core.post_tool_use` | `tool_name`, `permission_key`, `plugin` |
 | `core.user_prompt_submit` | — |
 | `core.stop` | `stop_reason` |
 | `core.session_created`, `core.session_ended` | — |
 | `core.pre_compact`, `core.post_compact` | `trigger` |
 | `core.subagent_started` | — |
 | `core.subagent_completed` | `stop_reason` |
-| `core.permission_prompted` | `tool_name`, `permission_key`, `category` |
+| `core.permission_prompted` | `tool_name`, `permission_key`, `plugin` |
 
 **Exit codes:** `0` = pass. `2` = block the emission (veto-capable points
 only; reason = first non-empty output line). Anything else **fails open** and
@@ -868,43 +1051,62 @@ shows through.
   plugin's: `structured`; see `memory.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per
   session and degrades the same way.
-- **`plugins`** — `[<plugin name>, ...]`: every tool those plugins register
-  (by their `plugins.json` name: `tools-fs`, `memory`, ...), added to
-  `allowed_tools` when the preset resolves — so a plugin that later gains a
-  tool reaches the preset without an edit. Only visibility: `permission_mode`
-  still decides each call. MCP tools never join a group (they follow
-  `tool_sources`). An entry naming no loaded plugin, or one that registers no
-  tools, warns at startup and allows nothing. A subagent's groups are clamped
-  by its parent like any `allowed_tools` entry. Prefer explicit `allowed_tools`
-  names where a preset must NOT get a plugin's future tools (the bundled
-  read-only presets list `memory_read` rather than `memory`).
-- **`allowed_tools`** — the allow-list of core/plugin tools the preset runs
-  with. **Fail-closed: omitted or empty means NO core tools.** `permission_mode`
-  only decides what happens when an admitted tool is called (allow/ask/deny);
-  it never admits one — a preset with `permission_mode` but no `allowed_tools`
-  serves zero core tools. `["*"]` means "all registered tools" and must be
-  written explicitly. Entries reference permission keys, never surface aliases
-  (see `Aliases` under the `plugins.json` docs in `docs/PLUGINS.md`); an
-  unknown entry warns at startup ("matches no registered tool" — a typo, or
-  the providing plugin is disabled). MCP tools are never governed by
-  `allowed_tools` — not even by `["*"]` — they follow `tool_sources` /
-  `plugin_permissions`. Two names are conditional: `skill` (skills plugin)
-  only surfaces when the preset may load a skill, and `spawn_subagent` is stripped from
-  subagent sessions (no recursion is a hard rule, not preset config). The
-  valid set is whatever is registered under `plugins.json`'s enablement; with
-  every bundled plugin enabled:
+- **`tools`** and **`plugins`** — which tools the preset runs with, and
+  their permissions. Both are lists; each item is a name, or a one-key map
+  `{name: permissions}` carrying a permission slice
+  ([Permissions](#permissions)):
+
+  ```yaml
+  tools: [ask_user, checklist, {bash: allow}]
+  plugins:
+    - tools-search
+    - tools-fs: {write: deny, edit: deny}
+    - skills: [prompt-writing-and-qa]
+  ```
+
+  A **`tools:` entry** names one tool by its permission key — never a surface
+  alias (see `Aliases` under the `plugins.json` docs in `docs/PLUGINS.md`);
+  `"*"` means every registered tool and must be written explicitly. Its slice
+  governs that tool only: `- bash: allow` is the same rule as `- tools-bash:
+  {bash: allow}`, and giving one tool permissions in both places is an error.
+  A **`plugins:` entry** names a plugin (its `plugins.json` name: `tools-fs`,
+  `memory`, ...) and exposes every tool it registers — so a plugin that later
+  gains a tool reaches the preset without an edit — with the slice in that
+  plugin's shape. Prefer explicit `tools:` names where a preset must NOT get
+  a plugin's future tools (the bundled read-only presets list `memory_read`
+  rather than `memory`). Tools governed by a plugin's own model (`web_fetch`,
+  `web_search`, `skill`, MCP tools) take their permissions on the plugin
+  entry only.
+
+  **Fail-closed: no `tools` and no `plugins` means NO tools.** A slice only
+  decides what happens when an exposed tool is called; listing is what
+  exposes it. List fields must be lists: `tools: "*"` is an error, not "no
+  tools". An entry naming nothing registered warns at startup ("matches no
+  registered tool", "names no loaded plugin" — a typo, or the providing
+  plugin is disabled) and exposes nothing; a slice that does not fit the
+  owning plugin's shape is a resolve error for that preset, named at
+  startup. A subagent's tools are clamped by its parent's. MCP tools are
+  never exposed by `tools`, not even by `["*"]`, nor by a plugin entry —
+  they follow `tool_sources` below. Two names are conditional: `skill`
+  (skills plugin) only surfaces when the preset may load a skill, and
+  `spawn_subagent` is stripped from subagent sessions (no recursion is a
+  hard rule, not preset config). The valid set is whatever is registered
+  under `plugins.json`'s enablement; with every bundled plugin enabled:
 
   | Source | Names |
   |---|---|
-  | core (always registered) | `spawn_subagent`, `skill` |
+  | core (always registered) | `spawn_subagent` |
   | tools-bash | `bash` |
   | tools-fs | `read`, `write`, `edit` |
   | tools-search | `grep`, `glob` |
   | tools-web | `web_fetch`, `web_search` |
   | tools-python | `python_exec`, `python_interrupt`, `python_output`, `python_input` |
+  | memory | `memory_read`, `memory_save`, `memory_forget` |
+  | skills | `skill` |
   | checklist | `checklist` |
   | signals-message | `message_session`, `search_sessions` |
   | tool-ask | `ask_user` |
+  | node | `submit_result`, `report_failure` |
 
 - **`allowed_subagents`** — the allow-list of agent preset KEYS (the
   `agents/<name>.md` file stems, what `spawn_subagent`'s `agent_preset`
@@ -945,15 +1147,10 @@ shows through.
   AS A SUBAGENT; a spawn request may lower it, never raise it; the child is
   told its budget; a child that reaches its last round gets it without tools,
   to write its answer, which the parent receives labelled as possibly
-  incomplete), and a
-  `permission:` block: `edit`/`write`→file_write, `external_directory`→
-  out_of_workdir, and a key naming a loaded tool — its permission key, or a
-  spelling the tool declares (tools-web: `webfetch`, `websearch`) — governs
-  that tool only (a scalar is a per-tool rule, a `{glob: mode}` map its
-  patterns, unless the tool takes no patterns). A key naming neither warns and
-  is ignored; a native `permission_mode` field wins over the block. Note that
-  `permission_mode` (native or aliased) only sets ask/allow/deny for tools the
-  preset already admits — see `allowed_tools` above.
+  incomplete). opencode's `permission:` block is refused (a load error naming
+  the replacement): its keys are opencode's categories, which minimal's
+  plugins do not share — write the rules as slices on the `tools:`/`plugins:`
+  entries.
 - **`parameters:`** — provider request parameters for this preset, a map
   passed through verbatim and overriding the model config's values
   (`parameters: {reasoning_effort: high, seed: 7}`). opencode's top-level
@@ -962,21 +1159,17 @@ shows through.
   `messages`, `stream`, `model`) are refused. Values keep their YAML type, and a
   quoted value stays a string (`"007"` is not 7).
 - **Every other frontmatter key is an error.** A typo'd key (`allowed-tools`)
-  used to ride to the provider as a request field; `tools:` (opencode / Claude
-  Code) is refused with a pointer to `allowed_tools` and `permission_mode`.
-  List fields (`allowed_tools`, `plugins`, ...) must be lists: `allowed_tools: "*"`
-  is an error, not "no tools".
+  used to ride to the provider as a request field. The fields of the earlier
+  permission model — `allowed_tools`, `permission_mode`, `permission`,
+  `plugin_permissions` — are refused with their replacement in the error
+  (`minimal-server --migrate-config` rewrites them; see
+  [Upgrading](#upgrading-from-permissionsjson)).
 - **`tool_sources:`** — dynamic tool members a plugin offers, per source:
   `tool_sources: {mcp: [github, search]}` allows those `mcps.json` servers'
   tools. Each member is brought up at session start and on `/agent`; one that
   cannot come up is reported as a session error and its tools stay hidden.
   A subagent keeps only members its parent also has. A source no loaded
   plugin provides, or a member it does not know, warns at startup.
-- **`plugin_permissions:`** — each plugin permission model's preset slice,
-  verbatim: `plugin_permissions: {mcp: {servers: {github: allow}}, tools-web:
-  {hosts: {"docs.python.org": allow}}}`. A preset's rule wins over
-  `permissions.json`'s `plugins` slice; a project-local preset may only
-  narrow.
 - **`tool_config:`** — per-tool/per-plugin configuration, a map of
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
   (`Tool::config_namespace()`; currently `python` for the tools-python
@@ -1001,9 +1194,9 @@ shows through.
   `allowed_subagents`), the skills slice's resolution, and the tool itself all
   consult the same session-scoped view, so the description never advertises a
   skill the tool would refuse.
-- **Skill access (the `skills` plugin)** — a preset's
-  `plugin_permissions: {skills: ...}` slice over `permissions.json`'s
-  `plugins.skills` (a preset entry replaces the operator's for that name). The
+- **Skill access (the `skills` plugin)** — a preset's `plugins: - skills:`
+  slice over the operator's (`plugins.d/skills.json` `"permissions"`; a
+  preset entry replaces the operator's for that name). The
   list form means every entry is `allow`; the map form gives per-skill `allow`
   (listed, tool loads outright), `ask` (listed, marked "(asks before
   loading)"; loading prompts with the stable grant key `skill:<name>`, so
@@ -1013,9 +1206,9 @@ shows through.
   legal in both forms and an explicit entry beats it for that name.
   `"@learned"` covers every **learned skill** (frontmatter `learned: true`, as
   the `memory` plugin's `memory_save` writes them) and sits between the two:
-  name entry, then `@learned`, then `*`. The bundled `permissions.json` sets
-  `plugins.skills: {"@learned": "allow"}`, so every preset may load what the
-  model taught itself. Skills are rescanned when their files change, so a skill
+  name entry, then `@learned`, then `*`, else deny. The plugin's default is
+  `{"@learned": "allow"}`, so every preset may load what the model taught
+  itself. Skills are rescanned when their files change, so a skill
   saved mid-session loads at once (the tool's listing stays as the session
   started). Deleting the `learned:` line makes a skill an ordinary one. Subagent
   clamping is elementwise most-restrictive over `preload < allow < ask <
@@ -1152,13 +1345,13 @@ interrupt demonstrably landed.
 
 ## Fatal vs warning at startup
 
-**Fatal:** `settings.json` / `providers.json` / `permissions.json` /
+**Fatal:** `settings.json` / `providers.json` /
 `hooks.json` parse errors; a malformed `plugins.json` or an invalid entry in it; no usable provider; no agent preset or unresolvable
 `default_agent_preset`; config/data dir missing or unwritable; session DB
 failure; a **bundled** plugin failing to load; service/tool/command name
 collisions; duplicate provider-kind registration; two plugins claiming one
 `tool_config` namespace; two plugins registering one tool source; a plugin
-permission model claiming another plugin's tool.
+plugin's permission spec or model claiming another plugin's tool.
 
 **Warning (startup continues):** anything a loaded
 plugin reports about its own config (the `mcp` plugin: malformed `mcps.json` /
@@ -1167,6 +1360,11 @@ the plugin's name; unregistered `backend` kind; `default_model` typo; broken
 non-default presets; missing `prompts/compression.md`; a preset's
 `tool_sources` naming an unprovided source or unknown member; unknown permission advisor; unknown
 `compaction_strategy` (settings or an agent preset's frontmatter naming no
-registered kind); `max_concurrent_subagents` out of range; unknown
-`per_tool_overrides` keys; unclaimed `tool_config` namespaces; dangling
-aliases; a **user** plugin failing to load.
+registered kind); `max_concurrent_subagents` out of range; a preset's
+`tools:`/`plugins:` entry matching nothing registered; a preset whose
+permission slice does not fit the owning plugin (that preset does not
+resolve); a `plugins.d` `permissions` member for a plugin that governs no
+tools; a plugin model's lint (an MCP server or skill a slice names that does
+not exist); a registered tool no plugin declares permissions for (it asks);
+unclaimed `tool_config` namespaces; dangling aliases; a **user** plugin
+failing to load.

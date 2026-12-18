@@ -23,6 +23,7 @@
 #include "fakes.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_registry.hpp"
+#include "minimal/tools/permission_model.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/session/history_window.hpp"
@@ -47,7 +48,6 @@ public:
 
     HistoryProbeTool() {
         spec_.name = "history_probe";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "reports what the conversation history shows";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -143,7 +143,6 @@ struct TempConfigDir {
                                  {"models", {{"test-model", nlohmann::json::object()}}}}}}}}
                   .dump());
         Write("settings.json", R"({"default_model": "main/test-model"})");
-        Write("permissions.json", "{}");
         Write("agents/build.md",
               "---\nname: build\nmodel: main/test-model\n---\nYou are a build agent.\n");
     }
@@ -156,6 +155,12 @@ struct HistoryFixture {
     void Build() {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             config.dir, config::LoadSettingsConfig(config.dir / "settings.json"));
+        // The probe is a read-only tool: its owner's spec allows it, as a
+        // real plugin's would. Without a rule it would ask, and no client
+        // is attached to answer.
+        permission_models.RegisterSpec(tools::PermissionSpec{
+            .tools = {{"history_probe", tools::PermissionMode::AlwaysAllow}}});
+        presets->SetPermissionModels(&permission_models);
         providers.Register("fake", [this](const llm::ProviderConfig&) {
             return std::make_unique<testing::ScriptedProvider>(script);
         });
@@ -170,6 +175,7 @@ struct HistoryFixture {
     TempConfigDir config;
     tools::ToolRegistry tools_registry;
     llm::ProviderFactoryRegistry providers;
+    tools::PermissionModelRegistry permission_models;  // outlives the presets borrowing it
     std::unique_ptr<agent::AgentPresetRegistry> presets;
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     testing::TempDir db_dir;
@@ -233,13 +239,13 @@ TEST_CASE("sessions on non-SQLite stores see history == nullptr and tools degrad
     // the natural "unavailable" case, not an error path.
     agent::AgentPreset preset;
     preset.name = "test";
-    preset.allowed_tools = {"*"};
-    preset.permission_mode = testing::AllowAllPolicy();
+    preset.tools = {"*"};
 
     tools::ToolRegistry registry;
     auto probe = std::make_unique<HistoryProbeTool>();
     auto* probe_ptr = probe.get();
     registry.Register(std::move(probe));
+    preset.permission_mode = testing::AllowAllPolicy(registry);
 
     agent::SessionObserverRegistry observers{common::DefaultLogger()};
     auto provider = std::make_unique<testing::FakeLlmProvider>();

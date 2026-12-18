@@ -23,11 +23,9 @@ std::optional<std::string> AliasedTool::ExtractPath(const nlohmann::json& input)
 }
 
 // The declarative virtuals must forward like everything above: through the
-// wrapper they would otherwise fall back to the Tool defaults (network false,
-// parallel_safe true, no narrowing) and an aliased web_fetch would skip the
-// network permission fold while an aliased bash lost its parallel dispatch
+// wrapper they would otherwise fall back to the Tool defaults (parallel_safe
+// true, no narrowing) and an aliased bash would lose its parallel dispatch
 // opt-out.
-bool AliasedTool::network_access_required() const { return inner_->network_access_required(); }
 
 // Pattern rules key on the PERMISSION key, but the subject comes from the
 // tool itself -- which is the wrapped one. Without this forward an aliased
@@ -54,10 +52,6 @@ std::vector<std::string> AliasedTool::PatternRestrictSubjects(const nlohmann::js
     return inner_->PatternRestrictSubjects(input);
 }
 
-// Without this forward an aliased read/write/edit dropped out of
-// DotenvProtectedPermissionKeys() and lost the default .env denial.
-bool AliasedTool::default_dotenv_protected() const { return inner_->default_dotenv_protected(); }
-
 std::string_view AliasedTool::config_namespace() const { return inner_->config_namespace(); }
 
 bool AliasedTool::parallel_safe() const { return inner_->parallel_safe(); }
@@ -67,8 +61,8 @@ std::optional<PermissionMode> AliasedTool::mode_override_for(const nlohmann::jso
     return inner_->mode_override_for(input, ctx);
 }
 
-std::optional<ToolCategory> AliasedTool::category_for(const nlohmann::json& input) const {
-    return inner_->category_for(input);
+std::optional<std::string> AliasedTool::rule_key_for(const nlohmann::json& input) const {
+    return inner_->rule_key_for(input);
 }
 
 PermissionDisclosure AliasedTool::Disclose(const nlohmann::json& input, const ToolContext& ctx) const {

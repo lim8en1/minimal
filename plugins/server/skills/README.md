@@ -9,10 +9,10 @@ preset's system prompt.
   `skill directory: <dir>` header telling the model to read sibling files
   with the read tool by absolute path (a global skill's directory is outside
   the project, so that read asks the user).
-- **Permission model `skills`** — the gate on that tool, per skill name.
-  Because it is a permission model, core's pipeline applies to it: the
-  subagent ceiling, operator per-tool denies, run modes, and the `skill:<name>`
-  grant ("always" covers later loads of that skill only).
+- **Permission model `skills`** — the gate on that tool, per skill name
+  (see Permissions below). Core's pipeline still applies around it: the
+  subagent ceiling, run modes, and the `skill:<name>` grant ("always" covers
+  later loads of that skill only).
 - **Preset extensions** — the tool's description lists the skills the preset
   may load (sorted; the tool is withheld when it may load none), and
   `preload` bodies join the preset's system prompt. A subagent is clamped to
@@ -26,24 +26,38 @@ preset's system prompt.
 the project's own `.minimal/skills/`, `.claude/skills/` and `.agents/skills/` along
 the ProjectDirs walk (nearest wins; a project skill shadows a global one).
 
-## Configuration
+## Permissions
 
-Which skills a preset gets:
+Which skills a session may load, per skill name. The slice is this plugin's
+own shape, not the standard one:
+
+| Key | Default |
+|---|---|
+| `"<skill name>"` | none -- `allow` (listed; the tool loads it), `ask` (listed; loading prompts), `deny` (hidden; refused) or `preload` (the body ships in the system prompt; not tool-callable) |
+| `"@learned"` | `allow` -- every learned skill (frontmatter `learned: true`, written by the memory plugin) |
+| `"*"` | none -- every other skill |
+
+A skill's mode is its own entry, else `@learned` when it is a learned skill,
+else `*`, else **deny**. Learned skills are the agent's own notes, so it may
+load them by default; every other skill is denied until a slice names it. A
+list (`["a", "b"]`) is shorthand for each entry = `allow`.
 
 ```yaml
 # agents/<name>.md
-plugin_permissions:
-  skills: ["*"]                     # every loaded skill, on demand
+plugins:
+  - skills: ["*"]                   # every loaded skill, on demand
   # or per name:
-  # skills: {"*": allow, house-style: preload, deploy: ask, secret: deny}
+  # - skills: {"*": allow, house-style: preload, deploy: ask, secret: deny}
 ```
 
-`permissions.json` `plugins.skills` (same shape) is the operator default; a
-preset's entry for a name replaces it. Absent everywhere = no skills.
-
-`"@learned"` addresses every learned skill (frontmatter `learned: true`,
-written by the memory plugin) as a class: a skill's own entry wins, then
-`@learned`, then `*`. The bundled default is `{"@learned": "allow"}`.
+The operator's slice is the `"permissions"` member of `plugins.d/skills.json`
+(same shape); a layer's entry for a name replaces the lower layer's entry for
+it, and other names keep theirs. Unlike tool rules, a project-local preset's
+skills stand as written: a skill is prompt content, not an action.
+Because the tool's rule is per skill, it is set on the plugin entry only
+(`tools: - skill: ...` is an error). Default:
+[permission.hpp](permission.hpp); the slice: [skill_access.hpp](skill_access.hpp);
+layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Rescans
 
@@ -54,5 +68,5 @@ session's cached prefix) shows it only from the next session.
 
 ## Disabled
 
-No `skill` tool, no listing, no preloads; a preset's `plugin_permissions.skills`
-draws a startup warning (no such permission model).
+No `skill` tool, no listing, no preloads; a preset's `plugins: - skills`
+entry draws a startup warning (it names no loaded plugin).

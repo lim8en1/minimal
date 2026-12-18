@@ -13,7 +13,6 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/config/hooks_config.hpp"
-#include "minimal/config/permissions_config.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
 
@@ -53,7 +52,6 @@ nlohmann::json DocExample(const std::string& heading) {
 TEST_CASE("bundled config files parse through the real parsers", "[config_docs_drift]") {
     const std::filesystem::path bundled(MINIMAL_BUNDLED_DIR);
     CHECK_NOTHROW(ParseSettingsConfig(ReadJson(bundled / "settings.json")));
-    CHECK_NOTHROW(ParsePermissionsConfig(ReadJson(bundled / "permissions.json")));
     CHECK_NOTHROW(ParseHooksConfig(ReadJson(bundled / "hooks.json")));
     CHECK_NOTHROW(ParseHooksConfig(ReadJson(bundled / "hooks.example.json")));
     CHECK_NOTHROW(ParseProvidersConfig(ReadJson(bundled / "providers.json")));
@@ -85,19 +83,14 @@ TEST_CASE("the CONFIGURATION.md examples parse through the real parsers",
           "[config_docs_drift]") {
     CHECK_NOTHROW(ParseSettingsConfig(DocExample("settings.json")));
     CHECK_NOTHROW(ParseProvidersConfig(DocExample("providers.json")));
-    CHECK_NOTHROW(ParsePermissionsConfig(DocExample("permissions.json")));
     CHECK_NOTHROW(ParseHooksConfig(DocExample("hooks.json")));
 }
 
 TEST_CASE("bundled and example agent presets parse through the real frontmatter parser",
           "[config_docs_drift]") {
-    // The tool vocabulary of a build with every bundled plugin enabled, so a
-    // `permission:` key naming a tool resolves as it would at startup.
-    const minimal::agent::ToolVocabulary tools(std::vector<std::string>{
-        "read", "write", "edit", "grep", "glob", "bash", "web_fetch", "web_search",
-        "python_exec", "python_input", "python_interrupt", "python_output", "checklist",
-        "ask_user", "message_session", "skill", "spawn_subagent", "memory_save",
-        "memory_read", "memory_forget"});
+    // Presets name tools and plugins verbatim; the slices on their entries
+    // are validated against the owning plugin's spec only when the preset
+    // resolves, so parsing needs no tool vocabulary.
     std::size_t parsed = 0;
     for (const char* dir : {MINIMAL_BUNDLED_DIR "/agents", MINIMAL_EXAMPLES_DIR "/agents"}) {
         for (const auto& entry : std::filesystem::directory_iterator(dir)) {
@@ -105,7 +98,7 @@ TEST_CASE("bundled and example agent presets parse through the real frontmatter 
                 continue;
             }
             CAPTURE(entry.path().string());
-            CHECK_NOTHROW(minimal::agent::LoadAgentPresetFrontmatter(entry.path(), tools));
+            CHECK_NOTHROW(minimal::agent::LoadAgentPresetFrontmatter(entry.path()));
             ++parsed;
         }
     }

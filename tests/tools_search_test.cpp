@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <optional>
@@ -22,6 +23,8 @@
 #include "tree_walker.hpp"
 #include "fakes.hpp"
 #include "minimal/tools/permission.hpp"
+#include "minimal/tools/permission_spec.hpp"
+#include "tools-search/permission.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -909,11 +912,19 @@ TEST_CASE("search tools declare their paths so the executor classifies them",
     CHECK(glob->ExtractPath({{"pattern", "x"}, {"path", "src"}}) ==
           std::optional<std::string>{"src"});
 
-    // Both are read-only: the permission substrate's default already allows
-    // them, and the out-of-workdir fold is what asks when the search root
-    // escapes the project.
-    CHECK(grep->spec().category == tools::ToolCategory::ReadOnly);
-    CHECK(glob->spec().category == tools::ToolCategory::ReadOnly);
+    // Both only read: the plugin's spec allows them by default and declares
+    // them path-confined, so the out-of-workdir fold is what asks when the
+    // search root escapes the project.
+    const auto spec = tools_search::MakePermissionSpec();
+    CHECK(spec.out_of_workdir == tools::PermissionMode::Ask);
+    for (const auto* tool : {grep.get(), glob.get()}) {
+        const auto entry =
+            std::find_if(spec.tools.begin(), spec.tools.end(),
+                         [&](const auto& candidate) { return candidate.tool == tool->spec().name; });
+        REQUIRE(entry != spec.tools.end());
+        CHECK(entry->mode == tools::PermissionMode::AlwaysAllow);
+        CHECK(entry->path_confined);
+    }
 }
 
 TEST_CASE("brace expansion is translation-capped, however deeply the model nests",
@@ -939,10 +950,9 @@ TEST_CASE("brace expansion is translation-capped, however deeply the model nests
 // --- permission disclosure ----------------------------------------------------
 //
 // Regression: the base Tool::Disclose default named only the tool
-// ("glob"/"grep"), never the pattern or search root -- both ReadOnly, so
-// usually pre-allowed, but an out-of-workdir path or a stricter
-// fallback.read_only still raises this prompt, and it should say what it's
-// about to read.
+// ("glob"/"grep"), never the pattern or search root -- both allowed by
+// default, but an out-of-workdir path or a stricter operator rule still
+// raises this prompt, and it should say what it's about to read.
 
 TEST_CASE("glob discloses the pattern and search root", "[tools_search][glob_tool][disclosure]") {
     Fixture f;
@@ -1145,18 +1155,21 @@ struct RulesFixture : Fixture {
         registry.Register(tools_search::MakeGlobTool(settings));
     }
 
-    // The production shape: the default dotenv rules for every dotenv-
-    // protected tool, plus operator rules for grep. (Not "**/private/**": a
-    // macOS temp dir canonicalizes under /private.)
-    tools::PermissionPolicy Policy() const {
+    // The production shape: the plugin's spec under an operator slice with
+    // rules for grep. A layer's `deny` REPLACES the spec's dotenv default, so
+    // the operator restates it to keep it. (Not "**/private/**": a macOS
+    // temp dir canonicalizes under /private.)
+    tools::PermissionPolicy Policy(std::string_view grep_default = "allow") const {
+        const auto spec = tools_search::MakePermissionSpec();
+        const nlohmann::json slice = {
+            {"grep",
+             {{"default", grep_default},
+              {"deny", {"**/.env", "**/.env.*", "**/secrets/**"}},
+              {"ask", nlohmann::json::array({"**/confidential/**"})}}}};
+        const auto operator_slice =
+            tools::ParseStandardSlice(spec, slice, "plugins.d/tools-search.json");
         tools::PermissionPolicy policy;
-        policy.read_only = tools::PermissionMode::AlwaysAllow;
-        policy.pattern_overrides =
-            tools::default_pattern_rules(registry.DotenvProtectedPermissionKeys());
-        policy.pattern_overrides["grep"].push_back(
-            {"**/secrets/**", tools::PermissionMode::AlwaysDeny});
-        policy.pattern_overrides["grep"].push_back(
-            {"**/confidential/**", tools::PermissionMode::Ask});
+        policy.tools = tools::ResolveSpec(spec, "tools-search", &operator_slice, nullptr);
         return policy;
     }
 };
@@ -1210,7 +1223,7 @@ TEST_CASE("executor: no pattern rules for a tool means no per-file predicate at 
           "[tools_search][permissions][integration]") {
     RulesFixture f;
     testing::UnreachablePermissionChecker checker;
-    // glob is not dotenv-protected and has no operator rules.
+    // glob's spec has no default deny globs and the operator wrote none.
     tools::ToolExecutor executor(f.registry, checker, f.Policy(), tools::PermissionModels{},
                                  tools::PermissionRunMode::Normal);
     auto ctx = f.Context();
@@ -1223,11 +1236,10 @@ TEST_CASE("executor: a subagent ceiling's path rules withhold files too",
           "[tools_search][permissions][integration]") {
     RulesFixture f;
     testing::UnreachablePermissionChecker checker;
-    tools::PermissionPolicy child;
-    child.read_only = tools::PermissionMode::AlwaysAllow;
-    tools::PermissionPolicy parent;
-    parent.read_only = tools::PermissionMode::AlwaysAllow;
-    parent.pattern_overrides["grep"].push_back({"**/secrets/**", tools::PermissionMode::AlwaysDeny});
+    // The child has no path rules of its own; only the parent's withhold.
+    const auto child = testing::Rules({{"grep", tools::PermissionMode::AlwaysAllow}});
+    auto parent = testing::Rules({{"grep", tools::PermissionMode::AlwaysAllow}});
+    testing::AddPatterns(parent, "grep", {{"**/secrets/**", tools::PermissionMode::AlwaysDeny}});
     tools::ToolExecutor executor(f.registry, checker, child, tools::PermissionModels{},
                                  tools::PermissionRunMode::Normal, parent);
     auto ctx = f.Context();
@@ -1240,13 +1252,12 @@ TEST_CASE("executor: a subagent ceiling's path rules withhold files too",
 
 TEST_CASE("executor: an approved ask-mode call covers files the rules treat alike",
           "[tools_search][permissions][integration]") {
-    // The call's own mode is ask (read_only: ask) and the user approved it:
+    // The call's own mode is ask (grep's default: ask) and the user approved it:
     // files whose mode is also plain ask are covered by that approval; only
     // a rule STRICTER than the call (a deny) withholds.
     RulesFixture f;
     testing::AlwaysAllowPermissionChecker checker;
-    auto policy = f.Policy();
-    policy.read_only = tools::PermissionMode::Ask;
+    const auto policy = f.Policy("ask");
     tools::ToolExecutor executor(f.registry, checker, policy, tools::PermissionModels{},
                                  tools::PermissionRunMode::Normal);
     auto ctx = f.Context();

@@ -20,7 +20,6 @@ using minimal::tools::PermissionDecision;
 using minimal::tools::PermissionMode;
 using minimal::tools::PermissionResponse;
 using minimal::tools::PermissionRunMode;
-using minimal::tools::ToolCategory;
 
 namespace {
 
@@ -49,18 +48,18 @@ tools::PermissionDisclosure Disclosing(std::vector<std::string> keys, bool compl
     return d;
 }
 
-tools::PermissionPolicy AskExecutePolicy() {
-    tools::PermissionPolicy policy;
-    policy.execute = PermissionMode::Ask;
-    return policy;
+// Both tools the cases use ask, so every call reaches the checker the
+// advisor wraps.
+tools::PermissionPolicy AskPolicy() {
+    return testing::Rules({{"write", PermissionMode::Ask}, {"bash", PermissionMode::Ask}});
 }
 
 struct Fixture {
     tools::ToolRegistry registry;
     FakeTool* tool = nullptr;
 
-    FakeTool& AddTool(std::string name, ToolCategory category) {
-        auto owned = std::make_unique<FakeTool>(std::move(name), category);
+    FakeTool& AddTool(std::string name) {
+        auto owned = std::make_unique<FakeTool>(std::move(name));
         FakeTool* raw = owned.get();
         registry.Register(std::move(owned));
         tool = raw;
@@ -77,7 +76,7 @@ struct Fixture {
 
 tools::ToolExecutor MakeExecutor(tools::ToolRegistry& registry, tools::PermissionChecker& checker,
                                  PermissionRunMode run_mode = PermissionRunMode::Normal) {
-    return tools::ToolExecutor(registry, checker, AskExecutePolicy(), {}, run_mode);
+    return tools::ToolExecutor(registry, checker, AskPolicy(), {}, run_mode);
 }
 
 }  // namespace
@@ -85,7 +84,7 @@ tools::ToolExecutor MakeExecutor(tools::ToolRegistry& registry, tools::Permissio
 TEST_CASE("an advisor's Allow runs the tool without consulting the inner checker",
           "[permission_advisor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     auto advisor = std::make_shared<ScriptedAdvisor>();
     advisor->next = PermissionResponse{PermissionDecision::Allow, {}};
     auto inner = std::make_unique<UnreachablePermissionChecker>();
@@ -105,7 +104,7 @@ TEST_CASE("an advisor's Allow runs the tool without consulting the inner checker
 TEST_CASE("an advisor's Deny produces the same error result a human deny does",
           "[permission_advisor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     auto advisor = std::make_shared<ScriptedAdvisor>();
     advisor->next = PermissionResponse{PermissionDecision::Deny, {}};
     auto inner = std::make_unique<UnreachablePermissionChecker>();
@@ -124,7 +123,7 @@ TEST_CASE("an abstaining advisor falls through to the inner checker", "[permissi
     // The invariant that makes an advisor safe: abstain means the human, never
     // a silent denial. Removing the fall-through (abstain -> Deny) fails this.
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     auto advisor = std::make_shared<ScriptedAdvisor>();  // next = nullopt: abstain
     auto inner = std::make_unique<AlwaysAllowPermissionChecker>();
     auto* inner_ptr = inner.get();
@@ -141,7 +140,7 @@ TEST_CASE("an abstaining advisor falls through to the inner checker", "[permissi
 TEST_CASE("a throwing advisor degrades to the wire prompt, never a lost turn",
           "[permission_advisor]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     auto advisor = std::make_shared<ScriptedAdvisor>();
     advisor->throw_std = true;
     auto inner = std::make_unique<AlwaysAllowPermissionChecker>();
@@ -165,7 +164,7 @@ TEST_CASE("under AllowOnly the advisor is never consulted", "[permission_advisor
     // Ask short-circuits to AlwaysDeny before the checker runs, so an
     // auto-approver cannot smuggle approvals into a headless run.
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     auto advisor = std::make_shared<ScriptedAdvisor>();
     advisor->next = PermissionResponse{PermissionDecision::Allow, {}};
     auto inner = std::make_unique<UnreachablePermissionChecker>();
@@ -186,7 +185,7 @@ TEST_CASE("an advisor never mints session grants", "[permission_advisor][grants]
     // from one confident allow of `git status` must not silence the judgement
     // of `git push --force`.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
 
     auto advisor = std::make_shared<ScriptedAdvisor>();
@@ -221,7 +220,7 @@ TEST_CASE("a human's grant still passes through the advised checker",
     // Abstain falls through to the inner checker; ITS granted_keys are the
     // human's and are remembered as before.
     Fixture f;
-    auto& tool = f.AddTool("bash", ToolCategory::Execute);
+    auto& tool = f.AddTool("bash");
     tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
 
     struct Abstaining : tools::PermissionAdvisor {
@@ -362,7 +361,7 @@ TEST_CASE("cancellation abandons the bounded wait before the budget is spent",
 TEST_CASE("timeout 0 keeps Advise on the calling thread; a budget moves it off",
           "[permission_advisor][timeout]") {
     Fixture f;
-    f.AddTool("write", ToolCategory::FileWrite);
+    f.AddTool("write");
     auto ctx = f.Context();
 
     // Disabled budget: the pre-timeout shape, Advise synchronous.
@@ -423,7 +422,7 @@ TEST_CASE("a child's advisor cannot exceed its parent's ceiling", "[permission_a
     // reaches the checker, so the advisor is never even consulted. An
     // auto-approver therefore cannot buy back what the parent denied.
     Fixture f;
-    f.AddTool("bash", ToolCategory::Execute);
+    f.AddTool("bash");
     auto advisor = std::make_shared<ScriptedAdvisor>();
     advisor->next = PermissionResponse{PermissionDecision::Allow, {}};
     UnreachablePermissionChecker inner;
@@ -431,9 +430,8 @@ TEST_CASE("a child's advisor cannot exceed its parent's ceiling", "[permission_a
     tools::AdvisedPermissionChecker checker(advisor,
                                             std::make_unique<UnreachablePermissionChecker>(inner),
                                             [] { return false; });
-    tools::PermissionPolicy ceiling;
-    ceiling.execute = PermissionMode::AlwaysDeny;
-    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(), {},
+    const tools::PermissionPolicy ceiling = testing::Rules({{"bash", PermissionMode::AlwaysDeny}});
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
                                  PermissionRunMode::Normal, ceiling);
     auto ctx = f.Context();
 

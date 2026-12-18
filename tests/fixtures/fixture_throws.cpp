@@ -22,7 +22,6 @@ class BeforeTheThrow : public minimal::tools::Tool {
 public:
     BeforeTheThrow() {
         spec_.name = "registered_before_throw";
-        spec_.category = minimal::tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "registered just before the callback throws";
         spec_.definition.input_schema = nlohmann::json::object();

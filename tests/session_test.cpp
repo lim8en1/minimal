@@ -42,8 +42,7 @@ struct SessionFixture {
     explicit SessionFixture(std::filesystem::path root = std::filesystem::temp_directory_path())
         : project_root(std::move(root)), observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.allowed_tools = {"*"};
-        preset.permission_mode = testing::AllowAllPolicy();
+        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
@@ -88,6 +87,12 @@ struct SessionFixture {
         // session.
         rpc::FinishSessionWiring(params);
 
+        // Every registered tool the test gave no rule of its own is allowed:
+        // resolved here, after registration, since a tool without a rule asks.
+        // A test that wants a prompt writes an Ask rule for that tool.
+        for (auto& [key, rule] : testing::AllowAllPolicy(tools_registry).tools) {
+            preset.permission_mode.tools.try_emplace(key, std::move(rule));
+        }
         session = std::make_shared<agent::Session>(
             std::move(params), preset, std::move(owned_provider), std::move(owned_store),
             tools_registry, loop_config, observers, common::DefaultLogger());
@@ -195,10 +200,10 @@ TEST_CASE("a checker injected through SessionParams is honored end to end",
     // the wire default. Making the session's checker concrete again fails this
     // test -- the fake would have nowhere to arrive.
     SessionFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* tool_ptr = tool.get();
     fixture.tools_registry.Register(std::move(tool));
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
 
     auto checker = std::make_unique<testing::AlwaysDenyPermissionChecker>();
     auto* checker_ptr = checker.get();
@@ -222,7 +227,7 @@ TEST_CASE("a session runs a full turn end to end", "[session]") {
     // of those has been unit-tested through fakes; none of them had ever been
     // connected.
     SessionFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly,
+    auto tool = std::make_unique<testing::FakeTool>("read",
                                                     "file contents");
     auto* tool_ptr = tool.get();
     fixture.tools_registry.Register(std::move(tool));
@@ -255,7 +260,6 @@ class InjectionProbeTool : public tools::Tool {
 public:
     InjectionProbeTool() {
         spec_.name = "probe";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = "probe";
         spec_.definition.description = "injection probe";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -425,7 +429,7 @@ TEST_CASE("tool execution is bracketed by lifecycle events", "[session]") {
     // running-tools panel accumulates entries that never clear.
     SessionFixture fixture;
     fixture.tools_registry.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "ok"));
+        std::make_unique<testing::FakeTool>("read", "ok"));
     fixture.Script(testing::ToolUseResponse("call-1", "read", {{"path", "x.cpp"}}));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
@@ -448,7 +452,7 @@ TEST_CASE("tool execution is bracketed by lifecycle events", "[session]") {
 
 TEST_CASE("a failing tool still reports finished", "[session]") {
     SessionFixture fixture;
-    auto tool = std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "boom");
+    auto tool = std::make_unique<testing::FakeTool>("read", "boom");
     tool->set_is_error(true);
     fixture.tools_registry.Register(std::move(tool));
     fixture.Script(testing::ToolUseResponse("call-1", "read"));
@@ -473,7 +477,7 @@ TEST_CASE("tool output reaches the queue as its own event", "[session]") {
     // is the authoritative record.
     SessionFixture fixture;
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>(
-        "bash", tools::ToolCategory::Execute, "streamed output"));
+        "bash", "streamed output"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash"));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
@@ -497,7 +501,7 @@ TEST_CASE("every event carries its session id", "[session]") {
     // without a session id is unroutable.
     SessionFixture fixture;
     fixture.tools_registry.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "ok"));
+        std::make_unique<testing::FakeTool>("read", "ok"));
     fixture.Script(testing::ToolUseResponse("call-1", "read"));
     fixture.Script(testing::TextResponse("done", llm::StopReason::EndTurn));
     fixture.Start("sess-42");
@@ -542,9 +546,8 @@ TEST_CASE("a cancelled turn does not deny-lock the next one", "[session]") {
     // Collapse CancelAll() and Shutdown() back into one flag and the second half
     // of this test fails: the prompt never reaches the queue.
     auto fixture = std::make_shared<SessionFixture>();
-    fixture->preset.permission_mode = testing::AllowAllPolicy();
-    fixture->preset.permission_mode.execute = tools::PermissionMode::Ask;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    fixture->preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* tool_ptr = tool.get();
     fixture->tools_registry.Register(std::move(tool));
 
@@ -601,9 +604,8 @@ TEST_CASE("an advise thread abandoned at the budget polls a flag that outlives t
     };
 
     SessionFixture fixture;
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
-    fixture.tools_registry.Register(
-        std::make_unique<testing::FakeTool>("slow", tools::ToolCategory::Execute));
+    fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
     auto advisor = std::make_shared<PollsLate>();
     // The producer composition (selected_advisor + FinishSessionWiring): the
     // inner checker is the REAL wire checker over a real transport, so the
@@ -648,7 +650,7 @@ TEST_CASE("terminating with a turn in flight joins cleanly", "[session]") {
     // mechanism. If it hangs, every session teardown leaks its worker.
     auto fixture = std::make_shared<SessionFixture>();
     fixture->tools_registry.Register(
-        std::make_unique<testing::FakeTool>("read", tools::ToolCategory::ReadOnly, "ok"));
+        std::make_unique<testing::FakeTool>("read", "ok"));
     for (int i = 0; i < 20; ++i) {
         fixture->Script(testing::ToolUseResponse("call-" + std::to_string(i), "read"));
     }
@@ -782,7 +784,6 @@ public:
     EmittingTool(std::string name, std::atomic<bool>& started, std::atomic<bool>& finished)
         : started_(started), finished_(finished) {
         spec_.name = std::move(name);
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description = "emits one output chunk, then parks until cancelled";
         spec_.definition.input_schema = nlohmann::json::object();
@@ -907,10 +908,9 @@ TEST_CASE("the work queue is bounded and refusals are answered on the wire", "[s
     // Beyond the bound the submit must be REFUSED -- and answered, not dropped:
     // a client whose turn silently vanished would simply wait forever.
     auto fixture = std::make_shared<SessionFixture>();
-    fixture->preset.permission_mode = testing::AllowAllPolicy();
-    fixture->preset.permission_mode.execute = tools::PermissionMode::Ask;
+    fixture->preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
     fixture->tools_registry.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture->Script(testing::ToolUseResponse("call-1", "bash"));  // parks on the prompt
     fixture->Start();
 
@@ -1263,10 +1263,10 @@ TEST_CASE("a client-requested run mode overrides the preset's", "[session]") {
     // must auto-deny rather than block forever -- so this test completing at all
     // is the assertion.
     SessionFixture fixture;
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     fixture.tools_registry.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
+        std::make_unique<testing::FakeTool>("bash", "ran"));
     fixture.Script(testing::ToolUseResponse("call-1", "bash"));
     fixture.Script(testing::TextResponse("done"));
 
@@ -1433,8 +1433,8 @@ TEST_CASE("seeded grants reach the session's executor", "[session][subagent]") {
     // invocation without prompting. The prompt would show up on the queue and
     // block the turn -- so this test completing at all is part of the assertion.
     SessionFixture fixture;
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
     tools::PermissionDisclosure disclosure;
     disclosure.summary = "git status";
     disclosure.grants.push_back(tools::GrantOffer{"bash:/usr/bin/git", "/usr/bin/git *"});
@@ -1458,14 +1458,14 @@ TEST_CASE("a policy ceiling reaches the session's executor", "[session][subagent
     // ceiling. Under AllowOnly the Ask auto-denies instead of blocking, which is
     // what makes the denial observable without answering a prompt.
     SessionFixture fixture;
-    fixture.preset.permission_mode = testing::AllowAllPolicy();
+    // The session below is built directly, not through Start(): the child's
+    // own allow is written out.
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::AlwaysAllow}});
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* tool_ptr = tool.get();
     fixture.tools_registry.Register(std::move(tool));
-    tools::PermissionPolicy ceiling = testing::AllowAllPolicy();
-    ceiling.execute = tools::PermissionMode::Ask;
-    fixture.policy_ceiling = ceiling;
+    const tools::PermissionPolicy ceiling = testing::Rules({{"bash", tools::PermissionMode::Ask}});
     fixture.Script(testing::ToolUseResponse("call-1", "bash"));
     fixture.Script(testing::TextResponse("done"));
 
@@ -1532,8 +1532,8 @@ TEST_CASE("session cancellation reaches an advisor through the shared cancel sou
     // the suite, and teardown still joins cleanly (terminate also cancels).
     SessionFixture fixture;
     fixture.tools_registry.Register(
-        std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran"));
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
+        std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
 
     auto cancel_source = std::make_shared<tools::AdvisorCancelSource>();
     struct Polling : tools::PermissionAdvisor {
@@ -1714,9 +1714,8 @@ TEST_CASE("a mid-turn run-mode switch gates the turn's very next tool call",
     // flip must be visible to the executor while the worker is parked on the
     // prompt, so the next round's gate sees Bypass and does not ask.
     SessionFixture fixture;
-    fixture.preset.permission_mode = testing::AllowAllPolicy();
-    fixture.preset.permission_mode.execute = tools::PermissionMode::Ask;
-    auto tool = std::make_unique<testing::FakeTool>("bash", tools::ToolCategory::Execute, "ran");
+    fixture.preset.permission_mode = testing::Rules({{"bash", tools::PermissionMode::Ask}});
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* tool_ptr = tool.get();
     fixture.tools_registry.Register(std::move(tool));
 
@@ -1766,7 +1765,6 @@ TEST_CASE("a borrowed turn does not revert a SetRunMode switch", "[session][run_
     testing::TempDir dir;
     std::ofstream(dir.path() / "settings.json")
         << "{\"default_model\": \"main/test-model\"}\n";
-    std::ofstream(dir.path() / "permissions.json") << "{}\n";
     // One provider + one model, so the borrow's model resolution succeeds and
     // the turn reaches the scripted provider (an empty providers.json throws
     // at resolve time and the turn fails before the borrow applies).
@@ -1791,8 +1789,7 @@ TEST_CASE("a borrowed turn does not revert a SetRunMode switch", "[session][run_
     // the run-mode restore. The fixture's tool/policy fields are re-applied on
     // top, as the default fixture preset would have carried them.
     fixture.preset = registry.Resolve("test");
-    fixture.preset.allowed_tools = {"*"};
-    fixture.preset.permission_mode = testing::AllowAllPolicy();
+    fixture.preset.tools = {"*"};
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     fixture.Script(testing::TextResponse("borrowed"));
     fixture.Start();
@@ -1830,7 +1827,6 @@ TEST_CASE("a per-turn provider override keeps the borrowed provider alive throug
     testing::TempDir dir;
     std::ofstream(dir.path() / "settings.json")
         << "{\"default_model\": \"main/test-model\"}\n";
-    std::ofstream(dir.path() / "permissions.json") << "{}\n";
     // Two providers, so the borrow's model resolution picks a DIFFERENT
     // provider entry than the session's own preset -- flipping provider_changed
     // to true and exercising the borrowed-provider construction path.
@@ -1860,8 +1856,7 @@ TEST_CASE("a per-turn provider override keeps the borrowed provider alive throug
     fixture.preset_registry = &registry;
     fixture.provider_resolver = &resolver;
     fixture.preset = registry.Resolve("test");
-    fixture.preset.allowed_tools = {"*"};
-    fixture.preset.permission_mode = testing::AllowAllPolicy();
+    fixture.preset.tools = {"*"};
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     fixture.Script(testing::TextResponse("unused"));
     fixture.Start();
@@ -1961,19 +1956,21 @@ TEST_CASE("a preset switch installs the new preset's permission policy",
           "[session][permissions][regression]") {
     // THE REGRESSION: the executor was built from the creation-time preset
     // and ApplyPreset never touched it, so `/agent plan` from build kept
-    // build's `file_write: ask` -- plan's deny was never enforced.
+    // build's `write: ask` -- plan's deny was never enforced.
     SessionFixture fixture;
     fixture.Start();
 
     auto plan = fixture.preset;
     plan.name = "plan";
-    plan.permission_mode.file_write = tools::PermissionMode::AlwaysDeny;
+    plan.permission_mode = testing::Rules({{"write", tools::PermissionMode::AlwaysDeny}});
     mcp::McpPermissionPolicy plan_mcp;
     plan_mcp.default_mode = tools::PermissionMode::AlwaysDeny;
     plan.permission_models = {mcp::BindMcpPermissionModel(plan_mcp)};
     fixture.session->ApplyPreset(plan);
 
-    CHECK(fixture.session->policy().file_write == tools::PermissionMode::AlwaysDeny);
+    REQUIRE(fixture.session->policy().tools.count("write") == 1);
+    CHECK(fixture.session->policy().tools.at("write").call.mode ==
+          tools::PermissionMode::AlwaysDeny);
     // The plugin models follow the preset too.
     const auto& models = fixture.session->permission_models();
     REQUIRE(models.size() == 1);

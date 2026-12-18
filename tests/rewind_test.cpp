@@ -65,12 +65,13 @@ struct LoopHarness {
 
     void Build(agent::LoopConfig config = {}, agent::Compactor compactor = {}) {
         agent::AgentPreset preset;
-        preset.allowed_tools = {"*"};
+        preset.tools = {"*"};
         preset.provider.model_name = "test-model";
-        preset.permission_mode = testing::AllowAllPolicy();
+        // Built after the test registered its tools: every one is allowed.
+        preset.permission_mode = testing::AllowAllPolicy(registry);
 
         executor = std::make_unique<tools::ToolExecutor>(registry, checker,
-                                                         testing::AllowAllPolicy(),
+                                                         testing::AllowAllPolicy(registry),
                                                          tools::PermissionModels{},
                                                          tools::PermissionRunMode::Normal);
         agent::SessionContext session{common::DefaultLogger()};
@@ -167,8 +168,8 @@ struct SqliteSessionFixture {
 
         agent::AgentPreset preset;
         preset.name = "test";
-        preset.allowed_tools = {"*"};
-        preset.permission_mode = testing::AllowAllPolicy();
+        preset.tools = {"*"};
+        preset.permission_mode = testing::AllowAllPolicy(registry);
         preset.run_mode = tools::PermissionRunMode::Normal;
 
         session = std::make_unique<agent::Session>(
@@ -639,7 +640,7 @@ TEST_CASE("rewinding into a discarded branch is refused", "[rewind][session]") {
 TEST_CASE("a step back drops the newest model step and keeps its prompt",
           "[rewind][session][step]") {
     SqliteSessionFixture fx;
-    fx.registry.Register(std::make_unique<testing::FakeTool>("probe", tools::ToolCategory::ReadOnly));
+    fx.registry.Register(std::make_unique<testing::FakeTool>("probe"));
     fx.Start();
     // One turn of two steps: a tool call, then the final reply.
     // seqs: go=0, tool_use=1, tool_result=2, done=3.

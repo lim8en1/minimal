@@ -242,9 +242,9 @@ sudo ldconfig                          # Linux only
 ## Config seeding
 
 At install time, `cmake/SeedConfig.cmake` copies `bundled/` — default
-`settings.json`, `permissions.json`, `providers.json` + example, `hooks.json` +
-example, `keybindings.json`, `ui.json`, `themes/`, `agents/`, `prompts/`, `skills/`,
-`cost-rates.json` — into the user's config dir, resolved in the same order the
+`settings.json`, `providers.json` + example, `hooks.json` + example,
+`keybindings.json`, `ui.json`, `themes/`, `agents/`, `prompts/`, `skills/`,
+`cost-rates.json`, `decision-advisor.json` — into the user's config dir, resolved in the same order the
 server uses at runtime:
 
 1. `$MINIMAL_CONFIG_DIR`
@@ -269,6 +269,31 @@ A config dir seeded before the record existed has no baseline, so every file
 that differs from the bundle is offered once. Files the bundle no longer ships
 are reported and never deleted. `providers.json` is never offered because its
 bundled copy is only a placeholder.
+
+### Migrating a config dir to per-plugin permissions
+
+Permission rules moved out of `permissions.json` and into the plugins that own
+the tools (`plugins.d/<plugin>.json` `"permissions"`, and `tools:`/`plugins:`
+entries in agent presets — `docs/CONFIGURATION.md`, "Permissions"). A config
+dir written before that still has `permissions.json` (no longer read) and
+presets using `allowed_tools`/`permission_mode`, which no longer load. Convert
+it in this order:
+
+```bash
+cmake --build build --target update-config   # first: refresh the bundled files you never edited
+minimal-server --migrate-config --dry-run      # show what would change
+minimal-server --migrate-config                # rewrite
+```
+
+The migration rewrites the resolved config dir (run it with
+`MINIMAL_CONFIG_DIR` set for another one): `permissions.json` becomes
+`"permissions"` members in `plugins.d/` plus a `permissions` block in
+`settings.json`, and is renamed `permissions.json.pre-migrate`; every old-syntax
+`agents/*.md` is rewritten to keep each verdict the old rules gave, backed up as
+`<file>.pre-migrate` (comments inside its frontmatter are not carried over).
+Anything that cannot be carried exactly is reported. `update-config` goes first
+so the bundled presets you never touched are replaced by their new versions
+rather than migrated.
 
 Runtime state (SQLite session store, logs, plugin data) lives in the
 data dir: `$XDG_DATA_HOME/minimal` or `$HOME/.local/share/minimal`.

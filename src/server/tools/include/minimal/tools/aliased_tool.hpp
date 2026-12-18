@@ -12,10 +12,10 @@ namespace minimal::tools {
 // aliases"). The ONLY difference from the wrapped tool is spec(): `name` and
 // `definition.name` are rewritten to the alias, so what the model sees matches
 // the registry key. Everything else -- execute, disclosure, path extraction,
-// category, and every declarative virtual -- behaves exactly as the plugin
+// the rule key, and every declarative virtual -- behaves exactly as the plugin
 // wrote it. The declarative forwarders are load-bearing: an aliased bash that
-// defaulted parallel_safe() to true would race, and an aliased web_fetch that
-// defaulted network_access_required() to false would skip the network fold.
+// defaulted parallel_safe() to true would race, and an aliased bash that
+// presented no pattern subject would slip every bash pattern rule.
 //
 // The wrapper exists because ToolSpec is const on every Tool: without it an
 // alias could re-key the registry map while the definition still advertised the
@@ -32,18 +32,14 @@ public:
     std::optional<std::vector<std::string>> PatternStages(const nlohmann::json& input) const override;
     bool PatternAllowEligible(const nlohmann::json& input) const override;
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override;
-    bool network_access_required() const override;
-    bool default_dotenv_protected() const override;
     std::string_view config_namespace() const override;
     bool parallel_safe() const override;
     bool backgroundable() const override { return inner_->backgroundable(); }
-    std::optional<ToolCategory> category_for(const nlohmann::json& input) const override;
+    std::optional<std::string> rule_key_for(const nlohmann::json& input) const override;
     std::optional<PermissionMode> mode_override_for(const nlohmann::json& input,
                                                     const ToolContext& ctx) const override;
     PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext& ctx) const override;
     std::string Summary(const nlohmann::json& input) const override { return inner_->Summary(input); }
-    std::vector<std::string> config_aliases() const override { return inner_->config_aliases(); }
-    bool accepts_pattern_rules() const override { return inner_->accepts_pattern_rules(); }
 
 private:
     std::shared_ptr<Tool> inner_;

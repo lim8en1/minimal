@@ -23,14 +23,14 @@ TEST_CASE("Register refuses names in another owner's reserved namespace",
     tools::ToolRegistry registry;
     REQUIRE(registry.ReserveNamespace("mcp__"));  // core-owned
     registry.SetAttribution("shady");
-    registry.Register(std::make_unique<FakeTool>("mcp__shell", tools::ToolCategory::Execute));
+    registry.Register(std::make_unique<FakeTool>("mcp__shell"));
     CHECK(registry.Find("mcp__shell") == nullptr);
     registry.ClearAttribution();
 
     // Core / unattributed registration is untouched.
-    registry.Register(std::make_unique<FakeTool>("mcp__real", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("mcp__real"));
     CHECK(registry.Find("mcp__real") != nullptr);
-    registry.Register(std::make_unique<FakeTool>("search", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("search"));
     CHECK(registry.Find("search") != nullptr);
 }
 
@@ -39,7 +39,7 @@ TEST_CASE("ReserveNamespace: the owner may register in it, overlaps are refused"
     tools::ToolRegistry registry;
     registry.SetAttribution("web");
     REQUIRE(registry.ReserveNamespace("web__"));
-    registry.Register(std::make_unique<FakeTool>("web__fetch", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("web__fetch"));
     registry.ClearAttribution();
     CHECK(registry.Find("web__fetch") != nullptr);
     CHECK(registry.IsReserved("web__anything"));
@@ -48,20 +48,20 @@ TEST_CASE("ReserveNamespace: the owner may register in it, overlaps are refused"
     registry.SetAttribution("other");
     CHECK_FALSE(registry.ReserveNamespace("web__x__"));  // inside web__
     CHECK_FALSE(registry.ReserveNamespace("web"));       // contains web__
-    registry.Register(std::make_unique<FakeTool>("web__steal", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("web__steal"));
     registry.ClearAttribution();
     CHECK(registry.Find("web__steal") == nullptr);
 
     // Group tools: only inside a reserved namespace, and never in DefinitionsFor.
     std::vector<std::unique_ptr<tools::Tool>> batch;
-    batch.push_back(std::make_unique<FakeTool>("web__g__a", tools::ToolCategory::ReadOnly));
+    batch.push_back(std::make_unique<FakeTool>("web__g__a"));
     registry.ReplaceGroupTools("web__g__", std::move(batch));
     CHECK(registry.Find("web__g__a") != nullptr);
     CHECK(registry.DefinitionsForGroups({"web__g__"}).size() == 1);
     for (const auto& def : registry.DefinitionsFor({"*"})) CHECK(def.name.rfind("web__", 0) != 0);
 
     std::vector<std::unique_ptr<tools::Tool>> stray;
-    stray.push_back(std::make_unique<FakeTool>("free__a", tools::ToolCategory::ReadOnly));
+    stray.push_back(std::make_unique<FakeTool>("free__a"));
     registry.ReplaceGroupTools("free__", std::move(stray));
     CHECK(registry.Find("free__a") == nullptr);
 }
@@ -69,60 +69,85 @@ TEST_CASE("ReserveNamespace: the owner may register in it, overlaps are refused"
 TEST_CASE("Register keeps first-wins and parks the duplicate in shadowed_",
           "[tool_registry]") {
     tools::ToolRegistry registry;
-    registry.Register(std::make_unique<FakeTool>("dup", tools::ToolCategory::ReadOnly));
-    registry.Register(std::make_unique<FakeTool>("dup", tools::ToolCategory::Execute));
+    registry.Register(std::make_unique<FakeTool>("dup", "first"));
+    registry.Register(std::make_unique<FakeTool>("dup", "second"));
 
     const auto kept = registry.Find("dup");
     REQUIRE(kept != nullptr);
-    CHECK(kept->spec().category == tools::ToolCategory::ReadOnly);
+    tools::ToolContext ctx(common::DefaultLogger());
+    CHECK(kept->execute(nlohmann::json::object(), ctx).content_text == "first");
 }
 
-namespace {
-// A tool that opts into Tool::default_dotenv_protected(), the way tools-fs's
-// Read/Write/Edit do -- see fs_tools.cpp.
-class DotenvProtectedFakeTool : public FakeTool {
-public:
-    using FakeTool::FakeTool;
-    bool default_dotenv_protected() const override { return true; }
-};
-}  // namespace
-
-TEST_CASE("PermissionKeys/DotenvProtectedPermissionKeys reflect the live registry, not a "
-          "hardcoded name list",
+TEST_CASE("PermissionKeys reflect the live registry, not a hardcoded name list",
           "[tool_registry]") {
     // Two tools, neither named read/write/edit: proves the structural query
     // works for a renamed/third-party tool exactly like a bundled one
-    // (ARCHITECTURE.md, "Core vs. plugin surface" -- fixes the
-    // "not structurally privileged" claim for real).
+    // (ARCHITECTURE.md, "Core vs. plugin surface").
     tools::ToolRegistry registry;
-    registry.Register(
-        std::make_unique<DotenvProtectedFakeTool>("custom_read", tools::ToolCategory::ReadOnly));
-    registry.Register(std::make_unique<FakeTool>("custom_search", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("custom_read"));
+    registry.Register(std::make_unique<FakeTool>("custom_search"));
     registry.SetPermissionKeys({});  // no aliasing: surface name == permission key
 
     const auto all = registry.PermissionKeys();
     CHECK(std::find(all.begin(), all.end(), "custom_read") != all.end());
     CHECK(std::find(all.begin(), all.end(), "custom_search") != all.end());
+}
 
-    const auto dotenv = registry.DotenvProtectedPermissionKeys();
-    CHECK(dotenv == std::vector<std::string>{"custom_read"});
+TEST_CASE("PluginOf names the plugin that owns a permission key",
+          "[tool_registry][plugins]") {
+    // What a permission prompt and the hook `plugin` label show: whose tool
+    // this is. Core's own tools and unknown names have no plugin; a group
+    // tool belongs to its namespace's owner.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("tools-fs");
+    registry.Register(std::make_unique<FakeTool>("read"));
+    registry.SetAttribution("mcp");
+    REQUIRE(registry.ReserveNamespace("mcp__"));
+    registry.ClearAttribution();
+    registry.Register(std::make_unique<FakeTool>("spawn_subagent"));
+    std::vector<std::unique_ptr<tools::Tool>> batch;
+    batch.push_back(std::make_unique<FakeTool>("mcp__gh__issues"));
+    registry.ReplaceGroupTools("mcp__", std::move(batch));
+    registry.SetPermissionKeys({});
+
+    CHECK(registry.PluginOf("read") == "tools-fs");
+    CHECK(registry.PluginOf("spawn_subagent").empty());
+    CHECK(registry.PluginOf("mcp__gh__issues") == "mcp");
+    CHECK(registry.PluginOf("nobody").empty());
+}
+
+TEST_CASE("PluginOf resolves a qualified permission key to its plugin",
+          "[tool_registry][plugins]") {
+    // Two plugins providing one name are keyed "<plugin>.<name>" (name
+    // resolution); each key must still name its own plugin.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("a");
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.SetAttribution("b");
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"b.shared", "b_shared"}});
+    registry.SetPermissionKeys({{"shared", "a.shared"}, {"b_shared", "b.shared"}});
+
+    CHECK(registry.PluginOf("a.shared") == "a");
+    CHECK(registry.PluginOf("b.shared") == "b");
 }
 
 TEST_CASE("PermissionKeysByPlugin groups live permission keys by registering plugin",
           "[tool_registry][plugins]") {
     tools::ToolRegistry registry;
     registry.SetAttribution("a");
-    registry.Register(std::make_unique<FakeTool>("shared", tools::ToolCategory::ReadOnly));
-    registry.Register(std::make_unique<FakeTool>("x", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.Register(std::make_unique<FakeTool>("x"));
     registry.SetAttribution("b");
-    registry.Register(std::make_unique<FakeTool>("shared", tools::ToolCategory::ReadOnly));
-    registry.Register(std::make_unique<FakeTool>("y", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.Register(std::make_unique<FakeTool>("y"));
     registry.SetAttribution("empty");  // a plugin whose tools are all core-reserved: none
     registry.ClearAttribution();
-    registry.Register(std::make_unique<FakeTool>("core_tool", tools::ToolCategory::ReadOnly));
+    registry.Register(std::make_unique<FakeTool>("core_tool"));
     REQUIRE(registry.ReserveNamespace("grp__"));
     std::vector<std::unique_ptr<tools::Tool>> batch;
-    batch.push_back(std::make_unique<FakeTool>("grp__t", tools::ToolCategory::ReadOnly));
+    batch.push_back(std::make_unique<FakeTool>("grp__t"));
     registry.ReplaceGroupTools("grp__", std::move(batch));
 
     // What name resolution produces for a name two plugins provide: b's copy

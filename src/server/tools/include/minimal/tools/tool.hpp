@@ -23,7 +23,6 @@ namespace minimal::tools {
 
 struct ToolSpec {
     std::string name;
-    ToolCategory category;
     llm::ToolDefinition definition;
 };
 
@@ -192,7 +191,7 @@ public:
     }
 
     // The string permission PATTERN rules match against (GlobMatch; see
-    // PermissionPolicy::pattern_overrides). Default: the ExtractPath result
+    // ModeRule::patterns). Default: the ExtractPath result
     // for confinement-supported tools -- the executor canonicalizes it before
     // matching. A tool whose subject is not a path overrides this; bash
     // returns the command line (the glob flavor differs accordingly -- the
@@ -228,30 +227,12 @@ public:
     // tool whose decomposition can be shaky or can hide a side effect the
     // stages do not name (bash: an unparseable program, an output redirect)
     // returns false, which keeps allow rules inert -- ask/deny rules still match
-    // -- so the category default stands. Default true. A wrapper must forward
+    // -- so the rule's default stands. Default true. A wrapper must forward
     // this like PatternStages.
     virtual bool PatternAllowEligible(const nlohmann::json& input) const {
         (void)input;
         return true;
     }
-
-    // Declarative opt-in, same shape as path_confinement_supported(): a tool
-    // that reaches the network (S3's web_fetch/web_search) sets this true so
-    // ToolExecutor folds in PermissionPolicy::network via most_restrictive.
-    // Default false: most tools (bash, the fs tools, search) never leave the
-    // local machine, and tagging them would fold in a dimension that has
-    // nothing to do with what they actually do.
-    virtual bool network_access_required() const { return false; }
-
-    // Declarative opt-in, same shape as path_confinement_supported(): a tool
-    // that reads/writes/edits file CONTENT a human would not want an agent
-    // silently touching (.env and friends) sets this true so
-    // tools::default_pattern_rules() denies dotenv paths for it by default --
-    // via ToolRegistry::DotenvProtectedPermissionKeys(), without core ever
-    // needing to know the tool's name. Default false: most tools (glob, grep,
-    // bash) either never touch file content or have no path-shaped subject
-    // this protects.
-    virtual bool default_dotenv_protected() const { return false; }
 
     // Declarative opt-in for per-preset plugin config: the namespace this tool
     // reads from the active preset's `tool_config` frontmatter map
@@ -289,9 +270,12 @@ public:
     // started event so a client offers alt+b only where it does something.
     virtual bool backgroundable() const { return false; }
 
-    // Overridden only where one tool spans categories -- e.g. Edit's `view`
-    // reports ReadOnly though the tool's static category is FileWrite.
-    virtual std::optional<ToolCategory> category_for(const nlohmann::json& input) const {
+    // The permission key whose rule governs THIS input, when it is not the
+    // tool's own: one tool spanning two kinds of call routes the milder one
+    // to the sibling that does only that (edit's `view` is governed by
+    // `read`'s rule). The key must be one the same plugin's spec declares.
+    // Default: the tool's own rule.
+    virtual std::optional<std::string> rule_key_for(const nlohmann::json& input) const {
         (void)input;
         return std::nullopt;
     }
@@ -323,17 +307,6 @@ public:
         (void)ctx;
         return PermissionDisclosure{spec().name, {}, true};
     }
-
-    // Other spellings an agent preset's `permission:` block may use for this
-    // tool (tools-web's web_fetch answers "webfetch"). The tool's own
-    // permission key always works; this is only for foreign vocabularies.
-    virtual std::vector<std::string> config_aliases() const { return {}; }
-
-    // Whether pattern rules ({glob: mode}) can match this tool's calls. False
-    // for a tool with no pattern subject (no path, no command line): a pattern
-    // map aimed at it in a preset's `permission:` block collapses to its most
-    // restrictive mode instead of becoming rules that never match.
-    virtual bool accepts_pattern_rules() const { return true; }
 
     // One line describing THIS call for a client's live tool row ("$ make
     // test"), carried on the wire as ToolExecutionEvent.summary. Cheap and

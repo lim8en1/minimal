@@ -194,7 +194,7 @@ void PermissionAdvisorRegistry::Register(std::shared_ptr<PermissionAdvisor> advi
     if (attribution_.empty()) {
         // Core itself never registers an advisor; reaching here means a plugin
         // registered outside a loader attribution window, which would leave the
-        // advisor unnameable from permissions.json. Refuse rather than mis-attribute.
+        // advisor unnameable from settings.json's permissions.advisor. Refuse rather than mis-attribute.
         common::DefaultLogger().warn(
             "permission advisor registered outside an attribution window; refused");
         return;

@@ -1,5 +1,7 @@
 #include "minimal/mcp/mcp_permission_model.hpp"
 
+#include <algorithm>
+#include <initializer_list>
 #include <stdexcept>
 #include <utility>
 
@@ -11,12 +13,6 @@ using tools::PermissionMode;
 using tools::rule_text;
 
 namespace {
-
-std::optional<PermissionMode> Fold(std::optional<PermissionMode> a,
-                                   std::optional<PermissionMode> b) {
-    if (a && b) return tools::most_restrictive(*a, *b);
-    return a ? a : b;
-}
 
 PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) {
     if (value.is_string()) {
@@ -34,6 +30,21 @@ std::unordered_map<std::string, PermissionMode> ParseModeMap(const nlohmann::jso
     return out;
 }
 
+// Every key of `slice` must be one of `known` -- a typo'd rule silently
+// ignored is less protection than written.
+void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::string_view> known,
+                      const std::string& where) {
+    if (slice.is_null()) return;
+    if (!slice.is_object()) throw std::runtime_error(where + " must be an object");
+    for (const auto& [key, value] : slice.items()) {
+        (void)value;
+        if (key.rfind("//", 0) == 0) continue;
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            throw std::runtime_error(where + ": unknown key '" + key + "'");
+        }
+    }
+}
+
 const nlohmann::json& Member(const nlohmann::json& slice, const char* key) {
     static const nlohmann::json kNull;
     return slice.is_object() && slice.contains(key) ? slice.at(key) : kNull;
@@ -43,10 +54,6 @@ class McpPermissionModel final : public tools::PermissionModel {
 public:
     explicit McpPermissionModel(McpLocalityFn locality_of) : locality_of_(std::move(locality_of)) {}
 
-    unsigned Replaces() const override {
-        return static_cast<unsigned>(tools::PermissionStage::kBase);
-    }
-
     bool Claims(std::string_view permission_key) const override {
         return !McpServerOf(permission_key).empty();
     }
@@ -54,7 +61,10 @@ public:
     tools::PermissionLayer BuildLayer(const nlohmann::json& global_slice,
                                       const nlohmann::json& preset_slice,
                                       bool preset_trusted) const override {
-        PermissionMode global_default = PermissionMode::Ask;
+        RequireKnownKeys(global_slice, {"default", "transport", "tools", "signals"},
+                         "plugins.d/mcp.json: permissions");
+        RequireKnownKeys(preset_slice, {"servers", "tools", "signals"}, "plugins: mcp");
+        PermissionMode global_default = kDefaultServerMode;
         if (global_slice.is_object() && global_slice.contains("default")) {
             global_default = ParseMode(global_slice.at("default"), "mcp default");
         }
@@ -76,6 +86,9 @@ public:
             }
             policy.per_transport[transport] = mode;
         }
+        policy.preset_trusted = preset_trusted;
+        policy.operator_tools = ParseModeMap(Member(global_slice, "tools"), "mcp tools");
+        policy.preset_tools = ParseModeMap(Member(preset_slice, "tools"), "mcp tools");
         policy.signals = ParseModeMap(Member(global_slice, "signals"), "mcp signals");
         for (const auto& [key, mode] : ParseModeMap(Member(preset_slice, "signals"), "mcp signals")) {
             // A project preset may only narrow the operator's rule for the
@@ -88,9 +101,7 @@ public:
         return std::make_shared<const McpPermissionPolicy>(std::move(policy));
     }
 
-    tools::PermissionAnswer Resolve(tools::PermissionStage stage,
-                                    const tools::PermissionQuery& query) const override {
-        (void)stage;  // kBase is the only stage this model replaces
+    tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         static const McpPermissionPolicy kDefault;
         const auto& policy = query.layer != nullptr
                                  ? *static_cast<const McpPermissionPolicy*>(query.layer)
@@ -101,14 +112,21 @@ public:
         const std::optional<std::string_view> locality_view =
             locality ? std::optional<std::string_view>(*locality) : std::nullopt;
         tools::PermissionAnswer answer;
-        if (query.core_policy != nullptr) {
-            answer.mode = ResolveMcpToolMode(*query.core_policy, policy, server,
-                                             query.permission_key, &answer.why, locality_view);
-        } else {
-            answer.mode = policy.mode_for(server, locality_view);
-            answer.why = "mcp " + server + "=" + std::string(tools::mode_name(answer.mode));
-        }
+        answer.mode = ResolveMcpToolMode(policy, server, query.permission_key, &answer.why,
+                                         locality_view);
         return answer;
+    }
+
+    nlohmann::json DescribeSlice() const override {
+        return nlohmann::json{
+            {"path", "permissions"},
+            {"type", "json"},
+            {"default", {{"default", std::string(tools::mode_name(kDefaultServerMode))}}},
+            {"doc", "MCP tools: \"default\" for a server no rule names, \"transport\": "
+                    "{local|remote: mode}, \"tools\": {mcp__<server>__<tool>: mode}, "
+                    "\"signals\": {<channel>/<signal>|<channel>|*: mode}. A preset's "
+                    "`plugins:` entry sets \"servers\", \"tools\" and \"signals\"."},
+            {"apply", "restart"}};
     }
 
     std::optional<tools::PermissionAnswer> ResolveSubject(
@@ -124,9 +142,6 @@ public:
         return tools::PermissionAnswer{*mode, "mcp signal " + key + "=" +
                                                   std::string(tools::mode_name(*mode))};
     }
-
-    std::string_view HookCategory() const override { return "mcp"; }
-
 
     std::string Describe(const void* layer) const override {
         if (layer == nullptr) return {};
@@ -177,61 +192,58 @@ McpPermissionPolicy BuildMcpPolicy(
     PermissionMode global_default_mode, bool preset_trusted) {
     McpPermissionPolicy policy;
     for (const auto& [server, mode] : preset_per_server) {
-        policy.per_server[server] =
-            preset_trusted ? mode : tools::most_restrictive(mode, global_default_mode);
+        // Verbatim: an untrusted preset's rule is folded with the operator's
+        // whole answer (transport and tool rules included) at resolve time.
+        policy.per_server[server] = mode;
     }
+    policy.preset_trusted = preset_trusted;
     policy.default_mode = global_default_mode;
     return policy;
 }
 
-PermissionMode ResolveMcpToolMode(const tools::PermissionPolicy& policy,
-                                  const McpPermissionPolicy& mcp_policy,
+PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
                                   std::string_view server_name, std::string_view tool_name,
                                   std::string* reason, std::optional<std::string_view> locality) {
-    const PermissionMode server_mode = mcp_policy.mode_for(server_name, locality);
-    // McpPermissionPolicy::per_server carries only the PRESET's entries (the
-    // global side is default_mode), so its presence is "the preset spoke".
-    const bool preset_spoke_for_server =
-        mcp_policy.per_server.count(std::string(server_name)) != 0;
-    const std::string server_text =
-        rule_text(preset_spoke_for_server ? "preset mcp server" : "mcp default", server_name,
-                  server_mode);
-    auto answer = [&](PermissionMode mode, std::string why) {
-        if (reason != nullptr) *reason = std::move(why);
-        return mode;
+    const auto find = [](const std::unordered_map<std::string, PermissionMode>& rules,
+                         std::string_view key) {
+        const auto it = rules.find(std::string(key));
+        return it == rules.end() ? std::optional<PermissionMode>() : it->second;
     };
-
-    const auto rules = policy.per_tool_rules(tool_name);
-    if (!rules.layered) {
-        if (rules.flat) {
-            return answer(*rules.flat, rule_text("per-tool rule", tool_name, *rules.flat));
+    // The operator's answer: its rule on the tool, else the server's
+    // transport or the default.
+    PermissionMode operator_mode = mcp_policy.default_mode;
+    std::string operator_why = rule_text("mcp default", server_name, operator_mode);
+    if (locality) {
+        if (const auto transport = find(mcp_policy.per_transport, *locality)) {
+            operator_mode = *transport;
+            operator_why = rule_text("mcp transport " + std::string(*locality), server_name,
+                                     operator_mode);
         }
-        return answer(server_mode, server_text);
     }
-    const auto global_tool = rules.global;
-    const auto preset_tool = rules.preset;
-    if (!rules.preset_trusted) {
-        // server_mode is already clamped by BuildMcpPolicy.
-        PermissionMode mode = global_tool && !preset_spoke_for_server
-                                  ? *global_tool
-                                  : Fold(global_tool, server_mode).value();
-        std::string why = mode == server_mode
-                              ? server_text
-                              : rule_text("permissions.json", tool_name, mode);
-        if (preset_tool && *preset_tool < mode) {
-            mode = *preset_tool;
-            why = rule_text("project preset", tool_name, mode);
-        }
-        return answer(mode, std::move(why));
+    if (const auto tool = find(mcp_policy.operator_tools, tool_name)) {
+        operator_mode = *tool;
+        operator_why = rule_text("plugins.d/mcp.json", tool_name, operator_mode);
     }
-    if (preset_tool) return answer(*preset_tool, rule_text("preset", tool_name, *preset_tool));
-    if (global_tool) {
-        if (preset_spoke_for_server && server_mode < *global_tool) {
-            return answer(server_mode, server_text);
-        }
-        return answer(*global_tool, rule_text("permissions.json", tool_name, *global_tool));
+    // The preset's answer, when it speaks: its rule on the tool, else on the
+    // server. The preset layer beats the operator's, as everywhere -- but an
+    // untrusted (project-local) preset may only narrow it.
+    std::optional<PermissionMode> preset_mode;
+    std::string preset_why;
+    if (const auto tool = find(mcp_policy.preset_tools, tool_name)) {
+        preset_mode = *tool;
+        preset_why = rule_text("preset", tool_name, *tool);
+    } else if (const auto server = find(mcp_policy.per_server, server_name)) {
+        preset_mode = *server;
+        preset_why = rule_text("preset mcp server", server_name, *server);
     }
-    return answer(server_mode, server_text);
+    PermissionMode mode = operator_mode;
+    std::string why = operator_why;
+    if (preset_mode && (mcp_policy.preset_trusted || *preset_mode < operator_mode)) {
+        mode = *preset_mode;
+        why = mcp_policy.preset_trusted ? preset_why : "project preset: " + preset_why;
+    }
+    if (reason != nullptr) *reason = std::move(why);
+    return mode;
 }
 
 std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of) {

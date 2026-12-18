@@ -24,6 +24,9 @@
 // every call -- a runtime condition, not a crash.
 
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_model.hpp"
+
+#include "permission.hpp"
 
 #include <memory>
 
@@ -101,6 +104,13 @@ void minimal_plugin_register_services(
     static minimal::checklist::ChecklistEndpoint endpoint(*SharedRpc(), *SharedHub());
     registry.Provide(
         minimal::plugins::PluginEndpointServiceName(minimal::checklist::kPluginName), &endpoint);
+}
+
+// The permissions of this plugin's tools (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& /*context*/) {
+    registry.RegisterSpec(minimal::checklist::MakePermissionSpec());
 }
 
 }  // extern "C"

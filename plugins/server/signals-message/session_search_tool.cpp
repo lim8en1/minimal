@@ -31,7 +31,6 @@ class SearchSessionsTool final : public tools::Tool {
 public:
     explicit SearchSessionsTool(const plugins::ServiceRegistry* services) : services_(services) {
         spec_.name = "search_sessions";
-        spec_.category = tools::ToolCategory::ReadOnly;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "List sessions on this server with their ids, newest activity first: your parent, "

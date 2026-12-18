@@ -37,16 +37,6 @@ inline llm::Role FromProto(v1::Role value) {
     }
 }
 
-inline tools::ToolCategory FromProto(v1::ToolCategory value) {
-    switch (value) {
-        case v1::TOOL_CATEGORY_READ_ONLY:  return tools::ToolCategory::ReadOnly;
-        case v1::TOOL_CATEGORY_FILE_WRITE: return tools::ToolCategory::FileWrite;
-        // Execute is the most-restricted category, so it is what an unknown
-        // value must fall back to.
-        default:                           return tools::ToolCategory::Execute;
-    }
-}
-
 inline llm::LlmErrorCategory FromProto(v1::LlmErrorCategory value) {
     switch (value) {
         case v1::LLM_ERROR_CATEGORY_TRANSPORT:    return llm::LlmErrorCategory::Transport;

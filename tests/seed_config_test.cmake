@@ -62,7 +62,7 @@ endfunction()
 # file and main.cpp turns that into exit 1, so before seeding the server died at
 # stage 4 and the user fixed one filename per run to find the next.
 seed()
-foreach(_needed settings.json permissions.json providers.json providers.example.json
+foreach(_needed settings.json providers.json providers.example.json
                 prompts/compression.md prompts/subagent.md agents/build.md agents/plan.md
                 commands/.keep)
     if(NOT EXISTS "${_config}/${_needed}")
