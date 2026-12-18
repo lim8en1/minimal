@@ -522,10 +522,16 @@ public:
     // a data race, while a callback lets the caller store the handle behind a
     // release-store flag the cancel thread acquires.
     class TurnHandle;
+    // `until_idle` false: the run ends with the turn's TurnCompletedEvent.
+    // true: it ends only when `on_event` returns false, the session ends, or
+    // TurnHandle::Terminate() is called -- for a caller that stays for the
+    // turns the session runs on its own afterwards (a detached task's result
+    // waking it) until SessionIdleEvent.
     grpc::Status RunTurn(const std::string& session_id, const std::string& text,
                          const std::function<bool(const ServerEvent&)>& on_event,
                          const std::function<void(const std::shared_ptr<TurnHandle>&)>&
-                             on_handle = nullptr);
+                             on_handle = nullptr,
+                         bool until_idle = false);
 
     struct CommandOptions {
         std::string name;  // without the leading '/'
@@ -570,8 +576,13 @@ private:
     struct TurnControl {
         std::mutex mu;
         v1::ClientEvent cancel_event;
+        v1::ClientEvent terminate_event;
         grpc::ClientReaderWriter<v1::ClientEvent, v1::ServerEvent>* stream = nullptr;
         bool cancel_pending = false;
+        // Set once the write side is closed -- by RunTurn, or by a
+        // Terminate() from another thread -- so it is closed exactly once.
+        bool half_closed = false;
+        bool terminate_pending = false;
     };
 
 public:
@@ -608,6 +619,25 @@ public:
                 // after storing -- rather than silently dropping the
                 // interrupt.
                 control->cancel_pending = true;
+            }
+        }
+
+        // Ends the SESSION from another thread: EndSession{TERMINATE}, then
+        // half-close. A bare half-close only detaches -- the session, and any
+        // detached work it runs, would go on unobserved. The server answers
+        // with SessionEndedEvent and RunTurn's read loop drains to the end.
+        // Same before-the-stream latching as Cancel; a no-op once closed.
+        void Terminate() {
+            const auto control = control_;
+            if (!control) return;
+            std::lock_guard<std::mutex> lock(control->mu);
+            if (control->half_closed) return;
+            if (control->stream != nullptr) {
+                control->stream->Write(control->terminate_event);
+                control->stream->WritesDone();
+                control->half_closed = true;
+            } else {
+                control->terminate_pending = true;
             }
         }
 

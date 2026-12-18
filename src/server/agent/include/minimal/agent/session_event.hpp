@@ -70,6 +70,11 @@ struct SessionMetadataChanged {
 // transport queue closes, on every terminate path.
 struct SessionEnded {};
 
+// Nothing left to run on the session's own initiative (SessionIdleEvent).
+// Emitted by the registry's sweep, not the worker: what makes a session idle
+// (a task ending, a child finishing) mostly happens off the worker thread.
+struct SessionIdle {};
+
 // The transcript was rewound (truncated_to_seq >= 0) or redone
 // (truncated_to_seq == -1). active_last_seq mirrors SessionRewoundEvent.
 struct SessionRewound {
@@ -141,7 +146,7 @@ using SessionEvent = std::variant<llm::StreamEvent, ToolLifecycleEvent, tools::B
                                   llm::LlmError, SessionCommandResult, ToolOutputDelta,
                                   SubagentStarted, SessionMetadataChanged, SessionEnded,
                                   SessionRewound, TurnCompleted, SessionError, TurnQueued,
-                                  TurnCanceled, TurnStarted, CompactionEvent>;
+                                  TurnCanceled, TurnStarted, CompactionEvent, SessionIdle>;
 
 // Returns whether the transport accepted the event -- mirrors
 // EventBroadcaster::Publish's own return exactly (false only means the

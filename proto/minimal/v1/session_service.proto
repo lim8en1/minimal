@@ -608,8 +608,17 @@ message ServerEvent {
     // A queued turn started running: the submitting client's echo of it is
     // now the prompt the live output answers, no longer "queued".
     TurnStartedEvent turn_started = 22;
+    SessionIdleEvent session_idle = 23;
   }
 }
+
+// The session has nothing left to do on its own: no turn running or queued,
+// no background task or subagent child still live, and no pending result
+// that would wake it. Sent once each time the session settles there (after
+// two consecutive registry sweeps agree), so a client that stays for the
+// session's self-started turns -- `minimal -p` waiting out detached work --
+// knows when to leave without guessing from event timing.
+message SessionIdleEvent {}
 
 // One context compaction. at_seq is the last transcript seq when it ran (a
 // client renders it right after that message); boundary_seq is the last seq

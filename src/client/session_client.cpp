@@ -389,7 +389,8 @@ SessionClient::SuggestPathsResult SessionClient::SuggestPathsForRoot(
 grpc::Status SessionClient::RunTurn(
     const std::string& session_id, const std::string& text,
     const std::function<bool(const ServerEvent&)>& on_event,
-    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle) {
+    const std::function<void(const std::shared_ptr<TurnHandle>&)>& on_handle,
+    bool until_idle) {
     grpc::ClientContext context;
     auto stream = stub_->OpenSession(&context);
 
@@ -411,6 +412,8 @@ grpc::Status SessionClient::RunTurn(
     auto control = std::make_shared<TurnControl>();
     control->cancel_event.set_session_id(session_id);
     control->cancel_event.mutable_cancel();
+    control->terminate_event.set_session_id(session_id);
+    control->terminate_event.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
     if (on_handle) {
         on_handle(std::make_shared<TurnHandle>(control, TurnHandle::Token{}));
     }
@@ -425,11 +428,20 @@ grpc::Status SessionClient::RunTurn(
             minimal::common::DefaultLogger().warn(
                 "deferred turn cancel could not be written (stream already dead)");
         }
+        if (control->terminate_pending) {
+            stream->Write(control->terminate_event);
+            stream->WritesDone();
+            control->half_closed = true;
+        }
     }
 
     v1::ServerEvent event;
-    bool half_closed = false;
+    const auto closed = [&control] {
+        std::lock_guard<std::mutex> lock(control->mu);
+        return control->half_closed;
+    };
     while (stream->Read(&event)) {
+        const bool half_closed = closed();
         if (!half_closed && event.has_permission_request()) {
             // RunTurn write-closes nothing but sends no answers either -- this
             // client cannot respond to a mid-turn permission prompt, and the
@@ -469,7 +481,9 @@ grpc::Status SessionClient::RunTurn(
             // finished, so stop_reason alone would half-close mid-turn.
             // SessionEndedEvent is the OTHER terminal: the session was killed
             // server-side, so no turn_completed will ever follow.
-            done = !on_event(event) || event.has_turn_completed() || event.has_session_ended();
+            done = !on_event(event) ||
+                   (event.has_turn_completed() && !until_idle) ||
+                   event.has_session_ended();
         }
         if (done && !half_closed) {
             {
@@ -477,9 +491,9 @@ grpc::Status SessionClient::RunTurn(
                 // allows one write-side operation at a time, and a Cancel that
                 // lands exactly here raced the bare WritesDone.
                 std::lock_guard<std::mutex> lock(control->mu);
-                stream->WritesDone();
+                if (!control->half_closed) stream->WritesDone();
+                control->half_closed = true;
             }
-            half_closed = true;
             // Keep reading. Half-closing says we are done SENDING; it does not
             // entitle us to stop receiving, and abandoning the read side would
             // wedge the server's writer mid-Write().
@@ -489,7 +503,8 @@ grpc::Status SessionClient::RunTurn(
         // stream is nulled under the same lock, so a late Cancel no-ops and
         // this final WritesDone cannot overlap one.
         std::lock_guard<std::mutex> lock(control->mu);
-        if (!half_closed) stream->WritesDone();
+        if (!control->half_closed) stream->WritesDone();
+        control->half_closed = true;
         control->stream = nullptr;
     }
     return stream->Finish();
