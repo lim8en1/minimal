@@ -100,13 +100,22 @@ inline llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool i
 // a task result, so it is never mistaken for something the user typed.
 inline constexpr std::string_view kFinalRoundTag = "<final-round>";
 
-inline llm::Message MakeFinalRoundMessage() {
-    std::string body = std::string(kFinalRoundTag) +
-                       "\nYour tool-round budget is used up: this is your last reply, and tools "
-                       "are disabled for it. Write your final answer now from what you already "
-                       "have -- what you found, what you did not get to, and what is "
-                       "unverified. A partial answer is a valid result; an empty one is not.\n"
-                       "</final-round>";
+// `tools_available`: the round keeps its tools, because the preset can only
+// answer through one (a node's submit_result) -- then the notice asks for
+// that call rather than for prose.
+inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
+    std::string body =
+        std::string(kFinalRoundTag) +
+        (tools_available
+             ? "\nYour tool-round budget is used up: this is your last round. Give your final "
+               "answer now, through the tool that submits it, from what you already have -- "
+               "with what you did not get to and what is unverified. A partial answer is a "
+               "valid result; none is not.\n"
+             : "\nYour tool-round budget is used up: this is your last reply, and tools "
+               "are disabled for it. Write your final answer now from what you already "
+               "have -- what you found, what you did not get to, and what is "
+               "unverified. A partial answer is a valid result; an empty one is not.\n") +
+        "</final-round>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

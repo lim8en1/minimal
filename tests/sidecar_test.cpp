@@ -21,6 +21,7 @@
 
 #include "minimal/sidecar/capped_buffer.hpp"
 #include "minimal/sidecar/drain.hpp"
+#include "minimal/sidecar/policy.hpp"
 #include "minimal/sidecar/process.hpp"
 #include "minimal/sidecar/task_registry.hpp"
 
@@ -251,16 +252,32 @@ TEST_CASE("Launch refuses a program that is not on PATH, before forking",
     CHECK(launched.spawn_error.find("definitely-not-a-program-xyz") != std::string::npos);
 }
 
-TEST_CASE("DrainAndReap kills the group at the deadline and reports the timeout",
+TEST_CASE("DrainAndReap asks the group to stop at the deadline and reports the timeout",
           "[sidecar][drain]") {
+    // SIGTERM first: a program that handles it (a headless `minimal -p`
+    // cancels its turn on the server) gets to wind down. `sleep` dies of it.
     const auto started = std::chrono::steady_clock::now();
     const auto outcome = RunToCompletion("sleep 60", 200);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - started)
                              .count();
     CHECK(outcome.timed_out);
-    // Bounded: the kill + bounded reap must not wait out the child's sleep.
+    // Bounded: the stop + reap must not wait out the child's sleep.
     CHECK(elapsed < 5000);
+    CHECK(WIFSIGNALED(outcome.wait_status));
+    CHECK(WTERMSIG(outcome.wait_status) == SIGTERM);
+}
+
+TEST_CASE("DrainAndReap kills a group that ignores the stop request after the grace",
+          "[sidecar][drain]") {
+    const auto started = std::chrono::steady_clock::now();
+    const auto outcome = RunToCompletion("trap '' TERM; sleep 60", 200);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    CHECK(outcome.timed_out);
+    CHECK(elapsed >= kTerminateGrace.count());
+    CHECK(elapsed < kTerminateGrace.count() + 5000);
     CHECK(WIFSIGNALED(outcome.wait_status));
     CHECK(WTERMSIG(outcome.wait_status) == SIGKILL);
 }

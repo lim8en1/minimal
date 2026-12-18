@@ -1143,11 +1143,13 @@ shows through.
   `mode: all|primary|subagent` (subagent = spawnable but hidden from the agent
   picker; never gates spawnability), `disable: true` (refuses to resolve, not
   listed), `hidden: true` (not listed, still spawnable), `color: "#rrggbb"`
-  (agent picker), `steps: <int>` (ceiling on rounds when the preset runs
-  AS A SUBAGENT; a spawn request may lower it, never raise it; the child is
-  told its budget; a child that reaches its last round gets it without tools,
-  to write its answer, which the parent receives labelled as possibly
-  incomplete). opencode's `permission:` block is refused (a load error naming
+  (agent picker), `steps: <int>` (ceiling on tool rounds per turn,
+  wherever the preset runs -- a subagent, a headless `minimal -p` run, a TUI
+  tab; a spawn request may lower it, never raise it, and a child is told its
+  budget. The last round is for the answer: it runs without tools, or -- for a
+  `tool_choice: required` preset, which can only answer through a tool -- with a
+  notice to submit now. A subagent's parent receives such an answer labelled
+  as possibly incomplete; a headless run that ends there exits 2). opencode's `permission:` block is refused (a load error naming
   the replacement): its keys are opencode's categories, which minimal's
   plugins do not share — write the rules as slices on the `tools:`/`plugins:`
   entries.
