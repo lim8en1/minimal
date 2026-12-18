@@ -512,7 +512,7 @@ grpc::Status SessionClient::RunTurn(
 
 grpc::Status SessionClient::RunCommand(
     const std::string& session_id, const CommandOptions& options,
-    const std::function<bool(const v1::ServerEvent&)>& on_event) {
+    const std::function<bool(const v1::ServerEvent&)>& on_event, bool until_idle) {
     grpc::ClientContext context;
     auto stream = stub_->OpenSession(&context);
 
@@ -567,10 +567,12 @@ grpc::Status SessionClient::RunCommand(
             if (event.has_command_result() && event.command_result().submitted_turn()) {
                 following_turn = true;
             }
+            const bool turn_over =
+                until_idle ? event.has_session_idle() : event.has_turn_completed();
             const bool terminal =
                 event.has_session_ended() ||
                 (event.has_command_result() && !event.command_result().submitted_turn()) ||
-                (following_turn && event.has_turn_completed());
+                (following_turn && turn_over);
             done = !on_event(event) || terminal;
         }
         if (done && !half_closed) {

@@ -1342,6 +1342,49 @@ TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
     CHECK(text == "launched woken");
 }
 
+TEST_CASE("an until-idle command follows its submitted turn's detached work to idle",
+          "[headless][background]") {
+    // A prompt command's turn is a turn like any: one that starts detached
+    // work ended the run at its TurnCompletedEvent, while the result woke the
+    // session for a turn nobody saw. An until-idle RunCommand stays for it.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<SubmitsTurnCommand>());
+    ScriptDetached(fixture, "echo finished");
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+
+    client::SessionClient::CommandOptions invocation;
+    invocation.name = "ask";
+    invocation.on_confirm = [](const v1::ConfirmationRequest&) { return std::string(); };
+    int turns = 0;
+    int turns_at_idle = -1;
+    std::string text;
+    const auto status = fixture.client->RunCommand(
+        created.session_id, invocation,
+        [&](const v1::ServerEvent& event) {
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                text += event.stream_event().text_delta().text();
+            }
+            if (event.has_turn_completed()) ++turns;
+            if (event.has_session_idle()) {
+                turns_at_idle = turns;
+                return false;
+            }
+            return true;
+        },
+        /*until_idle=*/true);
+
+    CHECK(status.ok());
+    CHECK(turns_at_idle == 2);  // the command's turn, then the one its result woke
+    CHECK(text == "launched woken");
+}
+
 TEST_CASE("minimal -p without detached work ends with its turn", "[headless][background]") {
     HeadlessFixture fixture;
     fixture.Script(testing::TextResponse("hello"), TextStream("hello", llm::StopReason::EndTurn));
