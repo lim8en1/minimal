@@ -97,17 +97,18 @@ message PluginPromptResponse {
 
 message CancelTurn {
   // True ALSO drops every turn still sitting in the session's work queue
-  // (messages submitted while the agent was mid-turn, not yet started). The
+  // (messages submitted while the agent was mid-turn, not yet started) and
+  // every steered message not yet flushed into the running turn. The
   // in-flight turn unwinds as cancelled either way. Each dropped queued turn
   // is announced by a TurnCanceledEvent so every attached client can retire
   // its pending echo.
   bool include_queued = 1;
 }
 
-// Cancels ONE queued (not yet started) turn by the id TurnQueuedEvent
-// assigned it. Always answered by a TurnCanceledEvent for that id --
-// removed=false means the turn had already been popped and must run (the
-// caller keeps, or re-derives, its pending echo).
+// Cancels ONE queued (not yet started) or steered (not yet flushed) turn by
+// the id TurnQueuedEvent assigned it. Always answered by a TurnCanceledEvent
+// for that id -- removed=false means the model already has it (popped or
+// flushed) and it stands (the caller keeps, or re-derives, its pending echo).
 message CancelQueuedTurn {
   uint64 turn_id = 1;
 }
@@ -581,15 +582,16 @@ message ServerEvent {
     // REAL-TIME STEERING instead -- it was staged onto the injection queue and
     // will be appended at the next tool-result boundary of the RUNNING turn,
     // reaching the model as [..., tool_result, steering] in the very next
-    // request. It never occupies the work queue: CancelQueuedTurn does not
-    // apply (a client should hide the cancel affordance), and the transcript
-    // row appears when the boundary flush lands it, not at submit.
+    // request. It never occupies the work queue, but CancelQueuedTurn still
+    // withdraws it until the boundary flush takes it; the transcript row
+    // appears when that flush lands it, not at submit.
     TurnQueuedEvent turn_queued = 18;
     // A queued turn left the work queue without running: cancelled by id
     // (CancelQueuedTurn) or in a queue flush (CancelTurn{include_queued}).
+    // A steered turn leaves the same way until its boundary flush.
     // removed=false answers a CancelQueuedTurn whose turn had already been
-    // popped -- it must run, and the pending echo stays until its own row
-    // lands in a fetched page.
+    // popped (or flushed) -- the model has it, and the pending echo stays
+    // until its own row lands in a fetched page.
     TurnCanceledEvent turn_canceled = 19;
     // The session's working context was compacted: the oldest part of the
     // history was replaced by one summary message. Transcript rows are

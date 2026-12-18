@@ -115,8 +115,8 @@ struct SessionError {
 // steered=true means the turn arrived while the agent was MID-TURN and was
 // routed onto the injection queue instead (real-time steering): it will be
 // appended at the next tool-result boundary of the running turn and reach
-// the model in the very next request. It is not on the work queue, so
-// CancelQueuedTurn cannot address it -- clients hide the cancel affordance.
+// the model in the very next request. CancelQueuedTurn still withdraws it
+// until that flush takes it.
 struct TurnQueued {
     std::uint64_t turn_id = 0;
     std::string text;

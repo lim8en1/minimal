@@ -17,17 +17,20 @@
 // an invocation therefore cannot dangle, and it needs no knowledge of Session
 // or AgentLoop: neither type is plugin surface.
 //
-// THREAD CONTRACT: Push is callable from ANY thread. DrainAll, Clear and empty
+// THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered are
+// callable from ANY thread. DrainAll, Clear and empty
 // are session-worker-only (DrainAll via the agent loop's flush; Clear via
 // /clear; empty via Session's wake predicate, which holds the session mutex).
 // Close is called by Session::Terminate.
 
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "minimal/llm/message.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -81,6 +84,45 @@ public:
             pending_.push_back(Staged{std::move(message), std::move(gate)});
         }
         return true;
+    }
+
+    // A STEERED user turn (Session::SubmitTurn mid-turn), tagged with its
+    // TurnQueuedEvent id so CancelQueuedTurn can still withdraw it until the
+    // boundary flush takes it -- a message is the user's to take back until
+    // the model has it. Same refusal contract as Push.
+    bool PushSteered(std::uint64_t turn_id, llm::Message message) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return false;
+        if (pending_.size() >= kMaxPendingInjections) return false;
+        pending_.push_back(Staged{std::move(message), std::nullopt, turn_id});
+        return true;
+    }
+
+    // Any thread (the reader, answering CancelQueuedTurn). False once the
+    // flush has taken it: it reached the history and must stand.
+    bool RemoveSteered(std::uint64_t turn_id) {
+        if (turn_id == 0) return false;   // 0 tags every out-of-band message
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+            if (it->turn_id == turn_id) {
+                pending_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Every steered turn still staged, removed (CancelTurn{include_queued});
+    // their ids, in arrival order. Out-of-band injections stay.
+    std::vector<std::uint64_t> RemoveAllSteered() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::uint64_t> removed;
+        std::erase_if(pending_, [&removed](const Staged& staged) {
+            if (staged.turn_id == 0) return false;
+            removed.push_back(staged.turn_id);
+            return true;
+        });
+        return removed;
     }
 
     // Session worker. Drains everything staged so far, in arrival order,
@@ -147,6 +189,7 @@ private:
     struct Staged {
         llm::Message message;
         std::optional<InjectionGate> gate;
+        std::uint64_t turn_id = 0;   // a steered turn's id; 0: out-of-band
     };
     mutable std::mutex mutex_;
     std::deque<Staged> pending_;

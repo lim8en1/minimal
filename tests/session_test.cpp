@@ -1660,6 +1660,26 @@ TEST_CASE("the injection queue is bounded; over the limit is a refusal, not a qu
     CHECK(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{"after drain"}}}));
 }
 
+TEST_CASE("the injection queue withdraws steered turns by id and leaves out-of-band ones",
+          "[session][steering]") {
+    agent::InjectionQueue queue;
+    REQUIRE(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{"background result"}}}));
+    REQUIRE(queue.PushSteered(4, llm::Message{llm::Role::User, {llm::TextBlock{"four"}}}));
+    REQUIRE(queue.PushSteered(5, llm::Message{llm::Role::User, {llm::TextBlock{"five"}}}));
+    REQUIRE(queue.PushSteered(6, llm::Message{llm::Role::User, {llm::TextBlock{"six"}}}));
+
+    CHECK(queue.RemoveSteered(5));
+    CHECK_FALSE(queue.RemoveSteered(5));   // gone already
+    CHECK_FALSE(queue.RemoveSteered(0));   // 0 never names an out-of-band message
+    CHECK(queue.RemoveAllSteered() == std::vector<std::uint64_t>{4, 6});
+
+    std::vector<std::string> left;
+    queue.DrainAll([&](llm::Message message) {
+        left.push_back(std::get<llm::TextBlock>(message.content.front()).text);
+    });
+    CHECK(left == std::vector<std::string>{"background result"});
+}
+
 TEST_CASE("SetRunMode applies immediately and announces the mode", "[session][run_mode]") {
     // shift+tab's wire path: the flip is reader-side now (Session::SetRunMode,
     // the same contract as SetPaused), so the executor's mode moves the moment
@@ -2328,6 +2348,79 @@ TEST_CASE("a mid-turn submission steers into the running turn's next request",
         std::get_if<llm::TextBlock>(&stored[3].content.front());
     REQUIRE(stored_text != nullptr);
     CHECK(stored_text->text == "steer me");
+}
+
+TEST_CASE("a steered message is cancellable until its boundary flush", "[session][steering]") {
+    // Sending mid-turn used to be irrevocable: the steered message sat on the
+    // injection queue with no id there, so CancelQueuedTurn answered
+    // removed=false and the client offered no cancel at all.
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("after tools"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurn("never mind"));
+    std::uint64_t steered_id = 0;
+    const auto queued_deadline = std::chrono::steady_clock::now() + 5s;
+    while (steered_id == 0 && std::chrono::steady_clock::now() < queued_deadline) {
+        for (const auto& event : fixture.DrainQueue()) {
+            if (event.has_turn_queued() && event.turn_queued().steered()) {
+                steered_id = event.turn_queued().turn_id();
+            }
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(steered_id != 0);
+
+    fixture.session->CancelQueuedTurn(steered_id);
+    bool removed = false;
+    const auto canceled_deadline = std::chrono::steady_clock::now() + 5s;
+    bool answered = false;
+    while (!answered && std::chrono::steady_clock::now() < canceled_deadline) {
+        for (const auto& event : fixture.DrainQueue()) {
+            if (event.has_turn_canceled() && event.turn_canceled().turn_id() == steered_id) {
+                answered = true;
+                removed = event.turn_canceled().removed();
+            }
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(answered);
+    CHECK(removed);
+
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    // The withdrawn text never reached the model or the transcript.
+    REQUIRE(fixture.provider->call_count() == 2);
+    for (const auto& message : fixture.provider->requests()[1].messages) {
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                CHECK(text->text != "never mind");
+            }
+        }
+    }
+    CHECK(fixture.store->messages.size() == 4);   // go, tool_use, tool_result, reply
+
+    // Once flushed, it stands: a second cancel of the same id is removed=false.
+    fixture.session->CancelQueuedTurn(steered_id);
+    bool late_answered = false;
+    const auto late_deadline = std::chrono::steady_clock::now() + 5s;
+    while (!late_answered && std::chrono::steady_clock::now() < late_deadline) {
+        for (const auto& event : fixture.DrainQueue()) {
+            if (event.has_turn_canceled() && event.turn_canceled().turn_id() == steered_id) {
+                late_answered = true;
+                CHECK_FALSE(event.turn_canceled().removed());
+            }
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(late_answered);
 }
 
 TEST_CASE("a steering message that missed the flush is answered by a seedless continuation",

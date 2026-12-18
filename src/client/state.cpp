@@ -816,10 +816,10 @@ void SessionState::OnTurnStarted(std::uint64_t turn_id) {
 void SessionState::OnTurnCanceled(std::uint64_t turn_id, bool removed) {
     std::lock_guard lk(mtx_);
     if (window_.EchoCanceled(turn_id, removed)) {
-        // The click lost the race: the turn had already been popped and must
-        // run. Say so -- a silent press reads as "the message was cancelled"
-        // when it was not.
-        latest_notice_ = CommandNotice{"queued message already started; it was not cancelled",
+        // The click lost the race: the turn had already been popped (or a
+        // steered one flushed) and the model has it. Say so -- a silent press
+        // reads as "the message was cancelled" when it was not.
+        latest_notice_ = CommandNotice{"message already sent to the model; it was not cancelled",
                                        /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
                                        /*view_hint=*/{}};
         ++notice_seq_;
