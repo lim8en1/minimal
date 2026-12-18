@@ -51,7 +51,9 @@ struct ContextRequest {
 
     // The permissions the session starts with, the ones its tool calls will
     // meet: the run mode, the preset's resolved rules and model bindings, and
-    // the permission keys of the tools the preset offers. Borrowed for the
+    // the permission keys of the tools the preset offers -- exactly those the
+    // request's tools array carries (OfferedToolDefinitions), tool-source
+    // groups aside, so a section may name a tool only if it is here. Borrowed for the
     // call. `permissions_narrowed`: an operator-only floor (a project preset)
     // or a parent's ceiling (a subagent) may deny more than these rules say.
     tools::PermissionRunMode run_mode = tools::PermissionRunMode::Normal;

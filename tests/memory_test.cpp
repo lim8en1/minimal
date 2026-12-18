@@ -311,6 +311,69 @@ TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills",
     CHECK(RenderMemorySection(*f.rt, f.session_root).find("broken") == std::string::npos);
 }
 
+TEST_CASE("the Memory section names only the tools the session is offered", "[memory]") {
+    // A hint naming a tool the preset does not offer sends the model after a
+    // call that cannot happen.
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    nlohmann::json rule = Fact("no-force-push", "never force-push shared branches",
+                               "Rebase locally; ask before rewriting shared history.");
+    rule["pinned"] = true;
+    REQUIRE_FALSE(f.Run(*save, rule).is_error);
+    REQUIRE_FALSE(f.Run(*save, Fact("ci", "CI runs on buildkite")).is_error);
+    nlohmann::json skill = Fact("bisect", "find a regression");
+    skill["type"] = "skill";
+    REQUIRE_FALSE(f.Run(*save, skill).is_error);
+
+    SECTION("which tools count as offered comes from the session's permission keys") {
+        const auto none = OfferedFrom({"read", "grep"});
+        CHECK_FALSE(none.read);
+        CHECK_FALSE(none.save);
+        CHECK_FALSE(none.skill);
+        const auto all = OfferedFrom({"memory_read", "memory_save", "skill"});
+        CHECK(all.read);
+        CHECK(all.save);
+        CHECK(all.skill);
+    }
+
+    SECTION("no memory tools and no skill tool: the facts, no pointers") {
+        const std::string section =
+            RenderMemorySection(*f.rt, f.session_root, OfferedFrom({}));
+        CHECK_THAT(section, ContainsSubstring("Facts saved in earlier sessions."));
+        CHECK_THAT(section, ContainsSubstring("### no-force-push\nRebase locally"));
+        CHECK_THAT(section, ContainsSubstring("- ci: CI runs on buildkite\n"));
+        CHECK(section.find("memory_read") == std::string::npos);
+        CHECK(section.find("skill") == std::string::npos);
+        CHECK(section.find("bisect") == std::string::npos);
+        CHECK(section.find("Budget") == std::string::npos);
+    }
+
+    SECTION("each pointer follows its own tool") {
+        const std::string read_only =
+            RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"memory_read"}));
+        CHECK_THAT(read_only, ContainsSubstring("read the full text with memory_read"));
+        CHECK(read_only.find("Budget") == std::string::npos);
+
+        const std::string skills_only =
+            RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"skill"}));
+        CHECK_THAT(skills_only, ContainsSubstring("Saved skills (described in the skill tool's list): bisect"));
+        CHECK(skills_only.find("memory_read") == std::string::npos);
+
+        const std::string save_only =
+            RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"memory_save"}));
+        CHECK_THAT(save_only, ContainsSubstring("Budget: "));
+    }
+}
+
+TEST_CASE("skills alone are not a section without the skill tool", "[memory]") {
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    nlohmann::json skill = Fact("bisect", "find a regression");
+    skill["type"] = "skill";
+    REQUIRE_FALSE(f.Run(*save, skill).is_error);
+    CHECK(RenderMemorySection(*f.rt, f.session_root, OfferedFrom({"memory_read"})).empty());
+}
+
 TEST_CASE("the section says when memory is over budget", "[memory]") {
     Fixture f;
     auto save = MakeMemorySaveTool(f.rt);

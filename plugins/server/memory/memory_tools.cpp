@@ -77,7 +77,7 @@ std::string NamesOf(const std::vector<Entry>& entries) {
 class MemorySaveTool final : public tools::Tool {
 public:
     explicit MemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
-        spec_.name = "memory_save";
+        spec_.name = kMemorySaveToolName;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Save a fact or a workflow for future sessions. Saved entries share one token "
@@ -258,7 +258,7 @@ private:
 class MemoryReadTool final : public tools::Tool {
 public:
     explicit MemoryReadTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
-        spec_.name = "memory_read";
+        spec_.name = kMemoryReadToolName;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "The full text of a saved entry, by the name the Memory section lists it under.";

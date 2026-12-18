@@ -10,6 +10,38 @@
 
 namespace minimal::agent {
 
+std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& preset,
+                                                        const tools::ToolRegistry& registry) {
+    std::vector<llm::ToolDefinition> out = registry.DefinitionsFor(preset.tools);
+    // Hard rule, not preset config: a subagent never gets the spawn tool, so
+    // a misconfigured preset cannot reopen recursion -- subagents are flat,
+    // one level deep. And fail-closed: a preset whose allowed_subagents
+    // resolved to an explicit EMPTY list gets none either, exactly like a
+    // tool a definition builder withholds -- advertising a tool every call of
+    // which would be refused is worse than offering none. Stripped from the
+    // definitions, not from the allowed list, which "*" would re-admit it past.
+    const bool may_spawn = !preset.is_subagent && !(preset.allowed_subagents.has_value() &&
+                                                    preset.allowed_subagents->empty());
+    if (!may_spawn) {
+        std::erase_if(out, [](const llm::ToolDefinition& def) {
+            return def.name == kSpawnSubagentToolName;
+        });
+    }
+    // Preset-scoped definitions replace the static ones name-for-name. They
+    // were built once at preset resolve and frozen on the preset, so this is
+    // one map lookup per tool and the request prefix -- which the provider's
+    // prompt cache keys on -- never shifts mid-session.
+    for (auto& def : out) {
+        const auto it = preset.tool_definition_overrides.find(def.name);
+        if (it != preset.tool_definition_overrides.end()) def = it->second;
+    }
+    // A builder that withholds its tool from this preset answers an
+    // EMPTY-named definition (the skill tool with no skill allowed): the tool
+    // would only ever return errors, so the preset does not offer it.
+    std::erase_if(out, [](const llm::ToolDefinition& def) { return def.name.empty(); });
+    return out;
+}
+
 const RequestBuilder::Cache& RequestBuilder::EnsureCache() const {
     // Read the generation BEFORE building: a registry change racing the build
     // leaves a stale generation behind, so the next call rebuilds instead of
@@ -46,70 +78,23 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
         *out.system += project_context_;
     }
 
-    std::vector<std::string> allowed = preset_.tools;
-    if (preset_.is_subagent) {
-        // Hard rule, not preset config: a subagent never gets the spawn tool, so
-        // a misconfigured preset cannot reopen recursion. Subagents are flat,
-        // one level deep.
-        allowed.erase(std::remove(allowed.begin(), allowed.end(), kSpawnSubagentToolName),
-                      allowed.end());
-    }
-    // Fail-closed spawn allowlist: a preset whose allowed_subagents resolved
-    // to an explicit EMPTY list gets no spawn tool, exactly like a preset
-    // a definition builder withholds (an empty-named definition) -- advertising a
-    // tool every call of which would be refused is worse than offering none.
-    // nullopt (the default) means no restriction and reaches this check not
-    // at all.
-    const bool spawn_allowlist_empty =
-        preset_.allowed_subagents.has_value() && preset_.allowed_subagents->empty();
-    if (spawn_allowlist_empty) {
-        allowed.erase(std::remove(allowed.begin(), allowed.end(), kSpawnSubagentToolName),
-                      allowed.end());
-    }
-
-    out.tools = registry_.DefinitionsFor(allowed);
+    out.tools = OfferedToolDefinitions(preset_, registry_);
     // Live MCP tools for the allowed-and-alive servers, merged into the same
     // sorted order -- this request is rebuilt every turn, so the merge must
     // preserve the deterministic prefix the prompt cache keys on.
-    {
-        std::vector<llm::ToolDefinition> group_defs = registry_.DefinitionsForGroups(tool_groups_);
-        out.tools.insert(out.tools.end(), group_defs.begin(), group_defs.end());
-        // Compaction strategies' tools ride every request, whatever the preset
-        // allows: a summarizer request reuses this exact tools array (plus one
-        // appended instruction), so the tool must already be in it for the
-        // prompt cache to cover the history. A stray call outside compaction
-        // is answered in RunToolRound, never executed.
-        out.tools.insert(out.tools.end(), config_.strategy_tools.begin(),
-                         config_.strategy_tools.end());
-        std::sort(out.tools.begin(), out.tools.end(),
-                  [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
-                      return a.name < b.name;
-                  });
-    }
-    if (preset_.is_subagent) {
-        // DefinitionsFor("*") would have re-admitted it.
-        out.tools.erase(std::remove_if(out.tools.begin(), out.tools.end(),
-                                       [](const llm::ToolDefinition& def) {
-                                           return def.name == kSpawnSubagentToolName;
-                                       }),
-                        out.tools.end());
-    }
-    // Preset-scoped definitions replace the static ones name-for-name. They
-    // were built once at preset resolve and frozen on the preset, so this is
-    // one map lookup per tool and the request prefix -- which the provider's
-    // prompt cache keys on -- never shifts mid-session. Run AFTER the merge
-    // and sort so the final array is what gets rewritten; before the strips
-    // below, which operate on the same names.
-    for (auto& def : out.tools) {
-        const auto it = preset_.tool_definition_overrides.find(def.name);
-        if (it != preset_.tool_definition_overrides.end()) def = it->second;
-    }
-    // A builder that withholds its tool from this preset answers an
-    // EMPTY-named definition (the skill tool with no skill allowed): the tool
-    // would only ever return errors, so the request leaves it out.
-    out.tools.erase(std::remove_if(out.tools.begin(), out.tools.end(),
-                                   [](const llm::ToolDefinition& def) { return def.name.empty(); }),
-                    out.tools.end());
+    std::vector<llm::ToolDefinition> group_defs = registry_.DefinitionsForGroups(tool_groups_);
+    out.tools.insert(out.tools.end(), group_defs.begin(), group_defs.end());
+    // Compaction strategies' tools ride every request, whatever the preset
+    // allows: a summarizer request reuses this exact tools array (plus one
+    // appended instruction), so the tool must already be in it for the
+    // prompt cache to cover the history. A stray call outside compaction
+    // is answered in RunToolRound, never executed.
+    out.tools.insert(out.tools.end(), config_.strategy_tools.begin(),
+                     config_.strategy_tools.end());
+    std::sort(out.tools.begin(), out.tools.end(),
+              [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
+                  return a.name < b.name;
+              });
     return out;
 }
 
