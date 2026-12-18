@@ -368,6 +368,39 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         return true;
     };
 
+    // How the run ended, for the ordinary turn (RunTurn) and a prompt
+    // command's submitted turn (RunCommand) alike: children joined, then the
+    // exit code, a reported failure, and -- in result mode -- the result.
+    const auto finish = [&](const grpc::Status& status) -> int {
+        // Wait out every child before reporting: their streams hold the
+        // server's refcount, and jsonl consumers expect the children's events.
+        for (auto& thread : child_attaches) {
+            if (thread.joinable()) thread.join();
+        }
+
+        if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
+
+        if (!status.ok()) {
+            std::fprintf(stderr, "stream ended with an error: %s\n",
+                         status.error_message().c_str());
+            return kUnavailable;
+        }
+        if (const auto verdict = outcome.Verdict(options.jsonl)) return *verdict;
+        if (options.result_only) {
+            // The result is the whole output, and its absence is a failure of
+            // the run's contract even when the turn itself ended cleanly (a
+            // preset without tool_choice: required that answered in prose).
+            if (!outcome.result) {
+                std::fprintf(stderr, "the turn produced no structured result\n");
+                return outcome.exit_code == kOk ? kNoResult : outcome.exit_code;
+            }
+            const std::string line = *outcome.result + "\n";
+            std::fwrite(line.data(), 1, line.size(), stdout);
+            std::fflush(stdout);
+        }
+        return outcome.exit_code;
+    };
+
     if (options.command) {
         minimal::client::SessionClient::CommandOptions invocation;
         invocation.name = options.command->name;
@@ -382,61 +415,45 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             return request.options_size() > 0 ? request.options(0) : std::string();
         };
 
+        // One stream for the command AND the turn it may submit (RunCommand
+        // follows it to its TurnCompletedEvent), so a prompt command's turn is
+        // observed -- output, exit code, structured result -- exactly as if
+        // `-p` had been given the composed prompt directly.
+        //
+        // KNOWN LIMITATION: SIGINT/SIGTERM is wired to RunTurn's TurnHandle,
+        // which only a turn STARTED by this process produces -- a signal here
+        // kills the process rather than cancelling the run server-side.
         bool submitted_turn = false;
+        bool command_failed = false;
         const auto command_status = client.RunCommand(
             created.session_id, invocation, [&](const minimal::v1::ServerEvent& event) {
-                if (!event.has_command_result()) return true;
+                if (!event.has_command_result()) return on_turn_event(event);
                 const auto& result = event.command_result();
-                if (!result.message().empty()) {
-                    std::fputs(result.message().c_str(), stdout);
-                    if (result.message().back() != '\n') std::fputc('\n', stdout);
-                }
-                // Cancelled counts: the run did not do what was asked.
-                if (result.status() != minimal::v1::COMMAND_STATUS_OK) outcome.saw_error = true;
                 submitted_turn = result.submitted_turn();
+                // Cancelled counts: the run did not do what was asked.
+                if (result.status() != minimal::v1::COMMAND_STATUS_OK) command_failed = true;
+                if (options.jsonl) {
+                    PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+                } else if (!result.message().empty()) {
+                    // A command that answers with text (/help) -- its message
+                    // IS the output. A prompt command's "submitted ..." note,
+                    // a failure, or anything in result mode is narrative:
+                    // stdout stays the turn's output (or the result alone).
+                    const bool is_output = !options.result_only && !submitted_turn &&
+                                           result.status() == minimal::v1::COMMAND_STATUS_OK;
+                    std::FILE* sink = is_output ? stdout : stderr;
+                    std::fputs(result.message().c_str(), sink);
+                    if (result.message().back() != '\n') std::fputc('\n', sink);
+                }
                 return true;
             });
+        if (submitted_turn) return finish(command_status);
         if (!command_status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          command_status.error_message().c_str());
             return kUnavailable;
         }
-        if (!submitted_turn) return outcome.saw_error ? kModelError : kOk;
-
-        // A PromptShorthandCommand (e.g. a commands-md /-command that
-        // composes a prompt and submits it as a turn): RunCommand's stream
-        // already ended at the CommandResult above, but the turn it queued
-        // is still running server-side, unobserved -- returning here would
-        // report success (or, if the command's own "submitted" message
-        // tripped the error check, failure) for work that has not happened
-        // yet. Re-attach -- the same protocol obligation a subagent child
-        // gets, and the same on_turn_event the ordinary turn path below
-        // uses -- so this queued turn's output, exit code and any subagent
-        // IT spawns are observed exactly as if `-p` had been given the
-        // composed prompt directly.
-        //
-        // KNOWN LIMITATION: unlike the ordinary turn path, Attach() has no
-        // handle for the SIGINT/SIGTERM watcher below (that machinery is
-        // wired to RunTurn's TurnHandle, which only a turn STARTED by this
-        // process produces) -- a signal here kills the process rather than
-        // cancelling the queued turn server-side.
-        if (!options.jsonl) std::fputc('\n', stdout);
-        const auto attach_status = client.Attach(created.session_id, on_turn_event);
-        for (auto& thread : child_attaches) {
-            if (thread.joinable()) thread.join();
-        }
-        if (!options.jsonl) std::fputc('\n', stdout);
-        if (!attach_status.ok()) {
-            std::fprintf(stderr, "stream ended with an error: %s\n",
-                         attach_status.error_message().c_str());
-            return kUnavailable;
-        }
-        if (outcome.session_ended) {
-            std::fprintf(stderr, "the session was terminated by the server\n");
-            return kUnavailable;
-        }
-        if (outcome.saw_error) return kModelError;
-        return outcome.exit_code;
+        return command_failed || outcome.saw_error ? kModelError : kOk;
     }
 
     // Wire SIGINT/SIGTERM to a protocol-level cancel before the turn starts.
@@ -501,32 +518,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         CloseCancelPipe();
     }
 
-    // Wait out every child before reporting: their streams hold the server's
-    // refcount, and jsonl consumers expect the children's events too.
-    for (auto& thread : child_attaches) {
-        if (thread.joinable()) thread.join();
-    }
-
-    if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
-
-    if (!status.ok()) {
-        std::fprintf(stderr, "stream ended with an error: %s\n", status.error_message().c_str());
-        return kUnavailable;
-    }
-    if (const auto verdict = outcome.Verdict(options.jsonl)) return *verdict;
-    if (options.result_only) {
-        // The result is the whole output, and its absence is a failure of the
-        // run's contract even when the turn itself ended cleanly (a preset
-        // without tool_choice: required that answered in prose).
-        if (!outcome.result) {
-            std::fprintf(stderr, "the turn produced no structured result\n");
-            return outcome.exit_code == kOk ? kNoResult : outcome.exit_code;
-        }
-        const std::string line = *outcome.result + "\n";
-        std::fwrite(line.data(), 1, line.size(), stdout);
-        std::fflush(stdout);
-    }
-    return outcome.exit_code;
+    return finish(status);
 }
 
 // --- --peek -------------------------------------------------------------------

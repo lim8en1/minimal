@@ -37,6 +37,8 @@
 #include "fakes.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/session_support.hpp"
+#include "minimal/commands/command_context.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -164,6 +166,7 @@ struct HeadlessFixture {
             *presets, rpc::FinishSessionWiring,
             plugins::HostRegistries{.tools = &tools,
                                     .providers = &providers,
+                                    .commands = &commands,
                                     .observers = observers.get(),
                                     .hooks = hook_dispatcher.get()},
             *db, agent::LoopConfig{}, common::DefaultLogger());
@@ -207,6 +210,8 @@ struct HeadlessFixture {
     std::filesystem::path dir, socket;
     tools::ToolRegistry tools;
     llm::ProviderFactoryRegistry providers;
+    // Register /-commands here BEFORE Start().
+    commands::CommandRegistry commands;
     // Plugin-owned state for the real bash tool (tools-bash's store type, the
     // way the plugin itself owns one).
     tools_bash::BashSessionStateStore bash_store;
@@ -236,6 +241,22 @@ std::vector<llm::StreamEvent> TextStream(const std::string& text, llm::StopReaso
             llm::StreamEvent{llm::MessageDeltaEvent{stop}},
             llm::StreamEvent{llm::MessageStopEvent{}}};
 }
+
+// A prompt command (commands-md's kind): composes a prompt and submits it as
+// the session's turn, answering OK with submitted_turn.
+class SubmitsTurnCommand final : public commands::PromptShorthandCommand {
+public:
+    std::string_view Name() const override { return "ask"; }
+    std::string_view Summary() const override { return "submits a turn"; }
+    std::string_view Usage() const override { return "/ask"; }
+    commands::CommandResult Execute(commands::CommandContext& context,
+                                    const commands::CommandArgs&) override {
+        if (!context.session().SubmitTurn("what is the answer?")) {
+            return commands::CommandResult::Error("could not submit");
+        }
+        return commands::CommandResult::Ok("submitted 'ask'");
+    }
+};
 
 }  // namespace
 
@@ -1185,4 +1206,47 @@ TEST_CASE("a peek at a session that is not running is NOT_FOUND", "[headless][pe
         "no-such-session", [](const v1::ServerEvent&) { return true; },
         client::SessionClient::AttachRole::kObserver);
     CHECK(status.error_code() == grpc::StatusCode::NOT_FOUND);
+}
+
+// THE BUG: RunCommand stopped delivering at the CommandResult and drained the
+// submitted turn's events unseen; the headless client then re-attached to wait
+// for a turn_completed that had already gone by, and hung. The turn is now
+// followed on the command's own stream, to its TurnCompletedEvent.
+TEST_CASE("a prompt command's submitted turn is followed on the command's stream",
+          "[headless][command]") {
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<SubmitsTurnCommand>());
+    fixture.Script(testing::TextResponse("the answer is 42"),
+                   TextStream("the answer is 42", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+
+    client::SessionClient::CommandOptions invocation;
+    invocation.name = "ask";
+    invocation.on_confirm = [](const v1::ConfirmationRequest&) { return std::string(); };
+    bool submitted = false;
+    bool completed_after_result = false;
+    std::string text;
+    const auto status = fixture.client->RunCommand(
+        created.session_id, invocation, [&](const v1::ServerEvent& event) {
+            if (event.has_command_result()) {
+                CHECK(event.command_result().status() == v1::COMMAND_STATUS_OK);
+                submitted = event.command_result().submitted_turn();
+            }
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                text += event.stream_event().text_delta().text();
+            }
+            if (event.has_turn_completed()) completed_after_result = submitted;
+            return true;
+        });
+
+    CHECK(status.ok());
+    CHECK(submitted);
+    CHECK(text == "the answer is 42");
+    CHECK(completed_after_result);
 }

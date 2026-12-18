@@ -57,6 +57,10 @@ void ToolExecutionFields(const v1::ToolExecutionEvent& tool, nlohmann::json& lin
     if (tool.has_is_error()) line["is_error"] = tool.is_error();
     if (!tool.summary().empty()) line["summary"] = tool.summary();
     if (!tool.started()) line["duration_ms"] = tool.duration_ms();
+    // A /-command's own work (a commands-md source), not a model tool call.
+    if (!tool.command_request_id().empty()) {
+        line["command_request_id"] = tool.command_request_id();
+    }
 }
 
 void TurnCompletedFields(const v1::TurnCompletedEvent& done, nlohmann::json& line) {

@@ -152,3 +152,17 @@ TEST_CASE("error says whether it is retryable and what kind it is", "[headless_j
     CHECK(line.at("http_status") == 429);
     CHECK(line.contains("category"));
 }
+
+TEST_CASE("a command's own run is marked, so it never passes for a tool call",
+          "[headless_jsonl]") {
+    v1::ServerEvent event;
+    auto* run = event.mutable_tool_execution();
+    run->set_tool_name("source: diff");
+    run->set_started(true);
+    run->set_command_request_id("cmd-1");
+    CHECK(ServerEventToJsonLine(event).at("command_request_id") == "cmd-1");
+
+    v1::ServerEvent tool_call;
+    tool_call.mutable_tool_execution()->set_tool_name("bash");
+    CHECK_FALSE(ServerEventToJsonLine(tool_call).contains("command_request_id"));
+}
