@@ -70,19 +70,8 @@ if(DEFINED ENV{DESTDIR} AND NOT "$ENV{DESTDIR}" STREQUAL "")
     return()
 endif()
 
-# The same resolution order as common::ConfigDir(). Kept in step by hand, which
-# is a real cost -- but the alternative is running the binary to ask it, and the
-# binary may not be installed yet.
-if(DEFINED MINIMAL_SEED_CONFIG_DIR)
-    set(_config_dir "${MINIMAL_SEED_CONFIG_DIR}")   # test seam
-elseif(DEFINED ENV{MINIMAL_CONFIG_DIR} AND NOT "$ENV{MINIMAL_CONFIG_DIR}" STREQUAL "")
-    set(_config_dir "$ENV{MINIMAL_CONFIG_DIR}")
-elseif(DEFINED ENV{XDG_CONFIG_HOME} AND NOT "$ENV{XDG_CONFIG_HOME}" STREQUAL "")
-    set(_config_dir "$ENV{XDG_CONFIG_HOME}/minimal")
-elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
-    set(_config_dir "$ENV{HOME}/.config/minimal")
-else()
-    message(WARNING "minimal: no HOME or XDG_CONFIG_HOME; skipping config seeding")
+include("${CMAKE_CURRENT_LIST_DIR}/ConfigDir.cmake")
+if(_config_dir STREQUAL "")
     return()
 endif()
 
@@ -93,6 +82,17 @@ get_filename_component(_config_dir "${_config_dir}" ABSOLUTE)
 if(NOT IS_DIRECTORY "${MINIMAL_SEED_SOURCE}")
     message(WARNING "minimal: no bundled config at ${MINIMAL_SEED_SOURCE}; nothing seeded")
     return()
+endif()
+
+# A config dir from before per-plugin permissions (it still has the retired
+# permissions.json) cannot run on this release until it is migrated, which
+# the install does right after the binaries are in place (MigrateConfig.cmake).
+# Its bundled presets the user never edited are replaced with this release's
+# first, so the migration only has the user's own files left to convert.
+if(MINIMAL_SEED_MODE STREQUAL "seed" AND EXISTS "${_config_dir}/permissions.json")
+    message(STATUS "minimal: ${_config_dir} predates per-plugin permissions; refreshing the "
+                   "bundled files you never edited before migrating it")
+    set(MINIMAL_SEED_MODE "update")
 endif()
 
 set(_writes ON)

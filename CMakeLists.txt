@@ -279,6 +279,8 @@ include(cmake/StripDebugInfo.cmake)
 # and that is the one that runs. Never overwrites. See cmake/SeedConfig.cmake.
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SeedConfig.cmake"
                "${CMAKE_CURRENT_BINARY_DIR}/SeedConfig.cmake" @ONLY)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ConfigDir.cmake"
+               "${CMAKE_CURRENT_BINARY_DIR}/ConfigDir.cmake" COPYONLY)
 install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/SeedConfig.cmake")
 # The same script's other modes, on demand: `check-config` reports which seeded
 # files this release changed, `update-config` replaces the ones the user never
@@ -566,3 +568,10 @@ install(RUNTIME_DEPENDENCY_SET minimal_runtime_deps
 # the full versioned name, which is exactly what gets copied).
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallSonameLinks.cmake")
 minimal_install_soname_links("${MINIMAL_RUNTIME_DEP_INSTALL_DIR}")
+
+# Last: a config dir from before per-plugin permissions is migrated by the
+# binaries just installed (cmake/MigrateConfig.cmake); SeedConfig.cmake, which
+# runs before them, has already refreshed its untouched bundled files.
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/MigrateConfig.cmake"
+               "${CMAKE_CURRENT_BINARY_DIR}/MigrateConfig.cmake" COPYONLY)
+install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/MigrateConfig.cmake")
