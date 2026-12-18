@@ -261,6 +261,76 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
     }
 }
 
+TEST_CASE("the bundled review-lead preset launches review-node runs and nothing else",
+          "[bundled][review-lead][permissions]") {
+    // review-lead runs headless review-node processes through bash; its rules
+    // must let exactly that launch through, unattended, and refuse every way
+    // of turning it into something else (another preset, a bypass, a resume,
+    // another server). Verdicts only -- nothing is run.
+    testing::TempDir config;
+    WriteSeededConfig(config.path());
+    for (const char* name : {"review-lead.md", "review-node.md"}) {
+        std::filesystem::copy_file(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "agents" / name,
+                                   config.path() / "agents" / name);
+    }
+    tools::PermissionModelRegistry models;
+    auto add_spec = [&](const std::string& plugin, tools::PermissionSpec spec) {
+        models.SetAttribution(plugin);
+        REQUIRE(models.RegisterSpec(std::move(spec)));
+        models.ClearAttribution();
+    };
+    add_spec("tools-fs", tools_fs::MakePermissionSpec());
+    add_spec("tools-search", tools_search::MakePermissionSpec());
+    add_spec("tools-bash", tools_bash::MakePermissionSpec());
+    agent::AgentPresetRegistry presets(config.path(),
+                                       config::LoadSettingsConfig(config.path() / "settings.json"));
+    presets.SetPermissionModels(&models);
+
+    testing::TempDir dir;
+    tools_bash::BashSessionStateStore store;
+    tools_bash::BackgroundTaskRegistry background;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{}, store, background));
+    auto write = std::make_unique<testing::FakeTool>("write");
+    write->set_path_key("path");
+    registry.Register(std::move(write));
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = dir.path();
+    const auto verdict = [&](const tools::PermissionPolicy& policy, const std::string& tool,
+                             const nlohmann::json& input) {
+        testing::UnreachablePermissionChecker checker;
+        tools::ToolExecutor executor(registry, checker, policy, {},
+                                     tools::PermissionRunMode::AllowOnly);
+        return executor.Explain(tool, input, ctx, nullptr)->mode;
+    };
+    using tools::PermissionMode;
+
+    const auto lead = presets.Resolve("review-lead").permission_mode;
+    const auto bash = [&](const std::string& command) {
+        return verdict(lead, "bash", {{"command", command}});
+    };
+    CHECK(bash("jq -n --arg range main..HEAD '{range: $range}' | minimal --agent review-node -p - "
+               "--output-format result") == PermissionMode::AlwaysAllow);
+    CHECK(bash("git diff --stat main..HEAD") == PermissionMode::AlwaysAllow);
+    CHECK(bash("minimal --agent build -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --dangerously-bypass -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --resume 01X -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --server /tmp/s -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("jq -n '{}' | minimal --agent review-node -p - > out.json") ==
+          PermissionMode::AlwaysDeny);
+    CHECK(bash("rm -rf build") == PermissionMode::AlwaysDeny);
+    CHECK(verdict(lead, "write", {{"path", ".minimal/code-reviews/r.md"}}) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(verdict(lead, "write", {{"path", "src/a.cpp"}}) == PermissionMode::AlwaysDeny);
+
+    // The node it launches reads and runs read-only programs, unattended.
+    const auto node = presets.Resolve("review-node").permission_mode;
+    CHECK(verdict(node, "bash", {{"command", "git show HEAD -- src"}}) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(verdict(node, "bash", {{"command", "make test"}}) == PermissionMode::AlwaysDeny);
+}
+
 TEST_CASE("every bundled skill loads through SkillRegistry", "[bundled_assets][skills]") {
     // bundled/ is seeded as the config dir itself, so it loads in place the way
     // the server reads <config>/skills/. A skill that fails to load ships as a
