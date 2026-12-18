@@ -1,0 +1,49 @@
+// chat-view's fenced-code extraction (chat.copy_code): what a reader would
+// paste, from the markdown source.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "code_blocks.hpp"
+
+using minimal::client::chat_view::FencedCodeBlocks;
+
+TEST_CASE("code blocks: fences, languages, and no trailing newline", "[code_blocks]") {
+    const auto blocks = FencedCodeBlocks(
+        "Run:\n\n```bash\nmake\nmake test\n```\n\nthen\n\n~~~\nplain\n~~~\n");
+    REQUIRE(blocks.size() == 2);
+    CHECK(blocks[0].language == "bash");
+    // No newline after the last line: pasted into a shell it must not run.
+    CHECK(blocks[0].code == "make\nmake test");
+    CHECK(blocks[1].language.empty());
+    CHECK(blocks[1].code == "plain");
+}
+
+TEST_CASE("code blocks: a fence nested in a list keeps its content, unindented",
+          "[code_blocks]") {
+    const auto blocks = FencedCodeBlocks(
+        "1. Build:\n    ```sh {.numberLineNumbers}\n    cd build\n      ninja\n    ```\n");
+    REQUIRE(blocks.size() == 1);
+    CHECK(blocks[0].language == "sh");
+    CHECK(blocks[0].code == "cd build\n  ninja");
+}
+
+TEST_CASE("code blocks: closing rules", "[code_blocks]") {
+    // A shorter run, another marker, or a run with an info string does not
+    // close; a longer run of the same marker does.
+    const auto blocks =
+        FencedCodeBlocks("````md\n```\n~~~\n```js\n`````\nafter\n");
+    REQUIRE(blocks.size() == 1);
+    CHECK(blocks[0].language == "md");
+    CHECK(blocks[0].code == "```\n~~~\n```js");
+
+    // Unclosed: runs to the end (a reply cut off, or still streaming).
+    const auto open = FencedCodeBlocks("```py\nprint(1)\r\nprint(2)");
+    REQUIRE(open.size() == 1);
+    CHECK(open[0].code == "print(1)\nprint(2)");
+
+    // Not fences: two backticks, inline code, a backtick in the info.
+    CHECK(FencedCodeBlocks("``\nx\n``\n").empty());
+    CHECK(FencedCodeBlocks("use ```inline``` here\n").empty());
+    CHECK(FencedCodeBlocks("``` a`b\nx\n").empty());
+    CHECK(FencedCodeBlocks("").empty());
+}

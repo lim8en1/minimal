@@ -262,3 +262,76 @@ TEST_CASE("chat-view /copy: the focused tab's newest or N-th reply", "[chat_surf
     CHECK(command.Run({}, ""));
     CHECK(host.copied.size() == 2);
 }
+
+TEST_CASE("chat pane: chat.copy_code copies the reply's code blocks in turn", "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr);
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+
+    pane->OnAction("chat.copy_code");
+    CHECK(host.notices.back() == "nothing to copy code from here");
+
+    RenderElement(pane->Render(FrameOf({UserText(1, "go"), AssistantText(2, "no code at all")})),
+                  60, 20);
+    pane->OnAction("chat.copy_code");
+    CHECK(host.notices.back() == "no code block in the reply");
+
+    plugins::ChatFrame with_code = FrameOf({UserText(1, "go"), AssistantText(2, "no code at all"),
+                                            AssistantText(3, "```bash\nls\n```\n```\nb\n```")});
+    with_code.transcript_version = 2;   // the transcript moved
+    RenderElement(pane->Render(with_code), 60, 20);
+    pane->OnAction("chat.copy_code");
+    pane->OnAction("chat.copy_code");
+    pane->OnAction("chat.copy_code");   // wraps around
+    REQUIRE(host.copied == std::vector<std::string>{"ls", "b", "ls"});
+    CHECK(host.notices[2] ==
+          "copied the code block 1 of 2, bash (1 line) -- chat.copy_code again: the next");
+    CHECK(host.notices[3] == "copied the code block 2 of 2 (1 line) -- chat.copy_code again: the next");
+
+    OneTabFocus focus;
+    auto link = std::make_shared<chat_view::SurfaceLink>();
+    // The command reaches this surface's pane through a link of its own.
+    chat_view::Surface linked({}, nullptr, link);
+    auto linked_pane = linked.Make(host, "tab-a", TestTheme());
+    RenderElement(linked_pane->Render(FrameOf({AssistantText(1, "```\nx\n```\n```\ny\n```")})),
+                  60, 20);
+    chat_view::CopyCommand command(link, &focus);
+    CHECK(command.Run({"code", "2"}, "code 2"));
+    CHECK(host.copied.back() == "y");
+    CHECK(command.Run({"code", "3"}, "code 3"));
+    CHECK(host.notices.back() == "the reply has 2 code blocks");
+    CHECK(command.Run({"code", "1", "2"}, "code 1 2"));
+    CHECK(host.notices.back().find("usage: /copy") == 0);
+}
+
+TEST_CASE("chat pane: a double-click copies the row under it", "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr);
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+    const std::string drawn = RenderElement(
+        pane->Render(FrameOf({UserText(1, "first prompt"), AssistantText(2, "the answer")})), 60, 20);
+
+    // The screen row the reply's text sits on.
+    int answer_y = -1;
+    int y = 0;
+    for (std::size_t start = 0; start < drawn.size(); ++y) {
+        const std::size_t end = drawn.find('\n', start);
+        const std::string line = drawn.substr(start, end == std::string::npos ? end : end - start);
+        if (line.find("the answer") != std::string::npos) answer_y = y;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    REQUIRE(answer_y >= 0);
+
+    ftxui::Mouse click;
+    click.button = ftxui::Mouse::Left;
+    click.motion = ftxui::Mouse::Pressed;
+    click.y = answer_y;
+    // One click falls through (text selection); the second copies.
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    CHECK(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    REQUIRE(host.copied == std::vector<std::string>{"the answer"});
+    // A third starts a new pair rather than copying again.
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    CHECK(host.copied.size() == 1);
+}

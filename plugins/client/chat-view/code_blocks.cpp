@@ -1,0 +1,94 @@
+#include "code_blocks.hpp"
+
+#include <cstddef>
+#include <optional>
+
+namespace minimal::client::chat_view {
+namespace {
+
+// CommonMark's fence (spec 4.5): an external fact, not a policy.
+constexpr std::size_t kMinFenceLength = 3;  // NOLINT(readability-magic-numbers)
+
+struct Fence {
+    std::size_t indent = 0;
+    char marker = '`';
+    std::size_t length = 0;
+    std::string_view info;   // what follows the run, trimmed
+};
+
+std::string_view Trim(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+std::optional<Fence> FenceOf(std::string_view line) {
+    Fence fence;
+    while (fence.indent < line.size() && line[fence.indent] == ' ') ++fence.indent;
+    if (fence.indent >= line.size()) return std::nullopt;
+    fence.marker = line[fence.indent];
+    if (fence.marker != '`' && fence.marker != '~') return std::nullopt;
+    std::size_t end = fence.indent;
+    while (end < line.size() && line[end] == fence.marker) ++end;
+    fence.length = end - fence.indent;
+    if (fence.length < kMinFenceLength) return std::nullopt;
+    fence.info = Trim(line.substr(end));
+    // A backtick fence's info string may not hold a backtick (it would be
+    // inline code instead).
+    if (fence.marker == '`' && fence.info.find('`') != std::string_view::npos) return std::nullopt;
+    return fence;
+}
+
+// The last line's newline comes off: pasted into a shell, it would run the
+// last command before the reader could look at it.
+CodeBlock Finished(CodeBlock block) {
+    if (!block.code.empty() && block.code.back() == '\n') block.code.pop_back();
+    return block;
+}
+
+}  // namespace
+
+std::vector<CodeBlock> FencedCodeBlocks(std::string_view markdown) {
+    std::vector<CodeBlock> blocks;
+    std::optional<Fence> open;
+    CodeBlock current;
+    std::size_t pos = 0;
+    while (pos < markdown.size()) {
+        const std::size_t newline = markdown.find('\n', pos);
+        const std::string_view line = markdown.substr(
+            pos, newline == std::string_view::npos ? std::string_view::npos : newline - pos);
+        pos = newline == std::string_view::npos ? markdown.size() : newline + 1;
+
+        const std::optional<Fence> fence = FenceOf(line);
+        if (!open) {
+            if (!fence) continue;
+            open = fence;
+            const std::string_view info = fence->info;
+            current = {std::string(info.substr(0, info.find_first_of(" \t"))), ""};
+            continue;
+        }
+        if (fence && fence->marker == open->marker && fence->length >= open->length &&
+            fence->info.empty()) {
+            blocks.push_back(Finished(std::move(current)));
+            current = {};
+            open.reset();
+            continue;
+        }
+        // The opening fence's indentation comes off each content line, as
+        // far as the line has it.
+        std::size_t strip = 0;
+        while (strip < open->indent && strip < line.size() && line[strip] == ' ') ++strip;
+        std::string_view content = line.substr(strip);
+        if (!content.empty() && content.back() == '\r') content.remove_suffix(1);
+        current.code.append(content);
+        current.code += '\n';
+    }
+    // An unclosed fence runs to the end of the text (CommonMark), as a reply
+    // cut off mid-block -- or still streaming -- does.
+    if (open) blocks.push_back(Finished(std::move(current)));
+    return blocks;
+}
+
+}  // namespace minimal::client::chat_view
