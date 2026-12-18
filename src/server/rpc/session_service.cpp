@@ -323,12 +323,14 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
         }
 
         case v1::ClientEvent::kCancel:
-            session.Cancel();
             // include_queued: the interrupt takes the queued messages with it
-            // (messages submitted mid-turn and not yet started). Each dropped
-            // turn announces itself; the in-flight turn unwinds as cancelled
-            // either way.
+            // (messages submitted mid-turn and not yet started or steered in).
+            // Each dropped turn announces itself; the in-flight turn unwinds
+            // as cancelled either way. Withdrawn BEFORE the cancel: the
+            // unwinding worker would otherwise pop the next queued turn, or
+            // flush a steered message into the history, in between.
             if (event.cancel().include_queued()) session.CancelAllQueuedTurns();
+            session.Cancel();
             return;
 
         case v1::ClientEvent::kCancelQueuedTurn:

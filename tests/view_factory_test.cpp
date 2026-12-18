@@ -896,8 +896,9 @@ TEST_CASE("chat view: the running turn's prompt sits above its live output; wait
     CHECK(first < live);
     CHECK(live < second);
     CHECK(second < steer);
-    CHECK(ScreenLineOf(out, "queued · click to cancel") == second + 1);   // only the queued one
-    CHECK(ScreenLineOf(out, "delivers at the next tool boundary") == steer + 1);
+    CHECK(ScreenLineOf(out, "queued · click to cancel") == second + 1);
+    // A steered message is cancellable too, until its boundary flush.
+    CHECK(ScreenLineOf(out, "delivers at the next tool boundary · click to cancel") == steer + 1);
     CHECK(out.find("queued · click to cancel", out.find("first prompt")) > out.find("pondering"));
 }
 

@@ -285,13 +285,12 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // and their chronology genuinely precedes the seed's turn.)
             if (worker_activity_ == WorkerActivity::kRunningTurn && loop_->OpenToSteering() &&
                 turn.model.empty() && turn.agent_preset.empty()) {
-                // The id is assigned for steered submissions too: TurnQueuedEvent's
-                // per-session monotonicity holds, and the id is what the client
-                // correlates its optimistic echo against even though there is
-                // nothing to cancel.
+                // The id tags the staged message: CancelQueuedTurn withdraws it
+                // until the boundary flush takes it, exactly like a queued turn
+                // until its pop.
                 turn.turn_id = next_turn_id_++;
-                steered = channels_->injections.Push(
-                    llm::Message{llm::Role::User, {llm::TextBlock{turn.text}}});
+                steered = channels_->injections.PushSteered(
+                    turn.turn_id, llm::Message{llm::Role::User, {llm::TextBlock{turn.text}}});
                 if (!steered) refusal = "session backlog is full; turn refused";
             } else if (work_.full()) {
                 refusal = "session backlog is full; turn refused";
@@ -314,11 +313,10 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
     // runs only after the current turn ends, and its seed user row persists
     // only at pop), so without this the submitting client has nothing to
     // address a per-message cancel at -- and no confirmation that the
-    // message is held at all. A STEERED message carries steered=true: it is
-    // not on the work queue, so there is nothing for CancelQueuedTurn to
-    // address -- the client renders "delivers at the next tool boundary"
-    // instead of a cancel affordance, and the transcript row appears when
-    // the boundary flush lands it.
+    // message is held at all. A STEERED message carries steered=true: it
+    // waits on the injection queue, not the work queue -- still cancellable
+    // by id until the boundary flush lands it, which is also when its
+    // transcript row appears.
     if (SessionEvent evt{TurnQueued{turn.turn_id, turn.text, steered}}; !EmitEvent(evt)) {
         // Non-fatal: the turn is queued and will run regardless; only the
         // cancel affordance is degraded on this client.
@@ -861,10 +859,12 @@ void Session::CancelQueuedTurn(std::uint64_t turn_id) {
     bool removed = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        removed = work_.RemoveTurn(turn_id);
+        // A steered turn waits on the injection queue instead; same id space.
+        removed = work_.RemoveTurn(turn_id) || channels_->injections.RemoveSteered(turn_id);
     }
-    // Always answered: the caller must learn removed=false (already popped --
-    // it must run, and the pending echo stays) just as surely as removed=true.
+    // Always answered: the caller must learn removed=false (already popped or
+    // flushed -- the model has it, and the pending echo stays) just as surely
+    // as removed=true.
     EmitOrWarn(SessionEvent{TurnCanceled{turn_id, removed}}, "turn_canceled event");
 }
 
@@ -873,6 +873,9 @@ void Session::CancelAllQueuedTurns() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         dropped = work_.RemoveAllTurns();
+        // Steered turns not yet flushed are as unsent as queued ones.
+        const auto steered = channels_->injections.RemoveAllSteered();
+        dropped.insert(dropped.end(), steered.begin(), steered.end());
     }
     for (const auto turn_id : dropped) {
         EmitOrWarn(SessionEvent{TurnCanceled{turn_id, true}}, "turn_canceled event");
