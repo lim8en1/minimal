@@ -268,3 +268,77 @@ TEST_CASE("a dry run writes nothing", "[config_migration]") {
     CHECK(std::filesystem::exists(config.path() / "permissions.json"));
     CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "plan.md.pre-migrate"));
 }
+
+namespace {
+
+void WriteFile(const std::filesystem::path& path, const std::string& text) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream(path) << text;
+}
+
+bool AnyContains(const std::vector<std::string>& lines, const std::string& needle) {
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) {
+        return line.find(needle) != std::string::npos;
+    });
+}
+
+}  // namespace
+
+TEST_CASE("a migration with errors keeps permissions.json for the re-run", "[config_migration]") {
+    // Renaming it anyway lost the rules the failed part never carried over,
+    // and made the re-run a no-op.
+    testing::TempDir config;
+    CopyTree(kData / "old", config.path());
+    WriteFile(config.path() / "agents" / "broken.md",
+              "---\nname: broken\npermission_mode:\n  execute: sometimes\n---\nBody.\n");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto first = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE_FALSE(first.errors.empty());
+    CHECK(std::filesystem::exists(config.path() / "permissions.json"));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+    CHECK(AnyContains(first.notes, "permissions.json was kept"));
+
+    // Fixed, the re-run finishes the job and keeps the first run's backups.
+    const auto plan_backup = config.path() / "agents" / "plan.md.pre-migrate";
+    REQUIRE(std::filesystem::exists(plan_backup));
+    const std::string original_plan = common::ReadFile(plan_backup).contents;
+    std::filesystem::remove(config.path() / "agents" / "broken.md");
+    const auto second = startup::MigrateConfig(config.path(), models, false);
+    CHECK(second.errors.empty());
+    CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
+    CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+    CHECK(common::ReadFile(plan_backup).contents == original_plan);
+}
+
+TEST_CASE("an empty permissions.json still keeps learned skills denied", "[config_migration]") {
+    // No `plugins.skills` meant no learned skill loads; `{}` says it as much
+    // as a file with other keys does.
+    testing::TempDir config;
+    WriteFile(config.path() / "permissions.json", "{}");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(report.errors.empty());
+    CHECK(OperatorSlices(config.path())["skills"] == nlohmann::json{{"@learned", "deny"}});
+}
+
+TEST_CASE("pattern rules the new layout cannot hold are reported", "[config_migration]") {
+    testing::TempDir config;
+    WriteFile(config.path() / "permissions.json",
+              R"({"plugins": {"skills": {"@learned": "allow"}},
+                  "pattern_overrides": {"web_fetch": {"https://example.com/*": "allow"},
+                                        "no_such_tool": {"x*": "deny"}}})");
+    WriteFile(config.path() / "agents" / "p.md",
+              "---\nname: p\nallowed_tools: [web_search]\npermission_mode:\n  patterns:\n"
+              "    web_search:\n      \"rust *\": allow\n---\nBody.\n");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    CHECK(AnyContains(report.notes, "permissions.json: pattern rules on 'web_fetch'"));
+    CHECK(AnyContains(report.notes, "'no_such_tool' were not carried over -- no loaded plugin"));
+    CHECK(AnyContains(report.notes, "agents/p.md: pattern rules on 'web_search'"));
+}
