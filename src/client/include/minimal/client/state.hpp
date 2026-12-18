@@ -183,6 +183,12 @@ public:
         // routing.
         uint64_t notice_seq = 0;
 
+        // The newest PERSISTENT notice (CommandNotice::persistent), held
+        // until DismissPersistentNotice -- latest_notice's countdown and
+        // clears do not reach it. Rendered with a close control; the
+        // latest_notice copy of the same notice is not drawn twice.
+        std::optional<CommandNotice> persistent_notice;
+
         // The user asked to interrupt the in-flight turn and the turn has not
         // ended yet (TurnCompleted / Error / session end all clear it). The
         // status bar renders the focused session as "cancelling…" while this
@@ -406,6 +412,11 @@ public:
     // expire costs nothing beyond the check.
     void TickNotice(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
+    // Closes the persistent notice (its [x], or notice.dismiss) -- the only
+    // thing that does. Its temporary copy, if still showing, goes with it.
+    // Returns whether there was one to close.
+    bool DismissPersistentNotice();
+
     // True while any tool is mid-call (started, not yet finished). A plain
     // scan, not a copy -- unlike ToolRunTracker::Copy, this never touches
     // buffered_output, so it is cheap enough for the render pump to poll every
@@ -627,6 +638,9 @@ private:
     void MaybeGoIdleLocked();   // mtx_ held by caller
 
     void FillCommonLocked(Snapshot& s) const;   // caller holds mtx_
+    // Raises a notice: the temporary line, and the persistent slot too when
+    // notice.persistent. Caller holds mtx_.
+    void SetNoticeLocked(CommandNotice notice);
     // A new turn's first event: LiveTurnBuffer::Arm, plus the in-flight edge.
     // Returns whether a new turn started. Caller holds mtx_.
     bool ArmNewTurnLocked();
@@ -651,6 +665,7 @@ private:
     // fresh notice from a re-snapshot of the same one.
     std::optional<CommandNotice> latest_notice_;
     uint64_t notice_seq_ = 0;
+    std::optional<CommandNotice> persistent_notice_;   // see Snapshot::persistent_notice
 
     // Set by RequestCancel, cleared when the turn actually ends.
     bool cancel_requested_ = false;
@@ -1129,6 +1144,10 @@ public:
     // their own already, since they always produce a new outcome to show.
     // Returns whether there was a notice to clear; see SessionState::ClearNotice.
     bool ClearTabNotice(const std::string& tab_id);
+
+    // Closes the tab's persistent notice (SessionState::DismissPersistentNotice):
+    // its [x] clicked, or notice.dismiss. Returns whether there was one.
+    bool DismissTabPersistentNotice(const std::string& tab_id);
 
     // One tick toward the tab's notice self-expiry; see
     // SessionState::TickNotice. Called from TabMaintenance::Run for whichever

@@ -445,6 +445,11 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         if (!target.empty()) ctx.app.SetFocusedTab(target);
         return true;
     }
+    if (ctx.keymap.Matches("notice.dismiss", event)) {
+        // Consumed only when there was a notice to close: the key otherwise
+        // reaches the editor unchanged.
+        return !sid.empty() && ctx.app.DismissTabPersistentNotice(sid);
+    }
     if (ctx.keymap.Matches("jump.attention", event)) {
         // Crosses groups; wraps. Only tabs carrying the ! glyph qualify.
         // Scans starting just AFTER the focused tab -- not a fixed index,
@@ -624,6 +629,12 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
                 ctx.app.SetFocusedTab(tab);
                 return true;
             }
+        }
+        // Left-press on the persistent notice's [x] closes it.
+        if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed &&
+            ctx.notice_close_at && !sid.empty() && ctx.notice_close_at(mouse.x, mouse.y)) {
+            ctx.app.DismissTabPersistentNotice(sid);
+            return true;
         }
         // The chat's own: the wheel over it, a click on a collapsible or a
         // queued row. Anything else falls through.

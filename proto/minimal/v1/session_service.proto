@@ -297,6 +297,10 @@ enum CommandStatus {
   COMMAND_STATUS_UNSPECIFIED = 0;
   COMMAND_STATUS_OK = 1;
   COMMAND_STATUS_ERROR = 2;
+  // The user declined or interrupted the command and nothing happened. Not
+  // OK (a prompt command's OK means a turn was submitted -- submitted_turn)
+  // and not a failure: clients show it transiently, headless exits non-zero.
+  COMMAND_STATUS_CANCELLED = 3;
 }
 
 // The /-command taxonomy (docs/EXTENSIBILITY.md 4.4). The server derives it

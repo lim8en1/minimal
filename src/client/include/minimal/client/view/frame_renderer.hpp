@@ -88,6 +88,14 @@ public:
     // a click on the tab bar focuses that tab.
     std::string TabAt(int x, int y) const { return tab_hits_.TabAt(x, y); }
 
+    // Whether screen (x, y) is on the persistent notice's [x] in the last
+    // laid-out frame: a click there closes it.
+    bool NoticeCloseAt(int x, int y) const {
+        return notice_close_drawn_ && x >= notice_close_box_->x_min &&
+               x <= notice_close_box_->x_max && y >= notice_close_box_->y_min &&
+               y <= notice_close_box_->y_max;
+    }
+
     // A plugin object is gone (a closed tab's chat pane): its throw count
     // goes too, so an object later allocated at the same address starts
     // clean.
@@ -100,6 +108,9 @@ private:
     // nothing for this frame (the same containment as panel views), never
     // fatal. An empty session_id is the app-level empty state (no tab open).
     ftxui::Elements RenderStartViews(const std::string& session_id);
+    // One notice line block; see the .cpp. Not const: a closable one records
+    // where its [x] landed.
+    ftxui::Element RenderNotice(const CommandNotice& notice, bool closable);
 
     Dependencies deps_;
 
@@ -133,6 +144,10 @@ private:
                          std::string_view error);
     std::unordered_map<const void*, int> plugin_throws_;
     plugins::TabBarHits tab_hits_;   // the tab bar's cells, as last laid out
+    // The persistent notice's [x], as last laid out (reflect()ed into), and
+    // whether the last frame drew one at all.
+    std::shared_ptr<ftxui::Box> notice_close_box_ = std::make_shared<ftxui::Box>();
+    bool notice_close_drawn_ = false;
 
 };
 

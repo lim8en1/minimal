@@ -448,9 +448,17 @@ commands::CommandArgs FromProto(const v1::CommandArgs& args) {
 }
 
 void FillProto(v1::CommandResult& out, const commands::CommandResult& value) {
-    out.set_status(value.status == commands::CommandResult::Status::kOk
-                       ? v1::COMMAND_STATUS_OK
-                       : v1::COMMAND_STATUS_ERROR);
+    switch (value.status) {
+        case commands::CommandResult::Status::kOk:
+            out.set_status(v1::COMMAND_STATUS_OK);
+            break;
+        case commands::CommandResult::Status::kError:
+            out.set_status(v1::COMMAND_STATUS_ERROR);
+            break;
+        case commands::CommandResult::Status::kCancelled:
+            out.set_status(v1::COMMAND_STATUS_CANCELLED);
+            break;
+    }
     out.set_message(Clean(value.message));
     out.set_display(value.display == commands::CommandDisplay::kView
                         ? v1::COMMAND_DISPLAY_VIEW

@@ -52,6 +52,7 @@ constexpr KnownAction kKnown[] = {
     {"tab.filter_agents", "show only agent tabs (hide subagents)"},
     {"jump.attention", "jump to the tab that needs you"},
     {"chat.load_older", "load earlier messages"},
+    {"notice.dismiss", "close the error notice"},
     {"turn.cancel", "interrupt the turn"},
     {"turn.background", "move running tool calls to the background"},
     {"permission.cycle", "cycle the permission mode"},

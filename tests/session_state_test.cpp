@@ -1482,6 +1482,94 @@ TEST_CASE("a notice survives a burst of ticks until it has been visible long eno
     CHECK_FALSE(state.TakeSnapshot().latest_notice.has_value());
 }
 
+namespace {
+// Spends the temporary notice's whole lifetime: every tick, past the floor.
+void ExpireTemporaryNotice(SessionState& state) {
+    const auto later = std::chrono::steady_clock::now() + kNoticeMinVisible;
+    for (int i = 0; i < kNoticeTicksDefault; ++i) state.TickNotice(later);
+}
+}  // namespace
+
+// The scenario: an agent run hits a gateway error while the user is away; the
+// temporary line times out and the tab shows only "error". A failure is kept
+// in the persistent slot until the user closes it.
+TEST_CASE("a turn error stays in the persistent slot past the countdown and a submit",
+          "[session_state][notice]") {
+    SessionState state("s-1");
+    state.OnError("502 Bad Gateway from the provider");
+    REQUIRE(state.TakeSnapshot().persistent_notice.has_value());
+
+    ExpireTemporaryNotice(state);
+    state.OnChatSubmitted("try again");
+
+    const auto snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.latest_notice.has_value());
+    REQUIRE(snap.persistent_notice.has_value());
+    CHECK(snap.persistent_notice->message == "502 Bad Gateway from the provider");
+    CHECK(snap.persistent_notice->is_error);
+}
+
+TEST_CASE("a failed command is persistent; OK and CANCELLED results are temporary",
+          "[session_state][notice]") {
+    SessionState state("s-1");
+    v1::CommandResult failed;
+    failed.set_status(v1::COMMAND_STATUS_ERROR);
+    failed.set_message("source 'bad': exit status 3");
+    state.OnCommandResult(failed);
+
+    // A newer temporary notice shows, but does not displace the failure.
+    v1::CommandResult cancelled;
+    cancelled.set_status(v1::COMMAND_STATUS_CANCELLED);
+    cancelled.set_message("/t-run cancelled; nothing was run");
+    state.OnCommandResult(cancelled);
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.latest_notice.has_value());
+    CHECK_FALSE(snap.latest_notice->is_error);
+    CHECK_FALSE(snap.latest_notice->persistent);
+    REQUIRE(snap.persistent_notice.has_value());
+    CHECK(snap.persistent_notice->message == "source 'bad': exit status 3");
+
+    ExpireTemporaryNotice(state);
+    snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.latest_notice.has_value());
+    CHECK(snap.persistent_notice.has_value());
+
+    // A NEWER failure replaces the older one.
+    failed.set_message("source 'slow': timed out after 2s");
+    state.OnCommandResult(failed);
+    CHECK(state.TakeSnapshot().persistent_notice->message == "source 'slow': timed out after 2s");
+}
+
+TEST_CASE("DismissPersistentNotice closes the failure and its temporary copy, nothing else",
+          "[session_state][notice]") {
+    SessionState state("s-1");
+    CHECK_FALSE(state.DismissPersistentNotice());   // nothing to close
+
+    state.OnError("connection lost");
+    const uint64_t seq_before = state.TakeSnapshot().notice_seq;
+    // ClearNotice (a submit, an idle Escape) is not a close.
+    state.ClearNotice();
+    REQUIRE(state.TakeSnapshot().persistent_notice.has_value());
+
+    CHECK(state.DismissPersistentNotice());
+    auto snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.persistent_notice.has_value());
+    CHECK_FALSE(snap.latest_notice.has_value());
+    CHECK(snap.notice_seq > seq_before);
+
+    // A temporary notice raised after the failure is left alone.
+    state.OnError("connection lost again");
+    v1::CommandResult ok;
+    ok.set_status(v1::COMMAND_STATUS_OK);
+    ok.set_message("theme: moss");
+    state.OnCommandResult(ok);
+    CHECK(state.DismissPersistentNotice());
+    snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.persistent_notice.has_value());
+    REQUIRE(snap.latest_notice.has_value());
+    CHECK(snap.latest_notice->message == "theme: moss");
+}
+
 TEST_CASE("TickNotice on an empty notice is a no-op", "[session_state][notice]") {
     SessionState state("s-1");
     const uint64_t seq_before = state.TakeSnapshot().notice_seq;

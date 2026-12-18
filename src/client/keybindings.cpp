@@ -56,6 +56,9 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"panel.focus.prev", "ctrl+alt+p"},
         {"tab.close", "ctrl+w"},
         {"chat.load_older", "pageup"},
+        // Closes the persistent (error) notice -- the keyboard twin of its
+        // [x]. alt+x: unclaimed by the editor and every other core action.
+        {"notice.dismiss", "alt+x"},
         {"turn.cancel", "escape"},
         // Move the running tool calls to the background (bash, python_exec):
         // the turn continues, their results arrive later. alt+b is unclaimed

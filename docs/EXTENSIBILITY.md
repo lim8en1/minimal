@@ -431,10 +431,15 @@ A `diff` row starts expanded (it is the review surface for a change the model ju
 ```cpp
 enum class CommandDisplay { Status, View, Silent };
 struct CommandResult {
-    enum class Status { kOk, kError } status = Status::kOk;
+    // kCancelled: the user declined or interrupted it and nothing happened --
+    // neither kOk (a prompt shorthand's kOk MEANS a turn was submitted) nor a
+    // failure; the TUI shows it as a temporary line, headless exits non-zero.
+    enum class Status { kOk, kError, kCancelled } status = Status::kOk;
     std::string message;
-    CommandDisplay display = CommandDisplay::Status;  // Status: ephemeral line (errors too,
-                                                      //   styled as errors — never persisted).
+    CommandDisplay display = CommandDisplay::Status;  // Status: the notice line. An error
+                                                      //   stays (closable [x]) until the
+                                                      //   user closes it; anything else is
+                                                      //   temporary. Never persisted.
                                                       // View: open/refresh the view named by
                                                       //   view_hint. Silent: status bar only.
     std::string view_hint;  // a client view id; a pair plugin registers both sides

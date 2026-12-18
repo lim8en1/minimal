@@ -360,9 +360,15 @@ TEST_CASE("commands-md: an untrusted (project-local) command asks before running
 
     // Cancel: the marker must not exist, and nothing reaches the session.
     const auto declined = DispatchOne(registry, fixture, "touch", {}, /*answer=*/"cancel");
-    CHECK(declined.status == commands::CommandResult::Status::kError);
+    CHECK(declined.status == commands::CommandResult::Status::kCancelled);
     CHECK_FALSE(std::filesystem::exists(files.path() / "marker"));
     CHECK(fixture.submitted_turns().empty());
+
+    // NO answer (the turn cancelled under the prompt, the session ending) is
+    // not the user's decline: reported as an error, still running nothing.
+    const auto unanswered = DispatchOne(registry, fixture, "touch", {}, /*answer=*/"");
+    CHECK(unanswered.status == commands::CommandResult::Status::kError);
+    CHECK_FALSE(std::filesystem::exists(files.path() / "marker"));
 
     // Confirmed ("run", the gate's affirmative option): the source executes
     // and the turn is submitted, exactly like a trusted command.
@@ -587,7 +593,7 @@ TEST_CASE("commands-md: over-cap output asks the operator; cancel submits nothin
     for (auto& command : commands) registry.Register(std::move(command));
 
     auto result = DispatchOne(registry, fixture, "big", {}, /*answer=*/"cancel");
-    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK(result.status == commands::CommandResult::Status::kCancelled);
     CHECK(result.message.find("cap") != std::string::npos);
     CHECK(fixture.submitted_turns().empty());
 
@@ -774,7 +780,7 @@ TEST_CASE("commands-md: an untrusted command with an agent/model override but no
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto declined = DispatchOne(registry, fixture, "route", {}, /*answer=*/"cancel");
-    CHECK(declined.status == commands::CommandResult::Status::kError);
+    CHECK(declined.status == commands::CommandResult::Status::kCancelled);
     CHECK(fixture.submitted_turns().empty());
 
     const auto confirmed = DispatchOne(registry, fixture, "route", {}, /*answer=*/"run");
@@ -937,7 +943,7 @@ TEST_CASE("commands-md: cancelling kills a running generator and submits nothing
     canceller.join();
 
     CAPTURE(result.message);
-    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK(result.status == commands::CommandResult::Status::kCancelled);
     CHECK(result.message.find("cancelled") != std::string::npos);
     CHECK(fixture.submitted_turns().empty());
     CHECK(elapsed < std::chrono::seconds(10));

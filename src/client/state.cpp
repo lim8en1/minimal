@@ -138,6 +138,7 @@ SessionState::Snapshot SessionState::TakeSnapshot() {
     s.turn_seq = live_.turn_seq();
     s.latest_notice = latest_notice_;
     s.notice_seq = notice_seq_;
+    s.persistent_notice = persistent_notice_;
     s.refresh_seq = window_.refresh_seq();
     s.refresh_succeeded = window_.refresh_succeeded();
     return s;
@@ -423,9 +424,23 @@ void SessionState::OnCommandResult(const v1::CommandResult& evt) {
     // The FULL mapper, not a hand-copied subset: dropping display/view_hint
     // here silently downgraded every View-display result (e.g. /sessions) to a
     // status line, dead on arrival.
-    latest_notice_ = NoticeFromCommandResult(evt);
-    ++notice_seq_;
+    SetNoticeLocked(NoticeFromCommandResult(evt));
     commands_in_flight_.erase(evt.request_id());
+}
+
+void SessionState::SetNoticeLocked(CommandNotice notice) {
+    if (notice.persistent) persistent_notice_ = notice;
+    latest_notice_ = std::move(notice);
+    ++notice_seq_;
+}
+
+bool SessionState::DismissPersistentNotice() {
+    std::lock_guard lk(mtx_);
+    if (!persistent_notice_.has_value()) return false;
+    persistent_notice_.reset();
+    if (latest_notice_.has_value() && latest_notice_->persistent) latest_notice_.reset();
+    ++notice_seq_;
+    return true;
 }
 
 void SessionState::OnCommandSent(const std::string& request_id) {
@@ -532,9 +547,12 @@ void SessionState::OnError(const std::string& error_message) {
     // The notice line is the established transient surface; an error notice
     // renders there in the error color, and its default STATUS display runs
     // no view side-effects (TabMaintenance::HandleNotice).
-    latest_notice_ = CommandNotice{error_message, /*is_error=*/true,
-                                   v1::COMMAND_DISPLAY_STATUS, /*view_hint=*/{}};
-    ++notice_seq_;
+    CommandNotice notice{error_message, /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
+                         /*view_hint=*/{}};
+    // The failure the user comes back to (a gateway error mid-turn): kept
+    // until closed, not lost to the countdown.
+    notice.persistent = true;
+    SetNoticeLocked(std::move(notice));
 }
 
 void SessionState::OnSendFailed(const std::string& error_message) {
@@ -546,9 +564,10 @@ void SessionState::OnSendFailed(const std::string& error_message) {
     // directly contradicted that, making the prompt the user was trying to
     // answer vanish with nothing left to retry while the server worker
     // stayed parked on it.
-    latest_notice_ = CommandNotice{error_message, /*is_error=*/true,
-                                   v1::COMMAND_DISPLAY_STATUS, /*view_hint=*/{}};
-    ++notice_seq_;
+    CommandNotice notice{error_message, /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
+                         /*view_hint=*/{}};
+    notice.persistent = true;
+    SetNoticeLocked(std::move(notice));
 }
 
 // The real "subagent session stopped" signal (ARCHITECTURE.md): the session's
@@ -851,12 +870,14 @@ void SessionState::NoteRefreshFailed(const std::string& reason) {
     // window but must not spam the notice line every retry.
     const int failures = window_.NoteFailure();
     if (failures == kScrollbackFailureNoticeAfter) {
-        latest_notice_ = CommandNotice{
+        CommandNotice notice{
             "transcript refresh failed " + std::to_string(failures) + " times in a row" +
                 (reason.empty() ? "" : ": " + reason) +
                 "; still retrying -- the transcript shown may be stale",
             /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS, /*view_hint=*/{}};
-        ++notice_seq_;
+        // Fires once per streak, so the warning must outlast the countdown.
+        notice.persistent = true;
+        SetNoticeLocked(std::move(notice));
     }
 }
 
@@ -2055,6 +2076,15 @@ void AppState::TabNotice(const std::string& tab_id, const std::string& message) 
 bool AppState::ClearTabNotice(const std::string& tab_id) {
     if (auto state = GetStateByTab(tab_id)) {
         if (!state->ClearNotice()) return false;
+        BumpUiVersion();
+        return true;
+    }
+    return false;
+}
+
+bool AppState::DismissTabPersistentNotice(const std::string& tab_id) {
+    if (auto state = GetStateByTab(tab_id)) {
+        if (!state->DismissPersistentNotice()) return false;
         BumpUiVersion();
         return true;
     }
