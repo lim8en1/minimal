@@ -375,8 +375,8 @@ TEST_CASE("a project skill is discovered and shadows a global one of the same na
     config.Write("skills/only-global/SKILL.md", "---\ndescription: g.\n---\nG.\n");
     // proj carries a .git marker, making it a project root for the walk.
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    config.Write("proj/skills/alpha/SKILL.md", "---\ndescription: project.\n---\nProject body.\n");
-    config.Write("proj/skills/beta/SKILL.md", "---\ndescription: b.\n---\nB body.\n");
+    config.Write("proj/.minimal/skills/alpha/SKILL.md", "---\ndescription: project.\n---\nProject body.\n");
+    config.Write("proj/.minimal/skills/beta/SKILL.md", "---\ndescription: b.\n---\nB body.\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
     // Discovery canonicalizes the root (weakly_canonical), so the scanned
@@ -389,7 +389,7 @@ TEST_CASE("a project skill is discovered and shadows a global one of the same na
     const auto alpha = registry.FindFor(project_root, "alpha");
     REQUIRE(alpha.has_value());
     CHECK(alpha->loaded);
-    CHECK(alpha->body_path == project_root / "skills" / "alpha" / "SKILL.md");
+    CHECK(alpha->body_path == project_root / ".minimal" / "skills" / "alpha" / "SKILL.md");
     const auto body = registry.LoadBodyFor(project_root, "alpha");
     REQUIRE(body.has_value());
     CHECK(*body == "Project body.\n");
@@ -405,8 +405,8 @@ TEST_CASE("skill directories are honored along the ancestor walk up to the git r
           "[skill_registry]") {
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    config.Write("proj/skills/top/SKILL.md", "---\ndescription: t.\n---\nT.\n");
-    config.Write("proj/sub/skills/deep/SKILL.md", "---\ndescription: d.\n---\nD.\n");
+    config.Write("proj/.minimal/skills/top/SKILL.md", "---\ndescription: t.\n---\nT.\n");
+    config.Write("proj/sub/.minimal/skills/deep/SKILL.md", "---\ndescription: d.\n---\nD.\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
@@ -422,8 +422,8 @@ TEST_CASE("without a git root only the project root itself is searched", "[skill
     TempConfigDir config;
     // No .git anywhere in the arena: plain must not reach into its siblings or
     // ancestors, whatever they are.
-    config.Write("plain/skills/mine/SKILL.md", "---\ndescription: m.\n---\nM.\n");
-    config.Write("outer/skills/theirs/SKILL.md", "---\ndescription: t.\n---\nT.\n");
+    config.Write("plain/.minimal/skills/mine/SKILL.md", "---\ndescription: m.\n---\nM.\n");
+    config.Write("outer/.minimal/skills/theirs/SKILL.md", "---\ndescription: t.\n---\nT.\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
@@ -455,8 +455,8 @@ TEST_CASE("within a project the nearest directory wins on a name collision",
           "[skill_registry]") {
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    config.Write("proj/skills/dupe/SKILL.md", "---\ndescription: root.\n---\nRoot body.\n");
-    config.Write("proj/sub/skills/dupe/SKILL.md", "---\ndescription: sub.\n---\nSub body.\n");
+    config.Write("proj/.minimal/skills/dupe/SKILL.md", "---\ndescription: root.\n---\nRoot body.\n");
+    config.Write("proj/sub/.minimal/skills/dupe/SKILL.md", "---\ndescription: sub.\n---\nSub body.\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
 
@@ -471,7 +471,7 @@ TEST_CASE("within a project the nearest directory wins on a name collision",
 TEST_CASE("a broken project skill surfaces its reason like a global one", "[skill_registry]") {
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    config.Write("proj/skills/broken/README.md", "no skill file here\n");
+    config.Write("proj/.minimal/skills/broken/README.md", "no skill file here\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
     const auto project_root = config.dir / "proj";
@@ -487,7 +487,7 @@ TEST_CASE("an untrusted project's skills are not visible until trusted",
           "[skill_registry][trust]") {
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    config.Write("proj/skills/local/SKILL.md", "---\ndescription: project.\n---\nBody.\n");
+    config.Write("proj/.minimal/skills/local/SKILL.md", "---\ndescription: project.\n---\nBody.\n");
     SkillRegistry registry = SkillRegistry::Load(config.dir);
     ProjectTrust trust(config.dir / "trusted.json", ProjectLocalMode::kTrusted);
     registry.SetProjectTrust(&trust);
@@ -532,8 +532,8 @@ TEST_CASE("a skill saved while the server runs is found without a reload", "[ski
     // Global: skills/ did not exist at Load.
     config.Write("skills/global-new/SKILL.md", "---\ndescription: g.\n---\nG.\n");
     CHECK(registry.Find("global-new").has_value());
-    // Project: the save creates .agents/skills/ itself.
-    config.Write("proj/.agents/skills/project-new/SKILL.md",
+    // Project: the save creates .minimal/skills/ itself.
+    config.Write("proj/.minimal/skills/project-new/SKILL.md",
                  "---\ndescription: p.\nlearned: true\n---\nP.\n");
     const auto found = registry.FindFor(root, "project-new");
     REQUIRE(found.has_value());

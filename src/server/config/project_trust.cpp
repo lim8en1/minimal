@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/common/logger.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/project_dirs.hpp"
 #include "minimal/store/file_lock.hpp"
@@ -79,7 +80,9 @@ ProjectLocalInventory InspectProjectLocal(const std::filesystem::path& project_r
                                           const ProjectContentProvider* plugins) {
     std::vector<ProjectContentCount> found{{"agent", "agents", 0}};
     const ProjectDirs dirs(project_root);
-    for (const auto& dir : dirs.dirs()) found[0].count += CountFiles(dir / "agents", ".md");
+    for (const auto& dir : dirs.dirs()) {
+        found[0].count += CountFiles(common::ProjectLocalDir(dir) / "agents", ".md");
+    }
     if (plugins != nullptr) plugins->DescribeProjectContent(project_root, found);
 
     ProjectLocalInventory out;

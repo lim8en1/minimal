@@ -12,7 +12,7 @@ mkdir -p ~/.config/minimal/agents
 cp research.md ~/.config/minimal/agents/   # global, listed in the picker
 
 # or project-local — resolved BEFORE the config dir, nearest wins:
-mkdir -p .agents && cp research.md .agents/../agents/   # <project>/agents/
+mkdir -p .minimal/agents && cp research.md .minimal/agents/
 ```
 
 Project presets shadow global ones of the same stem (the shadowing is

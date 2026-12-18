@@ -149,7 +149,7 @@ TEST_CASE("a preset resolved for a trusted project advertises that project's ski
     SkillsHarness h;
     h.Preset("build", "plugin_permissions:\n  skills: [\"*\"]\n");
     h.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
-    h.Write("proj/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Project.\n---\nG.\n");
+    h.Write("proj/.minimal/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Project.\n---\nG.\n");
     h.Build();
     const auto project_root = h.dir / "proj";
     CHECK(h.Listing(h.registry->Resolve("build", project_root)).find("- gamma: Project.") !=

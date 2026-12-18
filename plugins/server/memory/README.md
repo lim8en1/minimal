@@ -15,8 +15,8 @@ Two types, each `project` or `global` scoped:
 
 | | project | global |
 |---|---|---|
-| **fact** | `<worktree>/.agents/memory/<name>.md` | `<config>/memory/<name>.md` |
-| **skill** | `<worktree>/.agents/skills/<name>/SKILL.md` | `<config>/skills/<name>/SKILL.md` |
+| **fact** | `<worktree>/.minimal/memory/<name>.md` | `<config>/memory/<name>.md` |
+| **skill** | `<worktree>/.minimal/skills/<name>/SKILL.md` | `<config>/skills/<name>/SKILL.md` |
 
 `<worktree>` is the nearest directory above the session holding `.git` (the
 session root without one). Project entries live in the project, so they can

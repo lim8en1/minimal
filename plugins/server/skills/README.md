@@ -17,13 +17,13 @@ preset's system prompt.
   may load (sorted; the tool is withheld when it may load none), and
   `preload` bodies join the preset's system prompt. A subagent is clamped to
   its parent's skills (`preload < allow < ask < deny`, most restrictive wins).
-- **Trust prompt** — a project's `skills/`, `.claude/skills/` and
+- **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
   `.agents/skills/` are counted in what `/trust-directory` would enable.
 
 ## Where skills come from
 
 `<config dir>/skills/<name>/SKILL.md`, plus — for a trusted project root —
-the project's own `skills/`, `.claude/skills/` and `.agents/skills/` along
+the project's own `.minimal/skills/`, `.claude/skills/` and `.agents/skills/` along
 the ProjectDirs walk (nearest wins; a project skill shadows a global one).
 
 ## Configuration

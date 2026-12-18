@@ -254,11 +254,13 @@ std::optional<SkillMeta> FindIn(const std::vector<SkillMeta>& skills, std::strin
 }
 
 // Subdirectory names scanned for skills within one project directory, in
-// preference order. "skills" is minimal's own convention; the dot-prefixed
-// paths are the Claude- and agent-compatible locations, so a project keeps one
-// skill library for every harness that reads it. (ScanSkillsDir's dotfile rule
-// applies to ENTRIES of a scanned directory, never to these explicit names.)
-constexpr const char* kProjectSkillSubdirs[] = {"skills", ".claude/skills", ".agents/skills"};
+// preference order. ".minimal/skills" is minimal's own (where memory writes
+// learned skills); the others are the Claude- and agent-compatible locations,
+// so a project keeps one skill library for every harness that reads it.
+// (ScanSkillsDir's dotfile rule applies to ENTRIES of a scanned directory,
+// never to these explicit names.)
+constexpr const char* kProjectSkillSubdirs[] = {".minimal/skills", ".claude/skills",
+                                                ".agents/skills"};
 
 std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
     std::error_code ec;
@@ -271,7 +273,7 @@ std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
 // occurrence of a name in walk order survives, and a shadowed duplicate is
 // logged. Runs once per root and again only when a stamp changed, so the
 // warnings are once per change, not once per call. Every candidate directory
-// is stamped, present or not: the first saved skill CREATES .agents/skills/.
+// is stamped, present or not: the first saved skill CREATES .minimal/skills/.
 std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                                     std::vector<SkillRegistry::Stamp>& stamps) {
     std::vector<SkillMeta> overlay;

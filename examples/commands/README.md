@@ -7,8 +7,8 @@ discovery path, so nothing here is loaded as-is.
 To use one, copy it into a discovery directory and restart the server:
 
 ```sh
-mkdir -p commands
-cp greet.md commands/                    # project-local: untrusted — every
+mkdir -p .minimal/commands
+cp greet.md .minimal/commands/           # project-local: untrusted — every
                                          # invocation confirms before running
 # or, trusted, no per-run prompt:
 cp greet.md ~/.config/minimal/commands/  # ($XDG_CONFIG_HOME/minimal if set)

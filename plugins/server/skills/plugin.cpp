@@ -6,11 +6,11 @@
 //                               skills that preset may load (or the tool is
 //                               withheld when it may load none), and preloaded
 //                               bodies join its system prompt
-//   describe_project_content    a project's skills/ (and .claude/.agents
+//   describe_project_content    a project's .minimal/skills/ (and .claude/.agents
 //                               overlays) for the trust prompt
 //
 // Skills live in <config dir>/skills/<name>/SKILL.md, plus a trusted project's
-// own skills/, .claude/skills/ and .agents/skills/. Which skills a preset gets
+// own .minimal/skills/, .claude/skills/ and .agents/skills/. Which skills a preset gets
 // is its `plugin_permissions.skills` slice over permissions.json's
 // `plugins.skills` (skills_model.hpp). Disabled, no skill tool exists and
 // nothing about skills reaches a prompt.
@@ -113,7 +113,7 @@ void minimal_plugin_describe_project_content(
     // temporary in the range-for would not keep alive.
     const minimal::config::ProjectDirs project(project_root);
     for (const auto& dir : project.dirs()) {
-        for (const char* sub : {"skills", ".claude/skills", ".agents/skills"}) {
+        for (const char* sub : {".minimal/skills", ".claude/skills", ".agents/skills"}) {
             count += CountSkills(dir / sub);
         }
     }

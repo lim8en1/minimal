@@ -261,12 +261,12 @@ TEST_CASE("InspectProjectLocal counts what a project would contribute", "[projec
         fs::create_directories(path.parent_path());
         std::ofstream(path) << "x";
     };
-    touch(repo / "agents" / "a.md");
-    touch(repo / "agents" / "b.md");
-    touch(repo / "agents" / "notes.txt");  // not an agent
-    touch(repo / "skills" / "one" / "SKILL.md");
+    touch(repo / ".minimal" / "agents" / "a.md");
+    touch(repo / ".minimal" / "agents" / "b.md");
+    touch(repo / ".minimal" / "agents" / "notes.txt");  // not an agent
+    touch(repo / ".minimal" / "skills" / "one" / "SKILL.md");
     touch(repo / ".claude" / "skills" / "two" / "SKILL.md");
-    touch(repo / "commands" / "c.md");
+    touch(repo / ".minimal" / "commands" / "c.md");
 
     // Core counts its own agents; skills/ and commands/ belong to whichever
     // plugin loads them, so without a provider they are not core's to count.

@@ -21,7 +21,7 @@ different registries:
 1. **Global** (`<config>/commands/`) — registered once, at server startup,
    into the process-wide command registry. Trusted: this is the operator's
    own config.
-2. **Project-local** (`<project_root>/commands/` and
+2. **Project-local** (`<project_root>/.minimal/commands/` and
    `<project_root>/.opencode/commands/`, opencode's own layout, walking
    ancestors up to the git root) — registered lazily, the first time a
    session rooted at that project asks for its command catalog

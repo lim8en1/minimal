@@ -38,7 +38,7 @@ struct SkillMeta {
 //
 // Project-local overlay: alongside the global config_dir scan, the *For()
 // methods merge an overlay scanned from a session's project directories
-// (ProjectDirs, nearest git worktree root included) -- <dir>/skills/,
+// (ProjectDirs, nearest git worktree root included) -- <dir>/.minimal/skills/,
 // <dir>/.claude/skills/, <dir>/.agents/skills/ per directory, with the
 // Claude-compatible paths so a project can carry one skill library for every
 // agent harness that reads it. The nearest directory wins on a name collision,
