@@ -539,7 +539,9 @@ public:
     };
 
     // Sends one CommandInvocation and pumps events until its CommandResult
-    // arrives. Unlike RunTurn this may WRITE mid-stream: a confirming command
+    // arrives -- or, when that result says a turn was submitted (a prompt
+    // command), until that turn's TurnCompletedEvent: the turn's events come
+    // on this same stream. Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
     grpc::Status RunCommand(const std::string& session_id, const CommandOptions& options,

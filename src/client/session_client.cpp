@@ -521,6 +521,11 @@ grpc::Status SessionClient::RunCommand(
 
     v1::ServerEvent event;
     bool half_closed = false;
+    // A prompt command's CommandResult (submitted_turn) is not the end: the
+    // turn it queued runs next, and its events arrive on THIS stream. Stopping
+    // at the CommandResult drained them unseen -- and a caller re-attaching
+    // afterwards waited forever for a turn_completed already gone by.
+    bool following_turn = false;
     while (stream->Read(&event)) {
         if (!half_closed && event.has_confirmation_request()) {
             // Answered on the stream, mid-flight. The server's worker is blocked
@@ -538,11 +543,20 @@ grpc::Status SessionClient::RunCommand(
         bool done = false;
         if (!half_closed) {
             // CommandResult is the terminator here, the way TurnCompletedEvent
-            // is for a turn: a confirming command emits at least one other event
-            // before it, so anything less specific would half-close too early.
+            // is for a turn -- unless it says a turn was submitted, which
+            // then ends at THAT turn's TurnCompletedEvent. A confirming
+            // command emits at least one other event before it, so anything
+            // less specific would half-close too early.
             // SessionEndedEvent terminals this stream too -- a killed session
             // will never produce the CommandResult.
-            done = !on_event(event) || event.has_command_result() || event.has_session_ended();
+            if (event.has_command_result() && event.command_result().submitted_turn()) {
+                following_turn = true;
+            }
+            const bool terminal =
+                event.has_session_ended() ||
+                (event.has_command_result() && !event.command_result().submitted_turn()) ||
+                (following_turn && event.has_turn_completed());
+            done = !on_event(event) || terminal;
         }
         if (done && !half_closed) {
             stream->WritesDone();
