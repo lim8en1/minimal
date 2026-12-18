@@ -20,10 +20,12 @@ inline constexpr std::chrono::milliseconds kDefaultTimeout = std::chrono::minute
 // Ceiling on a model-supplied timeout: a build is not `ls`, but the deadline
 // is the only hard bound on a session worker thread.
 inline constexpr std::chrono::milliseconds kDefaultMaxTimeout = std::chrono::minutes(10);
-// A background task never holds the worker, but nothing runs forever on the
-// operator's machine: bounded separately and generously; a task given no
-// timeout gets this.
-inline constexpr std::chrono::milliseconds kDefaultBackgroundMaxTimeout = std::chrono::minutes(10);
+// A background task never holds the worker, so it is bounded by what the work
+// needs, not by a worker's patience: a long build, a test suite, a headless
+// agent reviewing a large change all legitimately run for hours, and killing
+// them at minutes throws the work away. Still bounded -- nothing runs forever
+// on the operator's machine. A task given no timeout gets this.
+inline constexpr std::chrono::milliseconds kDefaultBackgroundMaxTimeout = std::chrono::hours(6);
 // Live background tasks per session: a dev server, a watcher, a long build at
 // once; past it the model is told, not queued.
 inline constexpr int kDefaultMaxBackgroundTasks = 4;
