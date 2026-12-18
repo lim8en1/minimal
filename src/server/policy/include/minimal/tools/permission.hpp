@@ -131,6 +131,9 @@ struct ToolRule {
     // match the canonical ABSOLUTE path. Folded most-restrictively over
     // `call` when an invocation's path is outside the project root.
     std::optional<ModeRule> outside;
+    // The subject is a command line matched stage by stage (bash): what the
+    // allow-only permissions section explains about pipelines and redirects.
+    bool staged = false;
 };
 
 // What ToolExecutor consults for every tool no plugin permission MODEL

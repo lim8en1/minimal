@@ -107,4 +107,15 @@ nlohmann::json DescribeStandardSlice(const PermissionSpec& spec);
 // One line per tool for `/permissions`: "read=allow (tools-fs default), 2 patterns".
 std::vector<std::string> DescribeRules(const std::unordered_map<std::string, ToolRule>& rules);
 
+// The permissions section of an allow-only session's system prompt: what each
+// of `keys` (the permission keys of the tools the model sees) may do, ask
+// folded to deny as AllowOnly folds it. Nobody can answer a prompt there, so
+// a model that learns the edges by being denied spends its turns on it -- a
+// review-lead retried a denied command in variation after variation. Tools a
+// permission model claims are left to `model_lines` (one per model, its
+// Describe). `narrowed`: an operator-only floor or a parent ceiling may deny
+// more than these rules say.
+std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
+                              const std::vector<std::string>& model_lines, bool narrowed);
+
 }  // namespace minimal::tools

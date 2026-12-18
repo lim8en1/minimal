@@ -48,8 +48,9 @@ harness runs a research agent, an ops assistant, or something else.
   triggered from context occupancy and streamed incrementally.
 - **Local and single-user.** One server per machine, shared by every client;
   sessions persist in SQLite and survive client disconnects. Clients are a
-  C++/FTXUI terminal UI and a headless one-turn mode (`minimal -p`) over the
-  same gRPC interface.
+  C++/FTXUI terminal UI and a headless mode (`minimal -p`: a prompt, run until
+  the session is idle, the last turn's output printed) over the same gRPC
+  interface.
 
 Architecture and design decisions: [ARCHITECTURE.md](ARCHITECTURE.md) ·
 Extensibility: [docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md) ·
@@ -81,7 +82,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 
 | Flag | Description |
 |---|---|
-| `-p, --print PROMPT` | headless: run until the session is idle; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
+| `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
 | `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
 | `--peek SESSION_ID` | watch a running session's events (`text` or `jsonl`) without taking part: no turn, no prompt answers, and leaving only detaches; stops at the next `turn_completed`, or with `--follow` when the session ends; never starts a server |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |

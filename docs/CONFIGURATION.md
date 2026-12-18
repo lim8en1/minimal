@@ -550,7 +550,11 @@ narrow**, then the run mode and the answerers, in this order:
   parent;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
-  touching a deny), `allow-only` turns ask into deny;
+  touching a deny), `allow-only` turns ask into deny. An `allow-only`
+  session (every `minimal -p` run without `--dangerously-bypass`) also gets a
+  `# Permissions` section in its system prompt, generated from these same
+  rules: what each offered tool may do, so the model does not find the edges
+  by being denied;
 - then a `core.pre_tool_use` hook may veto, a session grant may answer an
   ask, then the advisor, and last the human.
 
@@ -1174,11 +1178,12 @@ shows through.
   plugin provides, or a member it does not know, warns at startup.
 - **`tool_config:`** — per-tool/per-plugin configuration, a map of
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
-  (`Tool::config_namespace()`; currently `python` for the tools-python
-  plugin). Structural: never passed through to the provider. A namespace no
+  (`Tool::config_namespace()`: `python` for the tools-python plugin, `node`
+  for the node plugin's `input_schema`/`output_schema`). Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its
-  slice's schema — see the tools-python section below for the `python` slice.
+  slice's schema — see the tools-python section below for the `python` slice
+  and [docs/PLUGINS.md](PLUGINS.md) for `node`.
 - **Project-local presets** (loaded only for trusted directories — see
   `project_local.*`) — a session's project root (walked up to the
   enclosing git worktree root, `ProjectDirs`) is searched for
