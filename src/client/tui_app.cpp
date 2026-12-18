@@ -179,7 +179,7 @@ int TuiApp::Connect() {
     if (!trust_root.empty()) {
         const auto status = client_->PluginCall(
             "trust", "status", nlohmann::json{{"project_root", trust_root}}.dump());
-        if (status.status.ok()) startup_trust_ = TrustQuestionFrom(status.json_payload);
+        if (status.status.ok()) startup_trust_ = TrustQuestionFrom(status.payload);
     }
     return kOk;
 }
@@ -1196,7 +1196,7 @@ void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
     if (chosen != "yes" && chosen != "no") return;
     const auto answer = client_->PluginCall(
         "trust", "decide", nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump());
-    const auto doc = nlohmann::json::parse(answer.json_payload, nullptr, /*allow_exceptions=*/false);
+    const auto doc = nlohmann::json::parse(answer.payload, nullptr, /*allow_exceptions=*/false);
     std::string problem;
     if (!answer.status.ok()) {
         problem = answer.status.error_message();

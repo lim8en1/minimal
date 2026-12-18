@@ -284,3 +284,64 @@ TEST_CASE("Pop blocks until an event or a close, then drains before exhausting",
     CHECK(broadcaster.Pop(sub) == std::nullopt);
 }
 
+
+// --- observers (core.session_events) ------------------------------------------
+
+TEST_CASE("an observer never takes the backlog the first stream replays", "[broadcaster]") {
+    EventBroadcaster broadcaster{"s1"};
+    broadcaster.Publish(Text("s1", "before"));   // nobody attached: backlog
+    auto watcher = broadcaster.SubscribeObserver();
+    broadcaster.Publish(Text("s1", "during"));   // still nobody attached: backlog too
+
+    // The first real stream replays everything, as if no watcher existed.
+    auto stream = Subscribe(broadcaster);
+    auto first = broadcaster.TryPop(stream);
+    REQUIRE(first.has_value());
+    CHECK_FALSE(first->has_resync_required());
+    CHECK(first->stream_event().text_delta().text() == "before");
+    auto second = broadcaster.TryPop(stream);
+    REQUIRE(second.has_value());
+    CHECK(second->stream_event().text_delta().text() == "during");
+
+    // The watcher: told it joined late, then only what came after it.
+    auto notice = broadcaster.TryPop(watcher);
+    REQUIRE(notice.has_value());
+    REQUIRE(notice->has_resync_required());
+    CHECK(notice->resync_required().reason() == "late_attach");
+    auto seen = broadcaster.TryPop(watcher);
+    REQUIRE(seen.has_value());
+    CHECK(seen->stream_event().text_delta().text() == "during");
+    CHECK_FALSE(broadcaster.TryPop(watcher).has_value());
+    CHECK(broadcaster.subscriber_count() == 1);   // watchers are not streams
+}
+
+TEST_CASE("an observer sees live events beside the streams, and ends with the session",
+          "[broadcaster]") {
+    EventBroadcaster broadcaster{"s1"};
+    auto stream = Subscribe(broadcaster);
+    auto watcher = broadcaster.SubscribeObserver();
+    (void)broadcaster.TryPop(watcher);   // the late_attach notice
+    broadcaster.Publish(Text("s1", "x"));
+    CHECK(broadcaster.TryPop(stream)->stream_event().text_delta().text() == "x");
+    CHECK(broadcaster.TryPop(watcher)->stream_event().text_delta().text() == "x");
+
+    // PopFor: a timeout is not an end; a closed queue is.
+    bool ended = true;
+    CHECK_FALSE(broadcaster.PopFor(watcher, std::chrono::milliseconds(10), ended).has_value());
+    CHECK_FALSE(ended);
+    broadcaster.CloseAll();
+    CHECK_FALSE(broadcaster.PopFor(watcher, std::chrono::milliseconds(10), ended).has_value());
+    CHECK(ended);
+}
+
+TEST_CASE("an unsubscribed observer gets nothing more", "[broadcaster]") {
+    EventBroadcaster broadcaster{"s1"};
+    auto watcher = broadcaster.SubscribeObserver();
+    broadcaster.Unsubscribe(watcher);
+    broadcaster.Publish(Text("s1", "after"));
+    bool ended = false;
+    (void)broadcaster.PopFor(watcher, std::chrono::milliseconds(10), ended);   // the notice
+    CHECK_FALSE(broadcaster.PopFor(watcher, std::chrono::milliseconds(10), ended).has_value());
+    CHECK(ended);
+    CHECK(broadcaster.backlog_size() == 1);   // the event went where it would have gone
+}

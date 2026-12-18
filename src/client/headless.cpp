@@ -1,5 +1,5 @@
-// The non-interactive client: `minimal -p` (one turn, JSONL on stdout),
-// `minimal --peek` (watch a running session) and `minimal --list-sessions`.
+// The non-interactive client: `minimal -p` (one turn, JSONL on stdout) and
+// `minimal --list-sessions`.
 
 #include "client_entry.hpp"
 
@@ -127,8 +127,7 @@ void CloseCancelPipe() {
 // One event, in the chosen output format. jsonl prints every event; text and
 // result modes keep stdout for the output and send the reason a run failed (a
 // rejected prompt, a provider error) to stderr instead of losing it behind a
-// bare exit code. Shared by -p and --peek, so a watched run reads exactly like
-// the run itself.
+// bare exit code. Shared by the direct turn and a command's submitted one.
 void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool result_only) {
     if (jsonl) {
         // One JSON value per line, so the stream stays parseable
@@ -145,8 +144,7 @@ void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool resu
     }
 }
 
-// How a turn ended, as its events report it: the exit code's inputs, which -p
-// and --peek derive the same way from the same stream.
+// How a turn ended, as its events report it: the exit code's inputs.
 struct TurnOutcome {
     int exit_code = kOk;
     bool saw_error = false;
@@ -519,88 +517,6 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     }
 
     return finish(status);
-}
-
-// --- --peek -------------------------------------------------------------------
-//
-// A read-only window on a session another client runs (a `-p` in another
-// shell, a TUI tab): the events -p would print, from an observer attach that
-// writes nothing after naming the session -- no turn, no prompt answers, no
-// cancel. Leaving is a bare stream close, which the server treats as a detach,
-// so Ctrl-C needs no handler and the watched run never notices.
-
-int RunPeek(const HeadlessOptions& options) {
-    const std::string target =
-        options.server.empty() ? minimal::client::DefaultServerTarget() : options.server;
-    // Never spawn: a server this call started could not be running the session.
-    const auto connected =
-        ConnectOrReport(target, /*autospawn=*/false, options.allow_version_mismatch);
-    if (!connected) return kUnavailable;
-    SessionClient& client = *connected;
-    const auto role = SessionClient::AttachRole::kObserver;
-
-    TurnOutcome outcome;
-    // Children are followed only for jsonl, the format that carries their
-    // session_id; text mode names them on stderr, like -p. Only children
-    // started while watching are announced -- ones already running are not.
-    std::vector<std::thread> child_watches;
-    const auto status = client.Attach(
-        options.peek_session_id,
-        [&](const minimal::v1::ServerEvent& event) {
-            PrintTurnEvent(event, options.jsonl, /*result_only=*/false);
-            if (event.has_resync_required() && !options.jsonl) {
-                // A hole in what stdout shows; the transcript has the rest.
-                std::fputs(event.resync_required().reason() == "late_attach"
-                               ? "[joined mid-run: earlier output is in the transcript]\n"
-                               : "[events dropped: missing output is in the transcript]\n",
-                           stderr);
-            }
-            if (event.has_subagent_started()) {
-                const std::string child_id = event.subagent_started().child_session_id();
-                if (!options.jsonl) {
-                    std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
-                } else {
-                    child_watches.emplace_back([&client, child_id, role] {
-                        client.Attach(
-                            child_id,
-                            [](const minimal::v1::ServerEvent& child_event) {
-                                PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
-                                return !(child_event.has_turn_completed() ||
-                                         child_event.has_session_ended());
-                            },
-                            role);
-                    });
-                }
-            }
-            outcome.Observe(event);
-            if (event.has_session_ended()) return false;
-            if (!event.has_turn_completed()) return true;
-            // One turn's worth by default; --follow keeps going, a line break
-            // apart in text mode so turns do not run together.
-            if (options.follow && !options.jsonl) std::fputc('\n', stdout);
-            return options.follow;
-        },
-        role);
-    for (auto& thread : child_watches) {
-        if (thread.joinable()) thread.join();
-    }
-    if (!options.jsonl) std::fputc('\n', stdout);
-
-    if (status.error_code() == grpc::StatusCode::NOT_FOUND) {
-        std::fprintf(stderr,
-                     "session %s is not running (--peek watches live sessions; "
-                     "--resume opens a stored one)\n",
-                     options.peek_session_id.c_str());
-        return kUnavailable;
-    }
-    if (!status.ok()) {
-        std::fprintf(stderr, "stream ended with an error: %s\n", status.error_message().c_str());
-        return kUnavailable;
-    }
-    // --follow watches until the session ends: that end is what it waited for,
-    // and no single turn's outcome speaks for the whole session.
-    if (options.follow) return kOk;
-    return outcome.Verdict(options.jsonl).value_or(outcome.exit_code);
 }
 
 // --- --list-sessions ---------------------------------------------------------

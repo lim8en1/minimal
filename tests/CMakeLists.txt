@@ -39,6 +39,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/commands-md/commands_md_parse.cpp"
     commands_md_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/message_tool.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/peek/peek_endpoint.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/peek/peek_text.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/session_search_tool.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message/session_directory.cpp"
     token_accounting_test.cpp
@@ -88,6 +90,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     mcps_config_test.cpp
     channels_config_test.cpp
     signals_message_test.cpp
+    peek_test.cpp
     mcp_naming_test.cpp
     mcp_tool_test.cpp
     mcp_connection_test.cpp
@@ -472,6 +475,7 @@ target_include_directories(minimal_tests PRIVATE
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist"
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message"
+    "${CMAKE_SOURCE_DIR}/plugins/server/peek"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search"
     "${CMAKE_SOURCE_DIR}/plugins/server/tool-ask"
     "${CMAKE_SOURCE_DIR}/plugins/server/session-titler"

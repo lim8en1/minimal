@@ -47,6 +47,7 @@
 // lock order is set -> subscriber only, never the reverse.
 
 #include <condition_variable>
+#include <chrono>
 #include <cstddef>
 #include <deque>
 #include <memory>
@@ -92,6 +93,15 @@ public:
     // the stream's writer thread pops from.
     Handle Subscribe();
 
+    // Attaches a WATCHER (core.session_events): it receives every event
+    // published from now on, after a ResyncRequiredEvent("late_attach") --
+    // it has missed what came before -- and it is invisible to the attach
+    // semantics: it never takes or empties the backlog, never counts as the
+    // first subscriber, and its presence does not stop the backlog from
+    // filling while no stream is attached. So watching a session cannot
+    // starve the tab that attaches to it next. Unsubscribe and Pop as for a
+    // stream.
+    Handle SubscribeObserver();
     // Detaches one stream. Idempotent; safe for a handle from an already-
     // closed broadcaster. The subscriber's queue is closed drain-first, so a
     // writer parked in Pop unwinds after delivering whatever it still holds.
@@ -117,6 +127,10 @@ public:
     // subscriber's queue is closed AND drained (nullopt = no more, ever).
     std::optional<v1::ServerEvent> Pop(const Handle& handle);
 
+    // Pop waiting at most `wait`: nullopt on timeout, and also once the queue
+    // is closed and drained -- which sets `ended`.
+    std::optional<v1::ServerEvent> PopFor(const Handle& handle, std::chrono::milliseconds wait,
+                                          bool& ended);
     // Non-blocking variant, for tests and any consumer that polls.
     std::optional<v1::ServerEvent> TryPop(const Handle& handle);
 
@@ -165,6 +179,7 @@ private:
 
     mutable std::mutex set_mutex_;
     std::vector<Handle> subscribers_;
+    std::vector<Handle> observers_;   // SubscribeObserver: a copy of each event
     std::deque<QueuedEvent> backlog_;
     std::size_t backlog_bytes_ = 0;
     bool backlog_latched_ = false;

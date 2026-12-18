@@ -21,6 +21,7 @@ minimal/agent/mention_resolver.hpp
 minimal/agent/session_observer_registry.hpp
 minimal/agent/session_observer.hpp
 minimal/agent/session_support_service.hpp
+minimal/agent/session_event_service.hpp
 minimal/commands/command_context.hpp
 minimal/commands/command_registry.hpp
 minimal/commands/command.hpp

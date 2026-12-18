@@ -4,9 +4,11 @@
 // the TUI's go, so they work beside a live session; loading the plugins in a
 // process of its own cannot, because the running server holds plugins.db.
 //
-// Payloads are plugin-owned JSON, printed exactly as the server sent them,
-// one per line -- core transports them and reads none (a plugin's keep-alive
-// lines included; a script filters what it does not want).
+// Payloads are the plugin's -- JSON, or text a method offers for a shell
+// (peek's "format": "text") -- printed exactly as the server sent them; core
+// transports them and reads none (a plugin's keep-alive lines included; a
+// script filters what it does not want). A payload that does not end a line
+// gets a newline, so JSON comes out one per line and text as written.
 
 #include "client_entry.hpp"
 
@@ -24,11 +26,13 @@ namespace {
 
 constexpr const char* kRpcUsage =
     "usage: minimal plugin call <plugin> <method> [<json>]       one call; prints the answer\n"
-    "       minimal plugin subscribe <plugin> <method> [<json>]  prints each push, one per line,\n"
+    "       minimal plugin subscribe <plugin> <method> [<json>]  prints each push as sent (a\n"
+    "                                                            newline ends one that does not),\n"
     "                                                            until the server ends it\n";
 
 bool PrintLine(const std::string& payload) {
-    const std::string line = payload + "\n";
+    const std::string line =
+        payload.empty() || payload.back() != '\n' ? payload + "\n" : payload;
     return std::fwrite(line.data(), 1, line.size(), stdout) == line.size() &&
            std::fflush(stdout) == 0;
 }
@@ -66,7 +70,7 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
                          result.status.error_message().c_str());
             return kRefused;
         }
-        PrintLine(result.json_payload);
+        PrintLine(result.payload);
         return kOk;
     }
 
