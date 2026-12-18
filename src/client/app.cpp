@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
             return kUsage;
         case minimal::client::ParsedArgs::Action::Headless:
         case minimal::client::ParsedArgs::Action::ListSessions:
+        case minimal::client::ParsedArgs::Action::Peek:
         case minimal::client::ParsedArgs::Action::Tui:
             break;
     }
@@ -107,6 +108,9 @@ int main(int argc, char** argv) {
 
         if (parsed.action == minimal::client::ParsedArgs::Action::Headless) {
             return minimal::client::app::RunHeadless(parsed.headless);
+        }
+        if (parsed.action == minimal::client::ParsedArgs::Action::Peek) {
+            return minimal::client::app::RunPeek(parsed.headless);
         }
         if (parsed.action == minimal::client::ParsedArgs::Action::ListSessions) {
             return minimal::client::app::RunListSessions(parsed.headless);

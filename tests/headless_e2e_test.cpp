@@ -920,3 +920,245 @@ TEST_CASE("the session titler renames a fresh session after its first turn",
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(fixture.provider_attempts->load() == 3);
 }
+
+// --- --peek: an observer attach -----------------------------------------------
+//
+// `minimal --peek` is SessionClient::Attach with AttachRole::kObserver, from a
+// second client, onto a session another client is running. What it promises:
+// it sees the run from where it joined (told so by resync_required), its
+// leaving is a detach the run never notices, and it answers nothing.
+
+namespace {
+
+// Parks the turn in a tool until the test opens it: the run is provably
+// mid-turn while the observer attaches, and the observer's own first event is
+// what opens it (the attach is provably live by then). The cap keeps a broken
+// attach a failed assertion rather than a hang.
+class PeekGateTool : public tools::Tool {
+public:
+    explicit PeekGateTool(std::shared_ptr<std::atomic<bool>> open) : open_(std::move(open)) {
+        spec_.name = "gate";
+        spec_.category = tools::ToolCategory::ReadOnly;
+        spec_.definition.name = spec_.name;
+        spec_.definition.description = "parks until the test opens it";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!open_->load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(5ms);
+        }
+        return tools::ToolResult{false, "gate opened"};
+    }
+
+private:
+    std::shared_ptr<std::atomic<bool>> open_;
+    tools::ToolSpec spec_;
+};
+
+// Asks through the plugin prompt broker and records how the ask ended.
+class PeekAskTool : public tools::Tool {
+public:
+    explicit PeekAskTool(std::shared_ptr<std::atomic<int>> outcome) : outcome_(std::move(outcome)) {
+        spec_.name = "asker";
+        spec_.category = tools::ToolCategory::ReadOnly;
+        spec_.definition.name = spec_.name;
+        spec_.definition.description = "asks the user one thing";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        if (!ctx.prompt_user) return tools::ToolResult{true, "no broker"};
+        const auto result = ctx.prompt_user(tools::PromptRequest{"ask", {{"q", "ok?"}}});
+        outcome_->store(static_cast<int>(result.outcome));
+        return tools::ToolResult{false, "asked"};
+    }
+
+private:
+    std::shared_ptr<std::atomic<int>> outcome_;
+    tools::ToolSpec spec_;
+};
+
+client::SessionClient::CreateOptions PeekSessionOptions(const HeadlessFixture& fixture) {
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    return options;
+}
+
+}  // namespace
+
+TEST_CASE("a peek joins a running turn mid-way and sees the rest of it", "[headless][peek]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::ToolUseResponse("t1", "gate", nlohmann::json::object()), {});
+    fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    fixture.tools.Register(std::make_unique<PeekGateTool>(open));
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(PeekSessionOptions(fixture));
+    REQUIRE(created.status.ok());
+
+    std::string owner_text;
+    grpc::Status owner_status;
+    std::thread owner([&] {
+        owner_status = fixture.client->RunTurn(created.session_id, "go",
+                                               [&](const v1::ServerEvent& event) {
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                owner_text += event.stream_event().text_delta().text();
+            }
+            return true;
+        });
+    });
+    while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
+        std::this_thread::sleep_for(2ms);
+    }
+
+    // A second client, as a second process would be.
+    client::SessionClient peeker(rpc::SocketTarget(fixture.socket));
+    REQUIRE(peeker.WaitForConnected(5s));
+    std::string resync_reason, peek_text;
+    bool peek_completed = false;
+    const auto peek_status = peeker.Attach(
+        created.session_id,
+        [&](const v1::ServerEvent& event) {
+            open->store(true);
+            if (event.has_resync_required() && resync_reason.empty()) {
+                resync_reason = event.resync_required().reason();
+            }
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                peek_text += event.stream_event().text_delta().text();
+            }
+            if (event.has_turn_completed()) peek_completed = true;
+            return !event.has_turn_completed();
+        },
+        client::SessionClient::AttachRole::kObserver);
+    owner.join();
+
+    CHECK(peek_status.ok());
+    CHECK(resync_reason == "late_attach");  // told it joined mid-run
+    CHECK(peek_text == "done");
+    CHECK(peek_completed);
+    CHECK(owner_status.ok());
+    CHECK(owner_text == "done");
+}
+
+TEST_CASE("a peek that leaves mid-turn detaches: the run never notices", "[headless][peek]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::ToolUseResponse("t1", "gate", nlohmann::json::object()), {});
+    fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
+    auto open = std::make_shared<std::atomic<bool>>(false);
+    fixture.tools.Register(std::make_unique<PeekGateTool>(open));
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(PeekSessionOptions(fixture));
+    REQUIRE(created.status.ok());
+
+    v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
+    std::string owner_text;
+    grpc::Status owner_status;
+    std::thread owner([&] {
+        owner_status = fixture.client->RunTurn(created.session_id, "go",
+                                               [&](const v1::ServerEvent& event) {
+            if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+                owner_text += event.stream_event().text_delta().text();
+            }
+            if (event.has_turn_completed()) stop = event.turn_completed().stop_reason();
+            return true;
+        });
+    });
+    while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
+        std::this_thread::sleep_for(2ms);
+    }
+
+    {
+        client::SessionClient peeker(rpc::SocketTarget(fixture.socket));
+        REQUIRE(peeker.WaitForConnected(5s));
+        // Leaves on its first event, while the turn is parked in the gate.
+        const auto peek_status = peeker.Attach(
+            created.session_id, [](const v1::ServerEvent&) { return false; },
+            client::SessionClient::AttachRole::kObserver);
+        CHECK(peek_status.ok());
+    }
+    open->store(true);
+    owner.join();
+
+    CHECK(owner_status.ok());
+    CHECK(stop == v1::STOP_REASON_END_TURN);
+    CHECK(owner_text == "done");
+    CHECK(fixture.sessions->Find(created.session_id) != nullptr);  // still live
+}
+
+TEST_CASE("a peek answers no prompt: the run's owner does", "[headless][peek]") {
+    HeadlessFixture fixture;
+    fixture.Script(testing::ToolUseResponse("t1", "asker", nlohmann::json::object()), {});
+    fixture.Script(testing::TextResponse("done"), TextStream("done", llm::StopReason::EndTurn));
+    auto outcome = std::make_shared<std::atomic<int>>(-1);
+    fixture.tools.Register(std::make_unique<PeekAskTool>(outcome));
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(PeekSessionOptions(fixture));
+    REQUIRE(created.status.ok());
+
+    // The owner is a raw stream, like a TUI tab: it holds the prompt open
+    // (SessionClient's headless paths would answer it UNAVAILABLE at once).
+    auto stub = v1::SessionService::NewStub(
+        grpc::CreateChannel(rpc::SocketTarget(fixture.socket), grpc::InsecureChannelCredentials()));
+    grpc::ClientContext owner_context;
+    auto owner = stub->OpenSession(&owner_context);
+    v1::ClientEvent turn;
+    turn.set_session_id(created.session_id);
+    turn.mutable_chat_turn()->set_text("go");
+    REQUIRE(owner->Write(turn));
+
+    std::atomic<bool> peek_saw_prompt{false};
+    std::thread peek_thread([&] {
+        client::SessionClient peeker(rpc::SocketTarget(fixture.socket));
+        if (!peeker.WaitForConnected(5s)) return;  // no REQUIRE off the main thread
+        peeker.Attach(
+            created.session_id,
+            [&](const v1::ServerEvent& event) {
+                if (event.has_plugin_prompt()) peek_saw_prompt.store(true);
+                return !event.has_turn_completed();
+            },
+            client::SessionClient::AttachRole::kObserver);
+    });
+
+    // The owner answers only after the peek has had the prompt in hand: a
+    // participant attach would have answered UNAVAILABLE first.
+    v1::ServerEvent event;
+    bool completed = false;
+    while (!completed && owner->Read(&event)) {
+        if (event.has_plugin_prompt()) {
+            const auto deadline = std::chrono::steady_clock::now() + 5s;
+            while (!peek_saw_prompt.load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(5ms);
+            }
+            std::this_thread::sleep_for(50ms);
+            v1::ClientEvent answer;
+            answer.set_session_id(created.session_id);
+            auto* response = answer.mutable_plugin_prompt_response();
+            response->set_request_id(event.plugin_prompt().request_id());
+            response->set_outcome(v1::PROMPT_OUTCOME_ANSWERED);
+            response->set_answer_json("\"yes\"");
+            REQUIRE(owner->Write(answer));
+        }
+        completed = event.has_turn_completed();
+    }
+    owner->WritesDone();
+    while (owner->Read(&event)) {
+    }
+    CHECK(owner->Finish().ok());
+    peek_thread.join();
+
+    CHECK(peek_saw_prompt.load());
+    CHECK(outcome->load() == static_cast<int>(tools::PromptOutcome::Answered));
+}
+
+TEST_CASE("a peek at a session that is not running is NOT_FOUND", "[headless][peek]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    const auto status = fixture.client->Attach(
+        "no-such-session", [](const v1::ServerEvent&) { return true; },
+        client::SessionClient::AttachRole::kObserver);
+    CHECK(status.error_code() == grpc::StatusCode::NOT_FOUND);
+}
