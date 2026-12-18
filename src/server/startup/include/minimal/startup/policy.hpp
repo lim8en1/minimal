@@ -4,6 +4,7 @@
 // derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <chrono>
 #include <cstddef>
 
 namespace minimal::startup {
@@ -16,5 +17,11 @@ inline constexpr std::size_t kPatternRuleCountWarning = 200;
 // refusal: past it the task has outgrown the harness (ARCHITECTURE.md,
 // "Subagents"), but that is the operator's call.
 inline constexpr int kSubagentLimitWarning = 8;
+
+// How long the server may take from start to listening before it exits
+// (startup_deadline.hpp). A cold start takes seconds; a spawning client gives
+// up at 25 s (client policy kServerStartupTimeout). This is well past both: it
+// only ends a process that is stuck, so a slow manual start is never killed.
+inline constexpr std::chrono::seconds kStartupDeadline{60};
 
 }  // namespace minimal::startup
