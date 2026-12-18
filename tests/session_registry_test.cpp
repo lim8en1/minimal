@@ -862,7 +862,7 @@ TEST_CASE("project context is loaded from the session's project_root into the sy
     fixture.config.WriteDefaults();
     // The project-context plugin's contributor, as the loader would register it.
     agent::ContextContributorRegistry contributors(common::DefaultLogger());
-    contributors.Register(project_context::MakeProjectContextContributor({}));
+    contributors.Register(project_context::MakeProjectContextContributor({}, nullptr));
     fixture.context_contributors = &contributors;
     fixture.Build();
 
@@ -891,7 +891,7 @@ TEST_CASE("project context falls back to CLAUDE.md and skips empty files",
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     agent::ContextContributorRegistry contributors(common::DefaultLogger());
-    contributors.Register(project_context::MakeProjectContextContributor({}));
+    contributors.Register(project_context::MakeProjectContextContributor({}, nullptr));
     fixture.context_contributors = &contributors;
     fixture.Build();
 
@@ -930,7 +930,7 @@ TEST_CASE("project context is absent without the plugin or when no candidate fil
     }
     SECTION("the plugin is there, but the project has neither file") {
         agent::ContextContributorRegistry contributors(common::DefaultLogger());
-        contributors.Register(project_context::MakeProjectContextContributor({}));
+        contributors.Register(project_context::MakeProjectContextContributor({}, nullptr));
         fixture.context_contributors = &contributors;
         fixture.Build();
         auto session = fixture.registry->Create(Params("s1"));
@@ -1040,6 +1040,37 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     const std::string& system = *requests[0].system;
     CHECK(system.rfind("You are a build agent.", 0) == 0);
     CHECK(system.find("## Memory\nremembered fact") != std::string::npos);
+}
+
+TEST_CASE("a preset's context_contributors narrows the sections its session gets",
+          "[session_registry][context]") {
+    // A node preset's contract must not depend on which plugins happen to
+    // contribute context: `enable: []` keeps every plugin section out.
+    struct Contributor final : agent::ContextContributor {
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest&) override {
+            asked = true;
+            return agent::ContextSection{"Memory", "remembered fact"};
+        }
+        bool asked = false;
+    };
+
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/build.md",
+                         "---\nname: build\nmodel: main/test-model\n"
+                         "context_contributors: {enable: []}\n---\nYou are a build agent.\n");
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    contributors.SetAttribution("memory");
+    auto contributor = std::make_shared<Contributor>();
+    contributors.Register(contributor);
+    contributors.ClearAttribution();
+    fixture.context_contributors = &contributors;
+    fixture.Build();
+
+    auto session = fixture.registry->Create(Params("s1"));
+    REQUIRE(session != nullptr);
+    // Filtered before the contributor runs: an excluded plugin does no work.
+    CHECK_FALSE(contributor->asked);
 }
 
 // --- Project trust notice ------------------------------------------------------

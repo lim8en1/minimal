@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/tools/permission.hpp"
 
@@ -103,6 +104,10 @@ struct AgentPresetFrontmatter {
     // key, so it can never leak into extra_parameters and reach the provider
     // as a request parameter.
     nlohmann::json tool_config = nlohmann::json::object();
+    // `context_contributors: {enable: [...]} | {disable: [...]}`: which
+    // plugins' context sections this preset's sessions get (narrowing only;
+    // see config::ContextContributorSelection). Absent = the operator's set.
+    config::ContextContributorSelection context_contributors;
 };
 
 // Pure. Throws std::runtime_error on a missing `name`, a `model` that is not

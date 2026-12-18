@@ -118,6 +118,11 @@ struct AgentPreset {
     std::optional<int> steps;
     // `tool_choice: required` (AgentPresetFrontmatter::tool_choice_required).
     bool tool_choice_required = false;
+    // `context_contributors` (AgentPresetFrontmatter::context_contributors).
+    // Applied once, when the session's context is assembled with the preset
+    // it starts with: the context is frozen for the prompt cache, so a
+    // mid-session /agent does not re-filter it.
+    config::ContextContributorSelection context_contributors;
 
     // Set for any session with a non-null parent_session_id. Drives the
     // unconditional exclusion of the subagent-spawn tool -- see

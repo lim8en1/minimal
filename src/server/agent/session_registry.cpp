@@ -376,7 +376,8 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
                 request.tool_keys.emplace_back(registries_.tools->PermissionKeyFor(definition.name));
             }
         }
-        sections = registries_.context_contributors->RenderSections(request);
+        sections =
+            registries_.context_contributors->RenderSections(request, preset.context_contributors);
     }
     if (!params.signal_context.empty()) {
         sections.push_back({kSignalContextPriority, std::move(params.signal_context)});

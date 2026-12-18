@@ -50,7 +50,7 @@ void ContextContributorRegistry::Configure(ContextContributorSettings settings) 
 }
 
 std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
-    const ContextRequest& request) const {
+    const ContextRequest& request, const ContextContributorSelection& selection) const {
     // Snapshot under the lock, call outside it: a contributor is plugin code
     // and may take its own locks; holding ours across it would serialize every
     // session creation behind the slowest contributor for no benefit.
@@ -62,12 +62,29 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         settings = settings_;
     }
 
+    // Not fatal: a preset may name a plugin this server does not run, and
+    // still means the rest of its list.
+    const auto warn_unknown = [&](const std::vector<std::string>& names) {
+        for (const auto& name : names) {
+            const bool known = std::any_of(entries.begin(), entries.end(),
+                                           [&](const Entry& entry) { return entry.plugin == name; });
+            if (!known) {
+                logger_.warn("session {}: preset '{}' names context contributor '{}', which no "
+                             "running plugin registered",
+                             request.session_id, request.preset_name, name);
+            }
+        }
+    };
+    if (selection.enable) warn_unknown(*selection.enable);
+    warn_unknown(selection.disable);
+
     std::vector<RenderedContextSection> out;
     for (const auto& entry : entries) {
         if (std::find(settings.disabled.begin(), settings.disabled.end(), entry.plugin) !=
             settings.disabled.end()) {
             continue;
         }
+        if (!selection.Allows(entry.plugin)) continue;
         std::optional<ContextSection> section;
         try {
             section = entry.contributor->Contribute(request);
@@ -99,8 +116,9 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
     return out;
 }
 
-std::string ContextContributorRegistry::Render(const ContextRequest& request) const {
-    return JoinContextSections(RenderSections(request));
+std::string ContextContributorRegistry::Render(const ContextRequest& request,
+                                              const ContextContributorSelection& selection) const {
+    return JoinContextSections(RenderSections(request, selection));
 }
 
 std::string JoinContextSections(std::vector<RenderedContextSection> sections) {
