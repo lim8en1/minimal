@@ -3,8 +3,8 @@ name: minimal-headless
 description: Run another minimal agent non-interactively (`minimal -p`) from the shell; read its output and exit code; resume its session.
 ---
 
-`minimal -p` runs one turn of a new top-level session on the shared local
-server. Not your subagent: it knows only its prompt and its project (the
+`minimal -p` runs a prompt in a new top-level session on the shared local
+server, until that session is idle. Not your subagent: it knows only its prompt and its project (the
 current directory -- `cd` there first). Write the prompt as a complete task.
 
 ```sh
@@ -21,12 +21,13 @@ only if the user asked for that.
 
 **Output.** text: stdout is the answer, `[session <id>]` on stderr. jsonl: one
 object per line with `type` and `session_id`: `session_created` first,
-`text_delta` (`text`), `error`, `turn_completed` last.
+`text_delta` (`text`), `error`, `turn_completed` per turn; `session_idle` last
+when the agent started detached work.
 
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
 refusal · 4 cancelled · 7 the agent reported failure (stderr) · 64 usage ·
 65 prompt rejected · 69 no server/session ended · 70 internal. Check the code
 before trusting the output.
 
-**Long runs** may outlast your shell timeout: raise it, or run detached with
-output redirected to a file.
+**Long runs** may outlast your shell timeout: raise it, or run detached. A
+run waits for the detached work its agent starts, so its output is complete.

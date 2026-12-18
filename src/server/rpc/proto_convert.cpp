@@ -317,6 +317,8 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 }
             } else if constexpr (std::is_same_v<T, agent::SessionEnded>) {
                 out.mutable_session_ended();
+            } else if constexpr (std::is_same_v<T, agent::SessionIdle>) {
+                out.mutable_session_idle();
             } else if constexpr (std::is_same_v<T, agent::SessionRewound>) {
                 auto* rewound = out.mutable_session_rewound();
                 rewound->set_truncated_to_seq(value.truncated_to_seq);
