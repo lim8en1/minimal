@@ -38,12 +38,15 @@ inline constexpr std::chrono::milliseconds kSpinnerFrameInterval{120};
 // The status bar's session-name column.
 inline constexpr std::size_t kStatusSessionColumnCap = 24;
 
-// A plugin view's data feed (checklist, cost): after its push subscription
+// A plugin view's data feed (checklist, tasks, cost): after its push subscription
 // fails it marks the cache stale and polls every poll interval for the
 // fallback period before subscribing again; consecutive failures double the
 // period up to the ceiling, so a server without the plugin is not hammered.
 inline constexpr std::chrono::milliseconds kPluginFeedPollInterval = std::chrono::seconds(3);
 inline constexpr std::chrono::milliseconds kPluginFeedFallbackPeriod = std::chrono::seconds(30);
 inline constexpr std::chrono::milliseconds kPluginFeedMaxFallbackPeriod = std::chrono::minutes(5);
+// A failing fallback poll is logged on the first failure and every this many
+// after: visible in the log, not a line per poll.
+inline constexpr int kPluginFeedLogEveryNthFailure = 10;
 
 }  // namespace minimal::client

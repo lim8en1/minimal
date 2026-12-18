@@ -267,7 +267,7 @@ private:
     std::vector<plugins::TabInfo> tabs_;
 };
 
-constexpr ChecklistFeed::Timing kFastTiming{20ms, 100ms, 400ms};
+const ChecklistFeed::Timing kFastTiming{20ms, 100ms, 400ms};
 
 // The get/list wire shape for the model tests.
 const char* kGetTwo = R"({"session_id":"s1","items":[

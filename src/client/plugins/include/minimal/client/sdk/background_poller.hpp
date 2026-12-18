@@ -1,7 +1,7 @@
 #pragma once
 
 // The mutex/cv/thread plumbing every background-polling client plugin needs
-// (cost-view's TotalsFeed, checklist-view's ChecklistFeed): a worker
+// (cost-view's TotalsFeed, the SDK's SessionFeed): a worker
 // thread that runs until told to stop, torn down with a bounded join rather
 // than detached (a detached worker would keep calling into ClientApi/
 // SessionClient while the poller's own destructor runs -- a shutdown UAF,
@@ -80,7 +80,7 @@ protected:
     }
 
     mutable std::mutex mtx_;
-    // mutable: derived pollers (TotalsFeed, ChecklistFeed) wake the worker
+    // mutable: derived pollers (TotalsFeed, SessionFeed) wake the worker
     // from a const render-path call on a tab switch.
     mutable std::condition_variable cv_;
     bool stop_ = false;
