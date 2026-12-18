@@ -28,10 +28,6 @@ constexpr const char* kRpcUsage =
     "       minimal plugin subscribe <plugin> <method> [<json>]  prints each push, one per line,\n"
     "                                                            until the server ends it\n";
 
-// `minimal plugin`'s own code for a refused operation (plugin_cli.hpp): the
-// plugin, method or payload was turned down.
-constexpr int kRefused = 1;
-
 bool PrintLine(const std::string& payload) {
     const std::string line = payload + "\n";
     return std::fwrite(line.data(), 1, line.size(), stdout) == line.size() &&
