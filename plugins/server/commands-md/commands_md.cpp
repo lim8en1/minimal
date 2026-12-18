@@ -519,9 +519,10 @@ public:
                 } else {
                     for (const auto& entry : source.argv) {
                         std::string piece;
-                        // allow_omit: an entry naming an unfilled optional is
-                        // OMITTED -- that is what "optional" means on a command
-                        // line. An entry naming something unknown is an error.
+                        // An entry naming an unfilled optional is OMITTED --
+                        // that is what "optional" means on a command line. A
+                        // {token} naming nothing known passes through as
+                        // literal text (SubstituteEntry's lenient rule).
                         if (SubstituteEntry(entry, values, unfilled, piece)) {
                             argv.push_back(std::move(piece));
                         }
