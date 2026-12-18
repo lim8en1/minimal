@@ -1219,6 +1219,34 @@ TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
     CHECK(llm::TextOf(last.messages.back()).starts_with(llm::kFinalRoundTag));
 }
 
+TEST_CASE("a cancelled final round reports the cancel, not the ceiling", "[agent_loop][cancel]") {
+    // hit_max_turns was set before the final call, so a cancel landing in it
+    // reported "hit the ceiling" -- a headless run exited 2, truncated,
+    // instead of 4. The cancel lands here from the final round's compaction,
+    // the last step before its provider call.
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    // Streamed, so the fake sees the cancelled sink and stops like a real
+    // provider: a partial response, stop reason Cancelled.
+    h.provider.PushResponse(TextResponse("never delivered"),
+                            {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}}});
+    auto compactor = [&h](std::span<const llm::Message>, llm::LlmProvider&,
+                          const agent::CompactionRequest&) {
+        h.cancel_flag = true;
+        return agent::CompactionResult{UserText("[summary]"), 0};
+    };
+    agent::AgentPreset preset;
+    preset.steps = 2;
+    h.Build(preset, agent::LoopConfig{.auto_compact = true, .compaction_trigger = FixedTrigger(10)},
+            compactor);
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.stop_reason == llm::StopReason::Cancelled);
+    CHECK_FALSE(result.hit_max_turns);
+}
+
 TEST_CASE("compaction fires past the threshold and never touches the store",
           "[agent_loop][compaction]") {
     Harness h;

@@ -111,6 +111,13 @@ public:
     // tools and for names nobody registered.
     std::string PluginOf(std::string_view permission_key) const;
 
+    // The permission key of `sibling`, a tool of the same plugin as the tool
+    // keyed `permission_key` (a Tool::rule_key_for answer): bare, or
+    // qualified ("plugin.name") when another plugin registers that name too
+    // -- the same rule every other key follows. Bare, it would resolve to
+    // whichever plugin's tool the policy keyed under the name.
+    std::string SiblingKey(std::string_view permission_key, std::string_view sibling) const;
+
     std::size_t size() const { return tools_.size(); }
 
     // --- Attribution, for collision reporting -------------------------------

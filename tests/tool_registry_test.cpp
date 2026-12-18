@@ -93,6 +93,24 @@ TEST_CASE("PermissionKeys reflect the live registry, not a hardcoded name list",
     CHECK(std::find(all.begin(), all.end(), "custom_search") != all.end());
 }
 
+TEST_CASE("SiblingKey qualifies a rule key only when the name is contested",
+          "[tool_registry][plugins]") {
+    // edit's `view` is ruled as `read`: when two plugins register `read`, the
+    // bare name would resolve to whichever one the policy keyed under it.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("tools-fs");
+    registry.Register(std::make_unique<FakeTool>("read"));
+    registry.Register(std::make_unique<FakeTool>("edit"));
+    registry.ClearAttribution();
+    CHECK(registry.SiblingKey("edit", "read") == "read");
+
+    registry.SetAttribution("other");
+    registry.Register(std::make_unique<FakeTool>("read"));
+    registry.ClearAttribution();
+    CHECK(registry.SiblingKey("edit", "read") == "tools-fs.read");
+    CHECK(registry.SiblingKey("tools-fs.edit", "read") == "tools-fs.read");
+}
+
 TEST_CASE("PluginOf names the plugin that owns a permission key",
           "[tool_registry][plugins]") {
     // What a permission prompt and the hook `plugin` label show: whose tool
