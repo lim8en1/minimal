@@ -116,8 +116,8 @@ struct AgentPreset {
     // run nobody is watching, a TUI tab. nullopt = unbounded. The last round
     // is for the answer (AgentLoop).
     std::optional<int> steps;
-    // `tool_choice: required` (AgentPresetFrontmatter::tool_choice_required).
-    bool tool_choice_required = false;
+    // `tool_choice:` (AgentPresetFrontmatter::tool_choice).
+    PresetToolChoice tool_choice = PresetToolChoice::Auto;
     // `context_contributors` (AgentPresetFrontmatter::context_contributors).
     // Applied once, when the session's context is assembled with the preset
     // it starts with: the context is frozen for the prompt cache, so a

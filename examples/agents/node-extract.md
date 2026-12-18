@@ -3,10 +3,11 @@ name: node-extract
 description: Pipeline node -- invoice OCR text in, typed total/currency out (JSON contracts).
 # A node is run by name (--agent node-extract), not picked interactively.
 hidden: true
-# The model may not end a round in prose: every request demands a tool call,
-# so the turn ends only through a valid submit_result, a report_failure, or
-# the turn ceiling.
-tool_choice: required
+# The turn ends only through a tool call: rounds are free, but a reply that
+# ends the turn in prose gets one reminder and one request that demands the
+# call -- a valid submit_result, a report_failure, or the turn ceiling.
+# (`required` demands a call on every request instead.)
+tool_choice: final
 # report_failure is the honest exit when the text holds no total: the run
 # fails with the reason (headless exit 7) instead of inventing a number.
 tools: [submit_result, report_failure]

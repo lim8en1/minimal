@@ -17,6 +17,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
@@ -1181,7 +1182,7 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
     h.provider.PushResponse(ToolUseResponse("tu1", "read"));
     agent::AgentPreset preset;
     preset.is_subagent = true;
-    preset.tool_choice_required = true;
+    preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset, agent::LoopConfig{.max_turns = 2});
 
     const auto result = h.loop->RunTurn(UserText("do a task"));
@@ -3662,7 +3663,7 @@ TEST_CASE("tool_choice required rides main-loop requests that offer tools", "[ag
     h.AddTool("alpha");
     h.provider.PushResponse(TextResponse("ok"));
     agent::AgentPreset preset;
-    preset.tool_choice_required = true;
+    preset.tool_choice = agent::PresetToolChoice::Required;
     h.Build(preset);
 
     CHECK(h.loop->BuildChatRequest().tool_choice.kind == llm::ToolChoiceKind::Required);
@@ -3680,8 +3681,136 @@ TEST_CASE("tool_choice stays auto by default, and with no tools on offer", "[age
         Harness h;
         h.provider.PushResponse(TextResponse("ok"));
         agent::AgentPreset preset;
-        preset.tool_choice_required = true;
+        preset.tool_choice = agent::PresetToolChoice::Required;
         h.Build(preset);
         CHECK(h.loop->BuildChatRequest().tool_choice.kind == llm::ToolChoiceKind::Auto);
     }
+}
+
+// --- preset tool_choice: final ----------------------------------------------
+
+TEST_CASE("tool_choice final: rounds are free, a prose ending gets one forced request",
+          "[agent_loop][tool_choice]") {
+    // The node contract without a forced call on every request: the model
+    // works freely, and only an ending in prose costs one more request.
+    Harness h;
+    h.AddTool("read");
+    h.AddTool("submit").set_turn_result(nlohmann::json{{"answer", 42}});
+    h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    h.provider.PushResponse(TextResponse("the answer is 42"));
+    h.provider.PushResponse(ToolUseResponse("t2", "submit"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    h.Build(preset);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    REQUIRE(result.turn_result.has_value());
+    CHECK(*result.turn_result == nlohmann::json{{"answer", 42}});
+    REQUIRE(h.provider.call_count() == 3);
+    const auto& requests = h.provider.requests();
+    CHECK(requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::Required);
+    // The forced request carries the prose reply, then the tagged reminder --
+    // persisted, and never taken for something the user typed.
+    const auto& forced = requests[2].messages;
+    REQUIRE(forced.size() >= 2);
+    CHECK(llm::TextOf(forced[forced.size() - 2]) == "the answer is 42");
+    CHECK(llm::TextOf(forced.back()).starts_with(llm::kTurnEndTag));
+    CHECK_FALSE(agent::IsUserTextMessage(forced.back()));
+}
+
+TEST_CASE("tool_choice final: a forced request answered in prose ends the turn",
+          "[agent_loop][tool_choice]") {
+    // A backend that ignores tool_choice must not loop: one reminder, then
+    // the turn ends as it would have, with no result.
+    Harness h;
+    h.AddTool("submit").set_turn_result(nlohmann::json(1));
+    h.provider.PushResponse(TextResponse("done"));
+    h.provider.PushResponse(TextResponse("still done"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    h.Build(preset);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK_FALSE(result.turn_result.has_value());
+    CHECK(h.provider.call_count() == 2);
+    CHECK(result.final_text == "still done");
+}
+
+TEST_CASE("tool_choice final: a reminder follows each prose ending after real work",
+          "[agent_loop][tool_choice]") {
+    // The forced request may call a working tool instead of the submitting
+    // one; the turn goes on freely, and a later prose ending is reminded
+    // again -- never two forced requests in a row.
+    Harness h;
+    h.AddTool("read");
+    h.AddTool("submit").set_turn_result(nlohmann::json(7));
+    h.provider.PushResponse(TextResponse("let me think"));
+    h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    h.provider.PushResponse(TextResponse("it is 7"));
+    h.provider.PushResponse(ToolUseResponse("t2", "submit"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    h.Build(preset);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(result.turn_result.has_value());
+    CHECK(*result.turn_result == nlohmann::json(7));
+    REQUIRE(h.provider.call_count() == 4);
+    const auto& requests = h.provider.requests();
+    CHECK(requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
+    CHECK(requests[2].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(requests[3].tool_choice.kind == llm::ToolChoiceKind::Required);
+}
+
+TEST_CASE("tool_choice final: no reminder for a cut reply or a turn with nothing to call",
+          "[agent_loop][tool_choice]") {
+    SECTION("MaxTokens ends as itself") {
+        Harness h;
+        h.AddTool("submit").set_turn_result(nlohmann::json(1));
+        h.provider.PushResponse(TextResponse("trunc", llm::StopReason::MaxTokens));
+        agent::AgentPreset preset;
+        preset.tool_choice = agent::PresetToolChoice::Final;
+        h.Build(preset);
+        const auto result = h.loop->RunTurn(UserText("go"));
+        CHECK(result.stop_reason == llm::StopReason::MaxTokens);
+        CHECK(h.provider.call_count() == 1);
+    }
+    SECTION("no tools on offer") {
+        Harness h;
+        h.provider.PushResponse(TextResponse("ok"));
+        agent::AgentPreset preset;
+        preset.tool_choice = agent::PresetToolChoice::Final;
+        h.Build(preset);
+        h.loop->RunTurn(UserText("go"));
+        CHECK(h.provider.call_count() == 1);
+    }
+}
+
+TEST_CASE("tool_choice final: the last round of a bounded turn demands the call",
+          "[agent_loop][tool_choice][subagent]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("t0", "read"));
+    h.provider.PushResponse(ToolUseResponse("t1", "read"));
+    agent::AgentPreset preset;
+    preset.is_subagent = true;
+    preset.tool_choice = agent::PresetToolChoice::Final;
+    h.Build(preset, agent::LoopConfig{.max_turns = 2});
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.hit_max_turns);
+    REQUIRE(h.provider.call_count() == 2);
+    const auto& requests = h.provider.requests();
+    CHECK(requests[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(requests[1].tool_choice.kind == llm::ToolChoiceKind::Required);
+    CHECK(llm::TextOf(requests[1].messages.back()).starts_with(llm::kFinalRoundTag));
 }

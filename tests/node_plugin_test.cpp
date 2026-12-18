@@ -60,7 +60,7 @@ agent::AgentPreset NodePreset(bool with_input = true, bool with_output = true) {
     preset.permission_mode.tools =
         tools::ResolveSpec(node::MakePermissionSpec(), "node", nullptr, nullptr);
     preset.run_mode = tools::PermissionRunMode::Normal;
-    preset.tool_choice_required = true;
+    preset.tool_choice = agent::PresetToolChoice::Required;
     nlohmann::json node = nlohmann::json::object();
     if (with_input) node["input_schema"] = InputSchema();
     if (with_output) node["output_schema"] = OutputSchema();
@@ -415,6 +415,28 @@ TEST_CASE("node e2e: an invalid submission is retried, the valid one is the wire
         REQUIRE(it != request.tools.end());
         CHECK(it->input_schema == OutputSchema());
     }
+}
+
+TEST_CASE("node e2e: under tool_choice final a prose ending is reminded into the result",
+          "[node][session]") {
+    // Free rounds: the model answered in prose, one reminder request demanded
+    // the call, and the submission is the wire result.
+    NodeSessionFixture f;
+    f.preset.tool_choice = agent::PresetToolChoice::Final;
+    f.scripted.push_back(testing::TextResponse("The total is 12.50 EUR."));
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "submit_result", {{"total", 12.5}, {"currency", "EUR"}}));
+    f.Start();
+
+    const auto completed = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK(nlohmann::json::parse(completed->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    REQUIRE(f.provider->call_count() == 2);
+    CHECK(f.provider->requests()[0].tool_choice.kind == llm::ToolChoiceKind::Auto);
+    CHECK(f.provider->requests()[1].tool_choice.kind == llm::ToolChoiceKind::Required);
 }
 
 TEST_CASE("node e2e: a reported failure is the wire's failure, not a result",

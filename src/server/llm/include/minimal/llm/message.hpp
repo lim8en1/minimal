@@ -119,6 +119,22 @@ inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
+// A `tool_choice: final` turn the model ended in prose: the turn's contract is
+// that it ends through a tool call (the node plugin's submit_result), so one
+// more request follows, with this notice and a call required. Tagged, like the
+// final-round notice, so it is never mistaken for something the user typed.
+inline constexpr std::string_view kTurnEndTag = "<turn-end>";
+
+inline llm::Message MakeTurnEndReminderMessage() {
+    std::string body =
+        std::string(kTurnEndTag) +
+        "\nThis turn ends only through a tool call, and your reply made none. Make the call "
+        "that ends it now: deliver your result through the tool that submits it -- or, if "
+        "the task cannot be done, report that through the tool for it. Your reply above is "
+        "not the result.\n</turn-end>";
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
+}
+
 // A real human prompt (a steering submission, a rewind target, a turn ending
 // with something still awaiting a reply) vs. a User-role message that only
 // carries the model's own tool answers arriving late (a non-blocking

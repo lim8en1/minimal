@@ -122,7 +122,8 @@ llm::ChatRequest RequestBuilder::BuildChatRequest() const {
     // (BuildSummarizerRequest) and must stay free to answer in text. Constant
     // for the session, so it never disturbs the prompt-cache prefix. With no
     // tools on offer there is nothing to require.
-    if (preset_.tool_choice_required && !request.tools.empty()) {
+    // Final is the loop's to apply, to the one request after a prose ending.
+    if (preset_.tool_choice == PresetToolChoice::Required && !request.tools.empty()) {
         request.tool_choice.kind = llm::ToolChoiceKind::Required;
     }
     return request;

@@ -24,6 +24,9 @@ field — no core change, no enum to keep in sync.
     a model's ladder is the budget rungs (`@low` … `@max`), since it takes no
     effort word;
   - `@none` → no thinking field.
+  - A request that forces a tool call (`tool_choice` required or a named tool)
+    goes without `thinking`: the API refuses the pair. A `tool_choice: final`
+    preset forces only its reminder request.
 
   The plugin also reads the ladder itself from the capability report (core
   reads only the cross-provider catalogs).

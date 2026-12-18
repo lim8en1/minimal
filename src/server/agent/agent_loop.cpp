@@ -368,6 +368,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         turn_open_to_steering_.store(true, std::memory_order_release);
     }
     int turns = 0;
+    // Set by a tool_choice final round the model ended in prose: the next
+    // request carries the reminder's demand for a call (see below).
+    bool remind_turn_end = false;
     while (true) {
         if (Cancelled()) {
             result.stop_reason = llm::StopReason::Cancelled;
@@ -410,14 +413,22 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // limit was hit. So the final round runs with tools disabled, after a
         // notice asking for the answer from what the loop already has.
         // Except a preset that can only answer THROUGH a tool call
-        // (tool_choice_required: a node's submit_result): tools off would take
-        // its one way to answer, so its last round keeps them, and the notice
-        // asks for that call instead.
+        // (tool_choice required or final: a node's submit_result): tools off
+        // would take its one way to answer, so its last round keeps them --
+        // and demands a call -- and the notice asks for that call instead.
+        const bool ends_through_tool = preset_.tool_choice != PresetToolChoice::Auto;
         const bool last_round = max_turns > 0 && turns == max_turns;
-        const bool final_round = last_round && !preset_.tool_choice_required;
-        if (last_round) {
+        const bool final_round = last_round && !ends_through_tool;
+        // The turn-end reminder (below) already asks for the call; a last
+        // round right after it does not stack a second notice.
+        if (last_round && !remind_turn_end) {
             AppendAndPersist(llm::MakeFinalRoundMessage(/*tools_available=*/!final_round));
         }
+        // This request demands a call: it follows a turn-end reminder, or it
+        // is a tool_choice final preset's last round.
+        const bool forced_call = preset_.tool_choice == PresetToolChoice::Final &&
+                                 (remind_turn_end || last_round);
+        remind_turn_end = false;
 
         MaybeCompact();
 
@@ -426,6 +437,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // and rebuilding it re-serialized the whole history on every retry.
         llm::ChatRequest chat_request = BuildChatRequest();
         if (final_round) chat_request.tool_choice.kind = llm::ToolChoiceKind::None;
+        if (forced_call && !chat_request.tools.empty()) {
+            chat_request.tool_choice.kind = llm::ToolChoiceKind::Required;
+        }
         // Set before the call, not from the response: a turn that fails or is
         // cancelled before any response still reports the model it was aimed
         // at, and TurnSummary::model is populated on every exit path.
@@ -535,6 +549,20 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             result.last_usage.input_tokens =
                 static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(estimate, 0),
                                                         std::numeric_limits<int>::max()));
+        }
+
+        // A tool_choice final turn the model ended in prose: its contract is
+        // to end through a tool call, so one reminder and one request that
+        // demands the call follow. Only a clean EndTurn (a cut, a refusal or
+        // a cancel ends as itself), and never after a request that already
+        // demanded one -- a backend that ignores tool_choice ends the turn
+        // here rather than looping.
+        if (!tool_round && !forced_call && preset_.tool_choice == PresetToolChoice::Final &&
+            response.stop_reason == llm::StopReason::EndTurn && tool_uses.empty() &&
+            !chat_request.tools.empty()) {
+            AppendAndPersist(llm::MakeTurnEndReminderMessage());
+            remind_turn_end = true;
+            continue;
         }
 
         // Anything but a tool round ends the turn. MaxTokens in particular is
