@@ -90,7 +90,13 @@ seeding): **[BUILD.md](BUILD.md)**.
 
 A headless run prints the session id it used — `[session <id>]` on stderr in
 text mode, a `session_created` line first in `jsonl` — so scripts can chain
-turns and open the result in the TUI:
+turns and open the result in the TUI. After it, `jsonl` prints one object per
+server event, each with `type` and `session_id`: `text_delta`,
+`tool_execution` (with the tool's `input` when it starts, `is_error`/`summary`
+when it ends), `usage` per provider round, `session_metadata` (model, preset),
+and `turn_completed` with the turn's `stop_reason`, token `usage`,
+`usage_estimated` and any structured `result`. An event kind newer than the
+client prints as `{"type": "event"}`.
 
 ```sh
 id=$(minimal -p "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)

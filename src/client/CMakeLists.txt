@@ -6,6 +6,7 @@
 # which is what lets client plugins link minimal::client_core directly.
 add_library(minimal_client_core SHARED
     cli_args.cpp
+    headless_jsonl.cpp
     command_line.cpp
     command_router.cpp
     server_spawn.cpp

@@ -1,0 +1,154 @@
+// `minimal -p --output-format jsonl`'s line per ServerEvent (headless_jsonl.hpp).
+
+#include <string>
+
+#include <catch2/catch_test_macros.hpp>
+#include <google/protobuf/descriptor.h>
+#include <google/protobuf/message.h>
+
+#include "minimal/client/headless_jsonl.hpp"
+
+using minimal::client::ServerEventToJsonLine;
+namespace v1 = minimal::v1;
+
+namespace {
+
+// Sets the oneof member `field` of `message` to its default sub-message, by
+// reflection: every payload kind, including ones added after this test.
+void SetMember(google::protobuf::Message& message, const google::protobuf::FieldDescriptor* field) {
+    REQUIRE(field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE);
+    message.GetReflection()->MutableMessage(&message, field);
+}
+
+}  // namespace
+
+TEST_CASE("every ServerEvent kind has its own line type", "[headless_jsonl]") {
+    const auto* oneof = v1::ServerEvent::descriptor()->FindOneofByName("payload");
+    REQUIRE(oneof != nullptr);
+    for (int i = 0; i < oneof->field_count(); ++i) {
+        const auto* field = oneof->field(i);
+        v1::ServerEvent event;
+        SetMember(event, field);
+        const auto line = ServerEventToJsonLine(event);
+        INFO(field->name());
+        CHECK(line.at("type") != "event");
+    }
+}
+
+TEST_CASE("every stream event kind has its own line type", "[headless_jsonl]") {
+    const auto* oneof = v1::StreamEvent::descriptor()->FindOneofByName("event");
+    REQUIRE(oneof != nullptr);
+    for (int i = 0; i < oneof->field_count(); ++i) {
+        const auto* field = oneof->field(i);
+        v1::ServerEvent event;
+        SetMember(*event.mutable_stream_event(), field);
+        const auto line = ServerEventToJsonLine(event);
+        INFO(field->name());
+        CHECK(line.at("type") != "stream_event");
+    }
+}
+
+TEST_CASE("an event this build does not know prints as a bare event", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    event.set_session_id("s1");
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "event");
+    CHECK(line.at("session_id") == "s1");
+}
+
+TEST_CASE("turn_completed carries the turn's usage, result and failure", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    event.set_session_id("s1");
+    auto* done = event.mutable_turn_completed();
+    done->set_stop_reason(v1::STOP_REASON_END_TURN);
+    done->mutable_usage()->set_input_tokens(480);
+    done->mutable_usage()->set_output_tokens(145);
+    done->mutable_usage()->set_cache_read_input_tokens(7);
+    done->set_usage_estimated(true);
+    done->set_result_json(R"({"ok": true})");
+    done->set_result_failure("no input");
+
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "turn_completed");
+    CHECK(line.at("stop_reason") == "STOP_REASON_END_TURN");
+    CHECK(line.at("usage").at("input_tokens") == 480);
+    CHECK(line.at("usage").at("output_tokens") == 145);
+    CHECK(line.at("usage").at("cache_read_input_tokens") == 7);
+    CHECK(line.at("usage").at("cache_creation_input_tokens") == 0);
+    CHECK(line.at("usage_estimated") == true);
+    CHECK(line.at("result") == nlohmann::json{{"ok", true}});
+    CHECK(line.at("failure") == "no input");
+}
+
+TEST_CASE("a provider round's usage is its own line, mid-turn", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    event.mutable_stream_event()->mutable_usage()->mutable_usage()->set_output_tokens(12);
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "usage");
+    CHECK(line.at("usage").at("output_tokens") == 12);
+}
+
+TEST_CASE("tool_execution carries the input when started and the outcome when done",
+          "[headless_jsonl]") {
+    v1::ServerEvent started;
+    auto* tool = started.mutable_tool_execution();
+    tool->set_tool_use_id("t1");
+    tool->set_tool_name("bash");
+    tool->set_started(true);
+    (*tool->mutable_input()->mutable_fields())["command"].set_string_value("ls");
+    const auto start_line = ServerEventToJsonLine(started);
+    CHECK(start_line.at("tool_use_id") == "t1");
+    CHECK(start_line.at("input") == nlohmann::json{{"command", "ls"}});
+    CHECK_FALSE(start_line.contains("duration_ms"));
+
+    v1::ServerEvent finished;
+    auto* end = finished.mutable_tool_execution();
+    end->set_tool_use_id("t1");
+    end->set_tool_name("bash");
+    end->set_is_error(true);
+    end->set_summary("exit 2");
+    end->set_duration_ms(40);
+    const auto end_line = ServerEventToJsonLine(finished);
+    CHECK(end_line.at("started") == false);
+    CHECK(end_line.at("is_error") == true);
+    CHECK(end_line.at("summary") == "exit 2");
+    CHECK(end_line.at("duration_ms") == 40);
+    CHECK_FALSE(end_line.contains("input"));
+}
+
+TEST_CASE("session_metadata names the model and preset", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    auto* meta = event.mutable_session_metadata();
+    meta->set_model("main/test-model");
+    meta->set_agent_preset("build");
+    meta->set_context_window_tokens(128000);
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "session_metadata");
+    CHECK(line.at("model") == "main/test-model");
+    CHECK(line.at("agent_preset") == "build");
+    CHECK(line.at("context_window_tokens") == 128000);
+}
+
+TEST_CASE("a partial session_metadata leaves its unchanged fields out", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    event.mutable_session_metadata()->set_name("Say hi");
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("name") == "Say hi");
+    CHECK_FALSE(line.contains("model"));
+    CHECK_FALSE(line.contains("agent_preset"));
+    CHECK_FALSE(line.contains("context_window_tokens"));
+    CHECK(line.at("paused") == false);
+}
+
+TEST_CASE("error says whether it is retryable and what kind it is", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    auto* error = event.mutable_error();
+    error->set_message("rate limited");
+    error->set_is_retryable(true);
+    error->set_http_status(429);
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("message") == "rate limited");
+    CHECK(line.at("retryable") == true);
+    CHECK(line.at("http_status") == 429);
+    CHECK(line.contains("category"));
+}

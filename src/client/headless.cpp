@@ -15,7 +15,10 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -25,14 +28,7 @@
 
 #include <nlohmann/json.hpp>
 
-
-#include <algorithm>
-#include <atomic>
-#include <map>
-#include <memory>
-#include <optional>
-
-
+#include "minimal/client/headless_jsonl.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/session_client.hpp"
@@ -126,76 +122,6 @@ void CloseCancelPipe() {
     if (g_cancel_pipe[0] != -1) close(g_cancel_pipe[0]);
     if (g_cancel_pipe[1] != -1) close(g_cancel_pipe[1]);
     g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
-}
-
-// The one JSONL shape for --jsonl mode, shared by the parent turn's own event
-// loop and every child/subagent attach loop -- the child loop used to be a
-// hand-duplicated subset that had drifted (missing hit_max_turns and
-// subagent_started), so a nested subagent's own child spawn, or a child
-// hitting the turn ceiling, silently fell through to {"type":"event"}.
-nlohmann::json ServerEventToJsonLine(const minimal::v1::ServerEvent& event) {
-    nlohmann::json line;
-    line["session_id"] = event.session_id();
-    if (event.has_stream_event()) {
-        const auto& stream = event.stream_event();
-        if (stream.has_text_delta()) {
-            line["type"] = "text_delta";
-            line["text"] = stream.text_delta().text();
-        } else if (stream.has_message_delta()) {
-            line["type"] = "message_delta";
-            line["stop_reason"] =
-                minimal::v1::StopReason_Name(stream.message_delta().stop_reason());
-        } else {
-            line["type"] = "stream_event";
-        }
-    } else if (event.has_tool_execution()) {
-        line["type"] = "tool_execution";
-        line["tool_name"] = event.tool_execution().tool_name();
-        line["started"] = event.tool_execution().started();
-    } else if (event.has_error()) {
-        line["type"] = "error";
-        line["message"] = event.error().message();
-    } else if (event.has_subagent_started()) {
-        line["type"] = "subagent_started";
-        line["child_session_id"] = event.subagent_started().child_session_id();
-    } else if (event.has_plugin_prompt()) {
-        // The headless client answers these UNAVAILABLE (SessionClient); the
-        // JSONL line records the prompt so a script's transcript shows why
-        // the model reported that no one could answer.
-        line["type"] = "plugin_prompt";
-        line["request_id"] = event.plugin_prompt().request_id();
-        line["kind"] = event.plugin_prompt().kind();
-    } else if (event.has_turn_completed()) {
-        line["type"] = "turn_completed";
-        line["stop_reason"] = minimal::v1::StopReason_Name(event.turn_completed().stop_reason());
-        line["hit_max_turns"] = event.turn_completed().hit_max_turns();
-        // The structured result IN BAND as JSON, not a string to re-parse. The
-        // server serialized it from a parsed value, so a parse failure is a
-        // bug; it degrades to the raw string rather than dropping the result.
-        if (const std::string& result = event.turn_completed().result_json(); !result.empty()) {
-            line["result"] = nlohmann::json::parse(result, nullptr, /*allow_exceptions=*/false);
-            if (line["result"].is_discarded()) line["result"] = result;
-        }
-        if (const std::string& failure = event.turn_completed().result_failure();
-            !failure.empty()) {
-            line["failure"] = failure;
-        }
-    } else if (event.has_session_ended()) {
-        line["type"] = "session_ended";
-    } else if (event.has_compaction()) {
-        const auto& compaction = event.compaction();
-        line["type"] = "compaction";
-        line["trigger"] = compaction.trigger();
-        line["folded_messages"] = compaction.folded_messages();
-        line["tokens_before"] = compaction.tokens_before();
-        line["tokens_after"] = compaction.tokens_after();
-        line["summary"] = compaction.summary();
-        line["skipped"] = compaction.skipped();
-        if (!compaction.warning().empty()) line["warning"] = compaction.warning();
-    } else {
-        line["type"] = "event";
-    }
-    return line;
 }
 
 }  // namespace
@@ -304,7 +230,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // --resume <id> -p "continue"` tomorrow) had no answer: the id only lived
     // in the database. jsonl puts it IN BAND as the stream's first line (a
     // hand-built object -- it comes from the CreateSession response, not a
-    // ServerEvent, so ServerEventToJsonLine never sees it); text mode keeps
+    // ServerEvent, so the JSONL mapping never sees it); text mode keeps
     // stdout pure assistant output for piping and prints to stderr instead.
     if (options.jsonl) {
         nlohmann::json line;
@@ -342,7 +268,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         if (options.jsonl) {
             // One JSON value per line, so the stream stays parseable
             // incrementally rather than only once complete.
-            PrintJsonLine(ServerEventToJsonLine(event));
+            PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
         } else if (event.has_error()) {
             // Text and result modes keep stdout for the output; the reason a
             // run failed (a rejected prompt, a provider error) goes to stderr
@@ -403,7 +329,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             child_attaches.emplace_back([&client, child_id, jsonl = options.jsonl] {
                 client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
                     if (jsonl) {
-                        PrintJsonLine(ServerEventToJsonLine(child_event));
+                        PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
                     }
                     // The child's one turn ends at turn_completed -- or the
                     // child is killed server-side (a cancelled blocking
