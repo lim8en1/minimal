@@ -4,10 +4,9 @@
 // the TUI's go, so they work beside a live session; loading the plugins in a
 // process of its own cannot, because the running server holds plugins.db.
 //
-// Payloads are plugin-owned JSON: printed as the server sent them, one per
-// line. The one thing read is the subscription keep-alive,
-// `{"type":"heartbeat"}` (plugins/policy.hpp kSubscriptionHeartbeat), which
-// carries nothing for a reader and would be two lines a second.
+// Payloads are plugin-owned JSON, printed exactly as the server sent them,
+// one per line -- core transports them and reads none (a plugin's keep-alive
+// lines included; a script filters what it does not want).
 
 #include "client_entry.hpp"
 
@@ -32,11 +31,6 @@ bool PrintLine(const std::string& payload) {
     const std::string line = payload + "\n";
     return std::fwrite(line.data(), 1, line.size(), stdout) == line.size() &&
            std::fflush(stdout) == 0;
-}
-
-bool IsHeartbeat(const std::string& payload) {
-    const auto value = nlohmann::json::parse(payload, nullptr, /*allow_exceptions=*/false);
-    return value.is_object() && value.size() == 1 && value.value("type", "") == "heartbeat";
 }
 
 }  // namespace
@@ -81,7 +75,7 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
         plugin, method, payload,
         [](const std::string& pushed) {
             // A closed stdout (`| head`) ends the subscription.
-            return IsHeartbeat(pushed) || PrintLine(pushed);
+            return PrintLine(pushed);
         },
         &status);
     if (outcome == SubscribeOutcome::kError) {

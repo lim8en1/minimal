@@ -27,10 +27,10 @@ std::filesystem::path ConfigDir();
 std::filesystem::path DataDir();
 
 // Where minimal keeps what it reads from or writes into a project:
-// <dir>/.minimal/<what> (agents/, skills/, commands/, memory/, tool-output/),
-// never a bare <dir>/<what> a repository may already use for its own files.
-// Other harnesses' layouts (.claude/skills, .opencode/commands) are read where
-// those harnesses put them.
+// <dir>/.minimal/<what> (core's own: agents/, tool-output/; each plugin joins
+// its own subdirectory name), never a bare <dir>/<what> a repository may
+// already use for its own files. Other harnesses' layouts are read where those
+// harnesses put them.
 inline constexpr std::string_view kProjectLocalDirName = ".minimal";
 inline std::filesystem::path ProjectLocalDir(const std::filesystem::path& dir) {
     return dir / kProjectLocalDirName;

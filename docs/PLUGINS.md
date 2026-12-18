@@ -238,8 +238,10 @@ minimal plugin subscribe <plugin> <method> [<json>]  # one PluginSubscribe; a JS
 Both reach the plugin's endpoint (or `.rpc` handler) through the running
 server — spawned if none runs, like `minimal -p` — so they work beside live
 sessions and see their state. The payload defaults to `{}`. `subscribe` runs
-until the server ends the stream or stdout closes; the `{"type":"heartbeat"}`
-keep-alive is not printed. A refused call exits 1, no server 69. Example: the
+until the server ends the stream or stdout closes, and prints every payload as
+sent -- a plugin's keep-alive lines too (cost-tracker's and checklist's
+`{"type":"heartbeat"}`), which a script filters. A refused call exits 1, no
+server 69. Example: the
 cost of a running `-p` session (cost-tracker's README, "From a shell").
 
 ## Writing a third-party plugin
