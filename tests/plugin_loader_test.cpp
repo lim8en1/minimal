@@ -1219,6 +1219,42 @@ TEST_CASE("the plugins endpoint applies a live change at once and holds a restar
     CHECK(CallJson(endpoint, "describe", {{"name", "fixture-config"}}).at("pending").empty());
 }
 
+TEST_CASE("a live change reaches the plugin without the file's permissions member",
+          "[plugin_loader][config_endpoint][permissions]") {
+    // The plugin's parser refuses keys it does not know; handed the whole
+    // file, every live change to a plugin with operator permissions failed
+    // into "restart". And the permissions field is described for the
+    // plugin's declared name, which its permission spec is registered under.
+    TempDir config_dir;
+    std::filesystem::create_directories(config_dir.path() / "plugins.d");
+    std::ofstream(config_dir.path() / "plugins.d" / "fixture-config.json")
+        << R"({"permissions": {"default": "deny"}})";
+    Harness h;
+    // As the server starts: the candidate carries the file, permissions too.
+    PluginCandidate candidate = Enabled("fixture-config");
+    candidate.config = {{"permissions", {{"default", "deny"}}}};
+    const std::vector<PluginCandidate> candidates = {candidate};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    std::vector<std::string> described_for;
+    plugins::PermissionsField permissions;
+    permissions.describe = [&described_for](const std::string& plugin) {
+        described_for.push_back(plugin);
+        return nlohmann::json{{"key", "permissions"}, {"type", "object"}};
+    };
+    permissions.validate = [](const std::string&, const nlohmann::json&) { return std::string(); };
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates, {}, nullptr, {},
+                                           permissions);
+    CHECK(described_for == std::vector<std::string>{records[0].name});
+
+    const auto answer = CallJson(endpoint, "set", {{"name", "fixture-config"}, {"key", "limit"},
+                                                   {"value", 9}});
+    CHECK(answer.at("applied") == "live");
+    tools::ToolContext ctx(common::DefaultLogger());
+    CHECK(h.tool_registry.Find("fixture_config_values")->execute({}, ctx).content_text ==
+          "9 fast");
+}
+
 TEST_CASE("the plugins endpoint: a field unused in the current mode has no effect",
           "[plugin_loader][config_endpoint]") {
     TempDir config_dir;

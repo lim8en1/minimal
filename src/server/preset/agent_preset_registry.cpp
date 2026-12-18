@@ -29,6 +29,12 @@ nlohmann::json PresetPermissionSlices(const tools::PermissionModelRegistry& mode
         nlohmann::json& plugin_slice = slices[*owner];
         if (plugin_slice.is_string()) plugin_slice = nlohmann::json{{"default", plugin_slice}};
         if (plugin_slice.is_null()) plugin_slice = nlohmann::json::object();
+        // A standard slice is a mode or a map; anything else is the plugin
+        // entry's own error to report, and indexing it by name is not ours.
+        if (!plugin_slice.is_object()) {
+            throw std::runtime_error("plugins: the " + *owner + " entry must be a mode or a map, "
+                                     "so tools: '" + tool + "' cannot add to it");
+        }
         // The spec names the tool bare; a contested one is listed qualified.
         const std::string prefix = *owner + ".";
         const std::string name = tool.rfind(prefix, 0) == 0 ? tool.substr(prefix.size()) : tool;
