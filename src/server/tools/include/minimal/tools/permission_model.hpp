@@ -201,6 +201,12 @@ public:
     // Statically registered tools no spec or model governs: they ask.
     std::vector<std::string> UnclaimedTools(const ToolRegistry& tools) const;
 
+    // A failed plugin's rollback: its model AND its spec go.
+    void RemoveByAttribution(const std::string& plugin_name) {
+        AttributedRegistry::RemoveByAttribution(plugin_name);
+        specs_.RemoveByAttribution(plugin_name);
+    }
+
 private:
     plugins::AttributedRegistry<PermissionSpec> specs_;
 };
