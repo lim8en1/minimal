@@ -1,12 +1,15 @@
 // session-export -- `/export`: the focused session's transcript to a .md or
-// .txt file, through a modal (export_view.hpp). Client-only: it reads the
-// transcript over the same GetMessages path scrollback uses, and writes on
-// the machine the user is at -- which a server command could not promise.
+// .txt file, through a modal (export_view.hpp); and the `export` method
+// (export_method.hpp), the same document printed for `minimal plugin call`.
+// Client-only: it reads the transcript over the same GetMessages path
+// scrollback uses, and writes on the machine the user is at -- which a server
+// command could not promise.
 
 #include <filesystem>
 #include <memory>
 #include <system_error>
 
+#include "export_method.hpp"
 #include "export_view.hpp"
 #include "minimal/client/sdk/client_plugin_abi.h"
 
@@ -51,6 +54,13 @@ void minimal_client_plugin_register_client_commands(
     const plugins::ClientPluginRegistrationContext& context) {
     if (!Hosted(context)) return;
     registry.Register(std::make_unique<minimal::session_export::ExportCommand>(context.ui));
+}
+
+// The shell's half needs the data path alone: no tab, no modal.
+void minimal_client_plugin_register_methods(plugins::PluginMethodRegistry& registry,
+                                            const plugins::ClientPluginRegistrationContext& context) {
+    if (context.client_api == nullptr) return;
+    registry.Register(std::make_unique<minimal::session_export::ExportMethod>(context.client_api));
 }
 
 }  // extern "C"

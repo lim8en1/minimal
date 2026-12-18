@@ -4,6 +4,11 @@
 // the TUI's go, so they work beside a live session; loading the plugins in a
 // process of its own cannot, because the running server holds plugins.db.
 //
+// `call` falls back to a CLIENT plugin's method (sdk/plugin_method.hpp) when
+// no server plugin has the name: the client plugins' methods load here and
+// the one asked for runs in this process -- session-export renders a
+// transcript this way, on the machine whose shell redirects it.
+//
 // Payloads are the plugin's -- JSON, or text a method offers for a shell
 // (peek's "format": "text") -- printed exactly as the server sent them; core
 // transports them and reads none (a plugin's keep-alive lines included; a
@@ -19,6 +24,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/cli_args.hpp"
+#include "minimal/client/plugin_method_call.hpp"
 #include "minimal/client/policy.hpp"
 
 namespace minimal::client::app {
@@ -65,13 +71,29 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
 
     if (!subscribe) {
         const auto result = client->PluginCall(plugin, method, payload, kPluginCliCallDeadline);
-        if (!result.status.ok()) {
-            std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
-                         result.status.error_message().c_str());
-            return kRefused;
+        if (result.status.ok()) {
+            PrintLine(result.payload);
+            return kOk;
         }
-        PrintLine(result.payload);
-        return kOk;
+        // No server plugin by that name: a client plugin's method, run here.
+        if (result.status.error_code() == grpc::StatusCode::NOT_FOUND) {
+            const auto local = CallClientPluginMethod(client.get(), plugin, method, payload);
+            switch (local.kind) {
+                case PluginMethodOutcome::Kind::kAnswered:
+                    PrintLine(local.text);
+                    return kOk;
+                case PluginMethodOutcome::Kind::kRefused:
+                case PluginMethodOutcome::Kind::kFault:
+                    std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
+                                 local.text.c_str());
+                    return kRefused;
+                case PluginMethodOutcome::Kind::kNoPlugin:
+                    break;   // the server's answer stands
+            }
+        }
+        std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
+                     result.status.error_message().c_str());
+        return kRefused;
     }
 
     grpc::Status status;

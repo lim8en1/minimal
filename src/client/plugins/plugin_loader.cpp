@@ -118,6 +118,9 @@ std::vector<RegistryHook> RegistryHooks(ClientRegistries& r) {
              "view id", Policy::kName),
         Hook("client_commands", "minimal_client_plugin_register_client_commands",
              r.client_commands, "client command", Policy::kSlot),
+        // No namespace: a method is found by (owner, name), so two plugins'
+        // "export" never collide.
+        Hook("methods", "minimal_client_plugin_register_methods", r.methods),
         Hook("tool_renderers", "minimal_client_plugin_register_renderers", r.tool_renderers,
              "tool result renderer", Policy::kSlot),
         Hook("display_renderers", "minimal_client_plugin_register_display_renderers",
@@ -149,8 +152,13 @@ std::vector<RegistryHook> RegistryHooks(ClientRegistries& r) {
     };
 }
 
-ClientPluginLoader::ClientPluginLoader(ClientRegistries& registries, PluginHostSeams seams)
-    : hooks_(RegistryHooks(registries)), seams_(seams) {}
+ClientPluginLoader::ClientPluginLoader(ClientRegistries& registries, PluginHostSeams seams,
+                                       std::string_view only_hook)
+    : hooks_(RegistryHooks(registries)), seams_(seams) {
+    if (!only_hook.empty()) {
+        std::erase_if(hooks_, [&](const RegistryHook& hook) { return hook.label != only_hook; });
+    }
+}
 
 // Handles are intentionally leaked -- see LIFETIME in the header.
 ClientPluginLoader::~ClientPluginLoader() = default;

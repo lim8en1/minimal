@@ -15,6 +15,7 @@ struct ClientRegistries {
     ViewRegistry views;
     StartViewRegistry start_views;
     ClientCommandRegistry client_commands;
+    PluginMethodRegistry methods;
     ToolResultRendererRegistry tool_renderers;
     DisplayRendererRegistry display_renderers;
     PromptRendererRegistry prompt_renderers;

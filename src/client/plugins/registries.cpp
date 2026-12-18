@@ -127,4 +127,16 @@ void MessageRendererRegistry::RemoveByAttribution(const std::string& plugin_name
     fallback_.resize(write);
 }
 
+// --- PluginMethodRegistry ---------------------------------------------------
+
+PluginMethod* FindPluginMethod(const PluginMethodRegistry& registry, std::string_view plugin,
+                               std::string_view method) {
+    for (std::size_t i = 0; i < registry.All().size(); ++i) {
+        if (registry.owners()[i] == plugin && registry.surfaces()[i] == method) {
+            return registry.All()[i].get();
+        }
+    }
+    return nullptr;
+}
+
 }  // namespace minimal::client::plugins

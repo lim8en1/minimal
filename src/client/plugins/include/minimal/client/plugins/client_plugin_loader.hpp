@@ -116,7 +116,11 @@ public:
     // host implementations handed to plugins in the context; any may be
     // null (a test exercising only registration), meaning the seam is simply
     // not offered.
-    ClientPluginLoader(ClientRegistries& registries, PluginHostSeams seams = {});
+    // `only_hook`, when set, is the one RegistryHook::label whose hook runs
+    // (`minimal plugin call` loads for "methods" alone: no other plugin code
+    // starts -- no view, no segment's subscription).
+    ClientPluginLoader(ClientRegistries& registries, PluginHostSeams seams = {},
+                       std::string_view only_hook = {});
     ~ClientPluginLoader();
 
     ClientPluginLoader(const ClientPluginLoader&) = delete;

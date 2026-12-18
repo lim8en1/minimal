@@ -431,8 +431,9 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/client/memory-view/memory_view_model.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/memory-view/memory_view.cpp"
     memory_view_test.cpp
-    # session-export: its renderer, paged read and path resolution.
+    # session-export: its renderer, paged read, path resolution and shell method.
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export/export_render.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/session-export/export_method.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export/export_view.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export/transcript_fetch.cpp"
     session_export_test.cpp)
@@ -519,6 +520,7 @@ target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_THEME_VIEW_PLUGIN="$<TARGET_FILE:minimal_theme_view>"
     MINIMAL_SELECTION_VIEW_PLUGIN="$<TARGET_FILE:minimal_selection_view>"
     MINIMAL_SESSION_VIEW_PLUGIN="$<TARGET_FILE:minimal_session_view>"
+    MINIMAL_SESSION_EXPORT_PLUGIN="$<TARGET_FILE:minimal_session_export>"
     MINIMAL_SESSION_STATUS_PLUGIN="$<TARGET_FILE:minimal_session_status>"
     MINIMAL_UI_KIT_PLUGIN="$<TARGET_FILE:minimal_ui_kit>"
     MINIMAL_CONSENT_PROMPTS_PLUGIN="$<TARGET_FILE:minimal_consent_prompts>"
