@@ -313,6 +313,8 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     CHECK(bash("jq -n --arg range main..HEAD '{range: $range}' | minimal --agent review-node -p - "
                "--output-format result") == PermissionMode::AlwaysAllow);
     CHECK(bash("git diff --stat main..HEAD") == PermissionMode::AlwaysAllow);
+    CHECK(bash("git show 8431cfa7:src/a.cpp | head -80") == PermissionMode::AlwaysAllow);
+    CHECK(bash("git show HEAD:src/a.cpp > /tmp/a.cpp") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent build -p x") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent review-node --dangerously-bypass -p x") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent review-node --resume 01X -p x") == PermissionMode::AlwaysDeny);
