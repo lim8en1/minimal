@@ -86,6 +86,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/node/report_failure_tool.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/input_gate.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context/project_context.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief/permissions_brief.cpp"
     skills_plugin_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat/opencode_providers.cpp"
     mcps_config_test.cpp
@@ -497,6 +498,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/skills"
     "${CMAKE_SOURCE_DIR}/plugins/server/compaction-structured"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context"
+    "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief"
     "${CMAKE_SOURCE_DIR}/plugins/client/logo")
 
 # minimal::test_support is the test-dependency bundle: it carries server_core,

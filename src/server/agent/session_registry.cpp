@@ -359,6 +359,23 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         request.preset_name = preset.name;
         request.is_subagent = !params.parent_session_id.empty();
         request.resume = params.resume;
+        // What the session's executor will start from (Session's constructor
+        // builds it from the same three).
+        request.run_mode = params.run_mode_override.value_or(preset.run_mode);
+        request.permission_policy = &preset.permission_mode;
+        request.permission_models = &PermissionModelsFor(preset);
+        request.permissions_narrowed =
+            preset.permission_mode.operator_only != nullptr || params.policy_ceiling.has_value();
+        if (registries_.tools != nullptr) {
+            for (const auto& definition : registries_.tools->DefinitionsFor(preset.tools)) {
+                // A subagent is never offered the spawn tool (RequestBuilder).
+                if (definition.name.empty() ||
+                    (request.is_subagent && definition.name == kSpawnSubagentToolName)) {
+                    continue;
+                }
+                request.tool_keys.emplace_back(registries_.tools->PermissionKeyFor(definition.name));
+            }
+        }
         sections = registries_.context_contributors->RenderSections(request);
     }
     if (!params.signal_context.empty()) {

@@ -20,6 +20,8 @@
 #include "session_events.hpp"
 #include "temp_dir.hpp"
 #include "project_context.hpp"
+#include "permissions_brief.hpp"
+#include "tools-fs/permission.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -803,6 +805,53 @@ TEST_CASE("ChildCount counts only live sessions of that parent", "[session_regis
     // subagents, not historical ones.
     fixture.registry->Terminate("ca");
     CHECK(fixture.registry->ChildCount("p") == 1);
+}
+
+// --- Permissions brief ---------------------------------------------------------
+
+TEST_CASE("an allow-only session's context states its permission rules",
+          "[session_registry][permissions_brief]") {
+    // The permissions-brief plugin's contributor, fed by the funnel the
+    // session's own rules: the preset's spec rules, for the tools it offers,
+    // under the run mode it starts in.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/build.md",
+                         "---\nname: build\nmodel: main/test-model\ntools: [read, write]\n---\n"
+                         "You are a build agent.\n");
+    fixture.tools_registry.SetAttribution("tools-fs");
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read"));
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("write"));
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("edit"));
+    fixture.tools_registry.ClearAttribution();
+    tools::PermissionModelRegistry models;
+    models.SetAttribution("tools-fs");
+    REQUIRE(models.RegisterSpec(tools_fs::MakePermissionSpec()));
+    models.ClearAttribution();
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    contributors.Register(permissions_brief::MakePermissionsBriefContributor());
+    fixture.context_contributors = &contributors;
+    fixture.Build();
+    fixture.presets->SetPermissionModels(&models);
+
+    const auto system_of = [&](const std::string& id, tools::PermissionRunMode mode) {
+        auto params = Params(id);
+        params.run_mode_override = mode;
+        auto session = fixture.registry->Create(std::move(params));
+        REQUIRE(session != nullptr);
+        REQUIRE(session->WaitForIdleForTesting(5s));
+        return session->loop().BuildChatRequest().system.value_or("");
+    };
+
+    const std::string allow_only = system_of("s1", tools::PermissionRunMode::AllowOnly);
+    CHECK(allow_only.find("## Permissions") != std::string::npos);
+    CHECK(allow_only.find("- `read`: allowed, except paths matching `**/.env`") !=
+          std::string::npos);
+    CHECK(allow_only.find("- `write`: denied") != std::string::npos);
+    // Only what the preset offers.
+    CHECK(allow_only.find("`edit`") == std::string::npos);
+    CHECK(system_of("s2", tools::PermissionRunMode::Normal).find("## Permissions") ==
+          std::string::npos);
 }
 
 // --- Project context (AGENTS.md / CLAUDE.md) ---------------------------------

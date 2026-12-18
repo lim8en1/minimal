@@ -159,7 +159,7 @@ What ships in the box, every piece of it removable or replaceable:
 |---|---|
 | Tools | `tools-fs` (read/write/edit), `tools-search` (grep/glob), `tools-bash`, `tools-python` (persistent interpreter), `tools-web` (fetch/search), `tool-ask` (structured questions to the user), `checklist`, `signals-message` (cross-session talk: `message_session`, `search_sessions`), `mcp` (MCP servers as dynamic tools) |
 | Models | `provider-openai`, `provider-anthropic` |
-| Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `decision-advisor`\*, `session-titler`\* |
+| Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (an allow-only session's rules in its prompt), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `decision-advisor`\*, `session-titler`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
 | Other | `cost-tracker`, `peek` (watch a live session from a shell), `opencode-compat` (reads an existing opencode setup) |
 
