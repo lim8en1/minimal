@@ -162,3 +162,31 @@ TEST_CASE("PermissionKeysByPlugin groups live permission keys by registering plu
     CHECK(by_plugin.count("") == 0);
     CHECK(by_plugin.size() == 2);
 }
+
+TEST_CASE("RemoveByAttribution keeps the names of the plugins registered before it",
+          "[tool_registry]") {
+    // A failed plugin's rollback compacts the attribution list in place. The
+    // entries ahead of the first removed one used to be self-moved, which
+    // left their names empty: one plugin failing blanked every plugin loaded
+    // before it, so their tools no longer resolved to a plugin.
+    tools::ToolRegistry registry;
+    registry.Register(std::make_unique<FakeTool>("core_tool"));
+    registry.SetAttribution("a");
+    registry.Register(std::make_unique<FakeTool>("a_tool"));
+    registry.SetAttribution("b");
+    registry.Register(std::make_unique<FakeTool>("b_tool"));
+    registry.SetAttribution("c");
+    registry.Register(std::make_unique<FakeTool>("c_tool"));
+    registry.ClearAttribution();
+
+    registry.RemoveByAttribution("b");
+
+    REQUIRE(registry.attributions().size() == 3);
+    CHECK(registry.attributions()[0].tool_name == "core_tool");
+    CHECK(registry.attributions()[1].tool_name == "a_tool");
+    CHECK(registry.attributions()[1].plugin_name == "a");
+    CHECK(registry.attributions()[2].tool_name == "c_tool");
+    CHECK(registry.PluginOf("a_tool") == "a");
+    CHECK(registry.PluginOf("c_tool") == "c");
+    CHECK(registry.Find("b_tool") == nullptr);
+}
