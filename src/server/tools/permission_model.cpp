@@ -40,6 +40,25 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
     return nullptr;
 }
 
+std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
+                              const std::vector<std::string>& keys, bool narrowed) {
+    std::vector<std::string> spec_keys;
+    std::vector<std::string> model_lines;
+    std::vector<const BoundPermissionModel*> described;
+    for (const auto& key : keys) {
+        const BoundPermissionModel* claimant = FindClaimant(models, key);
+        if (claimant == nullptr) {
+            spec_keys.push_back(key);
+            continue;
+        }
+        if (std::find(described.begin(), described.end(), claimant) != described.end()) continue;
+        described.push_back(claimant);
+        const std::string line = claimant->model->Describe(claimant->layer.get());
+        if (!line.empty()) model_lines.push_back(claimant->name + ": " + line);
+    }
+    return DescribeAllowOnly(policy, spec_keys, model_lines, narrowed);
+}
+
 bool PermissionModelRegistry::Register(std::shared_ptr<const PermissionModel> model) {
     // One model per plugin, keyed by the plugin itself: a model registered
     // outside a plugin's registration window has no owner to key on.

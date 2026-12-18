@@ -261,7 +261,8 @@ widen, your permissions.
 ### `context_contributors.*`
 
 Plugin-contributed sections of the system context (the project-context
-plugin's AGENTS.md, the `memory` plugin's saved entries, ...), rendered once per
+plugin's AGENTS.md, the `memory` plugin's saved entries, `permissions-brief`'s
+allow-only rules, ...), rendered once per
 session and ordered by each contributor's declared priority: `0` first,
 core's signal-channel instructions at `50`, plugins by default at `100`; ties
 keep plugin load order. A contributor that declares its own size cap
@@ -550,11 +551,11 @@ narrow**, then the run mode and the answerers, in this order:
   parent;
 - a tool's own per-call narrowing (the `skill` tool asks for `ask` skills);
 - the **run mode** wraps the result: `bypass` turns ask into allow (never
-  touching a deny), `allow-only` turns ask into deny. An `allow-only`
-  session (every `minimal -p` run without `--dangerously-bypass`) also gets a
-  `# Permissions` section in its system prompt, generated from these same
-  rules: what each offered tool may do, so the model does not find the edges
-  by being denied;
+  touching a deny), `allow-only` turns ask into deny. With the bundled
+  `permissions-brief` plugin, an `allow-only` session (every `minimal -p` run
+  without `--dangerously-bypass`) also gets a **Permissions** section in its
+  system context, rendered once from these same rules: what each offered tool
+  may do, so the model does not find the edges by being denied;
 - then a `core.pre_tool_use` hook may veto, a session grant may answer an
   ask, then the advisor, and last the human.
 

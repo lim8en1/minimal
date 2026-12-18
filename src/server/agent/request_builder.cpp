@@ -15,35 +15,9 @@ const RequestBuilder::Cache& RequestBuilder::EnsureCache() const {
     // leaves a stale generation behind, so the next call rebuilds instead of
     // trusting a value that may predate the change.
     const std::uint64_t generation = registry_.generation();
-    // The permissions section follows the session's run mode and rules, which
-    // change without the registry noticing: re-rendered on every use (a few
-    // lines) and the cache rebuilt when it reads differently.
-    if (cache_ && cache_->registry_generation == generation && config_.permissions_note &&
-        config_.permissions_note(cache_->tool_names) != cache_->permissions_note) {
-        cache_.reset();
-    }
     if (!cache_ || cache_->registry_generation != generation) {
         Cache fresh;
         fresh.value = ComputeSystemAndTools();
-        if (config_.permissions_note) {
-            // The tools the model is offered, minus compaction's: those are
-            // answered outside a compaction, never run, so no rule applies.
-            for (const auto& def : fresh.value.tools) {
-                const bool strategy =
-                    std::any_of(config_.strategy_tools.begin(), config_.strategy_tools.end(),
-                                [&](const llm::ToolDefinition& tool) { return tool.name == def.name; });
-                if (!strategy) fresh.tool_names.push_back(def.name);
-            }
-            fresh.permissions_note = config_.permissions_note(fresh.tool_names);
-            if (!fresh.permissions_note.empty()) {
-                if (fresh.value.system) {
-                    *fresh.value.system += "\n\n";
-                } else {
-                    fresh.value.system = std::string();
-                }
-                *fresh.value.system += fresh.permissions_note;
-            }
-        }
         fresh.fixed_bytes = FixedBytes(fresh.value.system, fresh.value.tools);
         fresh.registry_generation = generation;
         cache_ = std::move(fresh);

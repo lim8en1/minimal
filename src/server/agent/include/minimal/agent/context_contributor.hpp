@@ -37,6 +37,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 namespace minimal::agent {
 
@@ -47,6 +48,17 @@ struct ContextRequest {
     std::string preset_name;
     bool is_subagent = false;
     bool resume = false;
+
+    // The permissions the session starts with, the ones its tool calls will
+    // meet: the run mode, the preset's resolved rules and model bindings, and
+    // the permission keys of the tools the preset offers. Borrowed for the
+    // call. `permissions_narrowed`: an operator-only floor (a project preset)
+    // or a parent's ceiling (a subagent) may deny more than these rules say.
+    tools::PermissionRunMode run_mode = tools::PermissionRunMode::Normal;
+    const tools::PermissionPolicy* permission_policy = nullptr;
+    const tools::PermissionModels* permission_models = nullptr;
+    std::vector<std::string> tool_keys;
+    bool permissions_narrowed = false;
 };
 
 struct ContextSection {
