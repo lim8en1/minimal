@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <utility>
 
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/mouse.hpp>
 
+#include "code_blocks.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -99,6 +102,8 @@ std::vector<plugins::DeclaredAction> Surface::Actions() const {
         {"chat.toggle_timestamps", "alt+t", "show / hide timestamps"},
         // y for yank. No cursor: the newest reply, the copy wanted most.
         {"chat.copy", "alt+y", "copy the focused row (or the newest reply)"},
+        // Not alt+shift+y: alt drops shift on a letter (see collapse-all).
+        {"chat.copy_code", "ctrl+alt+y", "copy a code block of it (again: the next)"},
     };
 }
 
@@ -168,7 +173,8 @@ Pane::~Pane() { surface_.Detach(this); }
 
 void Pane::Notice(const std::string& text) { host_.Notice(tab_id_, text); }
 
-void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing) {
+void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing,
+                const std::string& hint) {
     if (!source) {
         Notice(missing);
         return;
@@ -182,17 +188,57 @@ void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::st
     const plugins::ClipboardOutcome outcome = host_.CopyToClipboard(text);
     switch (outcome.route) {
         case Route::kCommand:
-            Notice("copied " + what);
+            Notice("copied " + what + hint);
             break;
         case Route::kTerminal:
             // Nothing confirms it: say where it went, so a terminal that
             // ignores OSC 52 is recognisable as the reason.
-            Notice("sent " + what + " to the terminal's clipboard (OSC 52)");
+            Notice("sent " + what + " to the terminal's clipboard (OSC 52)" + hint);
             break;
         case Route::kFailed:
             Notice("could not copy " + what + ": " + outcome.detail);
             break;
     }
+}
+
+void Pane::CopyCode(std::optional<std::size_t> number) {
+    const auto source = view_.FocusedCopySource();
+    if (!source) {
+        Notice("nothing to copy code from here");
+        return;
+    }
+    const std::vector<CodeBlock> blocks = FencedCodeBlocks(source->text);
+    if (blocks.empty()) {
+        Notice("no code block in the " + source->what);
+        return;
+    }
+    // Pressed again on the same text: the next block, wrapping. Keyed on
+    // the text itself, so a new reply (or another row) starts at its first.
+    const std::size_t key = std::hash<std::string>{}(source->text);
+    std::size_t index = 0;
+    if (number) {
+        if (*number < 1 || *number > blocks.size()) {
+            Notice("the " + source->what + " has " + std::to_string(blocks.size()) +
+                   (blocks.size() == 1 ? " code block" : " code blocks"));
+            return;
+        }
+        index = *number - 1;
+    } else if (code_cycle_ && code_cycle_->first == key) {
+        index = (code_cycle_->second + 1) % blocks.size();
+    }
+    code_cycle_ = {key, index};
+    const CodeBlock& block = blocks[index];
+    std::string what = "code block";
+    if (blocks.size() > 1) {
+        what += " " + std::to_string(index + 1) + " of " + std::to_string(blocks.size());
+    }
+    if (!block.language.empty()) what += ", " + block.language;
+    std::string hint;
+    if (blocks.size() > 1 && !number) {
+        const std::string key_name = host_.KeyFor("chat.copy_code");
+        if (!key_name.empty()) hint = " -- " + key_name + " again: the next";
+    }
+    Copy(ChatView::CopySource{block.code, what}, "", hint);
 }
 
 ftxui::Element Pane::Render(const plugins::ChatFrame& frame) {
@@ -223,6 +269,7 @@ void Pane::OnAction(std::string_view action) {
     else if (action == "chat.toggle_thinking_fold") surface_.ToggleFold(*this, /*thinking=*/true);
     else if (action == "chat.toggle_tool_fold") surface_.ToggleFold(*this, /*thinking=*/false);
     else if (action == "chat.copy") Copy(view_.FocusedCopySource(), "nothing to copy here");
+    else if (action == "chat.copy_code") CopyCode(std::nullopt);
 }
 
 bool Pane::OnMouse(const ftxui::Event& event) {
@@ -238,9 +285,27 @@ bool Pane::OnMouse(const ftxui::Event& event) {
         return true;
     }
     if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed) {
-        // A queued message row cancels it; a collapsible row toggles. A miss
-        // falls through (text selection, the editor).
-        return view_.CancelPendingAt(mouse.y) || view_.ToggleCollapseAt(mouse.y);
+        // A queued message row cancels it; a collapsible row toggles.
+        if (view_.CancelPendingAt(mouse.y) || view_.ToggleCollapseAt(mouse.y)) {
+            last_click_.reset();
+            return true;
+        }
+        // A second click on the same line, soon after a first that did
+        // nothing else: copies the row under it.
+        const auto now = std::chrono::steady_clock::now();
+        const bool second = last_click_ && last_click_->second == mouse.y &&
+                            now - last_click_->first <= kDoubleClickWindow;
+        if (second) {
+            last_click_.reset();   // a third click starts over
+            if (auto source = view_.CopySourceAt(mouse.y)) {
+                Copy(source, "");
+                return true;
+            }
+            return false;
+        }
+        // A miss falls through (text selection, the editor).
+        last_click_ = {now, mouse.y};
+        return false;
     }
     return false;
 }
@@ -395,15 +460,35 @@ bool CopyCommand::Run(const std::vector<std::string>& positional, const std::str
         pane->Copy(pane->view().FocusedCopySource(), "nothing to copy yet");
         return true;
     }
-    int n = 0;
-    const std::string& arg = positional.front();
-    const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), n);
-    if (positional.size() > 1 || error != std::errc() || end != arg.data() + arg.size() || n < 1) {
-        pane->Notice("usage: /copy [N] -- the focused row (or newest reply); N: the N-th newest reply");
+    const auto number = [](const std::string& arg) -> std::optional<int> {
+        int n = 0;
+        const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), n);
+        if (error != std::errc() || end != arg.data() + arg.size() || n < 1) return std::nullopt;
+        return n;
+    };
+    const auto usage = [pane] {
+        pane->Notice(
+            "usage: /copy [N | code [N]] -- the focused row (or newest reply); N: the N-th newest "
+            "reply; code: its code blocks in turn, or the N-th");
+    };
+    if (positional.front() == "code") {
+        if (positional.size() == 1) {
+            pane->CopyCode(std::nullopt);
+        } else if (const auto n = number(positional[1]); n && positional.size() == 2) {
+            pane->CopyCode(static_cast<std::size_t>(*n));
+        } else {
+            usage();
+        }
         return true;
     }
-    pane->Copy(pane->view().ReplyCopySource(n),
-               n == 1 ? "no reply to copy yet" : "there are fewer than " + arg + " replies loaded");
+    const std::string& arg = positional.front();
+    const auto n = number(arg);
+    if (positional.size() > 1 || !n) {
+        usage();
+        return true;
+    }
+    pane->Copy(pane->view().ReplyCopySource(*n),
+               *n == 1 ? "no reply to copy yet" : "there are fewer than " + arg + " replies loaded");
     return true;
 }
 

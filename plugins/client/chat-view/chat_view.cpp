@@ -1460,26 +1460,9 @@ std::optional<ChatView::CopySource> NonEmpty(ChatView::CopySource source) {
 
 }  // namespace
 
-std::optional<ChatView::CopySource> ChatView::FocusedCopySource() const {
-    if (focused_live_.has_value()) {
-        const auto it = std::find(live_order_.begin(), live_order_.end(), *focused_live_);
-        if (it == live_order_.end()) return std::nullopt;
-        const LiveCopy& live = live_copy_[static_cast<std::size_t>(it - live_order_.begin())];
-        switch (live.kind) {
-            case plugins::ChatLiveSegment::Kind::Text:
-                return NonEmpty({live.text ? *live.text : "", "reply"});
-            case plugins::ChatLiveSegment::Kind::Thinking:
-                return NonEmpty({live.text ? *live.text : "", "thinking"});
-            case plugins::ChatLiveSegment::Kind::Tool:
-                return NonEmpty(ToolCopy(live.text ? *live.text : "",
-                                         live.input ? *live.input : nlohmann::json()));
-        }
-        return std::nullopt;
-    }
-    if (!focused_row_.has_value()) return ReplyCopySource(1);
-    const auto at = row_key_index_.find(*focused_row_);
-    if (at == row_key_index_.end() || at->second >= materialized_rows_.size()) return std::nullopt;
-    const ChatRow& row = materialized_rows_[at->second];
+std::optional<ChatView::CopySource> ChatView::RowCopySource(std::size_t index) const {
+    if (index >= materialized_rows_.size()) return std::nullopt;
+    const ChatRow& row = materialized_rows_[index];
     switch (row.kind) {
         case ChatRowKind::UserText:       return NonEmpty({row.text, "message"});
         case ChatRowKind::UserAttachment: return NonEmpty({row.text, "attachment"});
@@ -1489,6 +1472,44 @@ std::optional<ChatView::CopySource> ChatView::FocusedCopySource() const {
         case ChatRowKind::System:         return NonEmpty({row.text, "notice"});
         case ChatRowKind::Compaction:     return NonEmpty({row.text, "compaction summary"});
         case ChatRowKind::Switch:         return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+std::optional<ChatView::CopySource> ChatView::LiveCopySource(std::size_t index) const {
+    if (index >= live_copy_.size()) return std::nullopt;
+    const LiveCopy& live = live_copy_[index];
+    const std::string text = live.text ? *live.text : std::string();
+    switch (live.kind) {
+        case plugins::ChatLiveSegment::Kind::Text:     return NonEmpty({text, "reply"});
+        case plugins::ChatLiveSegment::Kind::Thinking: return NonEmpty({text, "thinking"});
+        case plugins::ChatLiveSegment::Kind::Tool:
+            return NonEmpty(ToolCopy(text, live.input ? *live.input : nlohmann::json()));
+    }
+    return std::nullopt;
+}
+
+std::optional<ChatView::CopySource> ChatView::FocusedCopySource() const {
+    if (focused_live_.has_value()) {
+        const auto it = std::find(live_order_.begin(), live_order_.end(), *focused_live_);
+        if (it == live_order_.end()) return std::nullopt;
+        return LiveCopySource(static_cast<std::size_t>(it - live_order_.begin()));
+    }
+    if (!focused_row_.has_value()) return ReplyCopySource(1);
+    const auto at = row_key_index_.find(*focused_row_);
+    if (at == row_key_index_.end()) return std::nullopt;
+    return RowCopySource(at->second);
+}
+
+std::optional<ChatView::CopySource> ChatView::CopySourceAt(int screen_y) const {
+    if (const auto row = RowIndexAt(screen_y)) return RowCopySource(*row);
+    if (!ViewportContainsY(screen_y)) return std::nullopt;
+    for (std::size_t i = 0; i < live_order_.size(); ++i) {
+        const auto slot = live_box_slots_.find(live_order_[i]);
+        if (slot == live_box_slots_.end() || !slot->second) continue;
+        if (screen_y >= slot->second->y_min && screen_y <= slot->second->y_max) {
+            return LiveCopySource(i);
+        }
     }
     return std::nullopt;
 }
@@ -1591,15 +1612,15 @@ void ChatView::SetToolFold(int fold) {
     ++collapse_epoch_;
 }
 
-bool ChatView::ToggleCollapseAt(int screen_y) {
+std::optional<std::size_t> ChatView::RowIndexAt(int screen_y) const {
     // Off-viewport rows keep their last boxes (see ViewportContainsY): a
-    // click on the editor or a panel must not toggle a row scrolled out of
+    // click on the editor or a panel must not hit a row scrolled out of
     // view behind it.
-    if (!ViewportContainsY(screen_y)) return false;
+    if (!ViewportContainsY(screen_y)) return std::nullopt;
     // row_boxes_ is parallel to row_keys_ AND materialized_rows_ (RebuildRows
     // fills all three together; Render() only fills row_boxes_ when it walks
-    // the same rows), so the kind gate can index materialized_rows_ directly.
-    // A Render() that has not run since a session switch holds the PREVIOUS
+    // the same rows), so a hit indexes materialized_rows_ directly. A
+    // Render() that has not run since a session switch holds the PREVIOUS
     // session's boxes; Render()'s session check clears row_keys_ there too,
     // so sizes disagree and nothing is hit.
     for (std::size_t i = 0; i < row_boxes_.size() && i < row_keys_.size() &&
@@ -1612,26 +1633,29 @@ bool ChatView::ToggleCollapseAt(int screen_y) {
         if (boxes.empty()) continue;   // a row that rendered nothing: nothing to hit
         // The row's full vertical extent: its first part's top to its last
         // part's bottom (parts are stacked by the column's vbox, never
-        // overlapping). A click anywhere on the row -- body included --
-        // toggles, not just the header line.
+        // overlapping) -- the body is the row as much as the header line.
         int y_min = boxes.front()->y_min;
         int y_max = boxes.front()->y_max;
         for (const auto& box : boxes) {
             y_min = std::min(y_min, box->y_min);
             y_max = std::max(y_max, box->y_max);
         }
-        if (screen_y < y_min || screen_y > y_max) continue;
-        if (!ClickCollapsible(materialized_rows_[i].kind)) return false;
-        const RowKey& key = row_keys_[i];
-        const auto resolved = resolved_collapsed_.find(key);
-        const bool current = resolved != resolved_collapsed_.end() ? resolved->second : false;
-        collapse_overrides_[key] = !current;
-        ++collapse_epoch_;
-        // Same keep-visible rule as ToggleCollapseFocused.
-        force_include_next_.insert(key);
-        return true;
+        if (screen_y >= y_min && screen_y <= y_max) return i;
     }
-    return false;
+    return std::nullopt;
+}
+
+bool ChatView::ToggleCollapseAt(int screen_y) {
+    const auto i = RowIndexAt(screen_y);
+    if (!i || !ClickCollapsible(materialized_rows_[*i].kind)) return false;
+    const RowKey& key = row_keys_[*i];
+    const auto resolved = resolved_collapsed_.find(key);
+    const bool current = resolved != resolved_collapsed_.end() ? resolved->second : false;
+    collapse_overrides_[key] = !current;
+    ++collapse_epoch_;
+    // Same keep-visible rule as ToggleCollapseFocused.
+    force_include_next_.insert(key);
+    return true;
 }
 
 bool ChatView::CancelPendingAt(int screen_y) {

@@ -5,8 +5,10 @@
 // streams kept here, the chat.* key actions and mouse handled here, and the
 // fold preferences shared by every tab and kept across restarts.
 
+#include <chrono>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -83,9 +85,14 @@ public:
 
     // A transient line on this tab.
     void Notice(const std::string& text);
-    // Copies `source` to the clipboard and says how it went; `missing` is
-    // the notice when there is nothing to copy.
-    void Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing);
+    // Copies `source` to the clipboard and says how it went, `hint` after;
+    // `missing` is the notice when there is nothing to copy.
+    void Copy(const std::optional<ChatView::CopySource>& source, const std::string& missing,
+              const std::string& hint = "");
+    // chat.copy_code / `/copy code [N]`: a fenced code block of what
+    // chat.copy would copy -- block `number` (1-based), or with none the
+    // first, then the next on each repeat over the same text.
+    void CopyCode(std::optional<std::size_t> number);
     ChatView& view() { return view_; }
     const std::string& tab_id() const { return tab_id_; }
 
@@ -100,17 +107,24 @@ private:
     const Theme& theme_;
     ChatView view_;
     std::vector<LiveTextStreamSlot> streams_;
+    // The last chat.copy_code: which text (its hash) and which block, so a
+    // repeat moves on to the next.
+    std::optional<std::pair<std::size_t, std::size_t>> code_cycle_;
+    // The last left press that did nothing else, and its screen row: the
+    // first half of a double-click.
+    std::optional<std::pair<std::chrono::steady_clock::time_point, int>> last_click_;
 };
 
 // `/copy`: the focused tab's row cursor row (or newest reply) -- chat.copy's
-// key as a command -- and `/copy N`, the N-th newest reply.
+// key as a command; `/copy N`, the N-th newest reply; `/copy code [N]`,
+// chat.copy_code's.
 class CopyCommand final : public plugins::ClientCommand {
 public:
     CopyCommand(std::shared_ptr<SurfaceLink> link, plugins::FocusProvider* focus)
         : link_(std::move(link)), focus_(focus) {}
     std::string_view name() const override { return "copy"; }
     std::string_view summary() const override {
-        return "copy the focused row, or the newest reply (/copy N: the N-th newest)";
+        return "copy the focused row or newest reply (N: the N-th newest; code [N]: a code block)";
     }
     bool read_only() const override { return true; }
     bool Run(const std::vector<std::string>& positional, const std::string& raw) override;

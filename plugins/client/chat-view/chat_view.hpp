@@ -211,6 +211,9 @@ public:
     // The n-th newest reply (1 = the newest): the assistant's text rows,
     // the turn in flight's included, in the order the chat shows them.
     std::optional<CopySource> ReplyCopySource(int n) const;
+    // The row drawn at screen row `y` in the last layout (a double-click);
+    // nullopt off the chat or on a row without text.
+    std::optional<CopySource> CopySourceAt(int screen_y) const;
 
     // Mouse-click collapse: maps a screen y (the click row) to the rendered
     // row under it and flips that row's collapse state, exactly as
@@ -413,6 +416,13 @@ private:
     // Live tool rows toggled open: they show the tail of their output.
     std::set<std::uint64_t> live_expanded_;
     bool HasRowCursor() const { return focused_row_.has_value() || focused_live_.has_value(); }
+    // A row's / a live segment's copy, by position in materialized_rows_ /
+    // live_order_.
+    std::optional<CopySource> RowCopySource(std::size_t index) const;
+    std::optional<CopySource> LiveCopySource(std::size_t index) const;
+    // The persisted row under screen row `y` in the last layout, by its
+    // position in materialized_rows_; nullopt off the viewport or a row.
+    std::optional<std::size_t> RowIndexAt(int screen_y) const;
     std::map<RowKey, bool> collapse_overrides_;
     std::optional<bool> global_collapse_;
     // The configured fold defaults (SetFoldDefaults), consulted by IsCollapsed

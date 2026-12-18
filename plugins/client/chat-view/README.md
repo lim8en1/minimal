@@ -12,7 +12,8 @@ row folding, timestamps, and line-granular scrolling that holds still while
 you read. Its keys are rebindable in `keybindings.json`: `chat.scroll_up`,
 `chat.scroll_down`, `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`,
 `chat.toggle_collapse`, `chat.toggle_collapse_all`, `chat.toggle_timestamps`,
-`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`, `chat.copy`. The row
+`chat.toggle_thinking_fold`, `chat.toggle_tool_fold`, `chat.copy`,
+`chat.copy_code`. The row
 cursor (`chat.row_up`/`chat.row_down`) runs through the turn in flight too:
 from the bottom it starts on the newest live row, and `chat.toggle_collapse`
 on a live tool row shows the tail of its output.
@@ -22,8 +23,13 @@ on a live tool row shows the tail of its output.
 `chat.copy` (`alt+y`) copies the row cursor's row -- or, with no cursor, the
 newest reply -- as its source: the markdown as the model wrote it, a tool's
 output (its input while it has none), never the screen's wrapped, guttered
-drawing. `/copy` does the same; `/copy N` copies the N-th newest reply. A
-notice says what was copied and how.
+drawing. `/copy` does the same; `/copy N` copies the N-th newest reply.
+`chat.copy_code` (`ctrl+alt+y`) copies a fenced code block of that same text
+-- the first, then the next on each press, wrapping -- without its fences and
+without a final newline, so a paste into a shell does not run it; `/copy code
+N` takes the N-th. A double-click copies the row under the pointer (a
+collapsible row's click toggles it instead; use `alt+y` there). A notice says
+what was copied and how.
 
 The clipboard is core's (`ChatHost::CopyToClipboard`): the system's command
 (`pbcopy`; `wl-copy`, `xclip` or `xsel` on Linux) when the TUI runs on your
