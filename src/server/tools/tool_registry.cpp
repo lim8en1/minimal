@@ -70,8 +70,13 @@ void ToolRegistry::RemoveByAttribution(const std::string& plugin_name) {
             doomed.insert(owners_[i]);
             continue;
         }
-        attributions_[out] = std::move(attributions_[i]);
-        owners_[out] = owners_[i];
+        // Never self-move: a moved-from string is left empty, and every entry
+        // ahead of the first removed one sits at out == i -- the rollback of
+        // one plugin used to blank the names of the plugins loaded before it.
+        if (out != i) {
+            attributions_[out] = std::move(attributions_[i]);
+            owners_[out] = owners_[i];
+        }
         ++out;
     }
     attributions_.resize(out);

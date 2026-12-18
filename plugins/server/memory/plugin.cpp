@@ -76,7 +76,7 @@ extern "C" {
 MINIMAL_PLUGIN_ABI_SYMBOLS("memory")
 
 // Every field is read per use except writes_prompt (the tools' permission
-// category is fixed at registration), so swapping the parsed struct is enough.
+// defaults are fixed at registration), so swapping the parsed struct is enough.
 bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error) {
     std::shared_ptr<minimal::memory::MemoryRuntime> runtime;
     {
@@ -157,8 +157,11 @@ void minimal_plugin_describe_project_content(
 void minimal_plugin_register_permission_models(
     minimal::tools::PermissionModelRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
-    registry.RegisterSpec(minimal::memory::MakePermissionSpec(
-        minimal::memory::ParseMemorySettings(context.config).writes_prompt));
+    // The same settings the tools were built from: a config memory refuses
+    // disables the plugin (Runtime), and then it has no tools to govern.
+    auto runtime = Runtime(context);
+    if (runtime == nullptr) return;
+    registry.RegisterSpec(minimal::memory::MakePermissionSpec(runtime->Settings()->writes_prompt));
 }
 
 }  // extern "C"

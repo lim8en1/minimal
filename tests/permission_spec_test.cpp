@@ -403,3 +403,21 @@ TEST_CASE("ValidateClaims and UnclaimedTools account for specs", "[permission_sp
         CHECK_THAT(errors[0], ContainsSubstring("tool 'read' is claimed by several"));
     }
 }
+
+TEST_CASE("a failed plugin's rollback removes its spec with its model", "[permission_spec]") {
+    // The loader rolls back everything a plugin registered when one of its
+    // hooks throws; a spec left behind would keep governing tool names the
+    // plugin no longer registers.
+    PermissionModelRegistry models;
+    models.SetAttribution("gone");
+    REQUIRE(models.RegisterSpec(PermissionSpec{.tools = {{"gone_tool", PermissionMode::AlwaysAllow}}}));
+    models.SetAttribution("kept");
+    REQUIRE(models.RegisterSpec(PermissionSpec{.tools = {{"kept_tool", PermissionMode::Ask}}}));
+    models.ClearAttribution();
+
+    models.RemoveByAttribution("gone");
+
+    CHECK(models.FindSpec("gone") == nullptr);
+    CHECK_FALSE(models.OwnerOfTool("gone_tool").has_value());
+    CHECK(models.OwnerOfTool("kept_tool") == "kept");
+}
