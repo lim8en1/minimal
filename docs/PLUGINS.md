@@ -51,6 +51,7 @@ Installed to `<libdir>/minimal/plugins/client/`.
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
 | `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
+| `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `include_tools`, `from_compaction`), the same document on stdout. See its README |
 
 ## User plugins (`user-plugins/`)
 
@@ -247,6 +248,16 @@ stdout closes, and prints every payload -- a plugin's keep-alive lines too
 filters. A refused call exits 1, no server 69. Example: the
 cost of a running `-p` session (cost-tracker's README, "From a shell").
 
+`call` also reaches a **client** plugin's method (`PluginMethod`, below) when
+no server plugin has the name: the client plugins `client-plugins.json`
+enables load in the `minimal` process -- their methods hook alone, so nothing
+else of theirs starts -- and the method runs there, on the machine whose shell
+takes its output. session-export's transcript, for a redirect:
+
+```
+minimal plugin call session-export export '{"session_id": "…", "format": "text"}' > session.txt
+```
+
 ## Writing a third-party plugin
 
 See ["User plugins"](#user-plugins-user-plugins) for the build-and-deploy
@@ -391,7 +402,10 @@ The pattern ("per-preset tool config"):
 
 **Optional client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`):
 views, start views, client-side /-commands (run in the TUI, no server round
-trip; the client's own commands win a name collision), per-tool renderers,
+trip; the client's own commands win a name collision), shell methods
+(`PluginMethod`, `plugin_method.hpp`: what `minimal plugin call <plugin>
+<method>` runs when no server plugin has the name; it throws the shared
+`PluginRefusal` for a request it cannot serve), per-tool renderers,
 display renderers, prompt renderers
 (the modal for a server plugin's `prompt_user` kind), message renderers, status-bar
 segments, syntax grammars, chat surface (exclusive), markdown engine

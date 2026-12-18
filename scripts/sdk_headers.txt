@@ -67,6 +67,7 @@ minimal/tools/tool.hpp
 minimal/tools/tool_output_spill.hpp
 minimal/plugins/plugin_abi.h
 minimal/plugins/config_check.hpp   # minimal_plugin_check_config: the context, the report, the probes
+minimal/plugins/plugin_refusal.hpp # a refused PluginEndpoint call (shared with the client host)
 
 # Contracts reached through those hooks or through ServiceRegistry.
 minimal/config/providers_config.hpp   # CommandContext::providers()

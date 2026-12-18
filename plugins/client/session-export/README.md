@@ -22,6 +22,27 @@
 
 `/export` is read-only, so it works on a subagent tab too.
 
+## From a shell
+
+```sh
+minimal plugin call session-export export '{"session_id": "…"}' > session.md
+```
+
+The same document, printed: the redirect is the file. The arguments:
+
+| Field | Default | |
+|---|---|---|
+| `session_id` | required | the session to export |
+| `format` | `"markdown"` | or `"text"`: the same layout, no markdown |
+| `include_thinking` | `false` | the modal's **export thinking** |
+| `include_tools` | `true` | the modal's **export tool calls** |
+| `from_compaction` | `false` | `true` starts at the latest compaction: its summary, then what followed. A session with none exports from the start |
+
+A missing or wrong argument, or a session the server cannot read, is refused
+with the reason on stderr and exit 1. The call runs in the `minimal` process
+(a client plugin's method; docs/PLUGINS.md, "Calling a plugin from a shell"),
+over the server it starts if none runs.
+
 ## Data path
 
 When the modal opens, the plugin's own worker reads the whole session through

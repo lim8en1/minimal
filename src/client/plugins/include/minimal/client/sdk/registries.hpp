@@ -32,6 +32,7 @@
 
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/plugin_method.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/render.hpp"
 #include "minimal/client/sdk/views.hpp"
@@ -287,6 +288,10 @@ struct ClientCommandKey {
     std::string_view operator()(const ClientCommand& command) const { return command.name(); }
 };
 
+struct PluginMethodKey {
+    std::string_view operator()(const PluginMethod& method) const { return method.name(); }
+};
+
 struct ToolRendererKey {
     std::string_view operator()(const ToolResultRenderer& r) const { return r.tool_name(); }
 };
@@ -338,6 +343,13 @@ using ViewRegistry = AdditiveRegistry<View, ViewKey>;
 using StartViewRegistry = AdditiveRegistry<StartView, StartViewKey>;
 
 using ClientCommandRegistry = AdditiveRegistry<ClientCommand, ClientCommandKey>;
+
+// Keys never collide across plugins: a method is found by (owner, name).
+using PluginMethodRegistry = AdditiveRegistry<PluginMethod, PluginMethodKey>;
+
+// The method `plugin` registered as `method`, else null.
+PluginMethod* FindPluginMethod(const PluginMethodRegistry& registry, std::string_view plugin,
+                               std::string_view method);
 
 using ToolResultRendererRegistry = AdditiveRegistry<ToolResultRenderer, ToolRendererKey>;
 

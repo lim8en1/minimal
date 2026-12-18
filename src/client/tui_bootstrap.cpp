@@ -23,6 +23,53 @@
 
 namespace minimal::client {
 
+std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
+    const std::filesystem::path& config_dir, plugins::ClientPluginConfig& plugin_config,
+    std::string& contents) {
+    const auto config_path = config_dir / "client-plugins.json";
+    std::error_code ec;
+    if (std::filesystem::exists(config_path, ec)) {
+        if (!TryReadConfigFile(config_path, &contents)) {
+            // Exists but could not be read (permission, a transient I/O
+            // error, a race with another process's own write): treated
+            // exactly like a malformed parse below -- "we couldn't read
+            // it" must never be silently treated as "it's empty," which
+            // is what let the TUI's rewrite replace the user's real
+            // (merely unreadable) file with a fresh default.
+            plugin_config.malformed = true;
+            std::fprintf(stderr,
+                         "minimal: warning: could not read %s -- it was NOT rewritten; "
+                         "fix its permissions or remove it to enable plugin config "
+                         "management\n",
+                         std::filesystem::path(config_path).c_str());
+        } else {
+            plugin_config = plugins::ParseClientPluginConfig(contents);
+            // ParseClientPluginConfig degrades a malformed file to an empty
+            // config; silently rewriting the user's bytes over that default
+            // would destroy their enablement decisions and per-plugin config
+            // (a trailing comma would disable every user plugin on next
+            // boot). On a malformed parse: warn and DO NOT rewrite.
+            if (plugin_config.malformed) {
+                plugin_config.preserved = contents;
+                std::fprintf(stderr,
+                             "minimal: warning: %s is malformed -- it was NOT rewritten; "
+                             "fix or remove it to enable plugin config management\n",
+                             std::filesystem::path(config_path).c_str());
+            }
+        }
+    }
+    auto candidates = plugins::DiscoverClientPlugins(
+        minimal::common::BundledClientPluginDir(), config_dir / "client-plugins", plugin_config,
+        config_dir / minimal::common::kClientPluginConfigDirName);
+    // An entry with a problem was dropped from the parsed config: warn,
+    // and never rewrite (the rewrite would delete the user's entry).
+    for (const auto& problem : plugin_config.problems) {
+        std::fprintf(stderr, "minimal: warning: %s (the file was not rewritten)\n",
+                     problem.c_str());
+    }
+    return candidates;
+}
+
 bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
                                  bool announce_loads, bool write_back) {
     namespace plugins = minimal::client::plugins;
@@ -77,45 +124,8 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
     {
         const auto config_path = out.config_dir / "client-plugins.json";
         std::error_code ec;
-        if (std::filesystem::exists(config_path, ec)) {
-            if (!TryReadConfigFile(config_path, &contents)) {
-                // Exists but could not be read (permission, a transient I/O
-                // error, a race with another process's own write): treated
-                // exactly like a malformed parse below -- "we couldn't read
-                // it" must never be silently treated as "it's empty," which
-                // is what let the rewrite below replace the user's real
-                // (merely unreadable) file with a fresh default.
-                plugin_config.malformed = true;
-                std::fprintf(stderr,
-                             "minimal: warning: could not read %s -- it was NOT rewritten; "
-                             "fix its permissions or remove it to enable plugin config "
-                             "management\n",
-                             std::filesystem::path(config_path).c_str());
-            } else {
-                plugin_config = plugins::ParseClientPluginConfig(contents);
-                // ParseClientPluginConfig degrades a malformed file to an empty
-                // config; silently rewriting the user's bytes over that default
-                // would destroy their enablement decisions and per-plugin config
-                // (a trailing comma would disable every user plugin on next
-                // boot). On a malformed parse: warn and DO NOT rewrite.
-                if (plugin_config.malformed) {
-                    plugin_config.preserved = contents;
-                    std::fprintf(stderr,
-                                 "minimal: warning: %s is malformed -- it was NOT rewritten; "
-                                 "fix or remove it to enable plugin config management\n",
-                                 std::filesystem::path(config_path).c_str());
-                }
-            }
-        }
-        const auto candidates = plugins::DiscoverClientPlugins(
-            minimal::common::BundledClientPluginDir(), out.config_dir / "client-plugins",
-            plugin_config, out.config_dir / minimal::common::kClientPluginConfigDirName);
-        // An entry with a problem was dropped from the parsed config: warn,
-        // and never rewrite (the rewrite would delete the user's entry).
-        for (const auto& problem : plugin_config.problems) {
-            std::fprintf(stderr, "minimal: warning: %s (the file was not rewritten)\n",
-                         problem.c_str());
-        }
+        const auto candidates =
+            DiscoverClientPluginCandidates(out.config_dir, plugin_config, contents);
         if (write_back && !plugin_config.malformed && plugin_config.problems.empty()) {
             // Same discipline as the server's WriteConfigIfChanged: create the
             // parent dir, skip the write when nothing changed, report errors.

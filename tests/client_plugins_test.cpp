@@ -1331,3 +1331,37 @@ TEST_CASE("the bundled logo plugin shares one banner when regenerate_per_session
     CHECK(!first.empty());
     CHECK(first == second);
 }
+
+#ifndef MINIMAL_SESSION_EXPORT_PLUGIN
+#error "MINIMAL_SESSION_EXPORT_PLUGIN must name the built session-export plugin"
+#endif
+
+// The TUI load registers /export and its modal and the shell method; the
+// `minimal plugin call` load runs the methods hook alone, with only the data
+// path in the context -- the method still registers, nothing else does.
+TEST_CASE("session-export registers its shell method; a methods-only load runs nothing else",
+          "[client_plugins][plugin_method]") {
+    const PluginCandidate candidate{MINIMAL_SESSION_EXPORT_PLUGIN, Provenance::Bundled,
+                                    /*enabled=*/true, {}};
+    {
+        const auto fixtures = LoadedFixtures::Load({candidate});
+        REQUIRE(fixtures->records.size() == 1);
+        INFO(fixtures->records.front().error);
+        REQUIRE(fixtures->records.front().ok());
+        CHECK(fixtures->registries.client_commands.Find("export") != nullptr);
+        CHECK(FindPluginMethod(fixtures->registries.methods, "session-export", "export") !=
+              nullptr);
+        CHECK(FindPluginMethod(fixtures->registries.methods, "other", "export") == nullptr);
+    }
+    const auto api = MakeHostClientApi(nullptr);
+    ClientRegistries registries;
+    ClientPluginLoader loader(registries, {.client_api = api.get()}, "methods");
+    const auto records = loader.LoadAll({candidate});
+    REQUIRE(records.size() == 1);
+    INFO(records.front().error);
+    REQUIRE(records.front().ok());
+    CHECK(FindPluginMethod(registries.methods, "session-export", "export") != nullptr);
+    CHECK(registries.client_commands.empty());
+    CHECK(registries.views.empty());
+}
+

@@ -16,7 +16,8 @@ add_library(minimal_common STATIC
     # which each own their namespaces and policy.
     plugins/name_table.cpp
     plugins/plugin_config.cpp
-    plugins/plugin_config_store.cpp)
+    plugins/plugin_config_store.cpp
+    plugins/plugin_refusal.cpp)
 add_library(minimal::common ALIAS minimal_common)
 
 target_include_directories(minimal_common PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

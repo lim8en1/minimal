@@ -52,6 +52,7 @@
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/plugins/attention_state.hpp"
+#include "minimal/client/plugins/plugin_discovery.hpp"
 #include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/sdk/client_registries.hpp"
 #include "minimal/client/render/syntax_highlighter.hpp"
@@ -155,6 +156,15 @@ struct TuiEnvironment {
 // that as minimal's kUnavailable exit code, same as the inline code's
 // `return kUnavailable` did at each of these points.
 bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out);
+
+// Reads client-plugins.json under `config_dir` and discovers the client
+// plugins against it (plugin_discovery.hpp), warning on stderr about a file
+// that cannot be read or parsed and about entries dropped. `config` is
+// updated in place and `contents` holds the bytes read, for a caller that
+// writes the file back; one that only loads ignores both.
+std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
+    const std::filesystem::path& config_dir, plugins::ClientPluginConfig& config,
+    std::string& contents);
 
 // BuildTuiEnvironment's first half, on its own: ui.json, the plugin seams,
 // discovery, load, name resolution and the required slots, then the status

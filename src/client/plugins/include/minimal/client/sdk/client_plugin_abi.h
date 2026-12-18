@@ -133,6 +133,14 @@ void minimal_client_plugin_register_client_commands(
     minimal::client::plugins::ClientCommandRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);
 
+// OPTIONAL, additive: methods a shell calls (plugin_method.hpp PluginMethod),
+// `minimal plugin call <this plugin> <method>` when no server plugin has the
+// name. The CLI runs this hook alone, and its context carries the plugin's
+// config and client_api only -- every other seam is null there.
+void minimal_client_plugin_register_methods(
+    minimal::client::plugins::PluginMethodRegistry&,
+    const minimal::client::plugins::ClientPluginRegistrationContext&);
+
 // OPTIONAL, additive: renderers for one tool's result, keyed by tool name. A
 // renderer for a CORE tool (a diff view for `edit`) is as legitimate as one
 // for a plugin tool; a renderer for a tool whose plugin is disabled falls back

@@ -6,7 +6,9 @@
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "export_method.hpp"
 #include "export_render.hpp"
 #include "export_view.hpp"
 #include "transcript_fetch.hpp"
@@ -262,4 +264,75 @@ TEST_CASE("session-export: where a typed path lands", "[session_export]") {
     CHECK(path.parent_path() == start);
     CHECK(path.filename().string().starts_with("minimal-sess-1-"));
     CHECK(path.extension() == ".md");
+}
+
+TEST_CASE("session-export: the shell method's arguments, defaults and refusals",
+          "[session_export][method]") {
+    using minimal::plugins::PluginRefusal;
+    const ExportRequest defaults = ParseExportRequest(R"({"session_id": "abc"})");
+    CHECK(defaults.session_id == "abc");
+    CHECK_FALSE(defaults.plain_text);
+    CHECK_FALSE(defaults.thinking);
+    CHECK(defaults.tool_calls);
+    CHECK_FALSE(defaults.from_compaction);
+
+    const ExportRequest all = ParseExportRequest(
+        R"({"session_id": "abc", "format": "text", "include_thinking": true,
+            "include_tools": false, "from_compaction": true})");
+    CHECK(all.plain_text);
+    CHECK(all.thinking);
+    CHECK_FALSE(all.tool_calls);
+    CHECK(all.from_compaction);
+    CHECK_FALSE(ParseExportRequest(R"({"session_id": "a", "format": "markdown"})").plain_text);
+
+    // Each refusal names what is wrong.
+    CHECK_THROWS_AS(ParseExportRequest("[]"), PluginRefusal);
+    CHECK_THROWS_WITH(ParseExportRequest("{}"), Catch::Matchers::ContainsSubstring("session_id"));
+    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": ""})"),
+                      Catch::Matchers::ContainsSubstring("session_id"));
+    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "format": "md"})"),
+                      Catch::Matchers::ContainsSubstring("\"markdown\" or \"text\""));
+    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "include_tools": "no"})"),
+                      Catch::Matchers::ContainsSubstring("include_tools"));
+}
+
+TEST_CASE("session-export: from_compaction starts at the latest compaction, or the start",
+          "[session_export][method]") {
+    ExportRequest request;
+    request.session_id = "abc";
+    request.from_compaction = true;
+
+    Transcript twice = Sample();
+    twice.compactions.push_back(Compaction(5, 3, "the second fold"));
+    CHECK(OptionsFor(request, twice).compaction == std::optional<std::size_t>(2));
+
+    // The skipped one folded nothing: not a start.
+    Transcript skipped_only = Sample();
+    skipped_only.compactions.pop_back();
+    CHECK_FALSE(OptionsFor(request, skipped_only).compaction.has_value());
+
+    request.from_compaction = false;
+    CHECK_FALSE(OptionsFor(request, twice).compaction.has_value());
+}
+
+TEST_CASE("session-export: the shell method prints the document the modal would write",
+          "[session_export][method]") {
+    PagedApi api;
+    api.whole = Sample();
+    ExportMethod method(&api);
+    CHECK(method.name() == "export");
+
+    const std::string doc =
+        method.Call(R"({"session_id": "abc", "format": "text", "from_compaction": true})");
+    ExportOptions options;
+    options.session_id = "abc";
+    options.plain_text = true;
+    options.compaction = 1;
+    CHECK(doc == Render(Sample(), options).document);
+    CHECK(Contains(doc, "the first exchange, folded"));
+    CHECK_FALSE(Contains(doc, "first question"));
+
+    api.fail_on_call = api.calls;   // the next read fails
+    CHECK_THROWS_WITH(method.Call(R"({"session_id": "abc"})"),
+                      Catch::Matchers::ContainsSubstring("could not read session abc"));
 }

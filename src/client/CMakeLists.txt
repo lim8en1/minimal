@@ -11,6 +11,7 @@ add_library(minimal_client_core SHARED
     command_router.cpp
     server_spawn.cpp
     plugin_command.cpp
+    plugin_method_call.cpp
     session_client.cpp
     rpc_queue.cpp
     keymap_help_model.cpp

@@ -13,6 +13,7 @@
 #include "minimal/client/render/syntax_highlighter.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/plugins/client_plugin_loader.hpp"
+#include "minimal/client/plugin_method_call.hpp"
 #include "minimal/client/tui_bootstrap.hpp"
 #include "temp_dir.hpp"
 
@@ -71,6 +72,9 @@ private:
 #endif
 #ifndef MINIMAL_PROMPT_EDITOR_PLUGIN
 #error "MINIMAL_PROMPT_EDITOR_PLUGIN must name the built prompt-editor plugin"
+#endif
+#ifndef MINIMAL_SESSION_EXPORT_PLUGIN
+#error "MINIMAL_SESSION_EXPORT_PLUGIN must name the built session-export plugin"
 #endif
 #ifndef MINIMAL_CONSENT_PROMPTS_PLUGIN
 #error "MINIMAL_CONSENT_PROMPTS_PLUGIN must name the built consent-prompts plugin"
@@ -354,4 +358,36 @@ TEST_CASE("ResolveClientNames: an alias naming nothing is a warning", "[tui_boot
                                           {{"fixture.nonexistent", "x"}});
     CHECK(names.fatal.empty());
     CHECK(AnyContains(names.warnings, "'fixture.nonexistent' names nothing"));
+}
+
+// `minimal plugin call` on a name no server plugin has: the client plugins
+// load as the TUI loads them and the method runs here. A refusal thrown in
+// the dlopen'ed plugin is caught in core as one -- the shared PluginRefusal's
+// typeinfo crosses the RTLD_LOCAL boundary -- not reported as a fault.
+TEST_CASE("a shell call reaches a client plugin's method; its refusal stays a refusal",
+          "[tui_bootstrap][plugin_method]") {
+    using Kind = PluginMethodOutcome::Kind;
+    SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
+    minimal::testing::TempDir config_dir;
+    SeedPlugins(config_dir.path(), {MINIMAL_UI_KIT_PLUGIN, MINIMAL_CONSENT_PROMPTS_PLUGIN,
+                                    MINIMAL_PROMPT_EDITOR_PLUGIN, MINIMAL_CHAT_VIEW_PLUGIN,
+                                    MINIMAL_SESSION_EXPORT_PLUGIN});
+    ScopedEnv config_override("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+
+    CHECK(CallClientPluginMethod(&client, "no-such-plugin", "export", "{}").kind ==
+          Kind::kNoPlugin);
+
+    const auto unknown = CallClientPluginMethod(&client, "session-export", "nope", "{}");
+    CHECK(unknown.kind == Kind::kRefused);
+    CHECK(unknown.text.find("no call 'nope'") != std::string::npos);
+
+    const auto no_id = CallClientPluginMethod(&client, "session-export", "export", "{}");
+    CHECK(no_id.kind == Kind::kRefused);
+    CHECK(no_id.text.find("session_id") != std::string::npos);
+
+    // No server behind the socket: the read fails, and says which session.
+    const auto unread =
+        CallClientPluginMethod(&client, "session-export", "export", R"({"session_id": "s1"})");
+    CHECK(unread.kind == Kind::kRefused);
+    CHECK(unread.text.find("could not read session s1") != std::string::npos);
 }
