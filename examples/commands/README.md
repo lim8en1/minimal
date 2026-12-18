@@ -24,6 +24,7 @@ Files (walked through step by step in
 | `release-notes.md` | opencode syntax: `$1`, `!`cmd`` shell injections (desugared at load) |
 | `prompt-from-script.md` | No-body mode: a script whose stdout IS the whole prompt, `output_cap: confirm` |
 | `agent-override.md` | Per-turn `agent:`/`model:` overrides: the borrowed preset/model run one turn, the session's sticky choices untouched |
+| `extract-total.md` | A JSON body with `{name\|json}` feeding a node preset (`examples/agents/node-extract.md`); headless: `minimal -p "/extract-total invoice.txt" --output-format result` |
 
 Notes:
 

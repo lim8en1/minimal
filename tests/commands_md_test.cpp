@@ -1075,3 +1075,56 @@ TEST_CASE("commands-md: a cancelled source's run ends as failed", "[commands_md]
     CHECK(runs.log.front().rfind("start x /slow x", 0) == 0);
     CHECK(runs.log.back() == "end x error");
 }
+
+// A body that IS a JSON document (a node preset's input): {name|json} inserts
+// a value as a JSON value, so quotes and newlines in it cannot break the
+// document the way a raw {name} does.
+TEST_CASE("commands-md: {name|json} inserts values as JSON", "[commands_md][json]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    std::ofstream(files.path() / "doc.txt") << "say \"hi\"\n\tand\\bye\n";
+    auto commands = WriteAndLoad(
+        files.path(), "node.md",
+        "---\nargs: [file]\nsources:\n"
+        "  doc:\n    run: [\"cat\", \"{file}\"]\n"
+        "  meta:\n    run: [\"/bin/echo\", \"{\\\"n\\\": 3, \\\"tags\\\": [\\\"a\\\"]}\"]\n"
+        "    output: {type: json, fields: [n, tags]}\n"
+        "---\n"
+        "{\"text\": {doc|json}, \"file\": {file|json}, \"n\": {output:meta.n|json}, "
+        "\"tags\": {output:meta.tags|json}, \"meta\": {meta|json}, \"raw\": {doc}}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    const auto result = DispatchOne(registry, fixture, "node",
+                                    {(files.path() / "doc.txt").string()});
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    const std::string prompt = fixture.submitted_turns().front();
+
+    // Everything up to the deliberately raw tail parses as JSON.
+    const auto json_part = prompt.substr(0, prompt.find(", \"raw\""));
+    const auto parsed = nlohmann::json::parse(json_part + "}");
+    CHECK(parsed["text"] == "say \"hi\"\n\tand\\bye");   // trailing newline stripped
+    CHECK(parsed["file"] == (files.path() / "doc.txt").string());
+    CHECK(parsed["n"] == 3);                             // a JSON field as itself
+    CHECK(parsed["tags"] == nlohmann::json::array({"a"}));
+    CHECK(parsed["meta"]["n"] == 3);                     // a JSON source as itself
+    // The plain form is unchanged: raw text.
+    CHECK(prompt.find("\"raw\": say \"hi\"") != std::string::npos);
+}
+
+TEST_CASE("commands-md: {unknown|json} stays literal; a name may not contain '|'",
+          "[commands_md][json]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(files.path(), "lit.md", "---\n---\nkeep {nope|json} and {x|yaml}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    REQUIRE(DispatchOne(registry, fixture, "lit", {}).status ==
+            commands::CommandResult::Status::kOk);
+    CHECK(fixture.submitted_turns().front() == "keep {nope|json} and {x|yaml}\n");
+
+    std::ofstream(files.path() / "bad.md") << "---\nargs: [\"a|json\"]\n---\n{a|json}\n";
+    CHECK_THROWS_AS(ParseCommandFile(files.path() / "bad.md", /*trusted=*/true),
+                    std::runtime_error);
+}

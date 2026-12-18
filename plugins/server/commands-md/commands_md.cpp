@@ -229,6 +229,14 @@ std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
 // known name, and skipping to the first '}' would swallow the real {args}
 // placeholder inside it. Still single-pass over the template; substituted
 // values are appended and never re-scanned.
+//
+// `{name|json}` inserts the value as a JSON VALUE rather than raw text: a JSON
+// source, or one of its fields, as its own JSON; anything else as a JSON
+// string literal (quoted, escaped). That is what lets a body BE a JSON
+// document -- `{"text": {doc|json}}` -- whatever quotes or newlines the value
+// holds. Still an insertion, never an evaluation.
+constexpr std::string_view kJsonSuffix = "|json";
+
 bool LooksLikePlaceholder(const std::string& token) {
     if (token.empty()) return false;
     if (!std::isalnum(static_cast<unsigned char>(token.front())) &&
@@ -241,8 +249,11 @@ bool LooksLikePlaceholder(const std::string& token) {
     });
 }
 
+// `json_values`: the JSON text of the values that ARE JSON (a JSON source and
+// its fields), for {name|json}; everything else is encoded as a string.
 std::string RenderTemplate(const std::string& body,
-                           const std::map<std::string, std::string>& values) {
+                           const std::map<std::string, std::string>& values,
+                           const std::map<std::string, std::string>& json_values) {
     std::string out;
     out.reserve(body.size());
     std::set<std::string> warned;
@@ -258,6 +269,27 @@ std::string RenderTemplate(const std::string& body,
             continue;
         }
         const std::string token = body.substr(i + 1, close - i - 1);
+        if (token.size() > kJsonSuffix.size() && token.ends_with(kJsonSuffix)) {
+            const std::string name = token.substr(0, token.size() - kJsonSuffix.size());
+            if (const auto it = values.find(name); it != values.end()) {
+                const auto as_json = json_values.find(name);
+                // replace, not throw: generator output need not be UTF-8.
+                out += as_json != json_values.end()
+                           ? as_json->second
+                           : nlohmann::json(it->second)
+                                 .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                i = close + 1;
+                continue;
+            }
+            if (LooksLikePlaceholder(name) && warned.insert(token).second) {
+                common::DefaultLogger().warn(
+                    "command body: '{{{}}}' matches no argument or source name; left as "
+                    "literal text",
+                    token);
+            }
+            out += body[i++];
+            continue;
+        }
         const auto it = values.find(token);
         if (it == values.end()) {
             // Literal, not a mistake -- unless the token is shaped like a
@@ -459,6 +491,9 @@ public:
         // still sees the full, growing `values` map, since it reaches
         // execve() directly and no shell ever reinterprets it.
         const std::map<std::string, std::string> arg_values = values;
+        // The JSON text of the values that ARE JSON (a JSON source, its
+        // fields), for {name|json}; filled as sources run.
+        std::map<std::string, std::string> json_values;
 
         // --- evaluate sources, in declaration order ------------------------------
         try {
@@ -640,9 +675,13 @@ public:
                                                         "' output is missing field '" + field +
                                                         "'");
                         }
-                        values["output:" + source.name + "." + field] =
-                            JsonValueToText(parsed.at(field));
+                        const std::string key = "output:" + source.name + "." + field;
+                        values[key] = JsonValueToText(parsed.at(field));
+                        json_values[key] = parsed.at(field).dump(
+                            -1, ' ', false, nlohmann::json::error_handler_t::replace);
                     }
+                    json_values[source.name] =
+                        parsed.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
                 }
                 // Trailing newlines are echo/process artifacts, not prompt
                 // content: strip them so a source inserted mid-sentence does
@@ -674,7 +713,7 @@ public:
                 }
                 prompt = values.at(text_source->name);
             } else {
-                prompt = RenderTemplate(spec_.body, values);
+                prompt = RenderTemplate(spec_.body, values, json_values);
             }
 
             if (prompt.find_first_not_of(" \t\r\n") == std::string::npos) {

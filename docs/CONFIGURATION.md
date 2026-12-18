@@ -1058,7 +1058,10 @@ Deploy {env} from {branch} per {output:summary.plan}.
 
 - **The body is inert.** It is a single-pass render of already-evaluated
   values: `{name}` (args, optionals, source names, `{args}`, positionals
-  `{1}`..), `{output:source.field}` for JSON sources. Inserted values are never
+  `{1}`..), `{output:source.field}` for JSON sources, and `{name|json}` for
+  any of them as a JSON value (a JSON source or field as itself, anything
+  else as an escaped JSON string -- a body that is a JSON document, e.g. a
+  node preset's input). Inserted values are never
   re-scanned. Substitution is KNOWN-NAMES-ONLY and lenient: an unknown
   `{token}` passes through as literal text (identifier-shaped ones warn once
   per render — that is how a typo surfaces); a truly empty composed prompt,
