@@ -43,20 +43,27 @@ jobs:
       VCPKG_ROOT: ""
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.vcpkg-cache
       VCPKG_DISABLE_METRICS: "1"
+      # First-party objects, kept across runs like the vcpkg packages: a PR
+      # recompiles only what its change reaches instead of the whole tree.
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 3G
     steps:
       - uses: actions/checkout@v4
 
       # The stock image leaves ~14 GB free; a cold vcpkg build (grpc and
       # friends) plus the build tree exhausts it and the runner itself dies
       # mid-Configure. Preinstalled toolchains this build never uses go first.
+      # In the background: deleting them takes minutes, and nothing fills the
+      # disk that fast -- a warm run never needs the space, a cold one only
+      # long after the deletion is done. The job's processes outlive the step.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
-          sudo docker image prune --all --force > /dev/null || true
-          df -h /
+          nohup sudo sh -c 'rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift;
+            docker image prune --all --force' > /tmp/free-disk.log 2>&1 &
 
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
@@ -64,11 +71,11 @@ jobs:
           sudo apt-get update
           # clang-tidy enables the policy_constants test.
           sudo apt-get install -y --no-install-recommends \
-            ninja-build pkg-config zip unzip tar curl clang-tidy
+            ninja-build pkg-config zip unzip tar curl clang-tidy ccache
 
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja pkg-config autoconf automake libtool
+        run: brew install ninja pkg-config autoconf automake libtool ccache
 
       - name: Restore vcpkg binary cache
         uses: actions/cache/restore@v4
@@ -79,25 +86,72 @@ jobs:
             vcpkg-${{ matrix.os }}-${{ hashFiles('vcpkg.json', 'cmake/ports/**', 'cmake/triplets/**') }}-
             vcpkg-${{ matrix.os }}-
 
+      # Main's latest objects (a PR's own runs do not save theirs; see the
+      # save step).
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: ccache-${{ matrix.os }}-
+
+      # Per-TU clang-tidy results for the policy-constants gate
+      # (scripts/check_policy_constants.py keys them by content).
+      - name: Restore clang-tidy results
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/policy-constants-cache
+          key: tidy-${{ matrix.os }}-${{ github.run_id }}
+          restore-keys: tidy-${{ matrix.os }}-
+
+      # The launcher is set after ./configure, on the build tree alone: set
+      # for ./configure it would reach vcpkg's port builds too, whose objects
+      # the binary cache already keeps.
       - name: Configure
         run: |
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-before"
           ./configure
+          cmake -B build -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          find .vcpkg-cache -type f | sort > "$RUNNER_TEMP/vcpkg-cache-after"
+          if cmp -s "$RUNNER_TEMP/vcpkg-cache-before" "$RUNNER_TEMP/vcpkg-cache-after"; then
+            echo "vcpkg_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "vcpkg_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+        id: configure
 
       # Saved even when Configure fails or times out: vcpkg stores each
       # package as it finishes, so a cold build that runs out of time still
       # banks what it built and the next run resumes from there. Cache entries
       # are immutable, hence the run id in the key: under a fixed key the
       # first (partial) save would win forever. Old entries age out (LRU).
+      # Saved only when vcpkg added a package: a warm run's copy is the one
+      # it restored, and 1.3 GB a run pushed the repo past its 10 GB cache
+      # limit, evicting entries that were still in use. A Configure that dies
+      # before writing the flag saves too.
       - name: Save vcpkg binary cache
-        if: always()
+        if: always() && steps.configure.outputs.vcpkg_changed != 'false'
         uses: actions/cache/save@v4
         with:
           path: .vcpkg-cache
           key: vcpkg-${{ matrix.os }}-${{ hashFiles('vcpkg.json', 'cmake/ports/**', 'cmake/triplets/**') }}-${{ github.run_id }}
 
       - name: Build
-        run: cmake --build --preset default --target all minimal_test_binaries
+        run: |
+          ccache --zero-stats
+          cmake --build --preset default --target all minimal_test_binaries
+          ccache --show-stats
+
+      # Main's runs only: a PR's cache entry is visible to that PR alone, and
+      # main's latest already holds every object a PR does not change.
+      - name: Save ccache
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ github.run_id }}
 
       # policy_constants re-parses every source file with clang-tidy -- about
       # a second full compile, which overruns any ctest timeout on a runner
@@ -109,3 +163,12 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 60
         run: python3 scripts/check_policy_constants.py --build-dir build
+
+      # Kept small by the script itself (one result per TU), so every run
+      # saves -- a PR's second push reuses its first push's results.
+      - name: Save clang-tidy results
+        if: always() && runner.os == 'Linux'
+        uses: actions/cache/save@v4
+        with:
+          path: build/policy-constants-cache
+          key: tidy-${{ matrix.os }}-${{ github.run_id }}
