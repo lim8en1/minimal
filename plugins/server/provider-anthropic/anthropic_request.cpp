@@ -173,10 +173,18 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
     //    real API rejects. A string value passes through verbatim -- a static
     //    routing key the user chose to put on the body (OpenRouter's body
     //    form takes precedence over the header there).
+    //    A request that forces a tool call goes without `thinking`: the API
+    //    refuses the pair. A `tool_choice: final` preset forces one request
+    //    of a turn (the reminder after a prose ending), and that one request
+    //    is cheaper unthought than failed.
+    const bool forces_call = !request.tools.empty() &&
+                             (request.tool_choice.kind == llm::ToolChoiceKind::Required ||
+                              request.tool_choice.kind == llm::ToolChoiceKind::Specific);
     if (request.parameters.is_object()) {
         for (const auto& [key, value] : request.parameters.items()) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == "session_id" && value.is_boolean()) continue;
+            if (key == "thinking" && forces_call) continue;
             std::optional<nlohmann::json> fitted;
             if (key == "thinking") {
                 fitted = FitThinking(value, *request.max_tokens);

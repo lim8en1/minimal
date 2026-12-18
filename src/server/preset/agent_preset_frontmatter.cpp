@@ -405,10 +405,13 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     result.color = OptionalString(node, "color");
     if (const std::string choice = OptionalString(node, "tool_choice"); !choice.empty()) {
         if (choice == "required") {
-            result.tool_choice_required = true;
+            result.tool_choice = PresetToolChoice::Required;
+        } else if (choice == "final") {
+            result.tool_choice = PresetToolChoice::Final;
         } else if (choice != "auto") {
-            throw std::runtime_error("agent preset: tool_choice must be one of auto|required, got '" +
-                                     choice + "'");
+            throw std::runtime_error(
+                "agent preset: tool_choice must be one of auto|required|final, got '" + choice +
+                "'");
         }
     }
     const YAML::Node steps = node["steps"];

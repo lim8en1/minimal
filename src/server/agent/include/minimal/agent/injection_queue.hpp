@@ -43,9 +43,11 @@ inline bool IsUserTextMessage(const llm::Message& message) {
     for (const auto& block : message.content) {
         if (const auto* text = std::get_if<llm::TextBlock>(&block);
             text != nullptr && !text->text.empty()) {
-            // Task-result and final-round notices are machine-written, not prompts.
+            // Task-result, final-round and turn-end notices are
+            // machine-written, not prompts.
             if (text->text.starts_with(llm::kTaskResultTag) ||
-                text->text.starts_with(llm::kFinalRoundTag)) {
+                text->text.starts_with(llm::kFinalRoundTag) ||
+                text->text.starts_with(llm::kTurnEndTag)) {
                 return false;
             }
             return true;

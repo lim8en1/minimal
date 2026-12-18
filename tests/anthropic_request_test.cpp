@@ -121,6 +121,24 @@ TEST_CASE("BuildRequestBody: a thinking budget is refit to this request's max_to
     CHECK_FALSE(ParseBody(fixture.request).contains("thinking"));
 }
 
+TEST_CASE("BuildRequestBody: a request that forces a tool call goes without thinking",
+          "[anthropic_request]") {
+    // The API refuses thinking with a forced call; a tool_choice final
+    // preset forces exactly one request of a turn, its reminder.
+    Fixture fixture = BaseRequest();
+    fixture.request.max_tokens = 64000;
+    fixture.request.parameters = {{"thinking", {{"type", "adaptive"}}}};
+    fixture.request.tools.push_back(llm::ToolDefinition{"submit", "d", nlohmann::json::object()});
+
+    CHECK(ParseBody(fixture.request).contains("thinking"));  // auto: kept
+    fixture.request.tool_choice.kind = llm::ToolChoiceKind::Required;
+    const nlohmann::json forced = ParseBody(fixture.request);
+    CHECK_FALSE(forced.contains("thinking"));
+    CHECK(forced["tool_choice"]["type"] == "any");
+    fixture.request.tool_choice = {llm::ToolChoiceKind::Specific, "submit"};
+    CHECK_FALSE(ParseBody(fixture.request).contains("thinking"));
+}
+
 TEST_CASE("BuildRequestBody: adaptive thinking passes through whatever max_tokens is",
           "[anthropic_request]") {
     Fixture fixture = BaseRequest();

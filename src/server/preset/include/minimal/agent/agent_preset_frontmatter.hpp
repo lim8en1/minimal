@@ -27,6 +27,24 @@ enum class AgentMode {
     Subagent,   // spawnable but hidden from the agent picker
 };
 
+// How a preset's turn may end. Summarizer/compaction requests never inherit
+// anything but Auto.
+enum class PresetToolChoice {
+    // The model ends a round however it likes.
+    Auto,
+    // Every main-loop request demands a tool call, so the model cannot end a
+    // round in prose: the turn ends only through a tool that finishes it
+    // (tools::ToolResult::turn_result -- the node plugin's submit_result) or
+    // the turn ceiling.
+    Required,
+    // Rounds are free, but the turn must END through a tool call: a round
+    // that ends it in prose gets one reminder and one more request that
+    // demands a call. The same contract as Required for one extra request,
+    // instead of a forced call on every request (which also rules out
+    // Anthropic's extended thinking).
+    Final,
+};
+
 // Raw, unresolved decode of one agents/*.md file -- no cross-file lookups (no
 // providers.json/permissions.json/settings.json access here). That composition
 // is AgentPresetRegistry's job.
@@ -87,12 +105,8 @@ struct AgentPresetFrontmatter {
     // Ceiling on the subagent's tool rounds when THIS preset is spawned as a
     // child (a spawn request may lower it, never raise it). nullopt = unbounded.
     std::optional<int> steps;
-    // `tool_choice: auto | required`. Required makes every main-loop request
-    // demand a tool call, so the model cannot end a round in prose: the turn
-    // ends only through a tool that finishes it (tools::ToolResult::
-    // turn_result -- the node plugin's submit_result) or the turn ceiling.
-    // Summarizer/compaction requests never inherit it.
-    bool tool_choice_required = false;
+    // `tool_choice: auto | required | final` (PresetToolChoice).
+    PresetToolChoice tool_choice = PresetToolChoice::Auto;
     // The preset's provider parameters (`parameters:` plus the allowlisted
     // top-level keys), merged OVER the resolved model's parameters at
     // registry resolve time (a preset's value beats the model's default).

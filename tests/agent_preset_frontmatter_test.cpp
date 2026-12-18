@@ -417,10 +417,14 @@ TEST_CASE("ParseAgentPresetFrontmatter: context_contributors is enable or disabl
                       ContainsSubstring("non-empty plugin names"));
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: tool_choice is auto or required", "[agent_preset_frontmatter]") {
-    CHECK_FALSE(Parse("---\nname: a\n---\nb\n").tool_choice_required);
-    CHECK_FALSE(Parse("---\nname: a\ntool_choice: auto\n---\nb\n").tool_choice_required);
-    CHECK(Parse("---\nname: a\ntool_choice: required\n---\nb\n").tool_choice_required);
+TEST_CASE("ParseAgentPresetFrontmatter: tool_choice is auto, required or final", "[agent_preset_frontmatter]") {
+    CHECK(Parse("---\nname: a\n---\nb\n").tool_choice == PresetToolChoice::Auto);
+    CHECK(Parse("---\nname: a\ntool_choice: auto\n---\nb\n").tool_choice ==
+          PresetToolChoice::Auto);
+    CHECK(Parse("---\nname: a\ntool_choice: required\n---\nb\n").tool_choice ==
+          PresetToolChoice::Required);
+    CHECK(Parse("---\nname: a\ntool_choice: final\n---\nb\n").tool_choice ==
+          PresetToolChoice::Final);
     CHECK_THROWS_AS(Parse("---\nname: a\ntool_choice: submit_result\n---\nb\n"), std::runtime_error);
     CHECK_THROWS_AS(Parse("---\nname: a\ntool_choice: [required]\n---\nb\n"), std::runtime_error);
 }

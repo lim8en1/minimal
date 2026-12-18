@@ -42,7 +42,7 @@ outside the schema is refused.
 Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 
 ```yaml
-tool_choice: required          # core: the model cannot end a round in prose
+tool_choice: final             # core: the turn ends only through a tool call
 tools: [submit_result, report_failure] # plus whatever the node may use first
 context_contributors: {enable: [permissions-brief]} # core: no AGENTS.md, memory, ...
 tool_config:
@@ -61,13 +61,17 @@ for it. See `examples/agents/node-extract.md`.
   entries. Those can change its behaviour from one directory or one day to
   the next. `permissions-brief` stays: it describes the operator's own
   permission rules, which a headless run is held to.
-- `tool_choice: required` is core's preset key, not this plugin's. Without it
-  the model may answer in prose. `--output-format result` then exits 6 ("no
+- `tool_choice` is core's preset key, not this plugin's. Without it the
+  model may end the turn in prose. `--output-format result` then exits 6 ("no
   structured result").
-- With `tool_choice: required`, the turn ends only through a valid
-  `submit_result`, a `report_failure`, or the turn ceiling.
-- Anthropic rejects `tool_choice: required` together with extended thinking.
-  Don't enable thinking on a node preset there.
+- With `tool_choice: final`, the model works freely, and the turn ends only
+  through a valid `submit_result`, a `report_failure`, or the turn ceiling. A
+  reply that ends the turn in prose costs one more request: a reminder, with a
+  tool call demanded. A backend that ignores the demand ends the turn there.
+- `tool_choice: required` demands a call on every request instead. Anthropic
+  refuses a forced call together with extended thinking, so the Anthropic
+  provider sends a forcing request without `thinking`: under `required` that
+  is every request, under `final` only the reminder.
 
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
 field to carry failure: the contract would then pass a "failed" value as a
