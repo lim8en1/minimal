@@ -522,6 +522,18 @@ TEST_CASE("PresetPermissionSlices folds tool entries into the owning plugin's sl
 }
 
 
+TEST_CASE("a tool entry cannot join a plugin entry that is not a mode or a map",
+          "[agent_preset_registry][permissions]") {
+    // Indexing a list by name was undefined behaviour; it is the plugin
+    // entry's shape error now, named.
+    const auto models = BundledSpecs();
+    AgentPresetFrontmatter raw;
+    raw.plugin_slices = {{"tools-fs", nlohmann::json::array({"read"})}};
+    raw.tool_slices = {{"read", "allow"}};
+    CHECK_THROWS_WITH(PresetPermissionSlices(*models, raw),
+                      Catch::Matchers::ContainsSubstring("the tools-fs entry must be a mode or a map"));
+}
+
 TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
           "[agent_preset_registry][permission_model]") {
     TempConfigDir config;

@@ -318,6 +318,18 @@ std::string ToolRegistry::PluginOf(std::string_view permission_key) const {
     return ns != nullptr ? ns->owner : std::string();
 }
 
+std::string ToolRegistry::SiblingKey(std::string_view permission_key,
+                                     std::string_view sibling) const {
+    const std::string plugin = PluginOf(permission_key);
+    if (plugin.empty()) return std::string(sibling);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    std::size_t owners = 0;
+    for (const auto& attribution : attributions_) {
+        if (attribution.tool_name == sibling) ++owners;
+    }
+    return owners > 1 ? plugin + "." + std::string(sibling) : std::string(sibling);
+}
+
 const ToolRegistry::ReservedNamespace* ToolRegistry::ReservedNamespaceOfUnlocked(
     std::string_view name) const {
     for (const auto& ns : namespaces_) {

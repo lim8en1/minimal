@@ -416,7 +416,6 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         const bool last_round = max_turns > 0 && turns == max_turns;
         const bool final_round = last_round && !preset_.tool_choice_required;
         if (last_round) {
-            if (final_round) result.hit_max_turns = true;
             AppendAndPersist(llm::MakeFinalRoundMessage(/*tools_available=*/!final_round));
         }
 
@@ -434,6 +433,12 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         std::optional<llm::ChatResponse> streamed = StreamWithRetry(chat_request, result);
         if (!streamed) break;
         llm::ChatResponse response = std::move(*streamed);
+        // Flagged once the final round has answered: a final round that was
+        // cancelled or failed ends for THAT reason, not "hit the ceiling"
+        // (a headless cancel exited 2, truncated, instead of 4).
+        if (final_round && response.stop_reason != llm::StopReason::Cancelled) {
+            result.hit_max_turns = true;
+        }
 
         ++result.provider_calls;
         result.last_usage = response.usage;

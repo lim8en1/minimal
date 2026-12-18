@@ -82,7 +82,9 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     //    alias changes what the model sees. A tool may route one input to a
     //    sibling's rule (edit's `view` is a read).
     const std::string_view permission_key = registry_.PermissionKeyFor(tool.spec().name);
-    const std::string rule_key = tool.rule_key_for(input).value_or(std::string(permission_key));
+    const auto sibling = tool.rule_key_for(input);
+    const std::string rule_key =
+        sibling ? registry_.SiblingKey(permission_key, *sibling) : std::string(permission_key);
     // A plugin permission model claiming the tool answers for it outright;
     // every other tool resolves from the spec rules in the policy.
     const BoundPermissionModel* claimant = ClaimantFor(models_, permission_key);
@@ -436,7 +438,8 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // A plugin model owns its tools' verdicts; spec patterns are not its
     // vocabulary, so they do not second-guess it per file.
     if (ClaimantFor(models_, permission_key) != nullptr) return nullptr;
-    const std::string key = tool.rule_key_for(input).value_or(permission_key);
+    const auto sibling = tool.rule_key_for(input);
+    const std::string key = sibling ? registry_.SiblingKey(permission_key, *sibling) : permission_key;
     // Only a pattern rule can tell one file from another: every other input
     // to the mode is the same for each file of one call. No rules for this
     // tool -> nothing to exclude, and the walk pays nothing.

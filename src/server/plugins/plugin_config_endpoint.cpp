@@ -80,11 +80,16 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
         entry.enabled = record.status != LoadStatus::Disabled;
         entry.loaded = record.ok();
         entry.symbols = record.config;
-        if (permissions.describe) entry.permissions_field = permissions.describe(entry.name);
+        // Permission specs are registered under the plugin's DECLARED name
+        // (the loader's attribution), which need not be its file's stem. A
+        // plugin never loaded has no declared name; the stem is all there is,
+        // and it owns no spec to describe either way.
+        const std::string owner = record.name.empty() ? entry.name : record.name;
+        if (permissions.describe) entry.permissions_field = permissions.describe(owner);
         if (permissions.validate && !entry.permissions_field.is_null()) {
             entry.validate_permissions = [validate = permissions.validate,
-                                          name = entry.name](const json& slice) {
-                return validate(name, slice);
+                                          owner](const json& slice) {
+                return validate(owner, slice);
             };
         }
         // A disabled plugin was never opened, so the loader resolved nothing.
@@ -449,8 +454,12 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
     if (entry.loaded && change.all_live && entry.symbols.reconfigure != nullptr) {
         std::string error;
         bool ok = false;
+        // The plugin's parser never meets core's `permissions` member: the
+        // loader strips it at startup, and so does every other door here.
+        json own = file;
+        if (own.is_object()) own.erase("permissions");
         try {
-            ok = entry.symbols.reconfigure(file, error);
+            ok = entry.symbols.reconfigure(own, error);
         } catch (const std::exception& e) {
             error = e.what();
         }
