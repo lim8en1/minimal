@@ -159,19 +159,20 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
 
     minimal::client::SessionClient::CreateOptions create;
     if (!options.resume_session_id.empty()) {
-        // Resume: the stored session keeps its preset and project_root; the
-        // server refuses them rather than silently ignoring a conflict.
+        // Resume: the stored session keeps its project_root; the server
+        // refuses one rather than silently ignoring a conflict.
         create.resume_session_id = options.resume_session_id;
     } else {
         create.project_root = minimal::client::CurrentProjectRootOrEmpty();
-        create.agent_preset = options.agent_preset;
         // No name: the server names the session from its first turn
         // (agent::DefaultSessionName), which this prompt is.
     }
-    // OUTSIDE the branch, like run_mode: a model named on THIS invocation
-    // outranks whatever the stored session was created with. Omitting it (the
-    // normal resume) keeps the model the row persisted -- no override here is
-    // not "back to the preset default".
+    // OUTSIDE the branch, like run_mode: a preset or model named on THIS
+    // invocation replaces what the stored session last ran, durably -- the
+    // way back into a session whose preset was deleted. Omitting them (the
+    // normal resume) keeps what the row persisted -- no override here is not
+    // "back to the preset default".
+    create.agent_preset = options.agent_preset;
     create.model = options.model;
     // ALLOW_ONLY unless explicitly overridden. There is no human attached, so an
     // Ask-gated tool must auto-deny rather than block forever on a prompt nobody
@@ -179,15 +180,6 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     create.run_mode = options.bypass ? minimal::v1::PERMISSION_RUN_MODE_BYPASS
                                      : minimal::v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
     create.signals = options.signals;
-
-    // --agent on a RESUME rides the turn, not the create: the stored row's
-    // preset governs the session (the server refuses agent_preset on a
-    // resume request), but a per-turn override borrows the named preset for
-    // exactly this one turn -- which is all a one-shot headless run is.
-    minimal::client::SessionClient::TurnOverrides turn_overrides;
-    if (!options.resume_session_id.empty() && !options.agent_preset.empty()) {
-        turn_overrides.agent_preset = options.agent_preset;
-    }
 
     // SESSIONLESS COMMAND FAST PATH. A command the server catalog marks
     // requires_session=false runs via RunSessionlessCommand with NO session
@@ -463,7 +455,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     }
 
     const auto status = client.RunTurn(created.session_id, options.prompt, on_turn_event,
-                                       publish_turn_handle, turn_overrides);
+                                       publish_turn_handle);
 
     if (cancel_wired) {
         // Wake the watcher (it exits without cancelling on 'q') and take the
