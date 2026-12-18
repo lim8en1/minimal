@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -1130,14 +1132,18 @@ TEST_CASE("the bundled logo plugin loads through the real loader and renders art
 
     const auto app_art = ToText(view->Render("", theme));
     CHECK(!app_art.empty());
-    const auto first = ToText(view->Render("session-1", theme));
-    const auto second = ToText(view->Render("session-2", theme));
-    CHECK(!first.empty());
-    CHECK(!second.empty());
-    // The per-session seed: each new session keys its own generation. A
-    // collision needs identical style AND fill across ~100 cells -- about
-    // 2^-29 per draw pair, not a live flake source.
-    CHECK(first != second);
+    // The per-session seed: each new session keys its own generation. Two
+    // sessions CAN draw the same banner -- a marked style fills every glyph
+    // with one marker from a small pool, so a pair collides about once per
+    // (styles x markers) -- so the check is that eight sessions are not all
+    // alike, not that any two differ.
+    std::set<std::string> banners;
+    for (int i = 0; i < 8; ++i) {
+        const auto art = ToText(view->Render("session-" + std::to_string(i), theme));
+        CHECK(!art.empty());
+        banners.insert(art);
+    }
+    CHECK(banners.size() > 1);
 }
 
 #ifndef MINIMAL_CONFIG_VIEW_PLUGIN
