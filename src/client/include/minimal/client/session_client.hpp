@@ -550,8 +550,13 @@ public:
     // on this same stream. Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
+    // `until_idle`: a submitted turn is followed past its TurnCompletedEvent
+    // to the server's SessionIdleEvent, as RunTurn's `until_idle` -- for a
+    // prompt command whose turn starts detached work. `on_event` returning
+    // false still ends it (headless does at a turn that started none).
     grpc::Status RunCommand(const std::string& session_id, const CommandOptions& options,
-                            const std::function<bool(const v1::ServerEvent&)>& on_event);
+                            const std::function<bool(const v1::ServerEvent&)>& on_event,
+                            bool until_idle = false);
     // Opens the stream and ATTACHES without submitting a turn -- what a client
     // owes a subagent child announced by SubagentStartedEvent. Attaching
     // lifts the initial-attach guard; the session is otherwise untouched, so

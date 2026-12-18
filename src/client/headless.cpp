@@ -471,7 +471,11 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     if (result.message().back() != '\n') std::fputc('\n', sink);
                 }
                 return true;
-            });
+            },
+            // A prompt command's turn is a turn like any: detached work it
+            // starts keeps the run open until the session is idle (the
+            // on_turn_event above ends at a turn that started none).
+            /*until_idle=*/true);
         if (submitted_turn) return finish(command_status);
         if (!command_status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
