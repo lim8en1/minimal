@@ -78,9 +78,9 @@ public:
         std::int64_t elapsed_ms = 0;
     };
 
-    // Every task this session started, running ones first (they are the ones a
-    // /tasks listing exists for), finished ones retained so the operator can
-    // see what happened without scrolling the transcript.
+    // Every task this session started, running ones first, finished ones
+    // retained (sidecar TaskRegistry::List). The operator's listing is the
+    // tasks plugin's, built from task events.
     std::vector<TaskInfo> List(const std::string& session_id);
 
     std::size_t CountRunning(const std::string& session_id);

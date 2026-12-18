@@ -1,10 +1,10 @@
 // tools-bash -- the bash tool (synchronous and background), the /restart-shell
-// and /tasks commands, the BashSessionState service, and a SessionObserver.
+// command, the BashSessionState service, and a SessionObserver.
 //
 // All of these live together deliberately. The per-session cwd/env map AND the
 // background task registry live INSIDE this plugin (core holds no bash state),
 // so:
-//   - /restart-shell and /tasks must be registered here, not in commands-core:
+//   - /restart-shell must be registered here, not in commands-core:
 //     a command should belong to the plugin that owns the state it touches.
 //     Other plugins reach the shell state through the BashSessionStateService
 //     provided below -- the sanctioned channel (docs/EXTENSIBILITY.md §2.2),
@@ -55,7 +55,6 @@
 #include "minimal/common/plugin_config_schema.hpp"
 #include "bash_tool.hpp"
 #include "restart_shell.hpp"
-#include "tasks_command.hpp"
 
 namespace {
 
@@ -173,9 +172,6 @@ void minimal_plugin_register_commands(
     // the registry pointer here and resolves the store lazily at execute time.
     registry.Register(
         std::make_unique<minimal::tools_bash::RestartShellCommand>(context.services));
-    // /tasks touches this plugin's own registry directly -- it is state this
-    // .so owns outright, not a service another plugin provides.
-    registry.Register(std::make_unique<minimal::tools_bash::TasksCommand>(&BackgroundTasks()));
 }
 
 void minimal_plugin_register_session_observer(

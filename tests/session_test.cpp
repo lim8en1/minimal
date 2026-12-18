@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -1355,6 +1356,78 @@ TEST_CASE("ending a session releases only that session's bash state", "[session]
     CHECK_FALSE(store.Has("sess-a"));
     CHECK(store.Has("sess-b"));
     CHECK(store.size() == 1);
+}
+
+TEST_CASE("background task events reach observers only while the session lives",
+          "[session][session_observer]") {
+    // A tool that starts background work and keeps its emit_task_event handle,
+    // the way a watcher thread does -- past the call, the turn and the session.
+    struct BackgroundTool : testing::FakeTool {
+        BackgroundTool() : FakeTool("bg_tool", "started") {}
+        tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+            emit = ctx.emit_task_event;
+            tools::BackgroundTaskEvent event;
+            event.task_id = "t-1";
+            event.tool_use_id = "call-1";
+            event.command = "sleep 100";
+            if (emit) emit(event);
+            return FakeTool::execute(input, ctx);
+        }
+        std::function<void(const tools::BackgroundTaskEvent&)> emit;
+    };
+    struct TaskRecorder : agent::SessionObserver {
+        void OnBackgroundTask(const agent::SessionInfo& info,
+                              const tools::BackgroundTaskEvent& event) override {
+            std::lock_guard<std::mutex> lock(mu);
+            seen.push_back({info.session_id, event});
+        }
+        void OnSessionEnded(const agent::SessionInfo&) override {
+            std::lock_guard<std::mutex> lock(mu);
+            ended_after = seen.size();
+        }
+        std::mutex mu;
+        std::vector<std::pair<std::string, tools::BackgroundTaskEvent>> seen;
+        std::size_t ended_after = 0;
+    };
+
+    SessionFixture fixture;
+    auto recorder = std::make_shared<TaskRecorder>();
+    fixture.observers.Register(recorder);
+    auto tool = std::make_unique<BackgroundTool>();
+    auto* bg = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "bg_tool"));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start("sess-bg");
+    fixture.session->SubmitTurn("go");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(bg->emit);
+
+    // Later, from the "watcher": the terminal event.
+    tools::BackgroundTaskEvent done;
+    done.task_id = "t-1";
+    done.state = tools::BackgroundTaskEvent::State::kCompleted;
+    bg->emit(done);
+
+    fixture.session->Terminate();
+    fixture.session.reset();
+    // A watcher reporting after the session ended (its KILLED) is not
+    // observed -- and must not reach into the destroyed Session.
+    tools::BackgroundTaskEvent killed;
+    killed.task_id = "t-1";
+    killed.state = tools::BackgroundTaskEvent::State::kKilled;
+    bg->emit(killed);
+    fixture.observers.WaitForIdleForTesting();
+
+    std::lock_guard<std::mutex> lock(recorder->mu);
+    REQUIRE(recorder->seen.size() == 2);
+    CHECK(recorder->ended_after == 2);
+    CHECK(recorder->seen[0].first == "sess-bg");
+    // Stamped by core with the invoking tool's name.
+    CHECK(recorder->seen[0].second.tool_name == "bg_tool");
+    CHECK(recorder->seen[0].second.state == tools::BackgroundTaskEvent::State::kStarted);
+    CHECK(recorder->seen[0].second.command == "sleep 100");
+    CHECK(recorder->seen[1].second.state == tools::BackgroundTaskEvent::State::kCompleted);
 }
 
 // --- subagent plumbing --------------------------------------------------------

@@ -23,6 +23,12 @@ add_subdirectory(cost-view)
 
 add_subdirectory(checklist-view)
 
+# tasks-view is the client half of the tasks plugin pair: a `{tasks}` segment
+# and the `tasks.panel` view over the server-side tasks plugin's endpoint,
+# on the checklist-view shape.
+
+add_subdirectory(tasks-view)
+
 # mcp-view is the client half of the mcp plugin pair: the `/mcp` picker as a
 # modal view over the server-side mcp plugin's endpoint. Core has no MCP UI.
 

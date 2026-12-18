@@ -19,7 +19,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `tools-fs` | Tools `read`, `write`, `edit` |
 | `tools-search` | Tools `grep`, `glob` (RE2-backed, linear-time regex) |
 | `tool-ask` | Tool `ask_user` — structured model→operator questions (up to 4, options with descriptions, multi-select, optional free text), asked through core's plugin prompt (kind `ask`) and answered in the `ask-view` client plugin's modal; see ARCHITECTURE.md "Asking the user" |
-| `tools-bash` | Tool `bash`; commands `/restart-shell`, `/tasks`; hook point `before_command`; per-session cwd/env retention |
+| `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `before_command`; per-session cwd/env retention |
 | `tools-web` | Tools `web_fetch`, `web_search`; a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
 | `mcp` | The MCP client: `mcps.json` servers as tool source `mcp` (`mcp__<server>__<tool>` tools), their per-server permission model, `/mcp`, the `mcp.endpoint` the `mcp-view` picker reads, and `channels.json` channels as external signal channels. Limits in its `config` (`connect_timeout_ms`, `request_timeout_ms`, `max_list_pages`, `restart_cooldown_ms`). Disabled, nothing MCP remains |
 | `provider-openai` | Provider kind `openai` (chat-completions shape) + model catalog for it |
@@ -29,6 +29,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `checklist` | Tool `checklist` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to |
 | `peek` | Watch a live session from a shell, read-only: `minimal plugin subscribe peek watch '{"session_id": …}'` (`follow`, `"format": "text"`), on core's `core.session_events`. See its README |
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
+| `tasks` | Command `/tasks` and the `tasks.endpoint` (`list` + a `changes` push stream) `tasks-view` reads: every session's background tasks, whichever tool runs them (bash, python), indexed from `SessionObserver::OnBackgroundTask`. In memory; a session's tasks are dropped when it ends |
 | `cost-tracker` | Command `/cost`; startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to |
 | `session-titler` | Session observer that auto-titles sessions (~100 tokens/session spend). **Ships disabled** |
 | `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugins: - skills:` entry over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
@@ -53,6 +54,7 @@ Installed to `<libdir>/minimal/plugins/client/`.
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
 | `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
 | `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `include_tools`, `from_compaction`), the same document on stdout. See its README |
+| `tasks-view` | The `{tasks}` status-bar segment + the `tasks.panel` view (`/tasks`, default binding `alt+r`) over the `tasks` plugin's `tasks.endpoint` change stream, polling only as a fallback: the focused tab's background tasks (running first, live elapsed time) or one line per tab with tasks |
 
 ## User plugins (`user-plugins/`)
 

@@ -30,8 +30,12 @@ public:
     void OnToolExecuted(const agent::SessionInfo&, const agent::ToolInvocation& invocation) override {
         tools.push_back(invocation.tool_name);
     }
+    void OnBackgroundTask(const agent::SessionInfo& info,
+                          const tools::BackgroundTaskEvent& event) override {
+        tasks.push_back(info.session_id + ":" + event.tool_name + ":" + event.task_id);
+    }
 
-    std::vector<std::string> created, ended, tools;
+    std::vector<std::string> created, ended, tools, tasks;
     std::vector<std::pair<std::string, llm::StopReason>> turns;
 };
 
@@ -76,12 +80,17 @@ TEST_CASE("observers receive every lifecycle event", "[session_observer]") {
     agent::ToolInvocation invocation;
     invocation.tool_name = "bash";
     registry.NotifyToolExecuted(MakeInfo("s1"), invocation);
+    tools::BackgroundTaskEvent task;
+    task.task_id = "bg-1";
+    task.tool_name = "bash";
+    registry.NotifyBackgroundTask(MakeInfo("s1"), task);
     registry.NotifySessionEnded(MakeInfo("s1"));
 
     registry.WaitForIdleForTesting();
     CHECK(observer->created == std::vector<std::string>{"s1"});
     CHECK(observer->ended == std::vector<std::string>{"s1"});
     CHECK(observer->tools == std::vector<std::string>{"bash"});
+    CHECK(observer->tasks == std::vector<std::string>{"s1:bash:bg-1"});
     REQUIRE(observer->turns.size() == 1);
     CHECK(observer->turns[0].second == llm::StopReason::EndTurn);
 }

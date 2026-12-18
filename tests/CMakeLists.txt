@@ -180,6 +180,10 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/client/checklist-view/checklist_feed.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/checklist-view/checklist_panel_view.cpp"
     checklist_view_test.cpp
+    # The tasks-view client plugin, the same pattern.
+    "${CMAKE_SOURCE_DIR}/plugins/client/tasks-view/tasks_feed.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/tasks-view/tasks_panel_view.cpp"
+    tasks_view_test.cpp
     color_downsample_test.cpp
     theme_test.cpp
     ui_config_test.cpp
@@ -267,7 +271,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-bash/command_scanner.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-bash/stage_normalize.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-bash/restart_shell.cpp"
-    "${CMAKE_SOURCE_DIR}/plugins/server/tools-bash/tasks_command.cpp"
     # Same pattern for the titler: plugin logic over core headers, linked
     # directly so the SessionSupportService seam is tested against a fake.
     "${CMAKE_SOURCE_DIR}/plugins/server/session-titler/titler.cpp"
@@ -281,6 +284,13 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist/checklist_hub.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist/rpc_service.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist/endpoint.cpp"
+    # Same pattern for tasks: index, hub, rpc service, endpoint and /tasks.
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/task_index.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_hub.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_rpc_service.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_endpoint.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_command.cpp"
+    tasks_test.cpp
     # Same pattern for cost-tracker. rates_fetch.cpp is the shared fetch path;
     # its network test uses an unroutable port, never the live snapshot.
     # rates_refresh.cpp is the startup auto-refresh: the gate is tested pure,
@@ -480,6 +490,7 @@ target_include_directories(minimal_tests PRIVATE
 
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/checklist"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks"
     "${CMAKE_SOURCE_DIR}/plugins/server/signals-message"
     "${CMAKE_SOURCE_DIR}/plugins/server/peek"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search"
@@ -488,7 +499,8 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker"
     "${CMAKE_SOURCE_DIR}/plugins/server/memory"
     "${CMAKE_SOURCE_DIR}/plugins/client/cost-view"
-    "${CMAKE_SOURCE_DIR}/plugins/client/checklist-view")
+    "${CMAKE_SOURCE_DIR}/plugins/client/checklist-view"
+    "${CMAKE_SOURCE_DIR}/plugins/client/tasks-view")
 
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web"

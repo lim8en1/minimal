@@ -96,6 +96,9 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
                                          "(session terminated)",
                                          session_id, task.task_id);
         }
+        // The observer side: a no-op once the session has terminated (see
+        // SessionChannels::SetTaskObserver).
+        channels->NotifyTaskObserver(task);
     };
 
     // A compaction rewrites only the working set, never a transcript row, so

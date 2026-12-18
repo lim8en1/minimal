@@ -20,6 +20,7 @@
 
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/tools/background_task_event.hpp"
 
 namespace minimal::agent {
 
@@ -140,6 +141,12 @@ public:
     // A billed provider call outside the turn rounds (see BilledCall). Same
     // ordered dispatch; may arrive between turns (a /compact).
     virtual void OnBilledCall(const SessionInfo&, const BilledCall&) {}
+    // A background task (work a tool started that outlives the call) changed
+    // state -- the same event the session's wire carries, tool_name stamped.
+    // Same ordered dispatch, and only while the session lives: none arrives
+    // after OnSessionEnded, which itself means every still-running task is
+    // being killed (their KILLED events are not observed).
+    virtual void OnBackgroundTask(const SessionInfo&, const tools::BackgroundTaskEvent&) {}
 };
 
 }  // namespace minimal::agent

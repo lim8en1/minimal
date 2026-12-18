@@ -589,7 +589,7 @@ The bash tool's `detach: true` is the same command through the same gate with a 
 
 **The shape mirrors non-blocking subagents one level down.** The tool call acks; the task runs on its own thread; the result is **injected at a turn boundary** keyed to the *original* `tool_use_id` (a second tool-result user message carrying that id — the shape the session-naming rule already knows not to title, and which the OpenAI provider already tolerates for subagent completions). Nothing lands out-of-band, because a message between a `tool_use` and its `tool_result` is a hard 400.
 
-**There is deliberately no output tool and no kill tool.** Mid-run output is the model's own redirect-to-file pattern — pipes and redirection are why bash has no schema knobs, and background changes nothing about that. Killing is `kill -- -PID`: the child `setsid()`s, so pid == pgid and one signal reaches the whole tree, via an ordinary bash call. The acknowledgment says both. (`/tasks`, registered by the same plugin, lists the operator's view.)
+**There is deliberately no output tool and no kill tool.** Mid-run output is the model's own redirect-to-file pattern — pipes and redirection are why bash has no schema knobs, and background changes nothing about that. Killing is `kill -- -PID`: the child `setsid()`s, so pid == pgid and one signal reaches the whole tree, via an ordinary bash call. The acknowledgment says both. (The operator's view is the `tasks` plugin's — `/tasks` and the `tasks-view` panel — fed by `SessionObserver::OnBackgroundTask`, so it lists every producer's tasks, python's too.)
 
 **Three lifetime-safe handles on `ToolContext` make this possible without exposing session internals to the plugin:**
 
@@ -1077,8 +1077,13 @@ public:
     // restores the snapshot at the cut. Core never restores files.
     virtual void OnSessionRewound(const SessionInfo&, std::int64_t truncated_to_seq) {}
     virtual void OnSessionEnded(const SessionInfo&) {}
+    // A background task changed state (the wire's BackgroundTaskEvent, tool
+    // name stamped). Never after OnSessionEnded.
+    virtual void OnBackgroundTask(const SessionInfo&, const BackgroundTaskEvent&) {}
 };
 ```
+
+**`OnBackgroundTask` comes from watcher threads that outlive the session.** The forwarder sits on the shared `SessionChannels` block under the same set/clear discipline as the worker wake: `Terminate` clears it before dispatching `OnSessionEnded`, so a late event (a watcher's `KILLED`) is never observed and never reaches the destroyed `Session`. Its consumer is the `tasks` plugin, which builds the operator's task list from it without knowing which tools produce tasks.
 
 **`OnSessionEnded` is not optional garnish.** Any plugin holding per-session state leaks it forever without one — `tools-bash` holding cwd/env is the concrete case, since sessions terminate and nothing else would tell the plugin.
 

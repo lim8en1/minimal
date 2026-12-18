@@ -56,7 +56,7 @@ inline constexpr std::chrono::seconds kCpuBackstopGrace{30};
 // config default.
 inline constexpr std::int64_t kFileSizeBackstopBytes = common::kGiB;
 
-// Finished background-task records kept per session for /tasks; running ones
+// Finished background-task records kept per session for List(); running ones
 // are never dropped. Enough to look back over a working session; the oldest
 // go first.
 inline constexpr std::size_t kMaxFinishedTaskRecordsPerSession = 32;
