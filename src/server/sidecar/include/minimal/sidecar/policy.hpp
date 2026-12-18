@@ -22,6 +22,13 @@ inline constexpr std::chrono::milliseconds kDrainSlice{50};
 // these; shorter only burns wake-ups.
 inline constexpr std::chrono::milliseconds kReapPollInterval{10};
 
+// How long a process group asked to stop (SIGTERM) gets to wind down before
+// SIGKILL: a program that handles TERM -- a headless `minimal -p` cancels its
+// turn on the server, a build tool cleans up -- needs a moment, and SIGKILL
+// straight away leaves that work running or half-written. Seconds, because
+// it is paid only by a process that ignores the request.
+inline constexpr std::chrono::milliseconds kTerminateGrace{5000};
+
 // Ceiling on the reap after SIGKILL. SIGKILL ends any process not stuck in
 // uninterruptible disk sleep (D state) almost at once; this only bounds that
 // case, so the caller reports an undetermined status instead of hanging.
