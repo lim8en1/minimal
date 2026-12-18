@@ -10,6 +10,7 @@
 
 #include <catch2/catch_session.hpp>
 
+#include <csignal>
 #include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -99,6 +100,12 @@ void KillLingeringChildren() {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // The disposition both production binaries set first thing (minimal-server's
+    // main, the client's app.cpp): a write into a pipe whose reader is gone --
+    // an MCP stdio server that exited before reading its initialize request --
+    // is an EPIPE the caller handles, not a signal that kills the process.
+    // Without it, such a test died of SIGPIPE whenever the child won the race.
+    std::signal(SIGPIPE, SIG_IGN);
     const int result = Catch::Session().run(argc, argv);
     KillLingeringChildren();
     return result;
