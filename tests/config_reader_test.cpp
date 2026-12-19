@@ -1,7 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <fstream>
+#include <stdexcept>
+
 #include "minimal/common/config_reader.hpp"
+#include "minimal/common/json_config_loader.hpp"
+#include "temp_dir.hpp"
 
 using namespace minimal::config;
 using Catch::Matchers::ContainsSubstring;
@@ -105,4 +110,22 @@ TEST_CASE("Reader: comment keys are skipped by Entries", "[config_reader]") {
     REQUIRE(entries.size() == 1);
     CHECK(entries.front().first == "a");
     reader.Finish();
+}
+
+TEST_CASE("LoadJsonConfig: any exception from the parser is a labelled ConfigError",
+          "[config_reader][regression]") {
+    // A parser can reach plugin code (a provider hook) that throws a plain
+    // std::exception; it used to escape unlabelled, past callers that catch
+    // ConfigError to record a config problem.
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "f.json";
+    std::ofstream(path) << "{}";
+    const auto load = [&] {
+        (void)LoadJsonConfig<int>(path, "f.json", AbsencePolicy::kThrow,
+                                  EmptyFilePolicy::kTreatAsMalformed,
+                                  [](const nlohmann::json&) -> int {
+                                      throw std::runtime_error("hook refused");
+                                  });
+    };
+    CHECK_THAT(ErrorOf(load), Equals("f.json: hook refused"));
 }
