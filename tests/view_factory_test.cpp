@@ -823,6 +823,65 @@ TEST_CASE("chat view: the core diff and process renderers draw their payloads") 
     }
 }
 
+TEST_CASE("chat renderers: preformatted text keeps its spacing and folds instead of clipping",
+          "[chat_renderers]") {
+    const Theme theme = TestTheme();
+    // paragraph() collapsed the runs of spaces that align columns.
+    const auto table = RenderElement(
+        minimal::client::chat_renderers::Preformatted("NAME     SIZE\nfoo      10", theme));
+    CHECK(table.find("NAME     SIZE") != std::string::npos);
+    CHECK(table.find("foo      10") != std::string::npos);
+
+    // A line wider than the row continues on the next under a marker.
+    const auto folded = RenderElement(
+        minimal::client::chat_renderers::Folded(std::string(30, 'a') + "TAIL",
+                                                ftxui::Color::Default, theme),
+        /*width=*/20, /*height=*/4);
+    CHECK(ScreenLineOf(folded, "aaaaaaaaaaaaaaaaaaaa") == 0);
+    CHECK(ScreenLineOf(folded, "\u21AA") == 1);
+    CHECK(folded.find("TAIL") != std::string::npos);
+}
+
+TEST_CASE("chat renderers: a diff line wider than the row folds", "[chat_renderers]") {
+    DisplayHarness h;
+    static const auto languages = minimal::client::syntax_grammars::Definitions();
+    const minimal::client::SyntaxHighlighter highlighter(h.theme, languages);
+    minimal::client::chat_renderers::RegisterDisplayRenderers(
+        h.display_renderers, *h.engine_registry.get(), highlighter);
+    const nlohmann::json display = {
+        {"kind", "diff"},
+        {"path", "a.txt"},
+        {"created", false},
+        {"hunks",
+         {{{"old_start", 1},
+           {"old_count", 0},
+           {"new_start", 1},
+           {"new_count", 1},
+           {"lines", {{{"op", "+"}, {"text", std::string(100, 'x') + " TAIL"}}}}}}}};
+    const auto frame =
+        h.Render(StoredToolCallWithDisplay("edit", "replaced 1 occurrence", display));
+    CHECK(frame.find("\u21AA") != std::string::npos);
+    CHECK(frame.find("TAIL") != std::string::npos);
+}
+
+TEST_CASE("chat renderers: a chunked thinking row keeps its paragraph gaps",
+          "[chat_renderers]") {
+    DisplayHarness h;
+    const plugins::MessageRenderer* thinking = h.messages.Find(ChatRowKind::Thinking);
+    REQUIRE(thinking != nullptr);
+    ChatRow row;
+    row.kind = ChatRowKind::Thinking;
+    row.text = "first paragraph\n\nsecond paragraph";
+    plugins::RowRenderContext ctx;
+    ctx.collapsed = false;
+    const auto frame =
+        RenderElement(ftxui::vbox(thinking->RenderBlocks(row, h.theme, ctx)), 80, 6);
+    const int first = ScreenLineOf(frame, "first paragraph");
+    const int second = ScreenLineOf(frame, "second paragraph");
+    REQUIRE(first >= 0);
+    CHECK(second == first + 2);
+}
+
 TEST_CASE("chat view: a completed tool call with no name-specific renderer still renders "
          "(falls back to the message-kind default)") {
     const auto theme = TestTheme();

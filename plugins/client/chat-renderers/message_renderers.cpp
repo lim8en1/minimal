@@ -12,6 +12,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
 #include "minimal/client/sdk/policy.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
 #include "policy.hpp"
 
 namespace minimal::client::chat_renderers {
@@ -166,6 +167,24 @@ std::vector<std::string> SplitTextBlocks(std::string_view body) {
     return blocks;
 }
 
+// A chunk of verbatim text (SplitTextBlocks) as rows. A chunk ends at a
+// blank line, which paragraph() used to drop: the gap between two
+// paragraphs vanished wherever a long body was chunked.
+Element TextChunk(const std::string& chunk, const Theme& theme, bool preformatted) {
+    Elements rows;
+    if (preformatted) {
+        rows.push_back(Preformatted(chunk, theme));
+    } else {
+        for (const std::string& line : SplitLines(chunk)) {
+            rows.push_back(IsBlankLine(line) ? ftxui::text("") : ftxui::paragraph(line));
+        }
+    }
+    // SplitLines reads the blank line that ended the chunk as the end of
+    // the line before it.
+    if (!chunk.empty() && chunk.back() == '\n') rows.push_back(ftxui::text(""));
+    return rows.size() == 1 ? rows.front() : ftxui::vbox(std::move(rows));
+}
+
 // --- Core message renderers ---------------------------------------------------
 //
 // Extracted from ChatView::RebuildRows verbatim; the kind table's semantics
@@ -198,7 +217,7 @@ Elements RenderUserAttachmentBlocks(const ChatRow& row, const Theme& theme,
             truncated = true;
         }
         for (auto& chunk : SplitTextBlocks(body)) {
-            blocks.push_back(paragraph(std::move(chunk)) |
+            blocks.push_back(TextChunk(chunk, theme, /*preformatted=*/true) |
                              color(theme.ColorFor("system_message")));
         }
         if (truncated) {
@@ -232,7 +251,8 @@ Elements RenderThinkingBlocks(const ChatRow& row, const Theme& theme, const RowR
     Elements blocks;
     const auto chunks = SplitTextBlocks(row.text);
     for (std::size_t i = 0; i < chunks.size(); ++i) {
-        Element body = paragraph(chunks[i]) | color(theme.ColorFor("thinking"));
+        Element body =
+            TextChunk(chunks[i], theme, /*preformatted=*/false) | color(theme.ColorFor("thinking"));
         if (i == 0) body = vbox({ThinkingHeader(ctx, theme), std::move(body)});
         blocks.push_back(std::move(body));
     }
@@ -244,6 +264,29 @@ Element RenderThinking(const ChatRow& row, const Theme& theme, const RowRenderCo
     using namespace ftxui;
     Elements blocks = RenderThinkingBlocks(row, theme, ctx);
     return blocks.size() == 1 ? std::move(blocks[0]) : vbox(std::move(blocks));
+}
+
+// The expanded row's input summary, bounded like the collapsed one: a long
+// heredoc (the server's summary is the whole command) expanded to hundreds
+// of rows above the result it produced.
+std::string CapExpandedSummary(std::string summary) {
+    bool cut = false;
+    if (summary.size() > kToolSummaryExpandedBytes) {
+        summary = common::TruncateUtf8Bytes(summary, kToolSummaryExpandedBytes);
+        cut = true;
+    }
+    std::size_t lines = 0;
+    std::size_t at = 0;
+    while ((at = summary.find('\n', at)) != std::string::npos) {
+        if (++lines == kToolSummaryExpandedLines) {
+            const auto more = static_cast<std::size_t>(
+                std::count(summary.begin() + static_cast<std::ptrdiff_t>(at), summary.end(), '\n'));
+            summary.resize(at);
+            return summary + "\n… +" + std::to_string(more) + (more == 1 ? " line" : " lines");
+        }
+        ++at;
+    }
+    return cut ? summary + "…" : summary;
 }
 
 Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
@@ -277,7 +320,8 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     if (const std::string summary =
             row.tool_summary.empty() ? InputSummary(row.tool_input) : row.tool_summary;
         !summary.empty()) {
-        first.push_back(paragraph(summary) | color(theme.ColorFor("system_message")));
+        first.push_back(Preformatted(CapExpandedSummary(ExpandTabs(summary)), theme) |
+                        color(theme.ColorFor("system_message")));
     }
     Elements blocks;
     blocks.push_back(first.size() == 1 ? std::move(first[0]) : vbox(std::move(first)));
@@ -304,7 +348,7 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
         // trailing empty row under every expanded result.
         while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.pop_back();
         for (auto& chunk : SplitTextBlocks(ExpandTabs(body))) {
-            blocks.push_back(paragraph(std::move(chunk)) |
+            blocks.push_back(TextChunk(chunk, theme, /*preformatted=*/true) |
                              color(theme.ColorFor("system_message")));
         }
     }
@@ -527,6 +571,19 @@ private:
 };
 
 }  // namespace
+
+Element Folded(std::string line, ftxui::Color color, const Theme& theme) {
+    return WrappedLine({TextRun{std::move(line), color}}, MutedColor(theme));
+}
+
+Element Preformatted(std::string_view text, const Theme& theme) {
+    Elements rows;
+    for (std::string& line : SplitLines(text)) {
+        rows.push_back(Folded(std::move(line), ftxui::Color::Default, theme));
+    }
+    if (rows.empty()) return ftxui::text("");
+    return rows.size() == 1 ? rows.front() : ftxui::vbox(std::move(rows));
+}
 
 void RegisterMessageRenderers(MessageRendererRegistry& registry, const MarkdownEngine& engine) {
     // Fallbacks, not claims: a plugin claiming any one kind replaces just

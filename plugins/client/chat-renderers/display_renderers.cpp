@@ -54,9 +54,11 @@ Elements CodeLines(const std::vector<std::string>& lines, const std::string& lan
         Elements highlighted = highlighter.Highlight(code, language);
         if (highlighted.size() == lines.size()) return highlighted;
     }
+    // Wrapping like the highlighter's own lines (Folded): a line wider than
+    // the row used to lose its tail at the edge.
     Elements plain;
     for (const auto& line : lines) {
-        plain.push_back(text(line) | color(theme.ColorFor("assistant_message")));
+        plain.push_back(Folded(line, theme.ColorFor("assistant_message"), theme));
     }
     return plain;
 }
@@ -165,13 +167,17 @@ private:
             const std::string new_col =
                 op == "-" ? std::string(gutter, ' ') : PadLeft(std::to_string(new_no++), gutter);
             Element numbers = text(old_col + " " + new_col + " ") | Muted(theme);
+            // A line wider than the row wraps (Folded) rather than losing
+            // its tail at the edge -- in a review, the tail is often the change.
             if (op == "+") {
                 ++new_index;
-                parts.push_back(hbox({numbers, text("+ " + texts[i]) |
-                                                   color(theme.ColorFor("diff_added"))}));
+                const ftxui::Color added = theme.ColorFor("diff_added");
+                parts.push_back(
+                    hbox({numbers, text("+ ") | color(added), Folded(texts[i], added, theme)}));
             } else if (op == "-") {
-                parts.push_back(hbox({numbers, text("- " + texts[i]) |
-                                                   color(theme.ColorFor("diff_removed"))}));
+                const ftxui::Color removed = theme.ColorFor("diff_removed");
+                parts.push_back(hbox(
+                    {numbers, text("- ") | color(removed), Folded(texts[i], removed, theme)}));
             } else {
                 parts.push_back(hbox({numbers, text("  "), highlighted[new_index++]}));
             }
@@ -277,7 +283,7 @@ public:
             output.pop_back();
         }
         if (!output.empty()) {
-            parts.push_back(paragraph((cut ? "... " : "") + ExpandTabs(output)) |
+            parts.push_back(Preformatted((cut ? "... " : "") + ExpandTabs(output), theme) |
                             color(theme.ColorFor("system_message")));
         }
         return vbox(std::move(parts));
@@ -296,11 +302,10 @@ private:
             std::string line = ExpandTabs(command.substr(start, end - start));
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (end == command.size() && line.empty() && !lines.empty()) break;   // trailing '\n'
-            // The indent rides a text() of its own: paragraph() splits on
-            // spaces and would drop it, and a loop body's indent is meaning.
-            const std::size_t indent = std::min(line.find_first_not_of(' '), line.size());
-            lines.push_back(hbox({text((lines.empty() ? "$ " : "  ") + line.substr(0, indent)),
-                                  paragraph(line.substr(indent))}) |
+            // Folded, not paragraph(): its spacing (a loop body's indent,
+            // a quoted run of spaces) is meaning.
+            lines.push_back(hbox({text(lines.empty() ? "$ " : "  "),
+                                  Folded(line, ftxui::Color::Default, theme)}) |
                             color(theme.ColorFor("assistant_message")));
             start = end + 1;
         }
