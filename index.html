@@ -15,6 +15,7 @@
   <meta property="og:url" content="https://lim8en1.github.io/minimal/">
   <meta name="twitter:card" content="summary_large_image">
   <style>
+    @font-face { font-family: "Iceland"; src: url("Iceland-Regular.ttf") format("truetype"); font-display: swap; }
     :root { color-scheme: dark; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center;
            background: #09090b; color: #e5e7eb;
@@ -22,19 +23,19 @@
     main { max-width: 44rem; padding: 3rem 1.5rem; }
     header { display: flex; align-items: center; gap: 1.25rem; }
     header img { width: 72px; height: 72px; }
-    h1 { margin: 0; font-size: 2.5rem; }
-    .tag { color: #7dd3fc; margin: .25rem 0 0; }
+    h1 { margin: 0; font: 400 3.4rem/1 "Iceland", monospace; transform: skewX(-12deg); }
+    h1 .hash { color: #f87171; }
+    .tag { color: #71717a; margin: .5rem 0 0; font: 1.3rem "Iceland", monospace; }
     p { color: #a1a1aa; }
-    a { color: #7dd3fc; }
+    a { color: #f87171; }
     code { color: #e5e7eb; background: #18181b; padding: .1rem .35rem; border-radius: 4px; }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <img src="favicon.svg" alt="">
       <div>
-        <h1>minimal</h1>
+        <h1><span class="hash">#</span> minimal_</h1>
         <p class="tag">extensible, plugin-based agent harness</p>
       </div>
     </header>
