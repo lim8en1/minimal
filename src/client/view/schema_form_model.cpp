@@ -187,7 +187,12 @@ std::vector<FormRow> BuildFormRows(const json& describe) {
     std::vector<FormRow> top;
     std::vector<std::string> group_order;
     std::map<std::string, std::vector<FormRow>> groups;
-    if (!describe.is_object() || !describe.contains("schema")) return top;
+    // A schema that is not an object has no fields: json::value() on it
+    // would throw type_error out of the form instead.
+    if (!describe.is_object() || !describe.contains("schema") ||
+        !describe.at("schema").is_object()) {
+        return top;
+    }
     for (const auto& field : describe.at("schema").value("fields", json::array())) {
         const std::string path = field.value("path", "");
         const auto dot = IsMember(field) ? std::string::npos : path.find('.');

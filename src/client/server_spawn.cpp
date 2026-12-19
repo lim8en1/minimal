@@ -55,6 +55,9 @@ bool ExecutableFile(const std::filesystem::path& path) {
 // (passed as --spawn-status-fd). Any fd above stderr works; a fixed one keeps
 // the post-fork code allocation-free.
 constexpr int kStatusFd = STDERR_FILENO + 1;
+// The exec below names it as a literal (post-fork, nothing may allocate a
+// formatted string): the two must not drift apart.
+static_assert(kStatusFd == 3, "the exec'd --spawn-status-fd \"3\" names kStatusFd");
 
 // Double fork: the intermediate child exits immediately (the client's waitpid
 // below never blocks), the real server is orphaned into init's care and holds
