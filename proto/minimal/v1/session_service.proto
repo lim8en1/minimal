@@ -544,6 +544,13 @@ message ResyncRequiredEvent {
   // evicted) or "late_attach" (another client was attached to this session
   // before this one). Informational -- the client action is identical.
   string reason = 1;
+  // Whether a turn is running at this point in the stream: the state after
+  // every turn edge (TurnStartedEvent / TurnCompletedEvent) published before
+  // the notice. The edges the gap swallowed are exactly what a client can no
+  // longer derive this from -- a tab attached mid-turn, or one whose
+  // TurnCompletedEvent was evicted, would otherwise read idle (or busy)
+  // until the next edge. Edges that follow the notice still apply on top.
+  optional bool turn_in_flight = 2;
 }
 
 // S5.3: a permission_request, confirmation_request, or plugin_prompt this
@@ -660,8 +667,13 @@ message TurnCanceledEvent {
   bool removed = 2;
 }
 
-// A queued turn (TurnQueuedEvent.turn_id) left the work queue and started
-// running. Not sent for a steered message, which never occupies the queue.
+// A turn started running -- EVERY turn, paired with the TurnCompletedEvent
+// that ends it, so "a turn is in flight" is a wire fact rather than a guess
+// from the first delta (a long prefill or a silent tool would read idle).
+// turn_id is the submission's TurnQueuedEvent.turn_id; 0 for a turn the
+// server started itself (a wake on injected messages, the explicit-resume
+// kick), which has no submission to name. Not sent for a steered message,
+// which rides the running turn.
 message TurnStartedEvent {
   uint64 turn_id = 1;
 }

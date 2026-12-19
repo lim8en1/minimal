@@ -1282,6 +1282,10 @@ void SessionServiceImpl::EmitSessionMetadata(
     metadata->set_model(preset.model_ref.str());
     metadata->set_permission_mode(config::ToString(session.run_mode()));
     metadata->set_context_window_tokens(preset.context_window_tokens.value_or(0));
+    // Every other emission carries the pause state; leaving it out here made
+    // every attach to a paused session read "running" -- the client applies
+    // the field as stated, and proto3's default is false.
+    metadata->set_paused(session.paused());
     // Targeted at the new subscriber only -- the streams already attached have
     // their metadata. Never blocks; a refusal means the stream went away mid-
     // attach, which the handler unwind below handles.

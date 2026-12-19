@@ -28,9 +28,17 @@
 //     the old pre-attach buffer's successor: a subagent's loop still starts
 //     producing before its tab attaches, and a detached session's output
 //     still lands somewhere bounded instead of stalling the worker.
-//   * the resync latch -- per subscriber and on the backlog, latched by any
-//     drop, surfaced as a ResyncRequiredEvent ("overflow"). The client's
-//     recovery is refetch, so the latch is never cleared by draining.
+//   * the resync notice -- per subscriber, appended by a drop, surfaced as a
+//     ResyncRequiredEvent ("overflow"); on the backlog, a latch the next
+//     subscriber receives as that notice. One notice covers every drop older
+//     than it, so a queue holds at most one; once the writer pops it (or a
+//     further overflow evicts it) the next drop queues a fresh one -- a gap
+//     the client never hears about is the one thing this must not allow.
+//
+// Every notice carries turn_in_flight: the broadcaster sees every turn edge
+// (TurnStarted / TurnCompleted / SessionEnded) in publish order, so it knows
+// whether a turn is running at the point in the stream where the notice sits
+// -- the fact the dropped edges took with them.
 //
 // Subscribe decides between REPLAY and RESYNC. A session's FIRST subscriber
 // seeds from the backlog -- byte-for-byte the old pre-attach semantics, which
@@ -46,6 +54,7 @@
 // subscriber set and the backlog; each subscriber has its own mutex, and the
 // lock order is set -> subscriber only, never the reverse.
 
+#include <atomic>
 #include <condition_variable>
 #include <chrono>
 #include <cstddef>
@@ -166,10 +175,16 @@ private:
     // empties -- the drop-oldest rule shared by Deliver's per-subscriber queue
     // and Publish's zero-subscriber backlog. Returns whether anything was
     // evicted.
+    // A subscriber queue passes its resync_queued flag, so evicting the notice
+    // unlatches it; the backlog holds no notices and passes null.
     bool EvictOldestUntilFits(std::deque<QueuedEvent>& items, std::size_t& bytes_total,
-                              std::size_t incoming_bytes, std::size_t max_bytes) const;
-    // Latches the subscriber's resync flag (once) and appends the notice.
+                              std::size_t incoming_bytes, std::size_t max_bytes,
+                              bool* resync_queued = nullptr) const;
+    // Appends the resync notice unless one is already queued.
     void TakeResyncLocked(SubscriberState& sub, const char* reason);
+    // Publish's turn tracking: a TurnStarted sets turn_in_flight_, a
+    // TurnCompleted or SessionEnded clears it.
+    void NoteTurnEdge(const v1::ServerEvent& event);
     static std::size_t SizeOf(const v1::ServerEvent& event);
 
     const std::string session_id_;
@@ -188,6 +203,9 @@ private:
     // subscribers always get a resync notice rather than a silent gap.
     bool ever_subscribed_ = false;
     bool closed_ = false;
+    // Written under set_mutex_ by Publish; read by TakeResyncLocked, which a
+    // multi-subscriber Deliver runs outside set_mutex_ -- hence atomic.
+    std::atomic<bool> turn_in_flight_{false};
 };
 
 }  // namespace minimal::rpc

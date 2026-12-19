@@ -8,15 +8,28 @@ struct EventBroadcaster::SubscriberState {
     std::deque<QueuedEvent> events;
     std::size_t bytes = 0;
     bool closed = false;
-    // Latched by the first drop into this queue (or set at Subscribe for a
-    // late attacher). Never cleared by draining: the client must refetch, and
-    // one notice is enough -- a re-latched queue must not spam more.
-    bool resync_latched = false;
+    // A ResyncRequiredEvent sits in `events`, not yet popped. Set by the first
+    // drop (or at Subscribe for a late attacher); cleared when the notice is
+    // popped -- a drop AFTER the client got it is a new gap it must hear
+    // about -- or evicted, so a drop never goes unannounced. While one is
+    // queued, further drops (always older than it) are covered by it: one
+    // notice per gap, not one per dropped event.
+    bool resync_queued = false;
 };
 
 std::size_t EventBroadcaster::SizeOf(const v1::ServerEvent& event) {
     return event.ByteSizeLong();
 }
+
+namespace {
+
+// The front event leaves the queue (popped or evicted): a departing notice
+// unlatches, so the next drop queues a fresh one.
+void NoteDeparture(bool& resync_queued, const v1::ServerEvent& event) {
+    if (event.has_resync_required()) resync_queued = false;
+}
+
+}  // namespace
 
 EventBroadcaster::EventBroadcaster(std::string session_id, std::size_t max_events,
                                    std::size_t max_bytes, std::size_t max_backlog_bytes)
@@ -107,6 +120,10 @@ bool EventBroadcaster::Publish(v1::ServerEvent event) {
         std::lock_guard<std::mutex> lock(set_mutex_);
         if (closed_) return false;
         observers = observers_;
+        // Before any delivery: a notice a delivery below appends must already
+        // reflect this edge, which every subscriber then receives after it --
+        // the client applies the flag, then the (idempotent) edge.
+        NoteTurnEdge(event);
     }
     // Watchers first, each its own copy: the streams' share below may move
     // the event. A watcher changes nothing about where the streams' copy goes.
@@ -174,6 +191,7 @@ std::optional<v1::ServerEvent> EventBroadcaster::Pop(const Handle& handle) {
     // are the ones worth delivering before the stream goes away.
     handle->cv.wait(lock, [&] { return !handle->events.empty() || handle->closed; });
     if (handle->events.empty()) return std::nullopt;
+    NoteDeparture(handle->resync_queued, handle->events.front().event);
     auto event = std::move(handle->events.front().event);
     handle->bytes -= handle->events.front().bytes;
     handle->events.pop_front();
@@ -195,6 +213,7 @@ std::optional<v1::ServerEvent> EventBroadcaster::PopFor(const Handle& handle,
         ended = handle->closed;
         return std::nullopt;
     }
+    NoteDeparture(handle->resync_queued, handle->events.front().event);
     auto event = std::move(handle->events.front().event);
     handle->bytes -= handle->events.front().bytes;
     handle->events.pop_front();
@@ -205,6 +224,7 @@ std::optional<v1::ServerEvent> EventBroadcaster::TryPop(const Handle& handle) {
     if (handle == nullptr) return std::nullopt;
     std::lock_guard<std::mutex> lock(handle->mutex);
     if (handle->events.empty()) return std::nullopt;
+    NoteDeparture(handle->resync_queued, handle->events.front().event);
     auto event = std::move(handle->events.front().event);
     handle->bytes -= handle->events.front().bytes;
     handle->events.pop_front();
@@ -254,7 +274,10 @@ std::size_t EventBroadcaster::queued(const Handle& handle) const {
 // caller to hold it -- do not nest). Evicts oldest until the event fits -- a
 // drop latches resync -- then accepts, then appends the one-time
 // ResyncRequiredEvent AFTER the accepted event (everything before the notice
-// may be incomplete; the notice itself and what follows are not).
+// may be incomplete; the notice itself and what follows are not) -- unless
+// one is still queued: drops come off the front, so they are older than it
+// and already covered. An evicted notice no longer covers anything, and a
+// fresh one is appended.
 // False means the subscriber was already closed and the event went nowhere.
 bool EventBroadcaster::Deliver(SubscriberState& sub, v1::ServerEvent event) {
     bool dropped = false;
@@ -265,7 +288,8 @@ bool EventBroadcaster::Deliver(SubscriberState& sub, v1::ServerEvent event) {
         // A single event larger than the whole cap is accepted onto an EMPTY
         // queue rather than dropped into an unreachable loop (the old queue's
         // oversized-event rule, kept verbatim).
-        dropped = EvictOldestUntilFits(sub.events, sub.bytes, bytes, max_bytes_);
+        dropped = EvictOldestUntilFits(sub.events, sub.bytes, bytes, max_bytes_,
+                                       &sub.resync_queued);
         AcceptLocked(sub, std::move(event), bytes);
         if (dropped) TakeResyncLocked(sub, "overflow");
     }
@@ -281,30 +305,41 @@ void EventBroadcaster::AcceptLocked(SubscriberState& sub, v1::ServerEvent event,
 
 bool EventBroadcaster::EvictOldestUntilFits(std::deque<QueuedEvent>& items,
                                             std::size_t& bytes_total, std::size_t incoming_bytes,
-                                            std::size_t max_bytes) const {
+                                            std::size_t max_bytes, bool* resync_queued) const {
     bool dropped = false;
     while (!items.empty() &&
            (items.size() >= max_events_ ||
             (max_bytes != 0 && bytes_total + incoming_bytes > max_bytes))) {
         bytes_total -= items.front().bytes;
+        if (resync_queued != nullptr) NoteDeparture(*resync_queued, items.front().event);
         items.pop_front();
         dropped = true;
     }
     return dropped;
 }
 
-// Latches and appends the resync notice -- once. Re-latching (a second drop
-// before the client reacts) must not queue a second notice.
+// Appends the resync notice unless one is already queued (a second drop
+// before the writer pops it is older than that notice, so covered by it).
 void EventBroadcaster::TakeResyncLocked(SubscriberState& sub, const char* reason) {
-    if (sub.resync_latched) return;
-    sub.resync_latched = true;
+    if (sub.resync_queued) return;
+    sub.resync_queued = true;
     v1::ServerEvent event;
     event.set_session_id(session_id_);
     event.mutable_resync_required()->set_reason(reason);
+    event.mutable_resync_required()->set_turn_in_flight(
+        turn_in_flight_.load(std::memory_order_acquire));
     // Sized BEFORE the move: argument evaluation order is unspecified, and a
     // moved-from event sizes to 0 (the byte accounting would drift).
     const std::size_t bytes = SizeOf(event);
     AcceptLocked(sub, std::move(event), bytes);
+}
+
+void EventBroadcaster::NoteTurnEdge(const v1::ServerEvent& event) {
+    if (event.has_turn_started()) {
+        turn_in_flight_.store(true, std::memory_order_release);
+    } else if (event.has_turn_completed() || event.has_session_ended()) {
+        turn_in_flight_.store(false, std::memory_order_release);
+    }
 }
 
 }  // namespace minimal::rpc

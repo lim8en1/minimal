@@ -1376,11 +1376,13 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         std::lock_guard<std::mutex> lock(mutex_);
         worker_activity_ = WorkerActivity::kRunningTurn;
     }
-    // A queued submission is running now: its submitter's echo stops being
-    // "queued" (TurnStartedEvent). A wake/resume turn has no id to announce.
-    if (overrides != nullptr && overrides->turn_id != 0) {
-        EmitOrWarn(SessionEvent{TurnStarted{overrides->turn_id}}, "turn_started event");
-    }
+    // Every turn announces its start, paired with the TurnCompleted the
+    // bottom block always emits: a client attached mid-turn, or one watching
+    // a wake turn's long prefill, reads "in flight" from this rather than
+    // waiting for a first delta. A queued submission's id also moves its
+    // submitter's echo off "queued"; a wake/resume turn has none (0).
+    EmitOrWarn(SessionEvent{TurnStarted{overrides != nullptr ? overrides->turn_id : 0}},
+               "turn_started event");
 
     // Computed from the RAW text, before @-mention expansion below may move
     // out of `text` -- a tab label reflects what the user typed, not inlined

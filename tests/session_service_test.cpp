@@ -3554,6 +3554,52 @@ TEST_CASE("an LLM command mid-turn leaves a pause the user re-asserted while it 
     (void)DrainAndFinish(stream);
 }
 
+TEST_CASE("an attach to a paused session says paused, and the resync says no turn runs",
+          "[session_service]") {
+    // Every other metadata emission carried the pause state; the attach-time
+    // one did not, so every attach to a paused session read "running".
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    grpc::ClientContext first_context;
+    auto first = fixture.stub->OpenSession(&first_context);
+    v1::ClientEvent naming;
+    naming.set_session_id(session_id);
+    naming.mutable_attach();
+    v1::ServerEvent event;
+    REQUIRE(first->Write(naming));
+    REQUIRE(first->Read(&event));
+    REQUIRE(event.has_session_metadata());
+    CHECK_FALSE(event.session_metadata().paused());
+
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    session->SetPaused(true);
+
+    grpc::ClientContext second_context;
+    auto second = fixture.stub->OpenSession(&second_context);
+    REQUIRE(second->Write(naming));
+    REQUIRE(second->Read(&event));
+    REQUIRE(event.has_resync_required());
+    REQUIRE(event.resync_required().has_turn_in_flight());
+    CHECK_FALSE(event.resync_required().turn_in_flight());
+    // The first stream's pause notice may ride ahead of the attach metadata
+    // on this one; the attach-time event is the one addressed to it.
+    bool saw_paused_metadata = false;
+    while (second->Read(&event)) {
+        if (event.has_session_metadata()) {
+            saw_paused_metadata = event.session_metadata().paused();
+            break;
+        }
+    }
+    CHECK(saw_paused_metadata);
+
+    session->SetPaused(false);
+    (void)DrainAndFinish(first);
+    (void)DrainAndFinish(second);
+}
+
 TEST_CASE("an unknown command is answered immediately, not after the turn",
           "[session_service][commands]") {
     // It used to be queued behind the running turn purely to be told "unknown
