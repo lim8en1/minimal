@@ -66,6 +66,16 @@ TEST_CASE("ask_user's row summary is the first question and how many follow",
     CHECK(tool->Summary({{"questions", {{{"question", 7}}}}}).empty());   // never throws
 }
 
+TEST_CASE("ask_user's permission disclosure never throws on a malformed question",
+          "[tool_ask]") {
+    // A gated call is disclosed before execute validates it: a throw here
+    // replaced the schema error with a generic "tool threw".
+    auto tool = tool_ask::MakeAskTool();
+    tools::ToolContext ctx{common::DefaultLogger()};
+    CHECK(tool->Disclose({{"questions", {{{"question", 7}}}}}, ctx).summary == "ask the user");
+    CHECK(tool->Disclose(OneQuestion(), ctx).summary == "ask the user: Which approach?");
+}
+
 TEST_CASE("ask_user reports unavailable, not an error, when no prompt broker is wired",
           "[tool_ask]") {
     auto tool = tool_ask::MakeAskTool();
