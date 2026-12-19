@@ -82,14 +82,9 @@ TEST_CASE("McpConnection: a channel server's notifications reach the sink", "[mc
     CHECK(capabilities.at("experimental").contains("minimal/signal"));
     CHECK(connection->Instructions().find("Build events") != std::string::npos);
 
-    // Discovery, exactly as the manager's StartHandle runs it: the scripted
-    // server emits its one signal right after answering tools/list -- the
-    // deterministic emission point (an idle client, past initialize).
-    McpConnection::Failure tools_error;
-    const auto tools = connection->ListTools(nullptr, tools_error);
-    REQUIRE(tools.has_value());
-    CHECK(tools->empty());  // a channel offers no tools
-
+    // The scripted server emits its one signal right after the client's
+    // initialized notification -- the deterministic emission point (an idle
+    // client, past the handshake).
     // Exactly the scripted frame arrives, raw.
     REQUIRE(WaitUntil([&] {
         std::lock_guard<std::mutex> lock(mu);
@@ -193,6 +188,44 @@ TEST_CASE("McpClientManager: channel entries connect, verify, and route", "[mcp]
     // the registry got no tools from a tool-less channel.
     REQUIRE(manager.EnsureAlive("ci", alive_error));
     CHECK(connects.load() == 1);
+}
+
+// A channel is a signal source, not a tool server: its connect never runs
+// tool discovery, so a server without the tools capability (tools/list ->
+// -32601) still connects and its signals still arrive.
+TEST_CASE("McpClientManager: a channel server without tools still connects and routes",
+          "[mcp][signals]") {
+    minimal::tools::ToolRegistry registry;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<std::pair<std::string, std::string>> routed;
+    minimal::mcp::ChannelWiring wiring;
+    wiring.config = minimal::config::ParseChannelsConfig(nlohmann::json{
+        {"ci", {{"mode", "extended"}, {"command", kFakeChannel}, {"args", {"toolless"}}}}});
+    wiring.on_notification = [&](const std::string& channel, const std::string& raw) {
+        std::lock_guard<std::mutex> lock(mu);
+        routed.emplace_back(channel, raw);
+        cv.notify_all();
+    };
+
+    const std::string mcps_path = "/tmp/minimal_mcp_channel_test_" +
+                                  std::to_string(getpid()) + "_toolless.json";
+    {
+        auto file = std::ofstream(mcps_path);
+        file << nlohmann::json::array().dump();
+    }
+    minimal::mcp::McpClientManager manager(minimal::config::LoadMcpsConfig(mcps_path), registry,
+                                           TestLimits(), minimal::common::DefaultLogger(),
+                                           std::move(wiring));
+    std::remove(mcps_path.c_str());
+
+    std::string error;
+    REQUIRE(manager.EnsureAlive("ci", error));
+    REQUIRE(WaitUntil([&] {
+        std::lock_guard<std::mutex> lock(mu);
+        return !routed.empty();
+    }));
+    CHECK(routed.front().first == "ci");
 }
 
 // A channel name colliding with an ENABLED mcps.json server: the server wins
