@@ -2798,7 +2798,37 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
         CHECK(fixture.sessions->Find(session_id) != nullptr);
     }
 
-    SECTION("an already-open session is refused") {
+    SECTION("a detached idle session is closed and revived") {
+        // What a finished `minimal -p` leaves: its stream only detached, so
+        // the session is still open. The resume must not wait for the reaper.
+        const std::string session_id = fixture.CreateSession();
+        {
+            grpc::ClientContext open_context;
+            auto stream = fixture.stub->OpenSession(&open_context);
+            REQUIRE(stream->Write(ChatTurn(session_id, "say hi")));
+            REQUIRE(WaitForTurnCompleted(*stream));
+            REQUIRE(DrainAndFinish(stream).ok());
+        }
+        const auto detached = fixture.sessions->Find(session_id);
+        REQUIRE(detached != nullptr);
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while ((detached->has_subscribers() || !detached->idle()) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        REQUIRE_FALSE(detached->has_subscribers());
+        REQUIRE(detached->idle());
+
+        v1::CreateSessionResponse response;
+        REQUIRE(ResumeOverWire(*fixture.stub, session_id, &response).ok());
+        CHECK(response.session().message_count() == 2);
+        CHECK(detached->terminated());
+        const auto revived = fixture.sessions->Find(session_id);
+        REQUIRE(revived != nullptr);
+        CHECK(revived != detached);
+    }
+
+    SECTION("an attached session is refused") {
         const std::string session_id = fixture.CreateSession();
         grpc::ClientContext open_context;
         auto stream = fixture.stub->OpenSession(&open_context);
