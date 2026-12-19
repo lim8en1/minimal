@@ -2,6 +2,7 @@
 
 #include "minimal/client/config_file_io.hpp"
 
+#include <poll.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <grpcpp/client_context.h>
 
 #include "minimal/client/command_line.hpp"
+#include "minimal/client/policy.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/common/logger.hpp"
 
@@ -207,13 +209,27 @@ std::vector<CommandCatalogEntry> HostFocusProvider::CommandCatalog() const {
 }
 
 bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
+    return WriteAllToFd(STDOUT_FILENO, bytes);
+}
+
+bool WriteAllToFd(int fd, std::string_view bytes) {
     while (!bytes.empty()) {
-        const ssize_t n = ::write(STDOUT_FILENO, bytes.data(), bytes.size());
+        const ssize_t n = ::write(fd, bytes.data(), bytes.size());
         if (n > 0) {
             bytes.remove_prefix(static_cast<std::size_t>(n));
-        } else if (n < 0 && errno != EINTR && errno != EAGAIN) {
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        // A non-blocking tty that is full: wait for it to drain rather than
+        // spin on write(), and give up on one that does not.
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd pfd{fd, POLLOUT, 0};
+            const int ready = ::poll(&pfd, 1, static_cast<int>(kTerminalWriteStall.count()));
+            if (ready > 0 || (ready < 0 && errno == EINTR)) continue;
             return false;
         }
+        // An error, or a write that took nothing: retrying cannot help.
+        return false;
     }
     return true;
 }

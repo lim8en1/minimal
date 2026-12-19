@@ -4,6 +4,8 @@
 // default engine's streaming contract, theme sections, and the ui.json /
 // keybindings seams.
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -13,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -27,6 +30,7 @@
 #include "minimal/client/plugins/client_plugin_loader.hpp"
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
+#include "minimal/client/policy.hpp"
 #include "markdown_renderer.hpp"
 #include "md4c_engine.hpp"
 #include "syntax_grammars.hpp"
@@ -604,6 +608,35 @@ TEST_CASE("host actions: a throwing plugin callback drops that action, not the r
     CHECK_NOTHROW(queue.ApplyTo(tui));
     CHECK(tui.toggles.size() == 1);
     CHECK(tui.inserted == std::vector<std::string>{"/after "});
+}
+
+TEST_CASE("WriteAllToFd waits out a full non-blocking fd, and gives up on one that stays full",
+          "[client_plugins][host_actions]") {
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    REQUIRE(::fcntl(fds[1], F_SETFL, ::fcntl(fds[1], F_GETFL, 0) | O_NONBLOCK) == 0);
+    // Fill the pipe: the next write answers EAGAIN.
+    const std::string chunk(4096, 'x');
+    while (::write(fds[1], chunk.data(), chunk.size()) > 0) {
+    }
+    REQUIRE(errno == EAGAIN);
+
+    // Nobody reads: a bounded wait, then false -- not a spin forever.
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(WriteAllToFd(fds[1], "osc52"));
+    CHECK(std::chrono::steady_clock::now() - start < kTerminalWriteStall * 4);
+
+    // A reader makes room meanwhile (one read: a second would block on the
+    // drained pipe): every byte goes out.
+    std::thread reader([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::string sink(chunk.size(), '\0');
+        (void)::read(fds[0], sink.data(), sink.size());
+    });
+    CHECK(WriteAllToFd(fds[1], "osc52"));
+    reader.join();
+    ::close(fds[0]);
+    ::close(fds[1]);
 }
 
 TEST_CASE("host reads answer empty until the TUI attaches them, then through every plugin's ui",
