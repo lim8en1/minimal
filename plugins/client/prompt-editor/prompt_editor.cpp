@@ -24,6 +24,10 @@ using ftxui::Event;
 // The prompt's own gutter: "❯ " on the first line, two spaces under it. The
 // wrap width and the click-to-position mapping both account for it.
 constexpr int kPromptGutter = 2;  // NOLINT(readability-magic-numbers): the columns of "❯ "
+// The cell the caret takes past a row's last glyph. Rows wrap one column
+// short of the width so it always fits: a row exactly as wide as the space
+// left its caret -- and the terminal cursor -- one cell past the right edge.
+constexpr int kCaretCell = 1;  // NOLINT(readability-magic-numbers): one cell, a fact
 
 constexpr const char* kPromptPlaceholder =
     "type here; @ for files, / for commands, alt+enter for newline";
@@ -855,7 +859,7 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
         const ftxui::Dimensions term = ftxui::Terminal::Size();
         const PromptWrapResult wrap = WrapPromptContent(
             state.content, static_cast<std::size_t>(std::max(state.cursor_position, 0)),
-            static_cast<std::size_t>(std::max(term.dimx - kPromptGutter, 0)));
+            static_cast<std::size_t>(std::max(term.dimx - kPromptGutter - kCaretCell, 0)));
 
         // Visible window over the wrapped rows: at most half the screen (min
         // 4), anchored so the caret row is always inside it. Stateless on
