@@ -35,6 +35,7 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/utf8.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/client_plugin_abi.h"
 #include "minimal/common/abi_tag.hpp"
 #include "policy.hpp"
@@ -56,7 +57,7 @@ struct LogoConfig {
     bool regenerate_per_session = true;
 };
 
-// A charset is a pool of PRINTABLE glyphs emitted one-per-cell into terminal
+// A charset is a pool of PRINTABLE, one-column glyphs emitted one-per-cell into terminal
 // output. Control bytes and invalid UTF-8 fragments would otherwise land in
 // the frame verbatim (config-authored, so a mistake here is the operator's
 // own, but it still garbles the render). Invalid entries are dropped with a
@@ -73,7 +74,12 @@ bool IsPrintableUtf8Glyph(const std::string& glyph) {
     const std::size_t length = minimal::common::Utf8LeadLength(glyph.front());
     if (length == 0) return false;  // stray continuation byte as a lead
     if (glyph.size() != length) return false;
-    return std::all_of(glyph.begin() + 1, glyph.end(), minimal::common::IsUtf8Continuation);
+    if (!std::all_of(glyph.begin() + 1, glyph.end(), minimal::common::IsUtf8Continuation)) {
+        return false;
+    }
+    // One cell is one column: a wide (CJK, most emoji) or zero-width
+    // character would make the block's rows ragged.
+    return minimal::client::Utf8ColumnWidth(glyph) == 1;
 }
 
 // Strict about shape (wrong types and unknown fields are named errors, like
@@ -98,8 +104,8 @@ LogoConfig ParseConfig(const nlohmann::json& config) {
             const std::string glyph = charset.substr(i, length);
             if (IsPrintableUtf8Glyph(glyph)) cleaned += glyph;
             else std::fprintf(stderr,
-                              "minimal: logo plugin: dropping non-printable byte(s) from "
-                              "charset config\n");
+                              "minimal: logo plugin: dropping a non-printable or not "
+                              "one-column character from charset config\n");
             i += length;
         }
         out.charset = std::move(cleaned);

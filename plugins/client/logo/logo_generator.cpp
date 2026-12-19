@@ -1,11 +1,14 @@
 #include "logo_generator.hpp"
 #include "policy.hpp"
 
+#include "minimal/common/utf8.hpp"
+
 #include <algorithm>
 #include <map>
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace minimal::logo {
@@ -63,6 +66,21 @@ const std::map<char, std::vector<std::string>>& Glyphs() {
 
 constexpr int kGlyphRows = 5;  // NOLINT(readability-magic-numbers): the built-in font's height
 
+// A pool's characters, one string each: a configured charset may hold
+// multi-byte UTF-8 ("░▒▓"), and drawing a BYTE per cell would emit lone
+// continuation bytes. A malformed lead counts as one byte (the plugin's
+// config check already dropped those).
+std::vector<std::string> SplitChars(std::string_view pool) {
+    std::vector<std::string> chars;
+    for (std::size_t i = 0; i < pool.size();) {
+        const std::size_t length =
+            std::min(std::max<std::size_t>(common::Utf8LeadLength(pool[i]), 1), pool.size() - i);
+        chars.emplace_back(pool.substr(i, length));
+        i += length;
+    }
+    return chars;
+}
+
 const std::vector<LogoStyle>& Styles() {
     static const std::vector<LogoStyle> styles = {
         // Space styles: glyphs filled from the charset, blanks stay blank.
@@ -114,27 +132,27 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
     // style's own -- an override that also chose the noise could not keep the
     // marker exclusion guarantee).
     const bool marked = !style_it->marker_pool.empty();
-    const std::string& glyph_pool = !options.charset.empty()
-                                        ? options.charset
-                                        : (marked ? style_it->marker_pool : style_it->charset);
+    const std::vector<std::string> glyph_pool =
+        SplitChars(!options.charset.empty()
+                       ? options.charset
+                       : (marked ? style_it->marker_pool : style_it->charset));
     if (glyph_pool.empty()) {
         throw std::invalid_argument("logo style has an empty charset: " + style_name);
     }
-    std::string noise_pool;
+    std::vector<std::string> noise_pool;
     if (marked) {
-        noise_pool = style_it->noise_charset;
         // Defensive, not decorative: a marker leaking into the noise pool
         // would erode exactly the uniformity the style's readability rests
         // on. (The built-in tables never overlap; a future table edit cannot
         // silently break the guarantee.)
-        std::string cleaned;
-        for (const char ch : noise_pool) {
-            if (glyph_pool.find(ch) == std::string::npos) cleaned.push_back(ch);
+        for (auto& ch : SplitChars(style_it->noise_charset)) {
+            if (std::find(glyph_pool.begin(), glyph_pool.end(), ch) == glyph_pool.end()) {
+                noise_pool.push_back(std::move(ch));
+            }
         }
-        if (cleaned.empty()) {
+        if (noise_pool.empty()) {
             throw std::invalid_argument("logo style has an empty noise pool: " + style_name);
         }
-        noise_pool = std::move(cleaned);
     }
 
     // Assemble the glyph grid first (shape), then fill (randomness) -- so a
@@ -179,7 +197,7 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
     // MARKED: one draw decides the whole word's symbol; everything else is
     // noise. SPACE: every glyph cell draws independently. noise_pick is only
     // consumed under `marked`.
-    const char marker = marked ? glyph_pool[pick(rng)] : '\0';
+    const std::string marker = marked ? glyph_pool[pick(rng)] : std::string();
     // Constructed only under `marked` (like `marker` above): a space style
     // reaches here with noise_pool genuinely empty (never populated above),
     // and `0, size() - 1` on an empty pool underflows to `0, SIZE_MAX` --
@@ -192,22 +210,29 @@ std::vector<std::string> GenerateLogo(const GenerateOptions& options,
         marked ? std::make_optional<std::uniform_int_distribution<std::size_t>>(
                      0, noise_pool.size() - 1)
                : std::nullopt;
-    for (auto& line : grid) {
-        for (char& cell : line) {
+    std::vector<std::string> art;
+    art.reserve(grid.size());
+    for (const auto& line : grid) {
+        std::string filled;
+        for (const char cell : line) {
             if (cell == '#') {
-                cell = marked ? marker : glyph_pool[pick(rng)];
+                filled += marked ? marker : glyph_pool[pick(rng)];
             } else if (marked) {
-                cell = noise_pool[(*noise_pick)(rng)];
+                filled += noise_pool[(*noise_pick)(rng)];
+            } else {
+                filled += cell;
             }
         }
+        art.push_back(std::move(filled));
     }
-    return grid;
+    return art;
 }
 
 std::size_t ArtWidth(const std::vector<std::string>& art) {
     std::size_t width = 0;
     for (const auto& line : art) {
-        width = std::max(width, line.size());
+        // Cells, not bytes: a multi-byte fill character is one cell.
+        width = std::max(width, common::CountCodePoints(line));
     }
     return width;
 }
