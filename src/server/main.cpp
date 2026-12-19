@@ -782,10 +782,8 @@ static int RunServer(int argc, char** argv) {
         [&metadata_catalogs, &logger = minimal::common::DefaultLogger()](
             const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch match)
             -> std::optional<minimal::llm::DiscoveredModel> {
-            auto* catalog = metadata_catalogs.FindForQuery(query, match);
-            if (catalog == nullptr) return std::nullopt;
             try {
-                return catalog->Lookup(query, match);
+                return metadata_catalogs.LookupForQuery(query, match);
             } catch (const std::exception& error) {
                 logger.warn("metadata lookup for '{}' (kind '{}') failed: {}", query.model_id,
                             query.backend, error.what());

@@ -39,21 +39,22 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
     }
 }
 
-MetadataCatalog* MetadataCatalogRegistry::FindForQuery(const MetadataQuery& query,
-                                                       MetadataMatch match) const {
-    if (MetadataCatalog* own = Find(query.backend); own != nullptr) return own;
+std::optional<DiscoveredModel> MetadataCatalogRegistry::LookupForQuery(
+    const MetadataQuery& query, MetadataMatch match) const {
+    if (MetadataCatalog* own = Find(query.backend); own != nullptr) {
+        return own->Lookup(query, match);
+    }
     // First registered fallback that ANSWERS wins; a nullopt answer falls
-    // through to the next. Lookup is allowed to throw -- treated here as "no
-    // answer", with the caller's logging free to report it: a broken
-    // enrichment catalog must not break resolution, which is the one promise
-    // this seam makes.
+    // through to the next. A throw is "no answer" here: a broken enrichment
+    // catalog must not break resolution, which is the one promise this seam
+    // makes.
     for (const auto& fallback : fallbacks_) {
         try {
-            if (fallback->Lookup(query, match).has_value()) return fallback.get();
+            if (auto answer = fallback->Lookup(query, match)) return answer;
         } catch (...) {
         }
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 }  // namespace minimal::llm

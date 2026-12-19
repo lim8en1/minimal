@@ -109,19 +109,22 @@ public:
     bool RegisterFallback(std::shared_ptr<MetadataCatalog> catalog);
 
     // The kind slot, else nullptr. Does NOT consult fallbacks -- callers that
-    // want the fallback chain use FindForQuery.
+    // want the fallback chain use LookupForQuery.
     MetadataCatalog* Find(std::string_view kind) const;
 
-    // The Lookup target for a query: the kind's own catalog, else the
-    // fallback chain. Multiple fallbacks answering in turn would make
-    // enrichment order-dependent, so only the FIRST registered fallback that
-    // answers wins -- the same first-wins rule the kind slots apply.
+    // The answer for a query: the kind's own catalog's, else the fallback
+    // chain's. Multiple fallbacks answering in turn would make enrichment
+    // order-dependent, so only the FIRST registered fallback that answers
+    // wins -- the same first-wins rule the kind slots apply. Each catalog is
+    // asked ONCE and its answer is the one returned: choosing a catalog by
+    // probing it and then asking again did a miss's work twice and trusted
+    // the second call to repeat the first.
     //
-    // `match` is the mode the caller will look up with: a fallback is chosen by
-    // probing it with THAT mode, so an entry asking for Substring matching
-    // (dated ids) is not rejected by an exact-equality probe.
-    MetadataCatalog* FindForQuery(const MetadataQuery& query,
-                                  MetadataMatch match = MetadataMatch::Full) const;
+    // The kind's own catalog may throw (the caller reports it); a throwing
+    // fallback counts as no answer, so a broken enrichment catalog cannot
+    // break resolution.
+    std::optional<DiscoveredModel> LookupForQuery(const MetadataQuery& query,
+                                                  MetadataMatch match = MetadataMatch::Full) const;
 
     // The fallback chain, for diagnostics (the sanity check names what would
     // answer for a kind with no own slot).
