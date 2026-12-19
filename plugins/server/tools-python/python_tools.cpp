@@ -77,14 +77,15 @@ std::string ResultDelivery(const std::string& tool_use_id) {
     return "When it finishes, the result arrives as a separate <task-result tool_use_id=\"" +
            (tool_use_id.empty() ? std::string("...") : tool_use_id) +
            "\" status=\"ok|error\"> message -- not a user message, and not this call's "
-           "result; if you end your turn first, it arrives in the next turn.";
+           "result; if you end your turn first, it arrives in the next turn. If wait_tasks is "
+           "among your tools, calling it returns the result inside this turn instead.";
 }
 
 // A model with nothing else to do burns rounds polling a task whose result is
 // delivered anyway.
 constexpr char kNoPolling[] =
-    "Do not poll in a loop: do other work or end your turn; check progress (python_output) "
-    "only when you need a mid-run value.";
+    "Do not poll in a loop: do other work, call wait_tasks, or end your turn; check progress "
+    "(python_output) only when you need a mid-run value.";
 
 }  // namespace
 

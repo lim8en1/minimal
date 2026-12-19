@@ -53,7 +53,8 @@ tools::ToolSpec MakeSpec() {
     schema["type"] = "object";
     schema["properties"]["mode"]["type"] = "string";
     schema["properties"]["mode"]["description"] =
-        "\"all\" (default), \"any\", or \"task:<id>\" with the id a background launch reported.";
+        "\"all\" (default), \"any\", or \"task:<id>\" with the id the launch reported: "
+        "bg-<n> for bash, py-<n> for python_exec, a subagent's session id for spawn_subagent.";
     schema["properties"]["timeout_s"]["type"] = "integer";
     schema["properties"]["timeout_s"]["description"] =
         "Seconds to wait at most. Default " + Seconds(kDefaultWaitTimeout) + ", at most " +

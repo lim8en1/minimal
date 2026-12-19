@@ -44,7 +44,8 @@ tools::ToolSpec MakeSpec() {
              "true (default): wait, and get the child's final message as this tool's "
              "result. false: return at once; the result arrives later as a separate "
              "<task-result> message, not as this call's result -- at your next turn if "
-             "this one has ended by then."}}},
+             "this one has ended by then; if wait_tasks is among your tools, calling it "
+             "returns the result inside this turn instead."}}},
           {"max_turns",
             {{"type", "integer"},
              {"description",
@@ -180,7 +181,10 @@ tools::ToolResult SpawnSubagentTool::execute(const nlohmann::json& input,
             return {false, "subagent " + outcome.child_session_id +
                                " started; when it finishes, its result arrives as a "
                                "separate <task-result> message -- at your next turn if "
-                               "this one has ended by then."};
+                               "this one has ended by then. If wait_tasks is among your "
+                               "tools, calling it (mode task:" +
+                               outcome.child_session_id +
+                               ") returns the result inside this turn instead."};
         case SubagentOutcome::Kind::kError:
             return {true, outcome.error};
     }
