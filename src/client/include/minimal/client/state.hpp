@@ -1364,10 +1364,14 @@ public:
         closer_.Stop();
     }
 
-    // True if the RPC worker has a job queued or running -- callable before
-    // StopRpcQueue() to decide whether its join (unbounded against whatever
-    // job is currently executing) is worth warning about; see RpcQueue::Busy.
-    bool RpcQueueBusy() const { return rpc_queue_.Busy(); }
+    // True if any queue StopRpcQueue() joins has a job queued or running --
+    // callable before it to decide whether its join (unbounded against
+    // whatever job is currently executing) is worth warning about; see
+    // RpcQueue::Busy. All three: a bulk ListModels refresh or a stream
+    // closer's Detach blocks the join just the same.
+    bool RpcQueueBusy() const {
+        return rpc_queue_.Busy() || bulk_queue_.Busy() || closer_.Busy();
+    }
 
     // True if any sessionless tab has actions waiting for its EnsureSession
     // to land (SubmitChatTurn/SubmitCommand/OnTabEnsureSession's queued
