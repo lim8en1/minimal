@@ -84,9 +84,8 @@ public:
     // `live_text_streams` is the tab's own per-segment views, keyed by each
     // segment's stable id (TabMaintenance::Maintain builds and feeds them;
     // each one's own debounce decides when it re-parses). A segment whose id
-    // has no slot -- or whose slot has no view -- renders nothing for THAT
-    // text entry -- defensive only; Maintain builds a slot for every live
-    // Text segment each pass.
+    // has no slot -- or whose slot has no view (the engine failed to make
+    // one) -- renders its raw text instead.
     ftxui::Element Render(const plugins::ChatFrame& snapshot,
                           const std::vector<LiveTextStreamSlot>& live_text_streams = {});
 
@@ -233,6 +232,8 @@ public:
     const std::shared_ptr<ScrollState>& scroll_state_for_test() const {
         return scroll_state_;
     }
+    // Test seam: the persistent row box-slot pool's size (one per row key).
+    std::size_t row_box_slot_count_for_test() const { return row_box_slots_.size(); }
 
     // Registers the handler a click on a QUEUED (pending) message row
     // invokes: AppState::SendCancelQueuedTurn for the owning session. A

@@ -46,7 +46,8 @@ struct ChatLiveSegment {
     std::shared_ptr<const std::string> text = std::make_shared<const std::string>();
     bool text_truncated = false;  // the live text was capped; the transcript has it all
     // Tool: the call -- live, or its final state once the turn ended and the
-    // transcript has not caught up yet. Unset: nothing to draw yet.
+    // transcript has not caught up yet. Unset: core holds no state for the
+    // call -- only its place in the turn is known.
     std::optional<ToolActivity> tool;
 };
 
