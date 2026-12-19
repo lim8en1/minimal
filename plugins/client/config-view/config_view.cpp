@@ -124,7 +124,7 @@ std::string ServerLabel(const json& row) {
         label += "  · restart pending";
     }
     // Running, but a core field that would put it to use names another
-    // (permissions.json's advisor): enabling it alone does nothing.
+    // (settings.json's permissions.advisor): enabling it alone does nothing.
     for (const auto& unselected : row.value("unselected", json::array())) {
         label += "  · not the " + unselected.value("field", std::string()) + " in " +
                  unselected.value("file", std::string());
@@ -486,6 +486,9 @@ private:
             } else {
                 // The host acts on its own queue; a refusal comes back here
                 // (its tab notice is behind this view) and undoes the toggle.
+                // The optimistic flip goes in first: a host that answers
+                // before returning would otherwise have its undo overwritten.
+                (*client_toggled_)[plugin.id] = !in_file;
                 actions_->SetClientPluginEnabled(
                     plugin.id, !in_file,
                     [toggled = client_toggled_, refused = client_refused_,
@@ -495,7 +498,6 @@ private:
                         refused->text = refusal;
                         ++refused->generation;
                     });
-                (*client_toggled_)[plugin.id] = !in_file;
                 client_outcome_ = plugin.name + (in_file ? " off" : " on") +
                                   (plugin.enabled == !in_file ? "" : " at the next TUI start");
             }
