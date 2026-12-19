@@ -250,8 +250,11 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     };
     // Past the last question: review, or -- for a lone single-pick question,
     // where the review would only echo the one row just picked -- submit.
+    // Not when it was skipped (Tab): that sent an empty answer at once, with
+    // nothing to say it would; the review shows "(not answered)" first.
     const auto finish = [state, submit, count] {
-        if (count == 1 && !state->questions[0].multiple) {
+        if (count == 1 && !state->questions[0].multiple &&
+            SlotAnswered(state->questions[0], state->qs[0])) {
             submit();
         } else {
             state->reviewing = true;
@@ -489,13 +492,19 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             rows.push_back(all->ChildAt(i)->Render());
         }
         if (!state->interacted) rows[0] |= focus;   // the title anchors the viewport
+        // Escape stops the turn as well as closing the questions (see
+        // `dismiss`), and a lone single-pick question sends on its pick:
+        // the hints say both, "dismiss" and "next" alone undersold them.
+        const bool sends_on_pick = count == 1 && !state->questions[0].multiple;
         const std::string hints =
             state->dismiss_armed
-                ? "esc again: dismiss and discard your answers  ·  any other key: keep editing"
+                ? "esc again: discard your answers & stop the turn  ·  any other key: keep editing"
             : state->typing
-                ? "typing went here, not to the question  ·  ↑/↓: answer  ·  esc: dismiss"
-                : "enter: pick & next  ·  1-9: pick  ·  space: pick/toggle  ·  "
-                  "tab: skip  ·  esc: dismiss";
+                ? "typing went here, not to the question  ·  ↑/↓: answer  ·  "
+                  "esc: dismiss & stop the turn"
+                : std::string(sends_on_pick ? "enter: pick & send" : "enter: pick & next") +
+                      "  ·  1-9: pick  ·  space: pick/toggle  ·  tab: skip  ·  "
+                      "esc: dismiss & stop the turn";
         const std::string window_title =
             count > 1 ? std::to_string(count) + " questions" : std::string("question");
         return widgets.ModalFrame(theme, window_title, std::move(rows), {}, hints,

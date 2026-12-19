@@ -203,6 +203,28 @@ TEST_CASE("ask modal: a question skipped with Tab stays unanswered, not row 0",
 
 // --- free text -----------------------------------------------------------------
 
+TEST_CASE("ask modal: Tab on a lone single-pick question reviews instead of sending nothing",
+          "[ask_view][regression]") {
+    // Skipping the only question used to submit an empty answer at once.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    const auto asking = RenderFrame(modal);
+    CHECK(asking.find("enter: pick & send") != std::string::npos);
+    CHECK(asking.find("stop the turn") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    CHECK(replies.sent.empty());
+    CHECK(RenderFrame(modal).find("(not answered)") != std::string::npos);
+    // A pick still sends at once.
+    Replies picked;
+    auto direct = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                               minimal_test::CoreWidgetKit(), picked.sink());
+    REQUIRE(SendEvent(direct, ftx::Event::Character("2")));
+    REQUIRE(picked.sent.size() == 1);
+    CHECK(picked.sent[0].outcome == v1::PROMPT_OUTCOME_ANSWERED);
+}
+
 TEST_CASE("ask modal: the free-text line exists only while \"Type your own answer\" is "
           "picked, and Enter there submits it",
           "[ask_view]") {
