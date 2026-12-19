@@ -34,6 +34,12 @@ std::vector<std::string> Split(const std::string& s, char sep) {
 // through Special() here is exactly equivalent to whichever constructor
 // FTXUI's own per-letter constants happen to use).
 Event CtrlLetter(char lower_letter) {
+    // FTXUI uniformizes two of these bytes on input (terminal_input_parser's
+    // g_uniformize): 0x0D arrives as \n and 0x08 as DEL. Bound to the raw
+    // byte, ctrl+m and ctrl+h never fired; bound to what arrives, they are
+    // the enter/backspace aliases NormalizeKeySpec already reports them as.
+    if (lower_letter == 'm') return Event::Return;
+    if (lower_letter == 'h') return Event::Backspace;
     return Event::Special(std::string(1, static_cast<char>(lower_letter - 'a' + 1)));
 }
 Event AltLetter(char lower_letter) {
