@@ -26,6 +26,7 @@
 
 #include "minimal/rpc/event_broadcaster.hpp"
 #include "minimal/rpc/pending_requests.hpp"
+#include "minimal/rpc/policy.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::rpc {
@@ -86,7 +87,7 @@ public:
         if (!bounded) {
             answer = registration.AwaitResponse(std::nullopt);
         } else {
-            const auto slice = std::min(unattended_timeout_, std::chrono::milliseconds(200));
+            const auto slice = std::min(unattended_timeout_, kUnattendedPollSlice);
             std::chrono::milliseconds unattended{0};
             auto last = std::chrono::steady_clock::now();
             while (true) {
