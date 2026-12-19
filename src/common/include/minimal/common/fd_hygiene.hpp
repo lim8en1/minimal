@@ -11,8 +11,9 @@ namespace minimal::common {
 // the descriptors its spawner explicitly dups -- the server's gRPC, SQLite and
 // log descriptors stop leaking into everything the harness runs.
 //
-// Call once at serve-stage start, after every long-lived descriptor is open and
-// before the RPC server listens. Best-effort: a platform without a self-fd
+// Call once at serve-stage start, after every long-lived descriptor is open --
+// including the RPC server's listen socket, so AFTER it listens: sweeping
+// before let gRPC's socket escape. Best-effort: a platform without a self-fd
 // listing returns 0 and the pre-sweep inheritance behavior stands (the known
 // gap this closes).
 //

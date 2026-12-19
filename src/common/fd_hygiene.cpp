@@ -9,6 +9,7 @@
 
 #include <algorithm>
 
+#include <climits>
 #include <cstdlib>
 
 #if defined(__APPLE__)
@@ -55,7 +56,8 @@ std::size_t MarkInheritedFdsCloseOnExec() {
         char* end = nullptr;
         const long fd = std::strtol(entry->d_name, &end, 10);
         if (end == entry->d_name || *end != '\0') continue;  // not a number
-        if (fd <= 2 || fd == dir_fd) continue;
+        // Past INT_MAX the int cast would land on another descriptor.
+        if (fd <= 2 || fd > INT_MAX || fd == dir_fd) continue;
         const int flags = ::fcntl(static_cast<int>(fd), F_GETFD);
         if (flags < 0) continue;  // closed between the listing and now
         if ((flags & FD_CLOEXEC) != 0) continue;
