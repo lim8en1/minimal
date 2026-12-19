@@ -318,7 +318,12 @@ TEST_CASE("the panel lists the focused tab's tasks and ticks while one runs", "[
     api.Push(TasksPush("s1", {TaskJson("bg-1", "running", 65'000, "bash", "npm run build"),
                               TaskJson("py-2", "failed", 3000, "python_exec", "train()")}));
     api.Push(TasksPush("s2", {TaskJson("bg-3", "completed")}));
-    REQUIRE(WaitFor([&] { return feed->Session("s1").known && feed->Session("s2").known; }));
+    // The pushed tasks themselves, not just `known`: the first heartbeat's
+    // seed can answer a session with the stub's empty list before its push
+    // lands, and a render in between drew "second" with no tasks (CI flake).
+    REQUIRE(WaitFor([&] {
+        return feed->Session("s1").tasks.size() == 2 && feed->Session("s2").tasks.size() == 1;
+    }));
 
     auto text = ToText(view.component()->Render());
     CHECK(text.find("this tab") != std::string::npos);
