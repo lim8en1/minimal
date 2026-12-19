@@ -2,6 +2,8 @@
 
 #include <exception>
 #include <filesystem>
+#include <system_error>
+#include <utility>
 
 #include "minimal/common/logger.hpp"
 
@@ -58,11 +60,27 @@ StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services)
     };
 }
 
+std::string ResolveProjectRoot(std::string_view root) {
+    std::error_code error;
+    const auto resolved = std::filesystem::weakly_canonical(std::filesystem::path(root), error);
+    return error || resolved.empty() ? std::string(root) : resolved.string();
+}
+
+ProjectScope::ProjectScope(std::string_view root, StoredProjects stored)
+    : root_(ResolveProjectRoot(root)), stored_(std::move(stored)) {}
+
+bool ProjectScope::Holds(const std::string& session_root) {
+    if (session_root.empty()) return false;
+    const auto [it, inserted] = held_.try_emplace(session_root, false);
+    if (inserted) it->second = PathWithin(root_, ResolveProjectRoot(session_root));
+    return it->second;
+}
+
 bool ProjectScope::Contains(const std::string& session_id, const SessionHistory& history) {
-    if (!history.project_root.empty()) return PathWithin(root_, history.project_root);
+    if (!history.project_root.empty()) return Holds(history.project_root);
     if (!fallback_) fallback_ = stored_ ? stored_() : std::unordered_map<std::string, std::string>{};
     const auto it = fallback_->find(session_id);
-    return it != fallback_->end() && PathWithin(root_, it->second);
+    return it != fallback_->end() && Holds(it->second);
 }
 
 std::string ProjectRootError(std::string_view root) {

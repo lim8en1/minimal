@@ -121,9 +121,11 @@ Each history records its session's root on the first turn. Histories
 written before that come from the session database (core's
 `core.session_support` service), asked once per report and only when such a
 history is met; one whose session is gone from the database too belongs to
-no project -- it still counts in the unscoped reports. Paths are compared as
-the clients sent them, normalised but not resolved: a session started
-through a symlink belongs to the link's spelling.
+no project -- it still counts in the unscoped reports. Both the queried
+directory and each session's root are compared with symlinks resolved, as
+far as the directory still exists (`/tmp/x` is `/private/tmp/x` on macOS),
+so `"project": "$PWD"` matches from a symlinked shell too. The report's
+`project` echoes the resolved directory.
 
 ## Pricing
 
