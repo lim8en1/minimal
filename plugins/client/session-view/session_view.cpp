@@ -219,12 +219,17 @@ ftxui::Component SessionsView::component() {
             .hint_line = " enter: open  ·  ctrl+d: delete  ·  tab: sort  ·  "
                          "ctrl+a: all dirs  ·  esc: close",
             .status_suffix =
-                [state](const std::string&) {
+                [state](const std::string& filter) {
                     std::lock_guard<std::mutex> suffix_lock(state->mtx);
                     std::string suffix =
                         state->sort == PickerSort::kRecent ? "  ·  sort: recent" : "  ·  sort: name";
                     suffix += state->include_all_dirs ? "  ·  all dirs" : "  ·  this project";
-                    if (state->has_more) suffix += "  ·  more below (↓ to load)";
+                    // ↓ loads the next page only unfiltered (on_extra_key):
+                    // under a filter the hint sent the user pressing it forever.
+                    if (state->has_more) {
+                        suffix += filter.empty() ? "  ·  more below (↓ to load)"
+                                                 : "  ·  more stored (clear the filter to load)";
+                    }
                     return suffix;
                 },
             .empty_message = " (no other stored sessions here)",
@@ -260,16 +265,28 @@ ftxui::Component SessionsView::component() {
                  },
              .on_close = close,
              .on_extra_key =
-                 [state, worker, api = seams.api, has_more](
+                 [state, worker, api = seams.api, has_more, sessions](
                      const ftxui::Event& event, const client::MenuContext& ctx,
                      const std::function<void()>& rebuild) {
                      using ftxui::Event;
                      if (event == Event::CtrlD) {  // the new-session row has nothing to delete
-                         if (!ctx.rows.empty() && !ctx.rows[ctx.selected].id.empty()) {
-                             std::lock_guard<std::mutex> key_lock(state->mtx);
-                             state->confirm_delete = ctx.rows[ctx.selected].id;
-                             state->stale->store(true);
+                         if (ctx.rows.empty() || ctx.rows[ctx.selected].id.empty()) return true;
+                         const std::string& id = ctx.rows[ctx.selected].id;
+                         // The server refuses to delete a live (●) session --
+                         // after the user had gone through the confirmation.
+                         // Said up front instead.
+                         const bool live = std::any_of(
+                             sessions.begin(), sessions.end(), [&id](const auto& session) {
+                                 return session.session_id() == id && session.is_live();
+                             });
+                         std::lock_guard<std::mutex> key_lock(state->mtx);
+                         if (live) {
+                             state->error = "a live (\u25CF) session cannot be deleted -- it "
+                                            "has to end first";
+                         } else {
+                             state->confirm_delete = id;
                          }
+                         state->stale->store(true);
                          return true;
                      }
                      if (event == Event::Tab) {  // display only: no refetch
