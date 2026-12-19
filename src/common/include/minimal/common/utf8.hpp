@@ -137,14 +137,15 @@ inline std::string TruncateUtf8Bytes(std::string_view text, std::size_t max_byte
     return std::string(text.substr(0, Utf8FloorToBoundary(text, max_bytes)));
 }
 
-// The first `max_chars` code points. Invalid lead bytes count as one
-// character each, so malformed input still terminates and never over-reads.
+// The first `max_chars` code points. Walks as Utf8Decode does: a byte that
+// does not start a complete sequence counts as one character on its own, so
+// malformed input still terminates, never over-reads, and a bad lead byte
+// never swallows the valid character after it (and with it a cut through
+// that character's bytes).
 inline std::string TruncateCodePoints(std::string_view text, std::size_t max_chars) {
     std::size_t chars = 0, i = 0;
     while (i < text.size() && chars < max_chars) {
-        std::size_t len = std::max<std::size_t>(Utf8LeadLength(text[i]), 1);
-        if (i + len > text.size()) len = text.size() - i;
-        i += len;
+        Utf8Decode(text, i);
         ++chars;
     }
     return std::string(text.substr(0, i));

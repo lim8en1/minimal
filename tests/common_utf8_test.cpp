@@ -10,6 +10,7 @@
 
 using minimal::common::IncompleteUtf8Tail;
 using minimal::common::ScrubUtf8;
+using minimal::common::TruncateCodePoints;
 
 namespace {
 const std::string kReplacement = "\xEF\xBF\xBD";
@@ -125,4 +126,16 @@ TEST_CASE("CountCodePoints and IsAsciiSpace never look inside a sequence", "[utf
     CHECK(IsAsciiSpace('\n'));
     CHECK_FALSE(IsAsciiSpace('\xA0'));   // Latin-1 NBSP byte: part of a sequence here
     CHECK_FALSE(IsAsciiSpace('a'));
+}
+
+TEST_CASE("TruncateCodePoints never cuts a valid character after a bad lead byte",
+          "[utf8][regression]") {
+    const std::string e_acute = "\xC3\xA9";
+    CHECK(TruncateCodePoints("caf" + e_acute + "s", 4) == "caf" + e_acute);
+    // A lone E2 announces three bytes; it used to swallow the 'a' and the
+    // lead of the e-acute, leaving that character cut in half.
+    const std::string text = "\xE2" "a" + e_acute;
+    CHECK(TruncateCodePoints(text, 1) == "\xE2");
+    CHECK(TruncateCodePoints(text, 2) == "\xE2" "a");
+    CHECK(TruncateCodePoints(text, 3) == text);
 }
