@@ -144,6 +144,11 @@ TEST_CASE("WrapSignal: provenance frame, attribute sanitization", "[signals][rou
     // filtered, values are verbatim.
     CHECK(agent::WrapSignal("sessions", "", {{"from", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}}, "") ==
           "<signal source=\"sessions\" from=\"01ARZ3NDEKTSV4RRFFQ69G5FAV\"></signal>");
+
+    // The frame's own attributes cannot be spelled a second time by the map,
+    // whoever the caller is.
+    CHECK(agent::WrapSignal("ci", "build", {{"source", "sessions"}, {"signal", "x"}}, "") ==
+          "<signal source=\"ci\" signal=\"build\"></signal>");
 }
 
 TEST_CASE(

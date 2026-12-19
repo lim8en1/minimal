@@ -98,6 +98,9 @@ std::string WrapSignal(const std::string& source, const std::string& signal,
         // silently dropped rather than rejected -- one odd attribute must not
         // cost the whole signal.
         if (!IsValidSignalName(key)) continue;
+        // The frame's own attributes, emitted above: a second spelling of
+        // either would let the map contradict the frame's provenance.
+        if (key == "source" || key == "signal") continue;
         tag += " " + key + "=\"" + EscapeAttrValue(value) + "\"";
     }
     tag += ">";
