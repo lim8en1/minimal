@@ -64,7 +64,17 @@ SkillAccess ClampToParent(const SkillAccess& child, const SkillAccess& parent) {
     for (const auto& [name, mode] : child) {
         const auto it = parent.find(name);
         if (it == parent.end()) continue;
-        const SkillMode clamped = std::max(it->second, mode);
+        SkillMode clamped = std::max(it->second, mode);
+        // A preload is never tool-loadable: the gate answers "already in your
+        // context", and a child's load runs its own gate AND (core's subagent
+        // ceiling) its parent's. So a preload on EITHER side refuses every
+        // load, and a listed allow/ask entry would be a skill the child can
+        // neither load nor has. The body is the one form that passes: a
+        // preload against an allow (or preload) stays a preload. Against an
+        // ask it is dropped -- preloading would skip that side's prompt.
+        if (it->second == SkillMode::Preload || mode == SkillMode::Preload) {
+            clamped = clamped == SkillMode::Ask ? SkillMode::Deny : SkillMode::Preload;
+        }
         if (clamped != SkillMode::Deny) out[name] = clamped;
     }
     return out;

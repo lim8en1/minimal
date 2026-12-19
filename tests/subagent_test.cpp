@@ -1321,7 +1321,7 @@ TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does 
 
 // --- skill clamp --------------------------------------------------------------------
 
-TEST_CASE("a child cannot widen a skill into preload its parent only allows",
+TEST_CASE("a child's preload under a parent's allow ships the body, not a dead listing",
           "[subagent][compat]") {
     SubagentFixture fixture;
     fixture.Write("skills/research/SKILL.md",
@@ -1351,18 +1351,16 @@ TEST_CASE("a child cannot widen a skill into preload its parent only allows",
     REQUIRE(child != nullptr);
     REQUIRE(child->WaitForIdleForTesting(10s));
 
-    // The demotion is the point: the child asked for always-on, the parent
-    // offered on-demand, and the child is never MORE permissive than its
-    // parent -- so it gets the listing and the tool, not the prompt injection.
-    CHECK(child->preset().system_prompt.find("## Preloaded skills") == std::string::npos);
-    // The demoted skill is listed in the child's preset-scoped skill tool
-    // description (the listing no longer renders into the system prompt).
-    REQUIRE(child->preset().tool_definition_overrides.count(skills::kSkillToolName) == 1);
-    CHECK(child->preset().tool_definition_overrides.at(skills::kSkillToolName)
-              .description.find("- research: Deep research.") != std::string::npos);
+    // The child's own gate refuses a tool load of a skill it preloads
+    // ("already in your context"), so demoting it to a listing left the child
+    // a skill it could neither load nor had. The parent may load the body
+    // without asking; the child gets that same body, preloaded.
+    CHECK(child->preset().system_prompt.find("RESEARCH BODY.") != std::string::npos);
+    const auto listing = child->preset().tool_definition_overrides.find(skills::kSkillToolName);
+    CHECK((listing == child->preset().tool_definition_overrides.end() ||
+           listing->second.description.find("- research:") == std::string::npos));
 
-    // And the equal-mode case survives intact: preload under preload stays
-    // preload (the child is not widening -- the parent already ships the body).
+    // The parent itself only allows it: listed, not preloaded.
     CHECK(parent->preset().system_prompt.find("RESEARCH BODY.") == std::string::npos);
 }
 
