@@ -372,7 +372,15 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
             // Exactly what the request's tools array will carry
             // (RequestBuilder builds it from the same function).
             for (const auto& definition : OfferedToolDefinitions(preset, *registries_.tools)) {
-                request.tool_keys.emplace_back(registries_.tools->PermissionKeyFor(definition.name));
+                const std::string key(registries_.tools->PermissionKeyFor(definition.name));
+                request.tool_keys.emplace_back(key);
+                // A tool's write rule (bash_redirect) governs what it may
+                // write, so the brief describes it beside the tool.
+                if (const auto tool = registries_.tools->Find(definition.name)) {
+                    if (const auto rule = tool->write_rule(); !rule.empty()) {
+                        request.tool_keys.emplace_back(registries_.tools->SiblingKey(key, rule));
+                    }
+                }
             }
         }
         sections =

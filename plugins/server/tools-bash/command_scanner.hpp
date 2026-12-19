@@ -76,6 +76,18 @@ struct ScanResult {
     bool allow_eligible = true;
 
     bool complete = true;
+
+    // Output redirects that write a file (`> f`, `>> f`, `&> f`; not
+    // /dev/null or an fd duplication), for the redirect rule (bash_redirect):
+    // a write the pattern layer can judge by its PATH once the target is
+    // known. `write_targets` holds each literal target as written (quotes
+    // removed, relative to the shell's cwd); `write_targets_known` is false
+    // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`)
+    // or the command changes directory first (`cd d && x > f`), since then
+    // no target can be resolved from here.
+    bool writes_files = false;
+    std::vector<std::string> write_targets;
+    bool write_targets_known = true;
 };
 
 ScanResult ScanCommand(std::string_view command);

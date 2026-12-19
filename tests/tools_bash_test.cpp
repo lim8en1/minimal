@@ -601,6 +601,98 @@ TEST_CASE("staged pattern allow runs a pipeline unprompted through the real gate
     CHECK(checker.seen.size() == 1);
 }
 
+TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scanner][redirect]") {
+    using Targets = std::vector<std::string>;
+    const auto jq = ScanCommand("jq -r '.[] | .name' in.json > out/names.txt");
+    CHECK(jq.writes_files);
+    CHECK(jq.write_targets_known);
+    CHECK((jq.write_targets == Targets{"out/names.txt"}));
+    CHECK(jq.stages.size() == 1);  // the quoted | is jq's, not a pipe
+    CHECK_FALSE(jq.allow_eligible);  // the stages alone never vouch for a write
+
+    const auto two = ScanCommand("echo a >> \"my file.txt\" && echo b &> 'log.txt'");
+    CHECK((two.write_targets == Targets{"my file.txt", "log.txt"}));
+    CHECK(two.write_targets_known);
+
+    // Nothing is written: no targets, nothing to judge.
+    for (const char* inert : {"make 2>&1 | tail -5", "echo x > /dev/null", "ls 2>&-",
+                              "wc -l < in.txt"}) {
+        CAPTURE(inert);
+        CHECK_FALSE(ScanCommand(inert).writes_files);
+    }
+
+    // A target the shell computes, or one a cd moves: unknown, fail closed.
+    for (const char* unknown : {"echo x > $OUT", "echo x > ~/f", "echo x > *.log",
+                                "echo x > \"$DIR/f\"", "echo x > a\\ b",
+                                "cd sub && echo x > f", "(cd sub; echo x > f)"}) {
+        CAPTURE(unknown);
+        const auto scan = ScanCommand(unknown);
+        CHECK(scan.writes_files);
+        CHECK_FALSE(scan.write_targets_known);
+    }
+}
+
+TEST_CASE("a redirect is judged as a write by bash_redirect through the real gate",
+          "[tools_bash][redirect][integration]") {
+    // The use case: parse JSON, save the extract -- with no bypass. The
+    // stages pass `bash`, the target passes `bash_redirect`, both or nothing.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::AlwaysAllowPermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "deny"},
+                                    {"allow", nlohmann::json::array({"jq *"})},
+                                    {"bash_redirect", {{"allow", {"**/out/**"}}}}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    auto verdict = [&](const std::string& command) {
+        return *executor.Explain(std::string("bash"), {{"command", command}}, ctx);
+    };
+    using tools::PermissionMode;
+
+    CHECK(verdict("jq -r '.[] | .name' in.json > out/names.txt").mode ==
+          PermissionMode::AlwaysAllow);
+    CHECK(verdict("jq . in.json >> out/all.json").mode == PermissionMode::AlwaysAllow);
+    // A target no pattern allows gets bash's own answer: deny here.
+    const auto elsewhere = verdict("jq . in.json > notes.txt");
+    CHECK(elsewhere.mode == PermissionMode::AlwaysDeny);
+    CHECK(elsewhere.reason.find("notes.txt") != std::string::npos);
+    // The stage still has to pass bash.
+    CHECK(verdict("sort in.json > out/x").mode == PermissionMode::AlwaysDeny);
+    // The dotenv rule holds for redirects as for the write tool.
+    CHECK(verdict("jq . in.json > out/.env").mode == PermissionMode::AlwaysDeny);
+    // Outside the project folds out_of_workdir in -- bash's mode unless set.
+    CHECK(verdict("jq . in.json > /tmp/out/x.json").mode == PermissionMode::AlwaysDeny);
+    // Unknown targets: no allow acts on the command at all.
+    CHECK(verdict("jq . in.json > $OUT").mode == PermissionMode::AlwaysDeny);
+    CHECK(verdict("cd out && jq . ../in.json > x.json").mode == PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("a redirect that is not allowed outright is never covered by a grant",
+          "[tools_bash][redirect][integration]") {
+    // A grant on a program vouches for running it, not for where its output
+    // lands: `cat x > ~/.bashrc` used to ride a grant on cat.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::AlwaysAllowPermissionChecker checker;
+    const auto policy = BashPolicy();
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+
+    const auto plain = *executor.Explain(std::string("bash"), {{"command", "echo hi"}}, ctx);
+    CHECK(plain.mode == tools::PermissionMode::Ask);
+    CHECK(plain.ask_grantable);
+    const auto written =
+        *executor.Explain(std::string("bash"), {{"command", "echo hi > out.txt"}}, ctx);
+    CHECK(written.mode == tools::PermissionMode::Ask);
+    CHECK_FALSE(written.ask_grantable);
+}
+
 TEST_CASE("stage variants unquote, strip paths and peel wrappers",
           "[tools_bash][stages][normalize]") {
     using tools_bash::NormalizedStageVariants;

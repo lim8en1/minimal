@@ -9,10 +9,23 @@
 
 namespace minimal::tools_bash {
 
+// The rule bash's output redirects are judged by: not a tool, a path rule.
+inline constexpr std::string_view kRedirectRule = "bash_redirect";
+
 // bash asks; pattern rules match the command line and each of its stages
 // (`allow` needs every stage covered, a `deny` on any stage wins).
+// bash_redirect judges each file a command writes with `>`, `>>` or `&>`:
+// its patterns match the target's canonical absolute path, outside the
+// project folds in `out_of_workdir`, and the dotenv files are denied as for
+// the write tool. It refines bash (mode_of): a target no pattern matches
+// gets bash's own answer, so a config that never names it is unchanged.
 inline tools::PermissionSpec MakePermissionSpec() {
-    return {.tools = {{"bash", tools::PermissionMode::Ask, tools::PatternSubjectKind::kCommand}}};
+    using tools::PatternSubjectKind;
+    using tools::PermissionMode;
+    return {.tools = {{"bash", PermissionMode::Ask, PatternSubjectKind::kCommand},
+                      {std::string(kRedirectRule), PermissionMode::Ask, PatternSubjectKind::kPath,
+                       true, {"**/.env", "**/.env.*"}, "bash"}},
+            .out_of_workdir = PermissionMode::Ask};
 }
 
 }  // namespace minimal::tools_bash

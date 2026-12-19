@@ -21,6 +21,7 @@
 #include "temp_dir.hpp"
 #include "project_context.hpp"
 #include "permissions_brief.hpp"
+#include "tools-bash/permission.hpp"
 #include "tools-fs/permission.hpp"
 
 using namespace minimal;
@@ -857,6 +858,45 @@ TEST_CASE("a session's context states its permission rules",
     CHECK(normal.find("- `read`: paths matching `**/.env`") != std::string::npos);
     CHECK(normal.find("allowed, except") == std::string::npos);
     CHECK(normal.find("`edit`") == std::string::npos);
+}
+
+TEST_CASE("the permissions brief describes a tool's write rule beside it",
+          "[session_registry][permissions_brief]") {
+    // bash_redirect is not a tool, but it governs what bash may write: where
+    // bash is offered, the brief has to say which redirect targets pass.
+    struct RedirectingBash final : testing::FakeTool {
+        RedirectingBash() : FakeTool("bash") {}
+        std::string_view write_rule() const override { return tools_bash::kRedirectRule; }
+    };
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/build.md",
+                         "---\nname: build\nmodel: main/test-model\ntools: [bash]\n"
+                         "plugins:\n  - tools-bash:\n      default: deny\n"
+                         "      allow: [\"jq *\"]\n"
+                         "      bash_redirect: {allow: [\"**/out/**\"]}\n---\nbody\n");
+    fixture.tools_registry.SetAttribution("tools-bash");
+    fixture.tools_registry.Register(std::make_unique<RedirectingBash>());
+    fixture.tools_registry.ClearAttribution();
+    tools::PermissionModelRegistry models;
+    models.SetAttribution("tools-bash");
+    REQUIRE(models.RegisterSpec(tools_bash::MakePermissionSpec()));
+    models.ClearAttribution();
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    contributors.Register(permissions_brief::MakePermissionsBriefContributor());
+    fixture.context_contributors = &contributors;
+    fixture.Build();
+    fixture.presets->SetPermissionModels(&models);
+
+    auto params = Params("s1");
+    params.run_mode_override = tools::PermissionRunMode::AllowOnly;
+    auto session = fixture.registry->Create(std::move(params));
+    REQUIRE(session != nullptr);
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    const std::string system = session->loop().BuildChatRequest().system.value_or("");
+    CHECK(system.find("- `bash`: only commands matching `jq *`") != std::string::npos);
+    CHECK(system.find("- `bash_redirect`: only paths matching `**/out/**`") != std::string::npos);
+    CHECK(system.find("redirect rule above") != std::string::npos);
 }
 
 // --- Project context (AGENTS.md / CLAUDE.md) ---------------------------------

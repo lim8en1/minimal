@@ -184,7 +184,8 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
             if (auto it = slice->tools.find(tool.tool); it != slice->tools.end()) {
                 layers.emplace_back(&it->second, source);
             }
-            layers.emplace_back(&slice->plugin, source);
+            // A refining rule's plugin-level keys are its sibling's (mode_of).
+            if (tool.mode_of.empty()) layers.emplace_back(&slice->plugin, source);
         };
         add(preset_slice, "preset");
         add(operator_slice, operator_source);
@@ -206,12 +207,46 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
                     break;
                 }
             }
+            // A refining rule may take it from the plugin level too: it is
+            // the plugin's only path rule (bash has none of its own).
+            if (outside == nullptr && !tool.mode_of.empty()) {
+                for (const StandardSlice* slice : {preset_slice, operator_slice}) {
+                    if (slice != nullptr && slice->plugin.outside) {
+                        outside = &*slice->plugin.outside;
+                        source = slice == preset_slice ? std::string_view("preset")
+                                                       : std::string_view(operator_source);
+                        break;
+                    }
+                }
+            }
             const RuleKeys none;
             std::vector<std::pair<const RuleKeys*, std::string_view>> one{
                 {outside != nullptr ? outside : &none, source}};
             rule.outside = Resolve(one, spec.out_of_workdir, {}, default_source);
+            if (!tool.mode_of.empty() && (outside == nullptr || !outside->mode)) {
+                rule.outside->source.clear();  // inherits below
+            }
         }
+        const bool own_mode = std::any_of(call.begin(), call.end(),
+                                          [](const auto& layer) { return layer.first->mode; });
+        if (!tool.mode_of.empty() && !own_mode) rule.call.source.clear();  // inherits below
         out.emplace(tool.tool, std::move(rule));
+    }
+    // A refining rule with no mode of its own answers its sibling's mode, in
+    // the sibling's words.
+    for (const auto& tool : spec.tools) {
+        if (tool.mode_of.empty()) continue;
+        const auto sibling = out.find(tool.mode_of);
+        if (sibling == out.end()) continue;
+        ToolRule& rule = out.at(tool.tool);
+        if (rule.call.source.empty()) {
+            rule.call.mode = sibling->second.call.mode;
+            rule.call.source = sibling->second.call.source;
+        }
+        if (rule.outside && rule.outside->source.empty()) {
+            rule.outside->mode = sibling->second.call.mode;
+            rule.outside->source = sibling->second.call.source;
+        }
     }
     return out;
 }
@@ -315,8 +350,10 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
         out += "\nA shell command is allowed only when every command in it matches an allowed "
                "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
                "`$(...)` or backtick substitution (backticks inside double quotes included). A "
-               "command that writes a file with `>`, or that cannot be read in full (`eval`, a "
-               "command held in a variable), is denied.\n";
+               "redirect into a file (`>`, `>>`, `&>`) is a write: its target path must also be "
+               "allowed by the shell's redirect rule above. A target the shell computes "
+               "(`> $OUT`, `> ~/x`), a redirect after a `cd` in the same command, and a command "
+               "that cannot be read in full (`eval`, a command held in a variable) are denied.\n";
     }
     if (narrowed) {
         out += "\nRules set above this session (the operator's for a project preset, the parent "

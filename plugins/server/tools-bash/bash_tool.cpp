@@ -18,6 +18,7 @@
 #include "background_registry.hpp"
 #include "bash_process.hpp"
 #include "command_scanner.hpp"
+#include "permission.hpp"
 #include "stage_normalize.hpp"
 #include "minimal/tools/tool_output_spill.hpp"
 #include "minimal/common/utf8.hpp"
@@ -393,15 +394,42 @@ public:
         return out;
     }
 
-    // The scanner's verdict: an incomplete parse (`$X args`, `eval "$CMD"`) or
-    // a stage with a real output redirect (`git log > f`) is not what an allow
-    // rule on `git log` vouched for, so allow rules stay inert for it.
+    // The scanner's verdict: an incomplete parse (`$X args`, `eval "$CMD"`) is
+    // not what an allow rule on `git log` vouched for, so allow rules stay
+    // inert for it. An output redirect (`git log > f`) keeps them inert only
+    // while its target is unknown: a resolved target is reported through
+    // WritesFiles and judged as a write by `bash_redirect`, so the stages'
+    // allows no longer have to vouch for it.
     bool PatternAllowEligible(const nlohmann::json& input) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
             return false;
         }
-        return ScanCommand(input.at("command").get<std::string>()).allow_eligible;
+        const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
+        if (scan.allow_eligible) return true;
+        const bool stages_eligible = scan.complete && !scan.stages.empty();
+        return stages_eligible && scan.writes_files && scan.write_targets_known;
+    }
+
+    std::string_view write_rule() const override { return kRedirectRule; }
+
+    // The redirect targets, resolved against the session's cwd -- where the
+    // shell will open them. Reported only when every target is known
+    // (PatternAllowEligible is false otherwise, and nothing can allow the call).
+    std::vector<std::filesystem::path> WritesFiles(const nlohmann::json& input,
+                                                   const ToolContext& ctx) const override {
+        if (!input.is_object() || !input.contains("command") ||
+            !input.at("command").is_string()) {
+            return {};
+        }
+        const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
+        if (!scan.writes_files || !scan.write_targets_known) return {};
+        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        std::vector<std::filesystem::path> paths;
+        for (const auto& target : scan.write_targets) {
+            paths.push_back(state.cwd / target);  // an absolute target replaces
+        }
+        return paths;
     }
 
     // The live row's header: the command itself, as a shell would show it.

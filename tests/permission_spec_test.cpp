@@ -289,6 +289,40 @@ TEST_CASE("resolved rules decide calls through PermissionPolicy", "[permission_s
           PermissionMode::Ask);
 }
 
+TEST_CASE("a refining rule follows its sibling until it is set itself", "[permission_spec]") {
+    // bash_redirect refines bash (mode_of): unset, a redirect answers as the
+    // command would; only its own keys add patterns.
+    const PermissionSpec bash = minimal::tools_bash::MakePermissionSpec();
+    const auto resolve = [&](const json& preset) {
+        const StandardSlice slice = ParseStandardSlice(bash, preset, "preset");
+        return ResolveSpec(bash, "tools-bash", nullptr, &slice);
+    };
+
+    const auto plain = resolve(nullptr);
+    CHECK(plain.at("bash_redirect").call.mode == PermissionMode::Ask);
+    CHECK(plain.at("bash_redirect").outside->mode == PermissionMode::Ask);
+
+    const auto strict = resolve(json{{"default", "deny"}, {"allow", {"jq *"}}});
+    const ToolRule& redirect = strict.at("bash_redirect");
+    CHECK(redirect.call.mode == PermissionMode::AlwaysDeny);
+    CHECK(redirect.outside->mode == PermissionMode::AlwaysDeny);
+    // bash's command globs are not path rules: only the dotenv denies remain.
+    for (const auto& pattern : redirect.call.patterns) {
+        CHECK(pattern.mode == PermissionMode::AlwaysDeny);
+    }
+
+    const auto trusting = resolve(json{{"bash", "allow"}});
+    CHECK(trusting.at("bash_redirect").call.mode == PermissionMode::AlwaysAllow);
+
+    const auto own = resolve(json{{"default", "allow"},
+                                  {"bash_redirect", {{"default", "ask"}, {"allow", {"**/out/**"}}}},
+                                  {"out_of_workdir", "deny"}});
+    CHECK(own.at("bash_redirect").call.mode == PermissionMode::Ask);
+    CHECK(own.at("bash_redirect").call.source == "preset");
+    CHECK(own.at("bash_redirect").outside->mode == PermissionMode::AlwaysDeny);
+    CHECK(own.at("bash").call.mode == PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("the allow-only section says what the rules decide", "[permission_spec]") {
     // A headless session is told its rules up front; what the section says
     // must be what the policy then answers.

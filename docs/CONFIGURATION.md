@@ -619,10 +619,18 @@ assignments. Rules apply per mode:
   denies `ls | rm -rf /` even though `ls` matches nothing.
 
 Inert output (`2>/dev/null`, `2>&1`, `2>&-`) does not affect matching. A real
-output redirect (`>`, `>>`, `&>`, `2>` to a path) or an **incomplete** parse
-(`$X args`, `eval "$CMD"`) makes allow rules inert for the whole command —
-`"git log *"` in `allow` does not cover `git log > f` — while ask/deny rules
-still match the line and every stage. `time`/`coproc` in the command slot are
+output redirect (`>`, `>>`, `&>`, `2>` to a path) is a **write**, judged by
+the `bash_redirect` rule against its target's canonical absolute path (and
+`out_of_workdir` outside the project): `jq . in.json > out/x.json` passes when
+`"jq *"` allows the stage AND `bash_redirect: {allow: ["**/out/**"]}` allows
+the target. A target no `bash_redirect` pattern matches gets `bash`'s own
+answer (so a config that never names it is unchanged), and `bash_redirect`
+takes only its own keys, never the plugin-level ones. A redirect that is not
+allowed outright is never covered by a session grant. A target the shell computes (`> $OUT`,
+`> ~/x`, `> *.log`), a redirect after a `cd` in the same command, or an
+**incomplete** parse (`$X args`, `eval "$CMD"`) makes allow rules inert for
+the whole command, while ask/deny rules still match the line and every
+stage. `time`/`coproc` in the command slot are
 demoted (their real program is the stage); a quoted spelling (`'time' make`)
 is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — words unquoted, the program by its basename, and
