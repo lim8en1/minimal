@@ -171,7 +171,7 @@ struct ServiceFixture {
                                                  .mention_resolvers = &mention_resolvers,
                                                  .services = &services};
         sessions = std::make_unique<agent::SessionRegistry>(
-            *presets, rpc::FinishSessionWiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
+            *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
         service_options.signal_router = &signal_router;
@@ -242,6 +242,9 @@ struct ServiceFixture {
     std::shared_ptr<grpc::Channel> channel;
     std::unique_ptr<v1::SessionService::Stub> stub;
     std::chrono::milliseconds attach_guard = std::chrono::seconds(10);
+    // The registry's session wiring; set before Start() to wrap what
+    // production builds.
+    agent::SessionRegistry::SessionWiring wiring = rpc::FinishSessionWiring;
     std::atomic<bool> last_detach{false};
     // Signal subscriptions: tests register channels on it before Start().
     agent::SignalRouter signal_router;
@@ -1144,6 +1147,51 @@ TEST_CASE("EndSession as the very first event on a stream still detaches",
     const auto status = DrainAndFinish(stream);
     CHECK(status.ok());
     CHECK_FALSE(session->terminated());
+}
+
+namespace {
+
+// A transport the RPC layer cannot narrow to its EventTranslator, so every
+// StreamAttachment against it throws -- the one deterministic way to make an
+// attach fail. Events still reach the real transport underneath.
+class ForeignTransport : public agent::SessionTransport {
+public:
+    explicit ForeignTransport(std::shared_ptr<agent::SessionTransport> inner)
+        : inner_(std::move(inner)) {}
+    bool Publish(const agent::SessionEvent& event) override { return inner_->Publish(event); }
+    void CancelPending() override { inner_->CancelPending(); }
+    void ShutdownPending() override { inner_->ShutdownPending(); }
+    void Close() override { inner_->Close(); }
+
+private:
+    std::shared_ptr<agent::SessionTransport> inner_;
+};
+
+}  // namespace
+
+TEST_CASE("a stream whose attach fails leaves the session alone", "[session_service][S5]") {
+    // The failure handler terminates only a stream's SOLE subscription, and a
+    // failed attach used to count as one: the session -- its other clients,
+    // its detached in-flight work -- was killed by a stream that never
+    // subscribed to it.
+    ServiceFixture fixture;
+    fixture.wiring = [](agent::SessionParams& params) {
+        rpc::FinishSessionWiring(params);
+        params.transport = std::make_shared<ForeignTransport>(std::move(params.transport));
+    };
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "hi")));
+    const auto status = DrainAndFinish(stream);
+    CHECK(status.error_code() == grpc::StatusCode::INTERNAL);
+    CHECK_FALSE(session->terminated());
+    CHECK(fixture.sessions->Find(session_id) == session);
 }
 
 TEST_CASE("client::SessionClient::Stream::Detach leaves the session running",
