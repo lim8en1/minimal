@@ -542,7 +542,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // the uncached spawn path too, where an extension MUST re-run: `parent`
     // changes what a child may have). The builders' per-root inputs come
     // memoized from EnvFor, so N presets of one root scan agents/ once; a
-    // deployment with neither a builder nor any allowlisted preset skips the
+    // deployment with no builder, no appendix and no allowlisted preset skips the
     // scan entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
     {
@@ -552,18 +552,21 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     if (extensions_ != nullptr) {
         for (const auto& entry : extensions_->builders()) builders[entry.tool_name] = entry.build;
     }
-    if (extensions_ != nullptr && !extensions_->appendices().empty()) {
-        const PresetToolEnv no_env;
-        const PresetToolContext ctx{preset, preset_name, no_env, project_root, parent};
-        for (const auto& appendix : extensions_->appendices()) {
-            preset.system_prompt += appendix.render(ctx);
-        }
-    }
+    // Appendices read the same PresetToolContext builders do, env included:
+    // an appendix handed an empty env would silently render different text
+    // than the same plugin code sees as a builder.
+    const bool has_appendices = extensions_ != nullptr && !extensions_->appendices().empty();
     const bool need_listing =
-        !builders.empty() ||
+        has_appendices || !builders.empty() ||
         (preset.allowed_subagents.has_value() && !preset.allowed_subagents->empty());
     if (need_listing) {
         const PresetToolEnv& env = EnvFor(project_root);
+        if (has_appendices) {
+            const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
+            for (const auto& appendix : extensions_->appendices()) {
+                preset.system_prompt += appendix.render(ctx);
+            }
+        }
         // The typo warning promised above: an allowlist entry naming no
         // preset. The child could never resolve the name anyway ("unknown
         // agent preset" at spawn), but saying so at load points at the FILE.

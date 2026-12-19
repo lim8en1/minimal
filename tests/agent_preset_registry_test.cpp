@@ -1343,3 +1343,26 @@ TEST_CASE("AgentPresetRegistry: the default agent is the setting, else the only 
         CHECK(registry.DefaultAgentPreset() == std::optional<std::string>("plan"));
     }
 }
+
+TEST_CASE("AgentPresetRegistry: a prompt appendix reads the same env a builder does",
+          "[agent_preset_registry][regression]") {
+    // The bug: appendices were handed an empty PresetToolEnv while builders in
+    // the same resolve got EnvFor(root) -- available_agents silently empty.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/researcher.md",
+                 "---\nname: researcher\nmodel: openai-main/gpt-4.1\n---\nbody\n");
+
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    PresetExtensionRegistry extensions;
+    extensions.AddPromptAppendix([](const PresetToolContext& ctx) {
+        std::string out = "\nagents:";
+        for (const auto& agent : ctx.env.available_agents) out += " " + agent.name;
+        return out;
+    });
+    registry.SetExtensions(&extensions);
+
+    const auto preset = registry.Resolve("build");
+    CHECK_THAT(preset.system_prompt, Catch::Matchers::EndsWith("\nagents: build researcher"));
+}
