@@ -622,7 +622,12 @@ void TuiApp::StartBackground() {
         while (!shutdown_cv_.wait_for(lock, std::chrono::seconds(2), [this] {
             return !running_.load(std::memory_order_acquire);
         })) {
+            // Not under the lock: Shutdown takes it to stop the beats and
+            // must not wait out the Ping's deadline first. A stop landing
+            // meanwhile is seen by the predicate on the next wait_for.
+            lock.unlock();
             (void)client_->Ping();   // failures ignored -- see SessionClient::Ping
+            lock.lock();
         }
     });
 
