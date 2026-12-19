@@ -4,6 +4,8 @@
 // derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <chrono>
+
 namespace minimal::client::cost_view {
 
 // Below a cent the cost shows four decimals: "$0.0042" rather than a "$0.00"
@@ -19,5 +21,16 @@ inline constexpr int kStatusSegmentPriority = 40;
 // first, the token breakdown after it.
 inline constexpr int kCostOrder = 30;
 inline constexpr int kTokenDetailOrder = 40;
+
+// How often the open spend panel asks for its report again. Spend moves by
+// the turn (seconds to minutes apart), and each report reads every stored
+// session on the server -- often enough to follow a running session, rare
+// enough not to scan the store per frame.
+inline constexpr std::chrono::milliseconds kSpendRefreshInterval = std::chrono::seconds(10);
+
+// The spend panel's bars at their longest (the window's largest bucket):
+// wide enough to tell buckets apart, narrow enough to leave the label and
+// cost on one line of a side panel.
+inline constexpr int kSpendBarWidth = 20;
 
 }  // namespace minimal::client::cost_view

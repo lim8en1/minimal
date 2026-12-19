@@ -233,6 +233,11 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     cost_view_format_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/client/cost-view/totals_feed.cpp"
     cost_view_feed_test.cpp
+    # ... and the spend panel: its pure model, its on-demand feed and the
+    # panel's render, over the same kind of stub seams.
+    "${CMAKE_SOURCE_DIR}/plugins/client/cost-view/spend_feed.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/cost-view/spend_panel_view.cpp"
+    cost_view_spend_test.cpp
     mention_resolver_test.cpp
     mention_expansion_test.cpp
     # provider-openai's pure translation logic, compiled directly into the test
