@@ -252,3 +252,24 @@ TEST_CASE("memory-view: a failed list drops the previous session's listing",
     REQUIRE(wait_for([&] { return feed.status() == "memory plugin unavailable"; }));
     CHECK_FALSE(feed.listing().has_value());
 }
+
+TEST_CASE("memory-view: Escape clears a typed filter first; a filter matching nothing says so",
+          "[memory_view]") {
+    FakeApi api;
+    FakeFocus focus;
+    minimal::client::Theme theme;
+    auto feed = std::make_shared<MemoryFeed>(&api, &focus, nullptr);
+    auto component = MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
+    feed->Refresh();
+    REQUIRE(FrameWith(component, "house-style").find("house-style") != std::string::npos);
+    auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    CHECK_FALSE(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Character("zzz"));
+    const auto frame = minimal_test::RenderFrame(component, 120, 30);
+    CHECK(frame.find("(no entry matches)") != std::string::npos);
+    CHECK(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    (void)minimal_test::RenderFrame(component, 120, 30);
+    CHECK_FALSE(aware->WantsEscape());
+}
