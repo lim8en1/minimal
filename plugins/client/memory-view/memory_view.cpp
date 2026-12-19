@@ -150,8 +150,11 @@ private:
             }
             pinned.push_back(text(client::StripControlChars(entry->path)) | muted);
         }
+        // Delete only offered for an entry on screen: still loading, or
+        // failed to load, there is nothing shown to confirm the delete of.
         return widgets_->ModalFrame(theme, title, std::move(rows), std::move(pinned),
-                                    "↑↓ pgup/pgdn: scroll  ·  d: delete  ·  esc: back",
+                                    entry ? "↑↓ pgup/pgdn: scroll  ·  d: delete  ·  esc: back"
+                                          : "esc: back",
                                     client::ModalAccent::Focus);
     }
 
@@ -161,7 +164,7 @@ private:
             mode_ = Mode::kList;
             return true;
         }
-        if (event == Event::Character('d')) {
+        if (event == Event::Character('d') && OpenedEntry()) {
             back_ = Mode::kEntry;
             mode_ = Mode::kConfirm;
             return true;
