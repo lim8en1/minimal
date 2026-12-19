@@ -11,6 +11,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -180,6 +181,11 @@ public:
 private:
     std::atomic<const CodeHighlighter*> target_{nullptr};
 };
+
+// WriteToTerminal's loop, over any fd: every byte written, or false. A full
+// non-blocking fd is waited on (kTerminalWriteStall) instead of spun on; one
+// that stays full, an error or a zero-byte write gives up.
+bool WriteAllToFd(int fd, std::string_view bytes);
 
 // The HostActions handed to plugins: queues each verb (any thread) for the
 // TUI to apply on the UI thread (ApplyTo, in the pump), and asks for the frame
