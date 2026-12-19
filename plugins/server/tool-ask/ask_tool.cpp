@@ -330,8 +330,12 @@ public:
         std::string first;
         if (input.is_object() && input.contains("questions") && input.at("questions").is_array() &&
             !input.at("questions").empty() && input.at("questions")[0].is_object()) {
-            const auto& question = input.at("questions")[0].value("question", std::string{});
-            first = question;
+            // value() throws type_error on a non-string question: a gated
+            // call would fail as "tool threw" instead of reaching execute's
+            // own schema error.
+            const auto& question = input.at("questions")[0];
+            const auto it = question.find("question");
+            if (it != question.end() && it->is_string()) first = it->get<std::string>();
         }
         if (first.size() > agent::kPermissionPreviewChars) {
             first = common::TruncateCodePoints(first, agent::kPermissionPreviewChars) + "...";
