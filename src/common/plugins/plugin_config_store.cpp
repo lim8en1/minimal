@@ -1,5 +1,6 @@
 #include "minimal/common/plugin_config_store.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -78,10 +79,25 @@ bool ConfigUnset(json& config, std::string_view path) {
     return true;
 }
 
+namespace {
+
+// The schema's field list, or null when it has none. A schema comes from a
+// plugin's describe hook: one that is malformed ("fields" not a list, an
+// entry not an object) must read as "no such field", not throw json's
+// type_error out of the CLI and the config endpoint.
+const json* SchemaFields(const json& schema) {
+    if (!schema.is_object()) return nullptr;
+    const auto it = schema.find("fields");
+    return it != schema.end() && it->is_array() ? &*it : nullptr;
+}
+
+}  // namespace
+
 const json* SchemaField(const json& schema, std::string_view path) {
-    if (!schema.is_object() || !schema.contains("fields")) return nullptr;
-    for (const auto& field : schema.at("fields")) {
-        if (field.value("path", "") == path) return &field;
+    const json* fields = SchemaFields(schema);
+    if (fields == nullptr) return nullptr;
+    for (const auto& field : *fields) {
+        if (field.is_object() && field.value("path", "") == path) return &field;
     }
     return nullptr;
 }
@@ -159,8 +175,35 @@ json ParseFieldValue(const json& field, std::string_view text) {
     if (type == "string_map" && !(parsed.is_object() && all_strings(parsed))) {
         return fail("must be a JSON object of strings");
     }
-    if (type == "object_list" && !parsed.is_array()) return fail("must be a JSON list of objects");
-    if (type == "object_map" && !parsed.is_object()) return fail("must be a JSON object of entries");
+    // What Reader::MaybeStringMap refuses on the next load, refused now: a
+    // value saved from here must not fail the plugin's own parse later.
+    if (type == "string_map") {
+        const auto crlf = [](const std::string& text) {
+            return text.find_first_of("\r\n") != std::string::npos;
+        };
+        for (const auto& [name, element] : parsed.items()) {
+            if (config::IsCommentKey(name)) continue;
+            if (crlf(name) || crlf(element.get<std::string>())) {
+                return fail("must not contain a CR or LF, in " + Quote(name));
+            }
+        }
+    }
+    // Every element an object, as Reader::ObjectList/ObjectMap require (a
+    // map's comment keys aside, which the reader skips).
+    if (type == "object_list") {
+        const bool objects = parsed.is_array() &&
+                             std::all_of(parsed.begin(), parsed.end(),
+                                         [](const json& element) { return element.is_object(); });
+        if (!objects) return fail("must be a JSON list of objects");
+    }
+    if (type == "object_map") {
+        if (!parsed.is_object()) return fail("must be a JSON object of entries");
+        for (const auto& [name, element] : parsed.items()) {
+            if (!config::IsCommentKey(name) && !element.is_object()) {
+                return fail("must be a JSON object of entries");
+            }
+        }
+    }
     return parsed;
 }
 
@@ -189,8 +232,10 @@ std::optional<std::string> UnusedReason(const json& schema, const json& field,
 
 std::vector<EffectiveField> EffectiveConfig(const json& schema, const json& config) {
     std::vector<EffectiveField> out;
-    if (!schema.is_object() || !schema.contains("fields")) return out;
-    for (const auto& field : schema.at("fields")) {
+    const json* fields = SchemaFields(schema);
+    if (fields == nullptr) return out;
+    for (const auto& field : *fields) {
+        if (!field.is_object()) continue;
         EffectiveField row;
         row.path = field.value("path", "");
         row.field = &field;
@@ -232,8 +277,19 @@ ConfigChange DiffConfig(const json& schema, const json& before, const json& afte
     for (const auto& [pointer, value] : flat_after.items()) pointers.insert(pointer);
     for (const auto& pointer : pointers) {
         if (pointer.empty()) continue;
-        std::string path = pointer.substr(1);
-        for (auto& c : path) c = c == '/' ? '.' : c;
+        // Pointer to dotted path: a separator becomes '.', and a segment's
+        // escapes are decoded ("~1" is a '/' in the key, "~0" a '~') -- left
+        // as-is, a key "a/b" was reported as "a~1b".
+        std::string path;
+        for (std::size_t i = 1; i < pointer.size(); ++i) {
+            if (pointer[i] == '/') {
+                path += '.';
+            } else if (pointer[i] == '~' && i + 1 < pointer.size()) {
+                path += pointer[++i] == '1' ? '/' : '~';
+            } else {
+                path += pointer[i];
+            }
+        }
         // Inside a schema field (a "json" field's subtree): compared above.
         bool known = false;
         for (std::string prefix = path;; prefix = prefix.substr(0, prefix.rfind('.'))) {
