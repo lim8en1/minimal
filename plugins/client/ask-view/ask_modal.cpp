@@ -72,6 +72,7 @@ struct ModalState {
     // picks, advances or submits until a navigation key (nobody types one
     // into a sentence) or a click resumes answering.
     bool typing = false;
+    // A reply went out during the key being handled (see `reply`).
     bool replied = false;
 };
 
@@ -238,8 +239,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     const Decorator selection = minimal::client::SelectionStyle(theme);
     const Decorator muted = minimal::client::Muted(theme);
 
-    // Sends the reply once. Later calls (a stray key after the reply went
-    // out, before the host tears the modal down) are ignored.
+    // Sends the reply at most once per key; the event handler below clears
+    // the latch as each key arrives.
     const auto reply = [state, on_reply](plugins::PromptReply answer) {
         if (state->replied) return;
         state->replied = true;
@@ -522,6 +523,11 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     // their unclaimed remainder is handled here.
     return CatchEvent(body, [state, all, submit, finish, dismiss](const Event& event) {
         if (event == Event::Custom) return false;   // the host's frame wake-up, not a key
+        // A key reaching the modal after a reply means the host kept it up:
+        // the send was refused (a stalled stream) and the server is still
+        // parked on the prompt, so this key may answer again. A reply that
+        // went out has the host tear the modal down before the next key.
+        state->replied = false;
         state->interacted = true;
         if (event.is_mouse()) {
             // A click is aimed: it resumes answering.

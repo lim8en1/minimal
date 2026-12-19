@@ -127,6 +127,24 @@ TEST_CASE("ask modal: Enter picks the highlighted row -- row 0 included", "[ask_
     CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"one"}));
 }
 
+TEST_CASE("ask modal: an answer the host could not send can be given again", "[ask_view]") {
+    // The host keeps the prompt -- and this same component -- up when its
+    // send is refused (a stalled stream); the next answer is the retry and
+    // must reach on_reply, not be swallowed by an "already replied" latch.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("Approach", "which approach?", {"one", "two"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 2);
+    CHECK(replies.sent[1].outcome == v1::PROMPT_OUTCOME_ANSWERED);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"one"}));
+}
+
 TEST_CASE("ask modal: space on the clamped row 0 records a pick", "[ask_view]") {
     const auto theme = TestTheme();
     Replies replies;
@@ -177,8 +195,8 @@ TEST_CASE("ask modal: after stray text, digits and Enter are text until an arrow
     CHECK(RenderFrame(modal).find("-> ") == std::string::npos);   // nothing picked
     CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));        // deliberate: resumes
-    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // picks "two" -> review
-    REQUIRE(SendEvent(modal, ftx::Event::Return));           // submit
+    // Picks "two": a lone single-pick question sends at once.
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
     REQUIRE(replies.sent.size() == 1);
     CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"two"}));
 }
@@ -396,16 +414,6 @@ TEST_CASE("ask modal: the detached free-text slot draws nothing", "[ask_view]") 
     auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
                               minimal_test::CoreWidgetKit(), replies.sink());
     CHECK(RenderFrame(modal).find("Empty container") == std::string::npos);
-}
-
-TEST_CASE("ask modal: only one reply is ever sent", "[ask_view]") {
-    const auto theme = TestTheme();
-    Replies replies;
-    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme, minimal_test::CoreWidgetKit(), replies.sink());
-    REQUIRE(SendEvent(modal, ftx::Event::Return));
-    SendEvent(modal, ftx::Event::Return);
-    SendEvent(modal, ftx::Event::Escape);
-    CHECK(replies.sent.size() == 1);
 }
 
 // --- the renderer's payload contract -----------------------------------------
