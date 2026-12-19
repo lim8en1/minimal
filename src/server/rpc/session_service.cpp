@@ -584,13 +584,6 @@ grpc::Status SessionServiceImpl::OpenSession(
     // moment the stream is committed to serving this session, and no throw
     // between here and `finish` can leak it anymore.
     const AttachedClientSlot client_slot(this);
-    // A session the reaper or another stream is already tearing down must not be
-    // attached to at all: its broadcaster is closing, and the client would see an
-    // immediately-empty stream with no error explaining why.
-    if (session->terminated()) {
-        return grpc::Status(grpc::StatusCode::NOT_FOUND,
-                            "session '" + first.session_id() + "' is already terminated");
-    }
 
     // S5: this stream SUBSCRIBES. N streams may attach to one session; the
     // broadcaster owns the fan-out (one drop-oldest queue per stream, backlog
@@ -656,6 +649,22 @@ grpc::Status SessionServiceImpl::OpenSession(
     };
     try {
         attachment.emplace(*session);
+
+        // A session the reaper or another stream is already tearing down must
+        // not be served: its broadcaster is closed, so the subscription above
+        // came back closed and empty, and the client would hold a stream that
+        // never delivers an event nor an error. Checked AFTER subscribing, not
+        // before: a Terminate landing between a check and the Subscribe left
+        // exactly that stream. Terminate flips terminated() before it closes
+        // the broadcaster, so a closed subscription always reads true here; a
+        // Terminate after this check finds the subscription open and delivers
+        // SessionEnded through it.
+        if (session->terminated()) {
+            return finish(/*terminate=*/false,
+                          grpc::Status(grpc::StatusCode::NOT_FOUND,
+                                       "session '" + first.session_id() +
+                                           "' is already terminated"));
+        }
 
         // First on the stream, before anything the client's first event
         // produces: a freshly attached tab has everything its status bar
