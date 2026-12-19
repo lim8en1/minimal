@@ -484,3 +484,21 @@ TEST_CASE("PromptEditor instance: Escape dismisses the /-command list until the 
     component->Render();
     CHECK(editor->Claims(ftxui::Event::Escape));
 }
+
+TEST_CASE("PromptEditor: Up keeps walking history past a recalled multi-line entry",
+          "[prompt_editor][history]") {
+    minimal::client::PromptHistory history;
+    history.Record("old");
+    history.Record("a\nb");
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
+                                       nullptr, nullptr, nullptr, &history);
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.content == "a\nb");
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(state.content == "old");
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(state.content == "a\nb");
+    REQUIRE(editor->OnEvent(ftxui::Event::ArrowDown));
+    CHECK(state.content.empty());   // back to the draft
+}
