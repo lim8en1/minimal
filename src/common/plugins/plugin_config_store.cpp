@@ -43,6 +43,11 @@ const json* ConfigGet(const json& config, std::string_view path) {
 }
 
 void ConfigSet(json& config, std::string_view path, json value) {
+    // Checked here rather than left to operator[], whose type_error is not
+    // the std::invalid_argument the header promises.
+    if (!config.is_object() && !config.is_null()) {
+        throw std::invalid_argument("the config holds a value, not an object");
+    }
     const auto parts = Split(path);
     json* node = &config;
     for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
