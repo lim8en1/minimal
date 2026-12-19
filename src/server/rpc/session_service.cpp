@@ -647,9 +647,12 @@ grpc::Status SessionServiceImpl::OpenSession(
     // An exception unwinding THIS stream (EmitSessionMetadata, Dispatch, a throw in
     // a handler) used to terminate the session outright -- for every other client
     // attached to it too. Terminate only when this stream is the session's only
-    // subscriber (nobody else is affected); otherwise just drop this stream.
+    // subscriber (nobody else is affected); otherwise just drop this stream. A
+    // stream whose attach itself threw never subscribed: it is nobody's sole
+    // stream, and the session may be serving others (or holding detached work)
+    // that its failure has no business ending.
     const auto sole_stream = [&attachment] {
-        return !attachment || attachment->SubscriberCount() <= 1;
+        return attachment && attachment->SubscriberCount() <= 1;
     };
     try {
         attachment.emplace(*session);
