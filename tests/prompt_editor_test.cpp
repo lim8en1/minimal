@@ -15,7 +15,9 @@
 // assertions hold for any terminal narrower than the fixture's 1000 columns.
 
 #include <catch2/catch_test_macros.hpp>
+#include <ftxui/screen/terminal.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -155,6 +157,28 @@ TEST_CASE("PromptEditor: plain Enter on an empty buffer submits nothing",
     CHECK(editor->OnEvent(ftxui::Event::Return));
     CHECK_FALSE(called);
     CHECK(state.content.empty());
+}
+
+TEST_CASE("PromptEditor: a full row leaves the caret a cell inside the width",
+          "[prompt_editor]") {
+    // A row as wide as the space after the gutter put the caret (and the
+    // terminal cursor) one cell past the right edge. Rows wrap one column
+    // short instead. The width is whatever Terminal::Size() reports here.
+    const int width = ftxui::Terminal::Size().dimx;
+    REQUIRE(width > 8);
+    PromptEditorState state;
+    state.content = std::string(static_cast<std::size_t>(width - 2), 'x');
+    state.cursor_position = static_cast<int>(state.content.size());
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+
+    const std::string rendered = ToText(editor, width, 10);
+    // The first text row is the one the prompt marker opens (a border row
+    // sits above it).
+    const std::size_t marker = rendered.find("\u276F");
+    REQUIRE(marker != std::string::npos);
+    const std::size_t first_row_end = rendered.find('\n', marker);
+    const std::string first_row = rendered.substr(marker, first_row_end - marker);
+    CHECK(static_cast<int>(std::count(first_row.begin(), first_row.end(), 'x')) == width - 3);
 }
 
 TEST_CASE("PromptEditor: the soft-wrapped body renders one row per visual line",
