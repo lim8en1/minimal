@@ -846,7 +846,13 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         // writer thread exists to actually deliver the EndSession. Cancel
         // and reap directly instead -- the same "abandoned before ever
         // attaching" handling AttachTab's duplicate-registration race
-        // already uses (see AppState::AttachTab).
+        // already uses (see AppState::AttachTab). closing_ latches first, as
+        // on every other way a stream ends: Send() must refuse on a stream
+        // that will never send, not queue into it and report success.
+        {
+            std::lock_guard lk(qmtx_);
+            closing_ = true;
+        }
         context_.TryCancel();
         if (bidi_) SetStatus(bidi_->Finish());
         return;
@@ -1034,7 +1040,15 @@ void SessionClient::Stream::LaunchWriterThread() {
             // Blocks freely here (writer thread), but never on the reader: gRPC permits one
             // concurrent Read + one Write per bidi. A blocked Write() means the server stopped
             // reading — a protocol bug worth surfacing loudly (see ARCHITECTURE.md Concurrency).
-            if (!bidi_->Write(ev)) break;   // write error — let Close() drain/Finish safely
+            if (!bidi_->Write(ev)) {
+                // Write error -- let Close() drain/Finish safely. Nothing will
+                // be written again, so Send() must refuse from here on rather
+                // than accept events into a queue nobody drains until the
+                // reader (which may never see the failure) latches it.
+                std::lock_guard lk(qmtx_);
+                closing_ = true;
+                break;
+            }
         }
         // Half-close our send side now that we have stopped writing. The reader continues
         // consuming the server's final output until Read()==false, then Finish().

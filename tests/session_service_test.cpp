@@ -1354,6 +1354,22 @@ TEST_CASE("Resume after Detach never launches threads on an already-closed strea
     // std::terminate would otherwise take the whole test binary down.
 }
 
+TEST_CASE("Send refuses on a stream detached before it was resumed", "[session_service][S5]") {
+    // Send()'s contract is false once the stream is closing or closed -- what
+    // the TUI's send paths rely on to say "cannot send". The never-resumed
+    // Detach closed the stream without latching closing_, so Send() went on
+    // queueing into a stream that would never write and reporting success.
+    ServiceFixture fixture;
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+    auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+    REQUIRE(stream->Attach(session_id).has_value());
+
+    stream->Detach();
+    CHECK_FALSE(stream->Send(ChatTurn(session_id, "too late")));
+}
 TEST_CASE("the last client detaching signals shutdown", "[session_service]") {
     // No daemon: the server is refcounted by attached clients and goes away when
     // the last one leaves.
