@@ -199,6 +199,28 @@ TEST_CASE("staged subjects: allow needs every stage, one ask or deny decides",
           PermissionMode::AlwaysDeny);
 }
 
+TEST_CASE("a single-stage command's whole line still meets ask/deny rules",
+          "[permission][patterns][regression]") {
+    // The stage drops an env prefix and a leading reserved word, so a rule
+    // written against them can only match the whole line -- which was judged
+    // only for compound commands, letting the allowed stage win.
+    auto policy = Rules({{"bash", PermissionMode::Ask}});
+    AddPatterns(policy, "bash",
+                {{"ls *", PermissionMode::AlwaysAllow},
+                 {"FOO=1 *", PermissionMode::AlwaysDeny},
+                 {"time *", PermissionMode::Ask}});
+
+    std::string why;
+    CHECK(policy.mode_for("bash", Stages("FOO=1 ls /", {"ls /"}), false, &why) ==
+          PermissionMode::AlwaysDeny);
+    CHECK(why == "pattern `FOO=1 *`=deny");
+    CHECK(policy.mode_for("bash", Stages("time ls /", {"ls /"}), false) == PermissionMode::Ask);
+    // A line identical to its one stage is unaffected.
+    CHECK(policy.mode_for("bash", Stages("ls /", {"ls /"}), false, &why) ==
+          PermissionMode::AlwaysAllow);
+    CHECK(why == "pattern `ls *`=allow");
+}
+
 TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
           "[permission][patterns][specific]") {
     auto policy = Rules({{"bash", PermissionMode::AlwaysAllow}});
