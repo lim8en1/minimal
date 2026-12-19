@@ -181,11 +181,11 @@ Enablement is recorded in `<config>/plugins.json` (client:
   further files of its own through `minimal/common/json_config_loader.hpp`),
   which names the file and full path in every error and treats `"//"` keys as
   comments.
-- **The file is strict.** Invalid JSON, or any entry with a wrong type or an
-  unknown field, is fatal on the server (no plugin loads, the file is not
-  rewritten) and a warning on the client (that entry is skipped, the file is
-  not rewritten). Degrading to defaults would silently re-enable a plugin
-  you disabled.
+- **The file is strict.** Invalid JSON, any entry with a wrong type or an
+  unknown field, or a second entry for the same file and provenance, is fatal
+  on the server (no plugin loads, the file is not rewritten) and a warning
+  on the client (that entry is skipped, the file is not rewritten).
+  Degrading to defaults would silently re-enable a plugin you disabled.
 - A failed **bundled** plugin is a fatal startup error (losing `tools-fs` or
   the provider is a useless harness); a failed **user** plugin only warns.
 - To replace a bundled plugin with your own version of the same name: disable
