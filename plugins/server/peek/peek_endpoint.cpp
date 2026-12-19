@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/session_event_service.hpp"
+#include "minimal/common/logger.hpp"
 #include "peek_policy.hpp"
 #include "peek_text.hpp"
 
@@ -61,19 +62,26 @@ void Relay(std::unique_ptr<agent::SessionWatch> watch, WatchRequest request,
         }
         return true;
     };
-    while (!sink->Closed()) {
-        const auto next = watch->Wait(kIdleCheck);
-        if (next.status == agent::SessionWatch::Status::kIdle) continue;
-        if (next.status == agent::SessionWatch::Status::kEnded) {
-            if (request.text) push_text(text.Flush());
-            break;
+    // The thread is detached: an exception escaping it is std::terminate --
+    // the whole server -- so a failure ends this one stream instead.
+    try {
+        while (!sink->Closed()) {
+            const auto next = watch->Wait(kIdleCheck);
+            if (next.status == agent::SessionWatch::Status::kIdle) continue;
+            if (next.status == agent::SessionWatch::Status::kEnded) {
+                if (request.text) push_text(text.Flush());
+                break;
+            }
+            const auto event =
+                nlohmann::json::parse(next.event, nullptr, /*allow_exceptions=*/false);
+            const bool alive =
+                request.text ? push_text(text.Feed(event)) : sink->Push(next.event);
+            if (!alive) break;
+            if (Has(event, "session_ended")) break;
+            if (Has(event, "turn_completed") && !request.follow) break;
         }
-        const auto event =
-            nlohmann::json::parse(next.event, nullptr, /*allow_exceptions=*/false);
-        const bool alive = request.text ? push_text(text.Feed(event)) : sink->Push(next.event);
-        if (!alive) break;
-        if (Has(event, "session_ended")) break;
-        if (Has(event, "turn_completed") && !request.follow) break;
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("peek: watch relay stopped: {}", error.what());
     }
     sink->End();
 }
