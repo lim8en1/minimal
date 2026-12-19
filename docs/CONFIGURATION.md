@@ -433,7 +433,8 @@ same list-or-map convention the skills plugin's slice uses):
   discovery autodetects: each such model gets its OWN advertised ladder
   verbatim (`z-ai/glm-5.3-flash` → `@max`, `@high`, `@low` with no config); a
   model advertising no ladder gets none. An entry-level or model-level recipe
-  overrides the ladder, and a static model on a discover entry that declares
+  overrides the ladder — an explicit empty one (`"variants": []`) opts out of
+  autodetection — and a static model on a discover entry that declares
   no variants of its own picks the ladder up too (its parameters ride along).
 - **Filtering** — `whitelist`/`blacklist` match the BASE model id: hiding a
   model hides its variants.
