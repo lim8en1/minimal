@@ -993,6 +993,12 @@ void TuiApp::SubmitChat(const std::string& text) {
 // RunSessionlessCommand, and prompt-submitting ones (markdown commands) start
 // the session themselves.
 void TuiApp::SubmitCommand(const std::string& line) {
+    // A lone '/' names no command: "unknown command: / (try /help)" read
+    // like a command called "/" that does not exist.
+    if (SplitCommand(line).name.empty()) {
+        FocusedNotice("type a command name after '/' -- /help lists them");
+        return;
+    }
     if (command_router_.Dispatch(line)) return;
     if (!app_->FocusedSessionId().empty()) {
         app_->SubmitCommand(app_->FocusedTabId(), line);
