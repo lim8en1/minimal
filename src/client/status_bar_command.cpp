@@ -72,7 +72,13 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
             std::fputs(kUsage, stdout);
             return app::kOk;
         }
-        if (args[i] == "--width" && i + 1 < args.size()) {
+        if (args[i] == "--width") {
+            // Last on the line: say what is missing, not that --width itself
+            // is unknown.
+            if (i + 1 >= args.size()) {
+                std::fprintf(stderr, "minimal status-bar: --width needs a value\n%s", kUsage);
+                return app::kUsage;
+            }
             try {
                 std::size_t used = 0;
                 const int width = std::stoi(args[i + 1], &used);
