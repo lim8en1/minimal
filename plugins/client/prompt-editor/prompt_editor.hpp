@@ -123,6 +123,10 @@ struct PromptEditorState {
     std::vector<std::string> completions;   // what Tab inserts (differs from display for commands)
     int suggestion_selected = 0;
     bool list_open = false;
+    // Escape put the list away while the text read this: it stays closed
+    // until the text changes. The render pass re-derives the command list
+    // every frame, so clearing the list alone reopened it on the next one.
+    std::optional<std::string> list_dismissed_for;
     // Debounce bookkeeping for the SuggestPaths query.
     std::string pending_prefix;
     std::chrono::steady_clock::time_point query_at{};

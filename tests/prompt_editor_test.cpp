@@ -456,3 +456,31 @@ TEST_CASE("PromptEditor instance: an open suggestion list claims its keys ahead 
     CHECK(editor->Claims(ftxui::Event::Return));
     CHECK_FALSE(editor->Claims(ftxui::Event::Character("x")));
 }
+
+// The render pass re-derives the command list every frame: Escape that only
+// cleared it saw it back on the next frame, and Escape never reached
+// turn.cancel while a command name was typed.
+TEST_CASE("PromptEditor instance: Escape dismisses the /-command list until the text changes",
+          "[prompt_editor][claims]") {
+    using minimal::client::CommandCatalogEntry;
+    auto& host = minimal_test::NewFakeEditorHost();
+    const auto catalog = std::make_shared<const std::vector<CommandCatalogEntry>>(
+        std::vector<CommandCatalogEntry>{{"pause", "pause the session", true, false}});
+    host.catalog = [catalog] { return catalog; };
+    auto editor = minimal::client::prompt_editor::Factory().Make(host, TestTheme());
+    auto component = editor->component();
+
+    editor->SetText("/pa");
+    component->Render();
+    REQUIRE(editor->Claims(ftxui::Event::Escape));
+    CHECK(component->OnEvent(ftxui::Event::Escape));
+    component->Render();
+    CHECK_FALSE(editor->Claims(ftxui::Event::Escape));   // turn.cancel's again
+    component->Render();
+    CHECK_FALSE(editor->Claims(ftxui::Event::Escape));
+
+    // Typing on re-derives it.
+    component->OnEvent(ftxui::Event::Character("u"));
+    component->Render();
+    CHECK(editor->Claims(ftxui::Event::Escape));
+}
