@@ -74,8 +74,10 @@ Element RenderPanel(const plugins::TabActivitySnapshot& snapshot, int output_lin
             Elements line;
             line.push_back(text(" "));
             line.push_back(client::ToolHeadline(StatusOf(tool), tool.name, theme));
-            // The session as a fixed-width column, so summaries line up.
-            std::string session = client::TruncateUtf8Columns(tab.display_name, kSessionColumn);
+            // The session as a fixed-width column, so summaries line up; an
+            // unnamed one as the status bar calls it, not a blank column.
+            std::string session = client::TruncateUtf8Columns(
+                tab.display_name.empty() ? "new session" : tab.display_name, kSessionColumn);
             session += std::string(
                 kSessionColumn - std::min(kSessionColumn, client::Utf8ColumnWidth(session)), ' ');
             line.push_back(text("  " + session) | client::Muted(theme));

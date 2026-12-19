@@ -131,3 +131,13 @@ TEST_CASE("tools panel view: rebuilds on a new snapshot, and keeps time while a 
     CHECK(RenderFrame(component, 60, 6).find("bash") != std::string::npos);
     CHECK(ui.redraws_after > 0);   // the elapsed time needs the next second
 }
+
+TEST_CASE("tools panel: an unnamed session's column says so", "[tools_panel]") {
+    plugins::TabActivitySnapshot snapshot;
+    plugins::TabActivity tab;
+    tab.tools = {Tool("bash", true)};
+    snapshot.tabs = {tab};
+    const auto frame = RenderElement(
+        minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 100, 6);
+    CHECK(frame.find("new session") != std::string::npos);
+}
