@@ -403,6 +403,10 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                                &logger, hooks = hooks_, task_event,
                                task_phase](const TurnResult& result) {
         completion->set_value(result);
+        // The parent's classification, computed once: the hook below must not
+        // call a submit_result child (EndTurn, no text) or a max_turns wrap-up
+        // an error when the parent is told it succeeded.
+        const ChildResult child_result = ResultOf(result);
         // core.subagent_completed: observe-only, fired from the child's
         // completion hook, which lands on EVERY exit path -- success, failure,
         // cancellation, teardown -- exactly the guarantee the blocking wait
@@ -413,16 +417,13 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                              nlohmann::json{{"child_session_id", child_id},
                                             {"stop_reason", hooks::StopReasonName(result.stop_reason)},
                                             {"hit_max_turns", result.hit_max_turns},
-                                            {"is_error", result.stop_reason !=
-                                                                     llm::StopReason::EndTurn ||
-                                                         result.final_text.empty()}});
+                                            {"is_error", child_result.is_error}});
         }
         if (blocking) return;  // the waiter translates the result itself
 
         // Non-blocking: the spawn call already got its "started" ack, so the
         // result arrives at the parent's next turn boundary as a task-result
         // notification (see MakeTaskResultMessage), never a second tool_result.
-        const ChildResult child_result = ResultOf(result);
         // The terminal event first, then the staged result -- the order
         // background bash and python keep (sidecar::TaskRegistry::Finish), so
         // a reader of the task's state never sees the result before its end.
