@@ -113,10 +113,15 @@ inline char32_t Utf8Decode(std::string_view text, std::size_t& i) {
 // The largest index <= pos that does not split a character, for cutting the
 // END of a kept head. Walks back at most 3 continuation bytes (the longest a
 // well-formed sequence has); past that the text is malformed and `pos` stands.
+// The lead found must announce a sequence reaching `pos`: otherwise the
+// continuation at `pos` is stray, already a boundary, and stepping back
+// would drop the whole character before it ("a\x80" cut at 1 gave "").
 inline std::size_t Utf8FloorToBoundary(std::string_view text, std::size_t pos) {
     if (pos >= text.size()) return text.size();
     for (std::size_t back = 0; back <= 3 && back <= pos; ++back) {
-        if (!IsUtf8Continuation(text[pos - back])) return pos - back;
+        if (!IsUtf8Continuation(text[pos - back])) {
+            return Utf8LeadLength(text[pos - back]) > back ? pos - back : pos;
+        }
     }
     return pos;
 }
