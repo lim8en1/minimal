@@ -117,6 +117,22 @@ TEST_CASE("bundled/keybindings.json has an entry for every core action",
     }
 }
 
+TEST_CASE("binding warnings are handed to the caller, not only logged", "[keybindings]") {
+    // They went to client.log while every sibling startup warning went to
+    // stderr: a user who bound two actions to one key never saw why one of
+    // them did nothing.
+    auto keys = client::Keybindings::Parse(R"({"tab.next": "alt+n", "tab.previous": "alt+n"})");
+    REQUIRE(keys.warnings().size() == 1);
+    CHECK(keys.warnings()[0].find("alt+n") != std::string::npos);
+
+    auto reserved = client::Keybindings::Parse(R"({"tab.next": "ctrl+c"})");
+    reserved.ApplyDefaults();
+    REQUIRE_FALSE(reserved.warnings().empty());
+    CHECK(reserved.warnings().back().find("can never fire") != std::string::npos);
+
+    CHECK(client::Keybindings::Parse(R"({"tab.next": "alt+n"})").warnings().empty());
+}
+
 TEST_CASE("a plugin default on a key something else holds names the clash", "[keybindings]") {
     // Regression: slot defaults (chat.*, prompt.*) were folded in without the
     // collision warning core defaults get, so a user binding on the same key

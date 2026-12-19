@@ -338,6 +338,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
             return fallback;
         }
     }();
+    for (const auto& warning : keys.warnings()) {
+        std::fprintf(stderr, "minimal: warning: %s\n", warning.c_str());
+    }
 
     // The prompt editor's own actions (the required slot is filled by now):
     // their defaults, where the user's file binds nothing. Core actions never
