@@ -312,6 +312,11 @@ ftxui::Component MakeFilterableMenuModal(
             } else {
                 rows.push_back(text(spec.empty_message) | Muted(theme));
             }
+        } else if (!spec.status.error.empty()) {
+            // Rows are there, but a later fetch (the next page, a refresh)
+            // or an action on them (a delete) failed: said above the rows,
+            // or the failure would be invisible and the rows pass for current.
+            rows.push_back(paragraph(" " + spec.status.error) | color(theme.ColorFor("error")));
         } else if (spec.status.loading) {
             rows.push_back(text(" loading more…") | Muted(theme));
         }

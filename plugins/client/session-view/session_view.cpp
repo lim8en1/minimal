@@ -116,7 +116,7 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         }
     }
     state->stale->store(true);
-    worker.Post([state, api, query, generation] {
+    worker.Post([state, api, query, generation, reset] {
         std::string error;
         auto answer = api->ListSessions(query, &error);
         std::lock_guard<std::mutex> lock(state->mtx);
@@ -124,7 +124,9 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         state->fetch_in_flight = false;
         state->loading = false;
         if (!answer) {
-            state->error = error.empty() ? "the session list is unavailable" : error;
+            if (error.empty()) error = "the session list is unavailable";
+            // Shown above the rows already loaded: it says what stopped.
+            state->error = reset ? error : "could not load more: " + error;
         } else {
             const auto& page = answer->sessions();
             const int fetched = page.size();
