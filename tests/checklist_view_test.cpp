@@ -512,3 +512,19 @@ TEST_CASE("the panel degrades: unfetched, stale, empty and sessionless states",
     focus.Set("", {});
     CHECK(ToText(component->Render()).find("no session") != std::string::npos);
 }
+
+TEST_CASE("the panel says the server is not answering once fetching has gone on too long",
+          "[checklist_view][panel]") {
+    // "fetching…" forever could not be told from loading.
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {});
+    api.SetFail(true);
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, std::chrono::milliseconds{0});
+    view.OnTheme(theme);
+    const std::string text = ToText(view.component()->Render());
+    CHECK(text.find("fetching") == std::string::npos);
+    CHECK(text.find("checklist") != std::string::npos);   // the cells skip paragraph gaps
+}

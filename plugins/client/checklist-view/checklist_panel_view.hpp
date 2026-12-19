@@ -6,6 +6,7 @@
 // flips surfaces; the view is strictly read-only (the model owns checklist
 // mutations via the tool).
 
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -15,6 +16,7 @@
 #include "checklist_feed.hpp"
 #include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/views.hpp"
+#include "policy.hpp"
 
 namespace minimal::checklist_view {
 
@@ -22,7 +24,10 @@ using minimal::client::Theme;
 
 class ChecklistPanelView final : public plugins::View {
 public:
-    ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed, plugins::FocusProvider* focus);
+    // `unavailable_after`: how long a session may stay unfetched before the
+    // panel says the server is not answering (kUnavailableAfter).
+    ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed, plugins::FocusProvider* focus,
+                       std::chrono::milliseconds unavailable_after = kUnavailableAfter);
 
     const plugins::ViewSpec& spec() const override;
     ftxui::Component component() override;
@@ -34,6 +39,7 @@ private:
     ftxui::Color ColorFor(const char* role) const;
     ftxui::Element StatusGlyph(const Item& item) const;
     ftxui::Element StaleMarker() const;
+    ftxui::Element Unfetched(const std::string& session_id) const;
     ftxui::Element FocusedSurface() const;
     ftxui::Element SummarySurface() const;
     ftxui::Element RenderBody() const;
@@ -43,6 +49,10 @@ private:
     plugins::ViewSpec spec_;
     ftxui::Component component_;
     Mode mode_ = Mode::Focused;
+    std::chrono::milliseconds unavailable_after_;
+    // The session last shown unfetched, and since when (Unfetched).
+    mutable std::string unfetched_session_;
+    mutable std::chrono::steady_clock::time_point unfetched_since_{};
     Theme theme_;  // pushed once via OnTheme; an unpushed theme colors Default
 };
 
