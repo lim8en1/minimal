@@ -5,12 +5,14 @@
 //     writer) and feeds every provider round into the in-flight provisional
 //     total, so a live UI can show usage MID-turn -- subagent runs included
 //     -- without waiting for the turn to end;
-//   - /cost renders a session's (or every session's) totals as text;
+//   - /cost renders a session's (or every session's) totals as text, and
+//     every session's spend by local period with `/cost by` (spend.hpp);
 //   - "cost-tracker.tracking" exposes read-only totals to other server-side
 //     plugins through the §2.2 service channel;
 //   - "cost-tracker.rpc" serves the same state as JSON over the generic
 //     PluginCall channel -- the data path cost-view and `minimal plugin
-//     call` consume -- including the on-demand refresh_rates;
+//     call` consume -- including the on-demand refresh_rates and the
+//     "spend" report;
 //   - the startup auto-refresh (rates_refresh.hpp) fetches the configured
 //     rate_sources' pricing snapshots when the cached ones are older than
 //     CostSettings::rates_refresh_days -- the opt-in network rule's

@@ -12,7 +12,8 @@ only writer).
   its model's rate -- the small_model's when one serves compaction. A rewind
   keeps compaction records: the call happened.
 - **Command**: `/cost [session-id|all]` — renders a session's (or every
-  session's) totals as text. Read-only.
+  session's) totals as text; `/cost by hour|day|week|month [N]` renders
+  every session's spend by period (below). Read-only.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
   `rate_sources` entry on a bounded background thread as the server boots. No
@@ -23,8 +24,8 @@ only writer).
   fetches; one removed or renamed has its cached snapshot deleted at that
   start (`dropped the cached prices of …`) -- its prices no longer count.
 - **RPC service**: `cost-tracker.rpc` — serves the same state as JSON over the
-  generic PluginCall channel: `totals {"session_id"}`, `list {}`, and
-  `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
+  generic PluginCall channel: `totals {"session_id"}`, `list {}`,
+  `spend {"by", "last"?, "format"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
   staleness gate; there is no TUI command for refreshing prices).
 - **Endpoint**: `cost-tracker.endpoint` — the UI data path
   ([cost-view](../../client/cost-view/)). `PluginCall` answers the `.rpc`
@@ -51,12 +52,51 @@ minimal plugin subscribe cost-tracker totals | jq -c --arg id "$id" 'select(.ses
 minimal plugin call cost-tracker totals '{"session_id": "<id>"}'
 # fetch fresh prices now
 minimal plugin call cost-tracker refresh_rates
+# the last 30 days' spend, as /cost by's table
+minimal plugin call cost-tracker spend '{"by":"day","last":30,"format":"text"}'
 ```
 
 `totals` merges the running turn's finished provider rounds (`"in_flight":
 true`), so it moves during a turn; a round still streaming has no usage yet.
 `$id` is the `session_id` of `-p --output-format jsonl`'s first line (or the
 `[session ...]` line text mode prints on stderr).
+
+## Spend by period
+
+`/cost by hour|day|week|month [N]` and the endpoint's `spend` method answer
+the same report: every stored turn, whichever session recorded it, in the
+last N buckets of the period by LOCAL time (the server's zone, DST included)
+-- hours, days from local midnight, ISO weeks from Monday (`2026-W51`),
+calendar months. Oldest first, the current bucket last, empty buckets kept.
+A subagent's turns are stored under its own session, so each turn counts
+once. A turn joins when it completes: a running turn's rounds are not in it
+yet (the `totals` figures are).
+
+N defaults to 24 hours, 30 days, 12 weeks or 12 months, and is at most 366.
+A turn that could not be priced is counted and flagged as in `/cost`: the
+bucket's cost renders `>= $X` (a floor) or `?`, never `$0`. An unreadable
+session history is skipped and counted.
+
+`spend` payload: `{"by": "hour"|"day"|"week"|"month", "last": N, "format":
+"json"|"text"}` (`last` and `format` optional). `"text"` answers the
+command's table. The JSON:
+
+```json
+{"by": "day", "currency": "USD",
+ "buckets": [{"start": 1797552000000, "end": 1797638400000, "label": "2026-12-18 Fri",
+              "turns": 3, "unpriced_turns": 1, "cost": 2.0, "cost_known": false,
+              "input_tokens": 1000005, "output_tokens": 5,
+              "cache_read_tokens": 0, "cache_write_tokens": 0,
+              "models": [{"model": "...", "turns": 2, "cost": 2.0, "cost_known": true, "...": "..."}]}],
+ "total": {"turns": 3, "cost": 2.0, "cost_known": false, "...": "..."},
+ "current": {"hour": {...}, "day": {...}, "week": {...}, "month": {...}},
+ "skipped_sessions": 0}
+```
+
+`start`/`end` are unix ms (end exclusive); `models` rows are the `totals`
+method's; `total` is the whole window; `current` holds the bucket containing
+now for each period, whatever `by` asked -- a "today / this week / this
+month" line without three more calls.
 
 ## Pricing
 

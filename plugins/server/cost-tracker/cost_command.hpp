@@ -1,7 +1,8 @@
 #pragma once
 
 // /cost -- token usage and estimated cost for this session, or a one-line
-// summary per session with "/cost all".
+// summary per session with "/cost all", or every session's spend by local
+// hour / day / ISO week / month with "/cost by <period> [N]" (spend.hpp).
 //
 // A HarnessCommand, ReadOnly: it touches no conversation state, so it may run
 // beside a live turn (on the RPC layer's command pool). It reads the same
@@ -10,8 +11,11 @@
 // tools-bash/checklist "a plugin owns the commands that touch its state"
 // shape, minus the tool.
 
+#include <utility>
+
 #include "cost_model.hpp"
 #include "cost_store.hpp"
+#include "spend.hpp"
 #include "minimal/commands/command.hpp"
 
 namespace minimal::cost_tracker {
@@ -19,24 +23,32 @@ namespace minimal::cost_tracker {
 std::string FormatCost(double usd);
 std::string FormatTokens(std::int64_t tokens);
 std::string FormatSessionTotals(const SessionTotals& totals);
+// The bucket table, then the window's per-model table and total line.
+std::string FormatSpend(const SpendReport& report);
 
 class CostCommand : public commands::Command {
 public:
-    CostCommand(CostStore& store, RateTable& rates) : store_(store), rates_(rates) {}
+    CostCommand(CostStore& store, RateTable& rates, SpendClock clock = SpendClock::System())
+        : store_(store), rates_(rates), clock_(std::move(clock)) {}
 
     std::string_view Name() const override { return "cost"; }
     std::string_view Summary() const override {
-        return "show token usage and estimated cost (this session, or `all`)";
+        return "show token usage and estimated cost (this session, `all`, or `by` period)";
     }
-    std::string_view Usage() const override { return "/cost [all]"; }
+    std::string_view Usage() const override {
+        return "/cost [all | by hour|day|week|month [N]]";
+    }
     bool ReadOnly() const override { return true; }
 
     commands::CommandResult Execute(commands::CommandContext& context,
                                     const commands::CommandArgs& args) override;
 
 private:
+    commands::CommandResult ExecuteBy(const commands::CommandArgs& args);
+
     CostStore& store_;
     RateTable& rates_;
+    SpendClock clock_;
 };
 
 }  // namespace minimal::cost_tracker

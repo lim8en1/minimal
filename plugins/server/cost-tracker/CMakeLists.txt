@@ -6,6 +6,7 @@ minimal_add_plugin(cost-tracker
     in_flight.cpp
     cost_observer.cpp
     cost_command.cpp
+    spend.cpp
     rates_fetch.cpp
     rates_refresh.cpp
     cost_tracking_service_impl.cpp

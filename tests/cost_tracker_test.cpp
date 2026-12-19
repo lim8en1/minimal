@@ -967,7 +967,7 @@ TEST_CASE("the .rpc service answers totals, list and malformed calls",
           std::string::npos);
     // The reply names what does exist: refresh-rates is one underscore away.
     CHECK(service.Handle("refresh-rates", "").error ==
-          "unknown method 'refresh-rates' (known: totals, list, refresh_rates)");
+          "unknown method 'refresh-rates' (known: totals, list, spend, refresh_rates)");
 }
 
 TEST_CASE("the in-flight accumulator merges rounds per model and clears on demand",

@@ -4,6 +4,7 @@
 #include <iterator>
 #include <vector>
 
+#include "cost_command.hpp"
 #include "minimal/common/logger.hpp"
 #include "rates_fetch.hpp"
 
@@ -30,7 +31,7 @@ nlohmann::json ParsePayload(std::string_view json_payload, bool& ok, std::string
 
 }  // namespace
 
-nlohmann::json TotalsAsJson(const SessionTotals& totals) {
+nlohmann::json ModelsAsJson(const SessionTotals& totals) {
     nlohmann::json models = nlohmann::json::array();
     for (const auto& model : totals.models) {
         models.push_back({
@@ -45,6 +46,62 @@ nlohmann::json TotalsAsJson(const SessionTotals& totals) {
             {"cost_known", model.cost_known},
         });
     }
+    return models;
+}
+
+// One bucket's (or the window's) figures: the totals body's fields, plus the
+// token sums across models so a client need not add them up.
+nlohmann::json SpendTotalsAsJson(const SessionTotals& totals) {
+    std::int64_t input = 0;
+    std::int64_t output = 0;
+    std::int64_t cache_read = 0;
+    std::int64_t cache_write = 0;
+    for (const auto& model : totals.models) {
+        input += model.input_tokens;
+        output += model.output_tokens;
+        cache_read += model.cache_read_tokens;
+        cache_write += model.cache_write_tokens;
+    }
+    return nlohmann::json{
+        {"turns", totals.total_turns},
+        {"unpriced_turns", totals.unpriced_turns},
+        {"cost", totals.total_cost},
+        {"cost_known", totals.total_cost_known},
+        {"input_tokens", input},
+        {"output_tokens", output},
+        {"cache_read_tokens", cache_read},
+        {"cache_write_tokens", cache_write},
+        {"models", ModelsAsJson(totals)},
+    };
+}
+
+nlohmann::json SpendBucketAsJson(const SpendBucket& bucket) {
+    nlohmann::json body = SpendTotalsAsJson(bucket.totals);
+    body["start"] = bucket.bounds.start_unix_ms;
+    body["end"] = bucket.bounds.end_unix_ms;
+    body["label"] = bucket.bounds.label;
+    return body;
+}
+
+nlohmann::json SpendAsJson(const SpendReport& report) {
+    nlohmann::json buckets = nlohmann::json::array();
+    for (const auto& bucket : report.buckets) buckets.push_back(SpendBucketAsJson(bucket));
+    nlohmann::json current = nlohmann::json::object();
+    for (const auto& [period, bucket] : report.current) {
+        current[SpendPeriodName(period)] = SpendBucketAsJson(bucket);
+    }
+    return nlohmann::json{
+        {"by", SpendPeriodName(report.period)},
+        {"currency", "USD"},
+        {"buckets", std::move(buckets)},
+        {"total", SpendTotalsAsJson(report.window)},
+        {"current", std::move(current)},
+        {"skipped_sessions", report.skipped_sessions},
+    };
+}
+
+nlohmann::json TotalsAsJson(const SessionTotals& totals) {
+    nlohmann::json models = ModelsAsJson(totals);
     // Structured costs carry no formatting: the client decides how to render
     // dollars (locale, precision). `currency` names the unit; the "+"-marker
     // of the text path becomes the cost_known flags here.
@@ -162,6 +219,47 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
         return reply;
     }
 
+    if (method == "spend") {
+        const auto by = payload.find("by");
+        const auto period = by != payload.end() && by->is_string()
+                                ? ParseSpendPeriod(by->get<std::string>())
+                                : std::nullopt;
+        if (!period) {
+            reply.ok = false;
+            reply.error = "spend requires \"by\": \"hour\", \"day\", \"week\" or \"month\"";
+            return reply;
+        }
+        int count = DefaultSpendBuckets(*period);
+        if (const auto last = payload.find("last"); last != payload.end()) {
+            const std::string problem = last->is_number_integer()
+                                            ? SpendCountError(last->get<std::int64_t>())
+                                            : SpendCountError(0);
+            if (!problem.empty()) {
+                reply.ok = false;
+                reply.error = "\"last\": " + problem;
+                return reply;
+            }
+            count = static_cast<int>(last->get<std::int64_t>());
+        }
+        bool text = false;
+        if (const auto format = payload.find("format"); format != payload.end()) {
+            if (!format->is_string() || (*format != "json" && *format != "text")) {
+                reply.ok = false;
+                reply.error = "\"format\" is \"json\" or \"text\"";
+                return reply;
+            }
+            text = *format == "text";
+        }
+        try {
+            const auto report = BuildSpendReport(store_, rates_, *period, count, clock_);
+            reply.payload = text ? FormatSpend(report) : SpendAsJson(report).dump();
+        } catch (const std::exception& error) {
+            reply.ok = false;
+            reply.error = error.what();
+        }
+        return reply;
+    }
+
     if (method == "refresh_rates") {
         const auto outcome = FetchAndUpdateRates(settings_, store_, rates_);
         if (!outcome.ok) {
@@ -184,7 +282,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
     }
 
     reply.ok = false;
-    reply.error = "unknown method '" + method + "' (known: totals, list, refresh_rates)";
+    reply.error = "unknown method '" + method + "' (known: totals, list, spend, refresh_rates)";
     return reply;
 }
 
