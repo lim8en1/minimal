@@ -124,6 +124,17 @@ TEST_CASE("the segments render the focused tab, staged choices pending, tinted b
     CHECK(Render(tab).at("session").text == "(read-only) fix the bug");
 }
 
+TEST_CASE("an ended session says so; an idle one stays quiet", "[session_status]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    tab.session_id = "s1";
+    tab.state = "idle";
+    CHECK(Render(tab).at("activity").text.empty());
+    tab.state = "done";
+    CHECK(Render(tab).at("activity").text == "ended");
+    CHECK(Render(tab).at("activity").role == "system_message");
+}
+
 TEST_CASE("only the session name may be cut; the live state outranks the reference detail",
           "[session_status]") {
     std::map<std::string, const plugins::StatusSegment*> by_id;
