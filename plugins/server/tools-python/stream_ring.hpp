@@ -8,7 +8,8 @@
 // one answers RANDOM-RANGE reads (`read:N:M` paging) over a still-growing
 // stream with absolute byte offsets.
 //
-// Boundedness contract: head_cap + tail_cap per RUNNING request, period. Only
+// Boundedness contract: head_cap + 2 * tail_cap per RUNNING request, period
+// (the tail compacts lazily, see Append). Only
 // the running request has a ring (the FIFO driver means at most one), the
 // ring is discarded on completion (the capped per-request capture that rides
 // the response line is the authoritative record), and nothing here grows with
@@ -45,9 +46,20 @@ public:
         // Tail: the last tail_cap bytes, overwrite-oldest.
         if (chunk.size() >= tail_cap_) {
             tail_.assign(chunk.substr(chunk.size() - tail_cap_));
-        } else {
-            tail_.append(chunk);
-            if (tail_.size() > tail_cap_) tail_.erase(0, tail_.size() - tail_cap_);
+            tail_dropped_ = 0;
+            return;
+        }
+        tail_.append(chunk);
+        const auto retained = tail_.size() - tail_dropped_;
+        if (retained > tail_cap_) tail_dropped_ += retained - tail_cap_;
+        // Dropped bytes are only marked, and compacted away once a whole
+        // window's worth has piled up: erasing on every chunk memmoved the
+        // full window per append (~48x the output volume at the default
+        // caps, under the interpreter mutex). Now it is one memmove per
+        // tail_cap bytes appended.
+        if (tail_dropped_ >= tail_cap_) {
+            tail_.erase(0, tail_dropped_);
+            tail_dropped_ = 0;
         }
     }
 
@@ -59,8 +71,10 @@ public:
     // reader learned where one request's stream ended belong to the next.
     std::string TakeBack(std::uint64_t n) {
         n = std::min(n, total_);
-        const auto from_tail = std::min<std::uint64_t>(n, tail_.size());
-        std::string taken = tail_.substr(tail_.size() - static_cast<std::size_t>(from_tail));
+        const auto tail = Tail();
+        const auto from_tail = std::min<std::uint64_t>(n, tail.size());
+        std::string taken(tail.substr(tail.size() - static_cast<std::size_t>(from_tail)));
+        // Cuts only retained bytes, never into the dropped prefix.
         tail_.resize(tail_.size() - static_cast<std::size_t>(from_tail));
         total_ -= from_tail;
         auto rest = n - from_tail;
@@ -103,8 +117,9 @@ public:
         Interval intervals[2];
         std::size_t n = 0;
         if (!head_.empty()) intervals[n++] = {0, head_.size()};
-        if (!tail_.empty() && total_ > head_.size()) {
-            const auto tail_begin = total_ - tail_.size();
+        const auto tail = Tail();
+        if (!tail.empty() && total_ > head_.size()) {
+            const auto tail_begin = total_ - tail.size();
             intervals[n++] = {tail_begin < head_.size() ? head_.size() : tail_begin, total_};
         }
 
@@ -141,10 +156,15 @@ private:
             return std::string_view(head_).substr(static_cast<std::size_t>(begin),
                                                   static_cast<std::size_t>(end - begin));
         }
-        const auto tail_begin = total_ - tail_.size();
-        return std::string_view(tail_).substr(static_cast<std::size_t>(begin - tail_begin),
-                                              static_cast<std::size_t>(end - begin));
+        const auto tail = Tail();
+        const auto tail_begin = total_ - tail.size();
+        return tail.substr(static_cast<std::size_t>(begin - tail_begin),
+                           static_cast<std::size_t>(end - begin));
     }
+
+    // The retained tail window: tail_ minus its not-yet-compacted dropped
+    // prefix.
+    std::string_view Tail() const { return std::string_view(tail_).substr(tail_dropped_); }
 
     struct Interval {
         std::uint64_t begin = 0;
@@ -154,7 +174,8 @@ private:
     std::size_t head_cap_;
     std::size_t tail_cap_;
     std::string head_;       // first head_cap bytes, frozen when full
-    std::string tail_;       // last tail_cap bytes, overwrite-oldest
+    std::string tail_;       // last tail_cap bytes after a dropped prefix
+    std::size_t tail_dropped_ = 0;  // tail_'s dropped prefix, < tail_cap
     std::uint64_t total_ = 0;
 };
 
