@@ -20,6 +20,7 @@
 
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/keybindings.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
 
 using minimal::client::AnyWorkInFlight;
 using minimal::client::ApplyTabFilterToggle;
@@ -398,6 +399,19 @@ TEST_CASE("ResolvedKeymap: an action never bound matches nothing", "[keybinding_
     const auto keymap = ResolvedKeymap::Build(keys);
 
     CHECK_FALSE(keymap.Matches("no.such.action", ftxui::Event::CtrlN));
+}
+
+TEST_CASE("ResolvedKeymap: an action bound to \"\" is unbound, not a failed mapping",
+          "[keybinding_dispatch][keymap]") {
+    // The user emptied the binding on purpose; the startup warning used to
+    // report it as "no key mapping for 'tab.next' -> ''".
+    const auto keys = Keybindings::Parse(R"({"tab.next": "", "tab.previous": ""})");
+    const auto keymap = ResolvedKeymap::Build(keys);
+
+    CHECK(keymap.Unmapped().empty());
+    for (const auto& event : minimal::client::ParseKeySpec("alt+down")) {
+        CHECK_FALSE(keymap.Matches("tab.next", event));
+    }
 }
 
 TEST_CASE("ResolvedKeymap: an unparseable key spec is reported by Unmapped(), matches nothing",

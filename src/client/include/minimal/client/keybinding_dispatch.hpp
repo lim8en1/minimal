@@ -132,7 +132,8 @@ public:
     // any plugin-view EnsureDefault entries already folded in by the time
     // this runs -- see app.cpp's load ordering comment). An action whose key
     // spec parses to no known Event is recorded in Unmapped() rather than
-    // silently matching nothing forever with no diagnostic.
+    // silently matching nothing forever with no diagnostic; one bound to ""
+    // is unbound on purpose and is not.
     static ResolvedKeymap Build(const Keybindings& keys);
 
     // Whether `event` matches ANY of `action`'s parsed candidate Events. An

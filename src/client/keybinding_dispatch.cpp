@@ -339,6 +339,10 @@ bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
 ResolvedKeymap ResolvedKeymap::Build(const Keybindings& keys) {
     ResolvedKeymap out;
     for (const auto& [action, key] : keys.all()) {
+        // "" is the user unbinding the action on purpose (it also keeps a
+        // plugin view's default off it): matches nothing, and no startup
+        // warning calls it a mapping that failed.
+        if (key.empty()) continue;
         auto events = ParseKeySpec(key);
         if (events.empty()) {
             out.unmapped_.emplace_back(action, key);

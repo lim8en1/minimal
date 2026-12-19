@@ -112,7 +112,9 @@ Keybindings Keybindings::Parse(std::string_view json) {
         // that silently never fires.
         const std::string identity = NormalizeKeySpec(key);
         const auto collision = key_to_action.find(identity);
-        if (collision != key_to_action.end()) {
+        if (key.empty()) {
+            // Unbound on purpose: two unbound actions share no key.
+        } else if (collision != key_to_action.end()) {
             // NOT "the first wins": bindings_ keeps every action's own key
             // independently (below), so both actions stay configured to this
             // key. Which one actually fires is decided by
