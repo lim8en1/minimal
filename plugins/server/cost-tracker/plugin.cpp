@@ -6,7 +6,8 @@
 //     total, so a live UI can show usage MID-turn -- subagent runs included
 //     -- without waiting for the turn to end;
 //   - /cost renders a session's (or every session's) totals as text, and
-//     every session's spend by local period with `/cost by` (spend.hpp);
+//     every session's spend by local period with `/cost by` (spend.hpp),
+//     either narrowed to one project tree with `/cost project`;
 //   - "cost-tracker.tracking" exposes read-only totals to other server-side
 //     plugins through the §2.2 service channel;
 //   - "cost-tracker.rpc" serves the same state as JSON over the generic
@@ -56,6 +57,7 @@
 #include "cost_tracking_service.hpp"
 #include "cost_tracking_service_impl.hpp"
 #include "endpoint.hpp"
+#include "project_scope.hpp"
 #include "in_flight.hpp"
 #include "rates_refresh.hpp"
 #include "rpc_service.hpp"
@@ -104,6 +106,13 @@ std::shared_ptr<minimal::cost_tracker::SessionIndex>& SharedIndex() {
 std::shared_ptr<minimal::cost_tracker::CostRpcService>& SharedRpc() {
     static std::shared_ptr<minimal::cost_tracker::CostRpcService> rpc;
     return rpc;
+}
+
+// Older histories' projects, from the session database: ONE instance, so the
+// RPC and /cost share its once-per-process listing (project_scope.hpp).
+minimal::cost_tracker::StoredProjects& SharedStoredProjects() {
+    static minimal::cost_tracker::StoredProjects stored;
+    return stored;
 }
 
 // The totals push hub. Same teardown discipline as the refresher below: its
@@ -169,12 +178,16 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
         SharedStore() = std::make_shared<minimal::cost_tracker::CostStore>(context.storage);
     }
     if (!SharedInFlight()) SharedInFlight() = std::make_shared<minimal::cost_tracker::InFlightUsage>();
+    if (!SharedStoredProjects()) {
+        SharedStoredProjects() = minimal::cost_tracker::SessionDatabaseProjects(context.services);
+    }
     if (!SharedIndex()) {
         SharedIndex() = std::make_shared<minimal::cost_tracker::SessionIndex>(*SharedStore());
     }
     if (!SharedRpc()) {
         SharedRpc() = std::make_shared<minimal::cost_tracker::CostRpcService>(
-            *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex());
+            *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex(),
+            minimal::cost_tracker::SpendClock::System(), SharedStoredProjects());
     }
     if (!SharedHub()) {
         SharedHub() = std::make_shared<minimal::cost_tracker::TotalsHub>(
@@ -223,7 +236,8 @@ void minimal_plugin_register_commands(
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
     registry.Register(std::make_unique<minimal::cost_tracker::CostCommand>(
-        *SharedStore(), *SharedRates()));
+        *SharedStore(), *SharedRates(), minimal::cost_tracker::SpendClock::System(),
+        SharedStoredProjects()));
 }
 
 void minimal_plugin_register_session_observer(

@@ -285,6 +285,7 @@ std::string FormatSpend(const SpendReport& report) {
     if (show_unpriced) columns.push_back(std::move(unpriced));
 
     std::ostringstream report_text;
+    if (!report.project.empty()) report_text << "  project " << report.project << "\n\n";
     report_text << FormatTable(columns) << '\n';
     const std::string span = "last " + std::to_string(report.buckets.size()) + " " +
                              SpendPeriodName(report.period) +
@@ -303,11 +304,11 @@ std::string FormatSpend(const SpendReport& report) {
     return report_text.str();
 }
 
-commands::CommandResult CostCommand::ExecuteBy(const commands::CommandArgs& args) {
+commands::CommandResult CostCommand::ExecuteBy(const std::vector<std::string>& positional,
+                                               ProjectScope* scope) {
     const auto usage = [this](const std::string& problem) {
         return commands::CommandResult::Error(problem + " -- usage: " + std::string(Usage()));
     };
-    const auto& positional = args.positional;
     if (positional.size() < 2 || positional.size() > 3) {
         return usage("`/cost by` takes a period and an optional count");
     }
@@ -326,10 +327,44 @@ commands::CommandResult CostCommand::ExecuteBy(const commands::CommandArgs& args
     }
     try {
         return commands::CommandResult::Ok(
-            FormatSpend(BuildSpendReport(store_, rates_, *period, count, clock_)));
+            FormatSpend(BuildSpendReport(store_, rates_, *period, count, clock_, scope)));
     } catch (const std::exception& error) {
         return commands::CommandResult::Error(error.what());
     }
+}
+
+commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& context,
+                                                    const std::vector<std::string>& positional) {
+    // "This project" is the session's own root: the directory its client
+    // was started in, the same one every project-scoped list uses. Fixed at
+    // session creation, so reading it off the worker is safe.
+    const std::string root = context.has_session() ? context.session().project_root().string() : "";
+    if (auto problem = ProjectRootError(root); !problem.empty()) {
+        return commands::CommandResult::Error("this session has no project directory: " + problem);
+    }
+    ProjectScope scope(root, stored_projects_);
+    if (positional.size() > 1) {
+        if (positional[1] != "by") {
+            return commands::CommandResult::Error("unknown argument '" + positional[1] +
+                                                  "' -- usage: " + std::string(Usage()));
+        }
+        return ExecuteBy({positional.begin() + 1, positional.end()}, &scope);
+    }
+    const StoredTurns stored = CollectStoredTurns(store_, &scope);
+    std::ostringstream out;
+    if (stored.turns.empty()) {
+        out << "no recorded cost yet under " << scope.root() << '\n';
+    } else {
+        out << "  project " << scope.root() << ": " << stored.sessions << " session(s)\n\n"
+            << FormatSessionTotals(Aggregate("", "", stored.turns, [this](const std::string& model) {
+                   return rates_.Resolve(model);
+               }));
+    }
+    if (stored.skipped_sessions > 0) {
+        out << "  (" << stored.skipped_sessions
+            << " session(s) with unreadable cost history not counted)\n";
+    }
+    return commands::CommandResult::Ok(out.str());
 }
 
 commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
@@ -339,7 +374,10 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
             "cost history is unavailable: the host does not provide plugin storage");
     }
     if (!args.positional.empty() && args.positional.front() == "by") {
-        return ExecuteBy(args);
+        return ExecuteBy(args.positional, nullptr);
+    }
+    if (!args.positional.empty() && args.positional.front() == "project") {
+        return ExecuteProject(context, args.positional);
     }
     const bool want_all =
         std::any_of(args.positional.begin(), args.positional.end(), [](const std::string& arg) {

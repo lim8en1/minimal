@@ -1,8 +1,11 @@
 #pragma once
 
 // The spend panel's data path: a background worker that fetches cost-tracker's
-// "spend" report (one PluginCall) for the period the panel shows, and caches
-// one report PER PERIOD so cycling back to a period shows it at once.
+// "spend" report (one PluginCall) for the period and scope the panel shows,
+// and caches one report PER PERIOD AND SCOPE so cycling back shows it at once.
+// The project scope is this client's project directory (ClientApi::
+// ProjectRoot), sent as the report's "project": the sessions started there or
+// under it.
 //
 // ON DEMAND, NOT STREAMED. A report reads every stored session server-side,
 // and nothing pushes one, so the feed asks only while the panel renders: Get()
@@ -37,6 +40,15 @@ namespace minimal::client::cost_view {
 
 namespace plugins = minimal::client::plugins;
 
+// Every session, or this client's project tree.
+enum class SpendScope { kAll, kProject };
+
+struct SpendKey {
+    SpendPeriod period = SpendPeriod::kDay;
+    SpendScope scope = SpendScope::kAll;
+    auto operator<=>(const SpendKey&) const = default;
+};
+
 class SpendFeed : private plugins::BackgroundPoller {
 public:
     struct Timing {
@@ -65,8 +77,13 @@ public:
         std::chrono::milliseconds due_in{0};
     };
 
-    // Never blocks. Wakes the worker when `period`'s report is missing or due.
-    View Get(SpendPeriod period) const;
+    // Never blocks. Wakes the worker when `key`'s report is missing or due.
+    // A project key with no project() never fetches and reports failed.
+    View Get(SpendKey key) const;
+
+    // This client's project directory, read once at construction; "" when
+    // the host knows none (the panel then offers no project scope).
+    const std::string& project() const { return project_; }
 
     // Every cached report falls due now: the panel opening asks afresh.
     void Refresh() const;
@@ -80,19 +97,20 @@ private:
     };
 
     void RunLoop();
-    std::shared_ptr<const SpendSnapshot> Fetch(SpendPeriod period) const;
+    std::shared_ptr<const SpendSnapshot> Fetch(SpendKey key) const;
     void RequestRedraw() const {
         if (auto* ui = ui_.load(std::memory_order_acquire)) ui->RequestRedraw();
     }
 
     plugins::ClientApi* api_;
+    std::string project_;
     std::atomic<plugins::HostUi*> ui_{nullptr};
     Timing timing_;
 
     // mtx_/cv_/stop_ live in BackgroundPoller. mutable: Get() is the
     // render path's request.
-    mutable std::map<SpendPeriod, Entry> cache_;
-    mutable std::optional<SpendPeriod> requested_;  // the worker's next fetch
+    mutable std::map<SpendKey, Entry> cache_;
+    mutable std::optional<SpendKey> requested_;  // the worker's next fetch
     mutable bool in_flight_ = false;
 };
 

@@ -236,51 +236,60 @@ SpendReport AggregateSpend(const std::vector<TurnRecord>& turns, SpendPeriod per
     return report;
 }
 
-std::vector<TurnRecord> AllStoredTurns(const CostStore& store, int& skipped_sessions) {
-    std::vector<TurnRecord> turns;
-    skipped_sessions = 0;
+StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope) {
+    StoredTurns stored;
     for (const auto& session_id : store.SessionIds()) {
         try {
             auto history = store.Load(session_id);
-            turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
-                         std::make_move_iterator(history.turns.end()));
+            if (scope != nullptr && !scope->Contains(session_id, history)) continue;
+            ++stored.sessions;
+            stored.turns.insert(stored.turns.end(), std::make_move_iterator(history.turns.begin()),
+                                std::make_move_iterator(history.turns.end()));
         } catch (const std::exception& error) {
-            ++skipped_sessions;
+            ++stored.skipped_sessions;
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
                 error.what());
         }
     }
-    return turns;
+    return stored;
 }
 
 SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
-                             int count, const SpendClock& clock) {
-    int skipped = 0;
-    const auto turns = AllStoredTurns(store, skipped);
+                             int count, const SpendClock& clock, ProjectScope* scope) {
+    const StoredTurns stored = CollectStoredTurns(store, scope);
     SpendReport report =
-        AggregateSpend(turns, period, count, clock.now_unix_ms(), clock.utc_offset,
+        AggregateSpend(stored.turns, period, count, clock.now_unix_ms(), clock.utc_offset,
                        [&rates](const std::string& model) { return rates.Resolve(model); });
-    report.skipped_sessions = skipped;
+    report.skipped_sessions = stored.skipped_sessions;
+    if (scope != nullptr) report.project = scope->root();
     return report;
 }
 
 SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates,
-                                  SpendPeriod period, int count, const SpendClock& clock) {
+                                  SpendPeriod period, int count, const SpendClock& clock,
+                                  ProjectScope* scope) {
     const std::int64_t now = clock.now_unix_ms();
     // The generations are read BEFORE the build: a write racing it bumps
     // past the stored key, so the next call rebuilds rather than keeping a
     // report that may have missed it.
     const Key key{period, count, store.history_generation(), rates.generation(),
-                  SpendBuckets(SpendPeriod::kHour, 1, now, clock.utc_offset).front().start_unix_ms};
+                  SpendBuckets(SpendPeriod::kHour, 1, now, clock.utc_offset).front().start_unix_ms,
+                  scope != nullptr ? scope->root() : std::string()};
     const std::lock_guard<std::mutex> lock(mu_);
     if (key_ != key) {
-        int skipped = 0;
-        const auto turns = AllStoredTurns(store, skipped);
-        report_ = AggregateSpend(turns, period, count, now, clock.utc_offset,
+        const StoredTurns stored = CollectStoredTurns(store, scope);
+        report_ = AggregateSpend(stored.turns, period, count, now, clock.utc_offset,
                                  [&rates](const std::string& model) { return rates.Resolve(model); });
-        report_.skipped_sessions = skipped;
-        key_ = key;
+        report_.skipped_sessions = stored.skipped_sessions;
+        report_.project = key.project;
+        // A report that missed older histories' projects is answered, not
+        // kept: the next poll retries the listing.
+        if (scope == nullptr || scope->complete()) {
+            key_ = key;
+        } else {
+            key_.reset();
+        }
     }
     return report_;
 }

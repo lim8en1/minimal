@@ -14,6 +14,9 @@ namespace minimal::client::cost_view {
 namespace {
 
 constexpr char kStatePeriodKey[] = "period";
+constexpr char kStateScopeKey[] = "scope";
+constexpr char kScopeProject[] = "project";
+constexpr char kScopeAll[] = "all";
 
 }  // namespace
 
@@ -21,14 +24,18 @@ SpendPanelView::SpendPanelView(std::shared_ptr<SpendFeed> feed, plugins::HostUi*
     : feed_(std::move(feed)), ui_(ui),
       spec_{"cost.panel", "spend", plugins::ViewPlacement::Panel, "alt+u"} {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
-    // Tab cycles hour -> day -> week -> month; it reaches here only while the
-    // panel holds focus. Every other event falls through.
+    // Tab cycles hour -> day -> week -> month and `p` flips the scope; they
+    // reach here only while the panel holds focus. Every other event falls
+    // through -- `p` too when there is no project to scope to.
     component_ = ftxui::CatchEvent(std::move(body), [this](const ftxui::Event& event) {
-        if (event != ftxui::Event::Tab) return false;
-        *period_ = NextSpendPeriod(*period_);
-        if (ui_ != nullptr) {
-            (void)ui_->SaveState(nlohmann::json{{kStatePeriodKey, SpendPeriodName(*period_)}});
+        if (event == ftxui::Event::Tab) {
+            *period_ = NextSpendPeriod(*period_);
+        } else if (event == ftxui::Event::Character('p') && !feed_->project().empty()) {
+            *scope_ = *scope_ == SpendScope::kAll ? SpendScope::kProject : SpendScope::kAll;
+        } else {
+            return false;
         }
+        SaveChoices();
         return true;
     });
 }
@@ -39,12 +46,24 @@ ftxui::Component SpendPanelView::component() { return component_; }
 
 void SpendPanelView::OnTheme(const Theme& theme) { theme_ = theme; }
 
+void SpendPanelView::SaveChoices() const {
+    if (ui_ == nullptr) return;
+    (void)ui_->SaveState(nlohmann::json{
+        {kStatePeriodKey, SpendPeriodName(*period_)},
+        {kStateScopeKey, *scope_ == SpendScope::kProject ? kScopeProject : kScopeAll}});
+}
+
 void SpendPanelView::OnShow() const {
     if (!*restored_ && ui_ != nullptr) {
         const nlohmann::json state = ui_->LoadState();
         if (state.is_object()) {
             if (const auto period = ParseSpendPeriod(SafeValue<std::string>(state, kStatePeriodKey, ""))) {
                 *period_ = *period;
+            }
+            // A kept project scope only applies while there is a project.
+            if (SafeValue<std::string>(state, kStateScopeKey, "") == kScopeProject &&
+                !feed_->project().empty()) {
+                *scope_ = SpendScope::kProject;
             }
         }
     }
@@ -57,18 +76,36 @@ ftxui::Color SpendPanelView::ColorFor(const char* role) const { return theme_.Co
 ftxui::Element SpendPanelView::RenderBody() const {
     using namespace ftxui;
     const SpendPeriod period = *period_;
+    const bool project = *scope_ == SpendScope::kProject;
+    const bool can_scope = !feed_->project().empty();
+    // The scope is named only when narrowed: "every session" is the default
+    // and a side panel has no width to spare.
     auto header = hbox({
-        text(std::string(" spend · by ") + SpendPeriodName(period)) |
+        text(std::string(" spend · ") + (project ? "project · " : "") + "by " +
+             SpendPeriodName(period)) |
             color(ColorFor("syntax_function")),
-        text(" (tab: hour/day/week/month)") | color(ColorFor("system_message")),
+        text(std::string(" (tab: period") + (can_scope ? (project ? " · p: all" : " · p: project")
+                                                       : "") +
+             ")") |
+            color(ColorFor("system_message")),
     });
 
-    const SpendFeed::View view = feed_->Get(period);
+    const SpendFeed::View view = feed_->Get({period, *scope_});
     // The report falls due with no event to draw a frame: ask for one then.
     // Zero means a fetch is under way, and its landing asks for the frame.
     if (ui_ != nullptr && view.due_in.count() > 0) ui_->RequestRedrawAfter(view.due_in);
 
     Elements rows;
+    // Which tree the figures cover -- the client's cwd may be a sub-directory
+    // the operator did not think of as "the project". Above the fetch and
+    // failure notices too, so the scope is never unlabelled. The server's
+    // echo once a report is in: the directory it matched, symlinks resolved.
+    if (project) {
+        const std::string shown = view.snapshot != nullptr && !view.snapshot->project.empty()
+                                      ? view.snapshot->project
+                                      : feed_->project();
+        rows.push_back(text(" " + shown) | color(ColorFor("muted")));
+    }
     if (view.snapshot == nullptr) {
         rows.push_back(view.failed
                            ? text(" cost-tracker unavailable; retrying") | color(ColorFor("error"))

@@ -458,8 +458,8 @@ TEST_CASE("rate resolution is config > fetched sources in list order > bundled",
 
 TEST_CASE("the store round-trips history and pins the parent", "[cost_tracker]") {
     Harness harness;
-    harness.store.AppendTurn("s1", "root", Turn("m1", 10, 5, 2, 1, true));
-    harness.store.AppendTurn("s1", "root", Turn("m1", 0, 0, 0, 0, false));
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 10, 5, 2, 1, true));
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 0, 0, 0, 0, false));
 
     const auto history = harness.store.Load("s1");
     CHECK(history.parent_session_id == "root");
@@ -470,7 +470,7 @@ TEST_CASE("the store round-trips history and pins the parent", "[cost_tracker]")
 
     // The parent is pinned by the first turn: SessionInfo repeats it, and the
     // blob must not flip-flop if a later payload ever carried a different one.
-    harness.store.AppendTurn("s1", "different", Turn("m1", 1, 1));
+    harness.store.AppendTurn("s1", "different", "", Turn("m1", 1, 1));
     CHECK(harness.store.Load("s1").parent_session_id == "root");
 
     const auto ids = harness.store.SessionIds();
@@ -486,7 +486,7 @@ TEST_CASE("the store degrades with null storage and throws on corruption",
     CHECK(!orphan.available());
     // A no-op append, not a crash: recording must survive a host without the
     // storage seam.
-    orphan.AppendTurn("s1", "", Turn("m", 1, 1));
+    orphan.AppendTurn("s1", "", "", Turn("m", 1, 1));
     CHECK(orphan.Load("s1").turns.empty());
     CHECK(orphan.SessionIds().empty());
     CHECK(!orphan.GetFetchedRates("litellm"));
@@ -515,7 +515,7 @@ TEST_CASE("negative token counts in a stored blob clamp to zero on decode",
 TEST_CASE("AppendTurn refuses an empty session id instead of storing under a degenerate key",
           "[cost_tracker][invariant]") {
     Harness harness;
-    CHECK_THROWS_AS(harness.store.AppendTurn("", "", Turn("m", 1, 1)), std::runtime_error);
+    CHECK_THROWS_AS(harness.store.AppendTurn("", "", "", Turn("m", 1, 1)), std::runtime_error);
     CHECK(harness.store.SessionIds().empty());
 }
 
@@ -526,6 +526,7 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
     agent::SessionInfo info;
     info.session_id = "s1";
     info.parent_session_id = "root";
+    info.project_root = "/work/repo";
 
     agent::TurnSummary good;
     good.model = "gpt-4o";
@@ -540,6 +541,7 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
 
     const auto history = harness.store.Load("s1");
     REQUIRE(history.parent_session_id == "root");
+    CHECK(history.project_root == "/work/repo");   // forwarded for project scopes
     REQUIRE(history.turns.size() == 2);
     CHECK(history.turns[0].model == "gpt-4o");
     CHECK(history.turns[0].usage.input_tokens == 100);
@@ -601,9 +603,9 @@ TEST_CASE("a turn with any unreported round prices as unreported", "[cost_tracke
 TEST_CASE("turn records carry transcript seq bounds; old blobs decode with the sentinel",
           "[cost_tracker]") {
     Harness harness;
-    harness.store.AppendTurn("s1", "root", Turn("m1", 10, 5, 0, 0, true, /*first_seq=*/1,
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 10, 5, 0, 0, true, /*first_seq=*/1,
                                                 /*last_seq=*/1));
-    harness.store.AppendTurn("s1", "root", Turn("m1", 1, 1, 0, 0, true, 3, 5));
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 1, 1, 0, 0, true, 3, 5));
 
     const auto history = harness.store.Load("s1");
     REQUIRE(history.turns.size() == 2);
@@ -739,8 +741,8 @@ TEST_CASE("/cost reports a session's totals and its unpriced turns",
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("s1", "", Turn("m1", 1000000, 500000));
-    harness.store.AppendTurn("s1", "", Turn("mystery", 1, 1));
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 500000));
+    harness.store.AppendTurn("s1", "", "", Turn("mystery", 1, 1));
 
     testing::CommandFixture fixture;
     fixture.registry.Register(
@@ -873,9 +875,9 @@ TEST_CASE("/cost all lists every session with subagents adjacent to their parent
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("child", "root1", Turn("m1", 1000000, 0));
-    harness.store.AppendTurn("root1", "", Turn("m1", 2000000, 0));
-    harness.store.AppendTurn("root2", "", Turn("m1", 3000000, 0));
+    harness.store.AppendTurn("child", "root1", "", Turn("m1", 1000000, 0));
+    harness.store.AppendTurn("root1", "", "", Turn("m1", 2000000, 0));
+    harness.store.AppendTurn("root2", "", "", Turn("m1", 3000000, 0));
 
     testing::CommandFixture fixture;
     fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates));
@@ -908,10 +910,10 @@ TEST_CASE("/cost all interleaves subagents with MULTIPLE roots, not grouped by p
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("zroot", "", Turn("m1", 5000000, 0));       // $10
-    harness.store.AppendTurn("zchild", "zroot", Turn("m1", 500000, 0));  // $1
-    harness.store.AppendTurn("aroot", "", Turn("m1", 500000, 0));        // $1
-    harness.store.AppendTurn("achild", "aroot", Turn("m1", 500000, 0));  // $1
+    harness.store.AppendTurn("zroot", "", "", Turn("m1", 5000000, 0));       // $10
+    harness.store.AppendTurn("zchild", "zroot", "", Turn("m1", 500000, 0));  // $1
+    harness.store.AppendTurn("aroot", "", "", Turn("m1", 500000, 0));        // $1
+    harness.store.AppendTurn("achild", "aroot", "", Turn("m1", 500000, 0));  // $1
 
     testing::CommandFixture fixture;
     fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates));
@@ -939,7 +941,7 @@ TEST_CASE("the .rpc service answers totals, list and malformed calls",
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("s1", "root", Turn("m1", 1000000, 500000));
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 1000000, 500000));
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
 
@@ -1064,10 +1066,10 @@ TEST_CASE("the .rpc totals roll up the whole subagent subtree and the live round
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("root", "", Turn("m1", 1000000, 0));    // $2
-    harness.store.AppendTurn("child", "root", Turn("m1", 500000, 0));    // $1
-    harness.store.AppendTurn("grandchild", "child", Turn("m1", 250000, 0));  // $0.50
-    harness.store.AppendTurn("other", "", Turn("m1", 1000000, 0));   // must NOT merge
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 0));    // $2
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 500000, 0));    // $1
+    harness.store.AppendTurn("grandchild", "child", "", Turn("m1", 250000, 0));  // $0.50
+    harness.store.AppendTurn("other", "", "", Turn("m1", 1000000, 0));   // must NOT merge
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
 
@@ -1111,7 +1113,7 @@ TEST_CASE("the tracking service reads the same store, degrading to nullopt",
     CostTrackingServiceImpl service(harness.store, rates);
 
     CHECK(!service.Totals("s1"));
-    harness.store.AppendTurn("s1", "", Turn("m1", 1000000, 0));
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 0));
     const auto totals = service.Totals("s1");
     REQUIRE(totals);
     CHECK(totals->total_cost == 2.0);
@@ -1160,7 +1162,7 @@ TEST_CASE("a failed rates fetch keeps the old table", "[cost_tracker]") {
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("s1", "", Turn("m1", 1000000, 0));
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 0));
 
     // Unroutable ports for BOTH sources: every fetch entry point (the startup
     // auto-refresh, `minimal plugin call`, the .rpc method) must fail cleanly
@@ -1207,7 +1209,7 @@ TEST_CASE("one snapshot fetching successfully still refreshes the table when the
     RateSources sources;
     sources.fetched_sources = settings.RateSourceNames();
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("s1", "", Turn("only-litellm", 1000000, 0));
+    harness.store.AppendTurn("s1", "", "", Turn("only-litellm", 1000000, 0));
 
     const auto outcome = FetchAndUpdateRates(settings, harness.store, rates);
     CHECK(outcome.ok);                       // partial success is still success
@@ -1492,9 +1494,9 @@ bool WaitUntil(Pred&& pred, std::chrono::milliseconds timeout = std::chrono::sec
 TEST_CASE("the session index walks subtrees and ancestors, learning edges live",
           "[cost_tracker]") {
     Harness harness;
-    harness.store.AppendTurn("root", "", Turn("m1", 1, 0));
-    harness.store.AppendTurn("child", "root", Turn("m1", 1, 0));
-    harness.store.AppendTurn("other", "", Turn("m1", 1, 0));
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1, 0));
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 1, 0));
+    harness.store.AppendTurn("other", "", "", Turn("m1", 1, 0));
 
     CHECK(harness.index.Subtree("root") == std::vector<std::string>{"root", "child"});
     CHECK(harness.index.Ancestors("child") == std::vector<std::string>{"root"});
@@ -1520,7 +1522,7 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("root", "", Turn("m1", 1000000, 0));    // $2
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 0));    // $2
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,
@@ -1564,7 +1566,7 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
 TEST_CASE("a rewound-away session pushes turns:0, not its old figure", "[cost_tracker][rpc]") {
     Harness harness;
     RateTable rates(RateSources{}, &harness.storage);
-    harness.store.AppendTurn("s1", "", Turn("m1", 1000, 0, 0, 0, true, 5, 6));
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000, 0, 0, 0, true, 5, 6));
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,
@@ -1588,7 +1590,7 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the totals strea
     RateSources sources;
     sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
     RateTable rates(sources, &harness.storage);
-    harness.store.AppendTurn("s1", "root", Turn("m1", 1000000, 500000));
+    harness.store.AppendTurn("s1", "root", "", Turn("m1", 1000000, 500000));
     CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
                            harness.index);
     TotalsHub hub(harness.index,

@@ -93,6 +93,8 @@ public:
         return std::move(result.response);
     }
 
+    std::string ProjectRoot() const override { return CurrentProjectRootOrEmpty(); }
+
     std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string* error) override {
         if (client_ == nullptr) {
             if (error != nullptr) *error = "not connected to a server";

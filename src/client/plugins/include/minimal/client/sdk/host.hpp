@@ -280,6 +280,14 @@ public:
     // there is one. Blocking, like ListModels.
     virtual std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string* error) = 0;
 
+    // This client's project directory: the client's working directory, the
+    // root NEW sessions are created with and ListSessions/ListAgentPresets
+    // scope to. A resumed session keeps the root it was created with, which
+    // may differ. "" when unknown -- a deleted cwd, or a host without one.
+    // Cheap and non-blocking: no server call, so known even while
+    // disconnected.
+    virtual std::string ProjectRoot() const { return {}; }
+
     // One page of the stored sessions -- this client's project's, or every
     // project's -- newest first, top-level only. `before_*` is the keyset
     // cursor (the last row of the previous page; unset = the first page).

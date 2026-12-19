@@ -314,6 +314,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/cost_observer.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/cost_command.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/spend.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/project_scope.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/rates_fetch.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/rates_refresh.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/cost_tracking_service_impl.cpp"
@@ -365,6 +366,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # registers into ctest from there, still linking minimal::test_support.
     cost_tracker_test.cpp
     cost_tracker_spend_test.cpp
+    cost_tracker_project_test.cpp
     hooks_config_test.cpp
     hook_dispatcher_test.cpp
     hooks_tool_executor_test.cpp
