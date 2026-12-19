@@ -49,6 +49,13 @@ TEST_CASE("Theme rejects malformed colors, naming the role") {
                       Catch::Matchers::ContainsSubstring("malformed JSON"));
     CHECK_THROWS_WITH(Theme::Parse(R"({"name": "x"})", ColorDepth::Truecolor),
                       Catch::Matchers::ContainsSubstring("colors"));
+    // The wrong SHAPE is a runtime_error too (what Theme::Load catches),
+    // never a json::type_error escaping it.
+    CHECK_THROWS_AS(Theme::Parse(R"([1, 2])", ColorDepth::Truecolor), std::runtime_error);
+    CHECK_THROWS_AS(Theme::Parse(R"({"name": 7, "colors": {}})", ColorDepth::Truecolor),
+                    std::runtime_error);
+    CHECK_THROWS_WITH(Theme::Parse(R"({"name": 7, "colors": {}})", ColorDepth::Truecolor),
+                      Catch::Matchers::ContainsSubstring("name"));
 }
 
 TEST_CASE("Theme::Load reads <dir>/<name>.json and reports the path on failure") {

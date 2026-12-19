@@ -97,6 +97,15 @@ TEST_CASE("form rows: top-level fields first, then groups; set, default, pending
     CHECK(client::NextFieldRow(rows, 0, -1) == 0);
 }
 
+TEST_CASE("form rows: a schema that is not an object has no rows, and does not throw",
+          "[schema_form]") {
+    json describe = kDescribe;
+    describe["schema"] = json::array();
+    std::vector<client::FormRow> rows;
+    CHECK_NOTHROW(rows = client::BuildFormRows(describe));
+    CHECK(rows.empty());
+}
+
 TEST_CASE("form rows carry why a field is unused, and the form says it", "[schema_form]") {
     json describe = kDescribe;
     describe["unused"] = {{"net.api_key", "mode is slow"}};

@@ -140,6 +140,12 @@ Theme Theme::Parse(std::string_view json, ColorDepth depth,
     static std::atomic<uint64_t> next_epoch{1};
     theme.epoch_ = next_epoch.fetch_add(1, std::memory_order_relaxed);
     theme.depth_ = depth;
+    // Shape first: json::value() throws type_error (not the runtime_error
+    // Theme::Load catches) on a non-object document or a non-string name.
+    if (!doc.is_object()) throw std::runtime_error("theme: not a JSON object");
+    if (doc.contains("name") && !doc.at("name").is_string()) {
+        throw std::runtime_error("theme: \"name\" must be a string");
+    }
     theme.name_ = doc.value("name", std::string{});
     if (!doc.contains("colors") || !doc.at("colors").is_object()) {
         throw std::runtime_error("theme '" + theme.name_ + "': no \"colors\" object");
