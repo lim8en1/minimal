@@ -1054,9 +1054,17 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             report.notes.push_back("permissions.json was kept because of the errors above; fix "
                                    "them and run --migrate-config again");
         } else {
-            std::filesystem::rename(permissions_path, permissions_path.string() + kBackupSuffix,
-                                    ec);
-            if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
+            // Backup()'s rule: an earlier run's backup is the user's ORIGINAL
+            // file and is never replaced. This file's rules are carried over
+            // now, so with that backup present it is simply retired.
+            const std::filesystem::path backup = permissions_path.string() + kBackupSuffix;
+            if (std::filesystem::exists(backup, ec)) {
+                std::filesystem::remove(permissions_path, ec);
+                if (ec) report.errors.push_back("cannot remove permissions.json: " + ec.message());
+            } else {
+                std::filesystem::rename(permissions_path, backup, ec);
+                if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
+            }
         }
     }
     return report;

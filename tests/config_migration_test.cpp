@@ -312,6 +312,27 @@ TEST_CASE("a migration with errors keeps permissions.json for the re-run", "[con
     CHECK(common::ReadFile(plan_backup).contents == original_plan);
 }
 
+TEST_CASE("retiring a re-created permissions.json keeps the original backup",
+          "[config_migration][regression]") {
+    // The bug: the retirement renamed over an existing .pre-migrate, the
+    // user's original file, which Backup() otherwise never replaces.
+    testing::TempDir config;
+    CopyTree(kData / "old", config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+    const auto backup = config.path() / "permissions.json.pre-migrate";
+    REQUIRE(std::filesystem::exists(backup));
+    const std::string original = common::ReadFile(backup).contents;
+
+    WriteFile(config.path() / "permissions.json", "{}");
+    const auto rerun = startup::MigrateConfig(config.path(), models, false);
+    CHECK(rerun.errors.empty());
+    CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
+    CHECK(common::ReadFile(backup).contents == original);
+}
+
 TEST_CASE("an empty permissions.json still keeps learned skills denied", "[config_migration]") {
     // No `plugins.skills` meant no learned skill loads; `{}` says it as much
     // as a file with other keys does.
