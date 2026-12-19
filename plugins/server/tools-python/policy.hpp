@@ -54,7 +54,8 @@ inline constexpr std::chrono::milliseconds kStreamOwedBudget{500};
 inline constexpr std::size_t kMinProtocolLineBytes = 64 * common::kMiB;
 inline constexpr std::size_t kProtocolFieldSlackChars = 64;
 inline constexpr std::size_t kProtocolEnvelopeBytes = 64 * common::kKiB;
-// Completed background requests python_output can still see.
+// Completed background requests python_output can still see. Each entry keeps
+// its capped stdout capture, so the ring retains up to this many captures.
 inline constexpr std::size_t kFinishedRing = 8;
 
 // --- tool surface ------------------------------------------------------------------

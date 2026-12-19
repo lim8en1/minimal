@@ -574,7 +574,7 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
         const auto now = std::chrono::steady_clock::now();
         const double seconds =
             p->running_since ? std::chrono::duration<double>(now - *p->running_since).count() : 0.0;
-        finished_.push_back(FinishedEntry{p->id, p->outcome, seconds});
+        finished_.push_back(FinishedEntry{p->id, p->outcome.ok, p->outcome.stdout_text, seconds});
         if (finished_.size() > kFinishedRing) finished_.pop_front();
         if (!overshoot.empty()) AttributeStreamLocked(overshoot);
     }
@@ -783,7 +783,7 @@ std::vector<TaskStatus> Interpreter::TaskStatuses() {
         TaskStatus ts;
         ts.id = f.id;
         ts.state = TaskStatus::State::kFinished;
-        ts.ok = f.outcome.ok;
+        ts.ok = f.ok;
         ts.seconds = f.seconds;
         out.push_back(std::move(ts));
     }
@@ -804,11 +804,11 @@ OutputRead Interpreter::ReadTaskOutput(const std::string& id, std::uint64_t offs
         out.found = true;
         out.finished = true;
         auto& s = out.slice;
-        s.total = f.outcome.stdout_text.size();
+        s.total = f.stdout_text.size();
         if (offset < s.total) {
             const auto end = std::min(offset + static_cast<std::uint64_t>(length), s.total);
-            s.text = f.outcome.stdout_text.substr(static_cast<std::size_t>(offset),
-                                                  static_cast<std::size_t>(end - offset));
+            s.text = f.stdout_text.substr(static_cast<std::size_t>(offset),
+                                          static_cast<std::size_t>(end - offset));
             s.next = end;
         } else {
             s.next = s.total;
