@@ -125,12 +125,14 @@ public:
 
     void SetMaxMessages(int max_messages) { max_messages_ = max_messages; }
 
-    // See SessionState::ApplyScrollbackPage. Resolves the refresh attempt
-    // (refresh_seq) and ends any failure streak.
-    Coverage ApplyPage(const v1::GetMessagesResponse& resp, bool delta);
+    // See SessionState::ApplyScrollbackPage. Ends any failure streak, and
+    // resolves the refresh attempt (refresh_seq) when `newest` -- only a
+    // newest-slice fetch is what the frame's refresh latch waits on.
+    Coverage ApplyPage(const v1::GetMessagesResponse& resp, bool delta, bool newest = true);
     // See SessionState::OnSessionRewound: trims the window (and compactions)
     // to the active transcript, or clears it for a redo; drops the echoes;
-    // resolves the refresh attempt and bumps the rewind epoch.
+    // bumps the rewind epoch. Resolves no refresh: the fetch in flight
+    // across it resolves itself (DiscardStale).
     void Rewind(std::int64_t truncated_to_seq, std::int64_t active_last_seq);
     void MergeCompaction(const v1::CompactionEvent& evt);
 
@@ -146,11 +148,11 @@ public:
     const std::vector<PendingUserMessage>& echoes() const { return echoes_; }
 
     // --- refresh bookkeeping ---
-    // A failed attempt: resolves it and extends the streak; returns the
-    // streak's length.
-    int NoteFailure();
+    // A failed attempt: extends the streak (returned) and, for a newest
+    // fetch, resolves it.
+    int NoteFailure(bool newest = true);
     // A superseded response (a rewind landed while it was in flight).
-    void DiscardStale();
+    void DiscardStale(bool newest = true);
     std::uint64_t refresh_seq() const { return refresh_seq_; }
     bool refresh_succeeded() const { return refresh_succeeded_; }
     std::uint64_t rewind_epoch() const { return rewind_epoch_; }

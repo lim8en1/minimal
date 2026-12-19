@@ -281,8 +281,10 @@ public:
         // flag can.
         bool turn_ended = false;
 
-        // Bumped by every RESOLVED async scrollback-refresh attempt (success
-        // OR failure) -- see AppState::RequestScrollback / rpc_queue.hpp. A
+        // Bumped by every RESOLVED async newest-slice refresh attempt (success
+        // OR failure) -- see AppState::RequestScrollback / rpc_queue.hpp.
+        // Load-older pages and rewinds do not move it: they are not the fetch
+        // the frame's refresh latch waits on. A
         // successful apply also bumps transcript_version, but a FAILED fetch
         // does not touch it at all -- so a frame that only watched
         // transcript_version to learn "my outstanding request resolved"
@@ -522,7 +524,8 @@ public:
     // window, and this response no longer describes it. Deliberately not
     // NoteRefreshFailed: nothing failed, the fetch was just superseded, and
     // that path's failure-streak notice would be spurious here.
-    void DiscardStaleScrollbackPage();
+    // `newest`: see ApplyScrollbackPage.
+    void DiscardStaleScrollbackPage(bool newest = true);
 
     // The session's stream ended (server closed it / session terminated) --
     // the real "Done" (✓) signal, distinct from a turn merely completing.
@@ -595,7 +598,11 @@ public:
     // merges onto the window's newest end instead of replacing it, and
     // has_more ("more newer rows") never touches the load-older affordance.
     // A non-delta (newest-page) apply keeps its replace semantics.
-    void ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool delta = false);
+    // `newest` is false for a load-older page: it resolves the load-older
+    // latch, never the frame's refresh latch (Snapshot::refresh_seq), which
+    // waits on the newest-slice fetch alone.
+    void ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool delta = false,
+                             bool newest = true);
     bool CanLoadMore() const;
 
     // The window's NEWEST seq (descending window: front), or -1 when nothing
@@ -652,7 +659,9 @@ public:
     // and before this the client retried forever with no user-visible
     // symptom. Retrying itself stays the frame pass's job (its backoff is
     // untouched); the notice only ends the silence.
-    void NoteRefreshFailed(const std::string& reason = {});
+    // `newest`: see ApplyScrollbackPage (an older page's failure extends the
+    // streak but resolves no refresh).
+    void NoteRefreshFailed(const std::string& reason = {}, bool newest = true);
 
 private:
     void MaybeGoIdleLocked();   // mtx_ held by caller
