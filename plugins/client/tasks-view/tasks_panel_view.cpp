@@ -9,9 +9,10 @@
 namespace minimal::tasks_view {
 
 TasksPanelView::TasksPanelView(std::shared_ptr<TasksFeed> feed, plugins::FocusProvider* focus,
-                               plugins::HostUi* ui)
+                               plugins::HostUi* ui, std::chrono::milliseconds unavailable_after)
     : feed_(std::move(feed)), focus_(focus), ui_(ui),
-      spec_{"tasks.panel", "tasks", plugins::ViewPlacement::Panel, "alt+r"} {
+      spec_{"tasks.panel", "tasks", plugins::ViewPlacement::Panel, "alt+r"},
+      unavailable_after_(unavailable_after) {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
     // Tab flips FOCUSED <-> SUMMARY; it reaches here only while the panel
     // holds focus. Every other event falls through.
@@ -50,6 +51,22 @@ ftxui::Element TasksPanelView::StateGlyph(const Task& task) const {
     return text("  ");
 }
 
+// "fetching…" while a first answer may still come, then -- the server's
+// tasks plugin disabled, say, or its stream failing -- that it is not
+// answering: "fetching" forever could not be told from loading.
+ftxui::Element TasksPanelView::Unfetched(const std::string& session_id) const {
+    const auto now = std::chrono::steady_clock::now();
+    if (session_id != unfetched_session_) {
+        unfetched_session_ = session_id;
+        unfetched_since_ = now;
+    }
+    if (now - unfetched_since_ < unavailable_after_) {
+        return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
+    }
+    return ftxui::paragraph(" no answer from the server's tasks plugin (is it enabled?)") |
+           ftxui::color(ColorFor("error"));
+}
+
 ftxui::Element TasksPanelView::StaleMarker() const {
     return ftxui::text(" (stale; reconnecting)") | ftxui::color(ColorFor("error"));
 }
@@ -65,7 +82,7 @@ ftxui::Element TasksPanelView::FocusedSurface(bool& any_running) const {
     }
     const TasksFeed::SessionSnapshot snapshot = feed_->Session(session_id);
     if (!snapshot.known) {
-        rows.push_back(text(" fetching…") | color(ColorFor("system_message")));
+        rows.push_back(Unfetched(session_id));
         return vbox(std::move(rows));
     }
     if (snapshot.stale) rows.push_back(StaleMarker());
