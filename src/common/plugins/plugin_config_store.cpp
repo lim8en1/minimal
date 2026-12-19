@@ -296,9 +296,18 @@ std::string WritePluginConfigFile(const std::filesystem::path& path, const json&
     }
     std::filesystem::create_directories(path.parent_path(), ec);
     if (ec) return "could not create " + path.parent_path().string() + ": " + ec.message();
-    // Owner-only when created: a secret field may hold a literal key (only a
-    // "secret:"/"env:" reference is safe to share). An existing file keeps the
-    // mode its owner gave it.
+    // Owner-only: a secret field may hold a literal key (only a "secret:"/
+    // "env:" reference is safe to share). write_file gives that to a new file
+    // and keeps an existing file's mode -- so a hand-made 0644 file would
+    // carry the key this write puts in it to every local user. Narrow it
+    // first, before the key is in it; owner bits are left as they were.
+    constexpr auto kNotOwner = std::filesystem::perms::group_all | std::filesystem::perms::others_all;
+    if (const auto status = std::filesystem::status(path, ec);
+        !ec && std::filesystem::is_regular_file(status) &&
+        (status.permissions() & kNotOwner) != std::filesystem::perms::none) {
+        std::filesystem::permissions(path, kNotOwner, std::filesystem::perm_options::remove, ec);
+        if (ec) return "could not make " + path.string() + " owner-only: " + ec.message();
+    }
     const WriteOutcome outcome =
         write_file(path, config.dump(2) + "\n",
                    std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);

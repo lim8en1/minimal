@@ -194,6 +194,22 @@ TEST_CASE("the file: missing reads as {}, an empty config removes it", "[plugin_
                       "plugins.d/sample.json: must be a JSON object");
 }
 
+TEST_CASE("writing an existing group/other-readable plugins.d file makes it owner-only",
+          "[plugin_config_store][regression]") {
+    // A hand-made 0644 file used to keep its mode, so a literal key written
+    // by `minimal plugin set` was readable by every local user.
+    TempDir dir;
+    const auto path = dir.path() / "sample.json";
+    std::ofstream(path) << "{}";
+    namespace fs = std::filesystem;
+    fs::permissions(path,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+                        fs::perms::others_read,
+                    fs::perm_options::replace);
+    CHECK(common::WritePluginConfigFile(path, json{{"api_key", "sk-live-1"}}).empty());
+    CHECK(fs::status(path).permissions() == (fs::perms::owner_read | fs::perms::owner_write));
+}
+
 // --- the CLI, through the real server binary ---------------------------------
 
 namespace {
