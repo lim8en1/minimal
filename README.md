@@ -1,6 +1,9 @@
-<p align="center"><img src="docs/assets/logo.svg" width="96" alt=""></p>
-
-# minimal
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
+    <img src="docs/assets/wordmark-light.svg" alt="minimal" width="420">
+  </picture>
+</p>
 
 An extensible, plugin-based agent harness: the program around a model that
 runs the turn loop, sessions, tools and provider calls. It is general-purpose
