@@ -120,10 +120,13 @@ int DigitWidth(std::size_t n) { return static_cast<int>(std::to_string(n).size()
 std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::size_t index,
                                           std::size_t name_cap) {
     const std::string prefix = std::to_string(index) + " ";
-    std::string label = prefix + TruncateUtf8Columns(tab.display_name, name_cap);
+    // The name is a session's (a /rename, a titler's): a newline in it would
+    // turn the one-row bar into two.
+    const std::string name = StripControlChars(tab.display_name);
+    std::string label = prefix + TruncateUtf8Columns(name, name_cap);
     int width = DigitWidth(index) + 1 +
                 std::min<int>(static_cast<int>(name_cap),
-                              static_cast<int>(Utf8ColumnWidth(tab.display_name)));
+                              static_cast<int>(Utf8ColumnWidth(name)));
     if (tab.attention) {
         label += ' ';
         width += 2;  // the separating space plus the glyph itself
