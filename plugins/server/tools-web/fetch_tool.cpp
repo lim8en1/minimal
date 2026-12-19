@@ -135,15 +135,30 @@ public:
                              : "";
         }
 
+        // timeout_ms bounds the whole fetch, redirects included: set per hop,
+        // a chain ran up to (max_redirects + 1) x timeout_ms. Each hop gets
+        // what is left of one deadline.
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(settings->fetch_timeout_ms);
         for (int hop = 0; hop <= settings->fetch_max_redirects; ++hop) {
             if (ctx.is_cancelled && ctx.is_cancelled()) return Error("web_fetch: cancelled");
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (remaining.count() <= 0) {
+                return Error("web_fetch: timed out after " +
+                             std::to_string(settings->fetch_timeout_ms) +
+                             " ms (redirects included)");
+            }
 
             const UrlCheck check = CheckUrl(url, settings->fetch_allow_private_hosts);
             if (!check.ok) return Error("web_fetch: refused (" + check.reason + ")");
 
             net::HttpRequest request;
             request.url = url;
-            request.request_timeout = std::chrono::milliseconds(settings->fetch_timeout_ms);
+            request.request_timeout = remaining;
+            // Polled during the transfer: a cancelled turn stops a slow hop
+            // mid-flight instead of waiting out its timeout.
+            request.should_abort = [&ctx] { return ctx.is_cancelled && ctx.is_cancelled(); };
             // The check just resolved this hop's host; pin the connection to
             // the addresses it vetted so libcurl's connect-time resolution
             // cannot pick a different one (rebinding TOCTOU). Empty when the
