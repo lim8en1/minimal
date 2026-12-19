@@ -111,6 +111,7 @@ std::string UsageText() {
            "                              connect to a server of a different build\n"
            "                              instead of refusing\n"
            "      --version\n"
+           "  -h, --help\n"
            "\n"
            "A typical scripting loop captures the session id a headless run prints:\n"
            "  id=$(minimal -p \"task\" --output-format jsonl | head -1 | jq -r .session_id)\n"
