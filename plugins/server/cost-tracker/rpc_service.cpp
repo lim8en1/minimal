@@ -29,11 +29,11 @@ nlohmann::json ParsePayload(std::string_view json_payload, bool& ok, std::string
     return payload;
 }
 
-// The optional "project" member: nullopt when absent, "" in `error` when
-// present and usable.
+// The optional "project" member of list and spend: nullopt when absent or
+// null (unscoped); `error` set, and nullopt, when it cannot scope a report.
 std::optional<std::string> ParseProject(const nlohmann::json& payload, std::string& error) {
     const auto it = payload.find("project");
-    if (it == payload.end()) return std::nullopt;
+    if (it == payload.end() || it->is_null()) return std::nullopt;
     if (!it->is_string()) {
         error = "\"project\" is a directory path string";
         return std::nullopt;
@@ -215,15 +215,19 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
         return reply;
     }
 
-    std::string project_error;
-    const auto project = ParseProject(payload, project_error);
-    if (!project_error.empty()) {
-        reply.ok = false;
-        reply.error = project_error;
-        return reply;
-    }
+    // list and spend only: no other method reads the member, so none fails
+    // on it.
     std::optional<ProjectScope> scope;
-    if (project) scope.emplace(*project, stored_projects_);
+    if (method == "list" || method == "spend") {
+        std::string project_error;
+        const auto project = ParseProject(payload, project_error);
+        if (!project_error.empty()) {
+            reply.ok = false;
+            reply.error = project_error;
+            return reply;
+        }
+        if (project) scope.emplace(*project, stored_projects_);
+    }
 
     if (method == "list") {
         // The try lives INSIDE the loop: one corrupt blob used to abort the

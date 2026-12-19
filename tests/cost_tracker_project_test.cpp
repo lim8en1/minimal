@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -18,7 +20,9 @@
 #include "cost_command.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
+#include "minimal/agent/session_support_service.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "project_scope.hpp"
 #include "spend.hpp"
 #include "temp_dir.hpp"
@@ -65,6 +69,44 @@ struct Harness {
                         return sources;
                     }(),
                     &storage};
+};
+
+std::shared_ptr<const ProjectMap> Projects(ProjectMap projects) {
+    return std::make_shared<const ProjectMap>(std::move(projects));
+}
+
+agent::SessionListing Listing(std::string id, std::string root) {
+    agent::SessionListing listing;
+    listing.session_id = std::move(id);
+    listing.project_root = std::move(root);
+    return listing;
+}
+
+// The one core seam the database lookup uses: ListSessions. Everything else
+// is unreachable from it.
+class ListingSupport final : public agent::SessionSupportService {
+public:
+    std::vector<agent::SessionListing> listing;
+    bool fail = false;
+    int calls = 0;
+    agent::SessionListQuery last_query;
+
+    std::vector<agent::SessionListing> ListSessions(const agent::SessionListQuery& query) override {
+        ++calls;
+        last_query = query;
+        if (fail) throw std::runtime_error("database is locked");
+        return listing;
+    }
+    std::optional<agent::SessionLlm> LlmForSession(const std::string&) override {
+        return std::nullopt;
+    }
+    std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override {
+        return std::nullopt;
+    }
+    std::shared_ptr<const session::SessionReader> HistoryFor(const std::string&) override {
+        return nullptr;
+    }
+    bool RenameSession(const std::string&, const std::string&) override { return false; }
 };
 
 // A blob as the store wrote it before project_root existed.
@@ -120,11 +162,13 @@ TEST_CASE("a project scope asks the session database once, and only for old blob
     int asked = 0;
     ProjectScope scope("/work/repo", [&asked] {
         ++asked;
-        return std::unordered_map<std::string, std::string>{{"old", "/work/repo/sub"}};
+        return Projects({{"old", "/work/repo/sub"}});
     });
     SessionHistory recorded;
     recorded.project_root = "/work/repo";
     CHECK(scope.Contains("new", recorded));
+    recorded.project_root = "/elsewhere";
+    CHECK_FALSE(scope.Contains("other", recorded));   // a recorded root decides, even a miss
     CHECK(asked == 0);
 
     CHECK(scope.Contains("old", SessionHistory{}));
@@ -145,10 +189,8 @@ TEST_CASE("spend and list scoped to a project count its tree, subagents and old 
     StoreLegacyBlob(harness, "legacy", 3);                                   // $6, via the db
     StoreLegacyBlob(harness, "orphan", 5);                                   // no project anywhere
     CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
-                           harness.index, FixedClock(), [] {
-                               return std::unordered_map<std::string, std::string>{
-                                   {"legacy", "/work/repo"}};
-                           });
+                           harness.index, FixedClock(),
+                           [] { return Projects({{"legacy", "/work/repo"}}); });
 
     const auto spend = service.Handle("spend", R"({"by": "day", "last": 1, "project": "/work/repo"})");
     REQUIRE(spend.ok);
@@ -174,6 +216,68 @@ TEST_CASE("spend and list scoped to a project count its tree, subagents and old 
     CHECK_FALSE(service.Handle("spend", R"({"by": "day", "project": "work/repo"})").ok);
     CHECK_FALSE(service.Handle("spend", R"({"by": "day", "project": ""})").ok);
     CHECK_FALSE(service.Handle("list", R"({"project": 7})").ok);
+
+    // null is absent: unscoped, not refused.
+    const auto unscoped = service.Handle("spend", R"({"by": "day", "last": 1, "project": null})");
+    REQUIRE(unscoped.ok);
+    CHECK(nlohmann::json::parse(unscoped.payload).at("total").at("turns") == 6);
+    // Only list and spend read the member: totals ignores a bad one.
+    CHECK(service.Handle("totals", R"({"session_id": "root", "project": 7})").ok);
+}
+
+TEST_CASE("a project scope counts an unreadable history as skipped, never as its turns",
+          "[cost_tracker][project]") {
+    Harness harness;
+    harness.store.AppendTurn("good", "", "/work/repo", Turn(1));
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "broken", "{nope");
+    ProjectScope scope("/work/repo", StoredProjects{});
+    const StoredTurns stored = CollectStoredTurns(harness.store, &scope);
+    CHECK(stored.sessions == 1);
+    CHECK(stored.turns.size() == 1);
+    CHECK(stored.skipped_sessions == 1);
+}
+
+TEST_CASE("a relative session root belongs to no project, recorded or from the database",
+          "[cost_tracker][project]") {
+    // weakly_canonical would resolve "repo" against the SERVER's cwd.
+    const std::string cwd = std::filesystem::current_path().string();
+    ProjectScope scope(cwd, [] { return Projects({{"old", "repo"}}); });
+    SessionHistory recorded;
+    recorded.project_root = "repo";
+    CHECK_FALSE(scope.Contains("new", recorded));
+    CHECK_FALSE(scope.Contains("old", SessionHistory{}));
+}
+
+TEST_CASE("the session-database lookup lists once per process, retrying only a failure",
+          "[cost_tracker][project]") {
+    CHECK_FALSE(SessionDatabaseProjects(nullptr));   // no registry: nothing to ask
+
+    plugins::ServiceRegistry empty;
+    const auto absent = SessionDatabaseProjects(&empty);
+    REQUIRE(absent);
+    CHECK(absent() == nullptr);   // no session-support service: nothing known
+
+    ListingSupport support;
+    support.listing = {Listing("old", "/work/repo"), Listing("child", "/work/repo")};
+    plugins::ServiceRegistry services;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    const auto lookup = SessionDatabaseProjects(&services);
+
+    support.fail = true;
+    CHECK(lookup() == nullptr);   // a failure is not kept...
+    support.fail = false;
+    const auto first = lookup();  // ...the next report asks again
+    REQUIRE(first != nullptr);
+    CHECK(first->at("old") == "/work/repo");
+    CHECK(first->at("child") == "/work/repo");
+    CHECK(support.calls == 2);
+    CHECK_FALSE(support.last_query.live_only);   // stored sessions, subagents included
+
+    // Kept: a copy of the function (the RPC's and the command's) shares it.
+    const auto copy = lookup;
+    CHECK(copy() == first);
+    CHECK(lookup() == first);
+    CHECK(support.calls == 2);
 }
 
 TEST_CASE("/cost project sums this session's project tree, all time or by period",
@@ -226,8 +330,6 @@ TEST_CASE("a project queried through a symlink matches the physical roots sessio
 
     CHECK(ResolveProjectRoot(link.string()) == real.string());
     CHECK(ResolveProjectRoot((link / "sub").string()) == (real / "sub").string());
-    // A directory that is gone resolves as far as it exists, else stays as given.
-    CHECK(ResolveProjectRoot("/no/such/dir/anywhere") == "/no/such/dir/anywhere");
 
     ProjectScope scope(link.string(), StoredProjects{});
     CHECK(scope.root() == real.string());
@@ -238,4 +340,71 @@ TEST_CASE("a project queried through a symlink matches the physical roots sessio
     ProjectScope by_real(real.string(), StoredProjects{});
     history.project_root = (link / "sub").string();
     CHECK(by_real.Contains("s", history));
+}
+
+TEST_CASE("the spend body echoes the project with its symlinks resolved",
+          "[cost_tracker][project][rpc]") {
+    minimal::testing::TempDir dir;
+    const auto real = std::filesystem::weakly_canonical(dir.path()) / "repo";
+    std::filesystem::create_directories(real);
+    const auto link = dir.path() / "link";
+    std::filesystem::create_directory_symlink(real, link);
+    Harness harness;
+    harness.store.AppendTurn("s", "", real.string(), Turn(1));
+    CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
+                           harness.index, FixedClock());
+
+    const auto reply = service.Handle(
+        "spend", nlohmann::json{{"by", "day"}, {"last", 1}, {"project", link.string()}}.dump());
+    REQUIRE(reply.ok);
+    const auto body = nlohmann::json::parse(reply.payload);
+    CHECK(body.at("project") == real.string());   // the link resolved, on every platform
+    CHECK(body.at("total").at("turns") == 1);
+}
+
+TEST_CASE("a symlink leading out of the project tree takes its sessions out with it",
+          "[cost_tracker][project]") {
+    minimal::testing::TempDir dir;
+    const auto base = std::filesystem::weakly_canonical(dir.path());
+    const auto repo = base / "repo";
+    const auto outside = base / "outside";
+    std::filesystem::create_directories(repo);
+    std::filesystem::create_directories(outside / "work");
+    // repo/escape -> outside: lexically inside repo, physically not.
+    std::filesystem::create_directory_symlink(outside, repo / "escape");
+    // query -> outside: a query root that is a link names where it leads.
+    std::filesystem::create_directory_symlink(outside, base / "query");
+
+    SessionHistory escaped;
+    escaped.project_root = (repo / "escape" / "work").string();
+    ProjectScope in_repo(repo.string(), StoredProjects{});
+    CHECK_FALSE(in_repo.Contains("s", escaped));
+    ProjectScope in_outside(outside.string(), StoredProjects{});
+    CHECK(in_outside.Contains("s", escaped));
+
+    SessionHistory beside_link;
+    beside_link.project_root = (base / "sibling").string();
+    ProjectScope through_link((base / "query").string(), StoredProjects{});
+    CHECK(through_link.root() == outside.string());
+    CHECK_FALSE(through_link.Contains("s", beside_link));
+}
+
+TEST_CASE("roots whose directories are gone still compare, as stored",
+          "[cost_tracker][project]") {
+    minimal::testing::TempDir dir;
+    const auto base = std::filesystem::weakly_canonical(dir.path());
+    const auto gone = base / "gone" / "repo";   // never created
+    CHECK(ResolveProjectRoot(gone.string()) == gone.string());
+
+    ProjectScope scope(gone.string(), StoredProjects{});
+    SessionHistory inside;
+    inside.project_root = (gone / "sub").string();
+    CHECK(scope.Contains("a", inside));
+    SessionHistory beside;
+    beside.project_root = (base / "gone" / "repository").string();
+    CHECK_FALSE(scope.Contains("b", beside));
+
+    // A dangling link resolves as far as it exists, without throwing.
+    std::filesystem::create_directory_symlink(base / "nowhere", base / "dangling");
+    CHECK_NOTHROW(ResolveProjectRoot((base / "dangling" / "x").string()));
 }

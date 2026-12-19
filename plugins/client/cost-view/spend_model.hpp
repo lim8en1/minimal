@@ -69,6 +69,9 @@ struct SpendSnapshot {
     std::optional<SpendRow> this_week;
     std::optional<SpendRow> this_month;
     int skipped_sessions = 0;
+    // The directory the server scoped the report to, symlinks resolved; ""
+    // when unscoped (or from a server that predates project scopes).
+    std::string project;
 };
 
 inline SpendRow ParseSpendRow(const nlohmann::json& row) {
@@ -98,6 +101,7 @@ inline std::optional<SpendSnapshot> ParseSpend(const std::string& payload) {
     const auto buckets = body.find("buckets");
     if (buckets == body.end() || !buckets->is_array()) return std::nullopt;
     SpendSnapshot snapshot;
+    snapshot.project = SafeValue<std::string>(body, "project", "");
     for (const auto& bucket : *buckets) snapshot.buckets.push_back(ParseSpendRow(bucket));
     if (const auto total = body.find("total"); total != body.end()) {
         snapshot.total = ParseSpendRow(*total);

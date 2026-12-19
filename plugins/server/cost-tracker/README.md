@@ -13,9 +13,9 @@ only writer).
   keeps compaction records: the call happened.
 - **Command**: `/cost [session-id|all]` — renders a session's (or every
   session's) totals as text; `/cost by hour|day|week|month [N]` renders
-  every session's spend by period (below); `/cost project` and
-  `/cost project by …` narrow either to this session's project tree
-  (below). Read-only.
+  every session's spend by period (below); `/cost project` (all time, by
+  model) and `/cost project by hour|day|week|month [N]` report only this
+  session's project tree (below). Read-only.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
   `rate_sources` entry on a bounded background thread as the server boots. No
@@ -115,13 +115,15 @@ monorepo's root sums its sub-projects too; `/a/foo` is not under `/a/fo`.
 - `/cost project by hour|day|week|month [N]` -- the spend report above,
   narrowed to it.
 - `"project": "<absolute dir>"` on `spend` and `list` -- any tree. A
-  relative or empty directory is refused.
+  relative or empty directory is refused; `null` is the same as absent.
 
 Each history records its session's root on the first turn. Histories
 written before that come from the session database (core's
-`core.session_support` service), asked once per report and only when such a
-history is met; one whose session is gone from the database too belongs to
-no project -- it still counts in the unscoped reports. Both the queried
+`core.session_support` service), listed once per server process, the first
+time a project report meets such a history (that set never grows; a failed
+listing is retried on the next report); one whose session is gone from the database too belongs to
+no project -- it still counts in the unscoped reports, as does a session
+whose recorded root is relative. Both the queried
 directory and each session's root are compared with symlinks resolved, as
 far as the directory still exists (`/tmp/x` is `/private/tmp/x` on macOS),
 so `"project": "$PWD"` matches from a symlinked shell too. The report's

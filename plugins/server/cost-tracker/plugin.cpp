@@ -108,6 +108,13 @@ std::shared_ptr<minimal::cost_tracker::CostRpcService>& SharedRpc() {
     return rpc;
 }
 
+// Older histories' projects, from the session database: ONE instance, so the
+// RPC and /cost share its once-per-process listing (project_scope.hpp).
+minimal::cost_tracker::StoredProjects& SharedStoredProjects() {
+    static minimal::cost_tracker::StoredProjects stored;
+    return stored;
+}
+
 // The totals push hub. Same teardown discipline as the refresher below: its
 // worker reads the store, so Shutdown() runs from TotalsHubOwner's
 // destructor, never from a static destructor after plugin_storage is gone.
@@ -171,14 +178,16 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
         SharedStore() = std::make_shared<minimal::cost_tracker::CostStore>(context.storage);
     }
     if (!SharedInFlight()) SharedInFlight() = std::make_shared<minimal::cost_tracker::InFlightUsage>();
+    if (!SharedStoredProjects()) {
+        SharedStoredProjects() = minimal::cost_tracker::SessionDatabaseProjects(context.services);
+    }
     if (!SharedIndex()) {
         SharedIndex() = std::make_shared<minimal::cost_tracker::SessionIndex>(*SharedStore());
     }
     if (!SharedRpc()) {
         SharedRpc() = std::make_shared<minimal::cost_tracker::CostRpcService>(
             *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex(),
-            minimal::cost_tracker::SpendClock::System(),
-            minimal::cost_tracker::SessionDatabaseProjects(context.services));
+            minimal::cost_tracker::SpendClock::System(), SharedStoredProjects());
     }
     if (!SharedHub()) {
         SharedHub() = std::make_shared<minimal::cost_tracker::TotalsHub>(
@@ -228,7 +237,7 @@ void minimal_plugin_register_commands(
     EnsureSharedState(context);
     registry.Register(std::make_unique<minimal::cost_tracker::CostCommand>(
         *SharedStore(), *SharedRates(), minimal::cost_tracker::SpendClock::System(),
-        minimal::cost_tracker::SessionDatabaseProjects(context.services)));
+        SharedStoredProjects()));
 }
 
 void minimal_plugin_register_session_observer(
