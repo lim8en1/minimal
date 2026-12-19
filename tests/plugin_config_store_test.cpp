@@ -65,7 +65,9 @@ TEST_CASE("command-line text parses by the field's type, with the schema's limit
     CHECK(common::ParseFieldValue(Field("flag"), "false") == false);
     CHECK_THROWS(common::ParseFieldValue(Field("flag"), "no"));
     CHECK(common::ParseFieldValue(Field("ratio"), "0.25") == 0.25);
-    CHECK_THROWS(common::ParseFieldValue(Field("ratio"), "2"));
+    // Only the bound that exists: "ratio" has no minimum (was "between null and 1.0").
+    CHECK_THROWS_WITH(common::ParseFieldValue(Field("ratio"), "2"),
+                      "ratio: must be at most 1.0, got \"2\"");
     CHECK(common::ParseFieldValue(Field("net.url"), "http://x?a=1") == "http://x?a=1");
     CHECK(common::ParseFieldValue(Field("names"), R"(["a","b"])") == json::array({"a", "b"}));
     CHECK_THROWS(common::ParseFieldValue(Field("names"), "a,b"));

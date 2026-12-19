@@ -129,10 +129,13 @@ json ParseFieldValue(const json& field, std::string_view text) {
         if (used == 0 || used != text.size() || !std::isfinite(value)) {
             return fail("must be a number, got " + Quote(text));
         }
-        if ((field.contains("minimum") && value < field.at("minimum").get<double>()) ||
-            (field.contains("maximum") && value > field.at("maximum").get<double>())) {
-            return fail("must be between " + field.value("minimum", json()).dump() + " and " +
-                        field.value("maximum", json()).dump() + ", got " + Quote(text));
+        // One-sided, as for integers: a field with only a maximum read
+        // "must be between null and 1.0".
+        if (field.contains("minimum") && value < field.at("minimum").get<double>()) {
+            return fail("must be at least " + field.at("minimum").dump() + ", got " + Quote(text));
+        }
+        if (field.contains("maximum") && value > field.at("maximum").get<double>()) {
+            return fail("must be at most " + field.at("maximum").dump() + ", got " + Quote(text));
         }
         return value;
     }
