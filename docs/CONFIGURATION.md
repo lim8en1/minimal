@@ -968,7 +968,7 @@ One undo step — `prompt.undo` brings the text back. Prompt editor only.
 | `status_segments` | object | `{}` | the status bar's exceptions, by segment id: `false` hides one, `{"side": "left"\|"right", "order": N}` moves it (a key left out keeps the segment's own). Every segment places itself (below); an id no loaded plugin registers is warned about and ignored. Not seeded — `minimal status-bar` prints a complete block to start from |
 | `scrollback_window_max_messages` | int | `0` (= built-in) | must be positive if set |
 | `tool_output_buffer_bytes` | int | `0` | |
-| `panel_height` | int | unset (12) | rows for a panel's content (the tools panel and every plugin panel); minimum 3 |
+| `panel_height` | int | unset (12) | rows for a panel's content (the tools panel and every plugin panel), at most: open panels share what a short terminal has left after the editor, the status bar and a few rows of conversation; minimum 3 |
 | `theme` | string | `""` (= `"dark"`) | names `themes/<name>.json`; unknown name → terminal defaults + warning |
 
 **The status bar.** Each segment says where it goes; the bar is what the

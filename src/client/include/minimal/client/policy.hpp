@@ -149,6 +149,10 @@ inline constexpr std::chrono::milliseconds kModalRevealSettle{750};
 // Below this terminal height only the critical rows (editor, status bar) are
 // kept, so a fixed-size row is never squeezed to nothing and overdrawn.
 inline constexpr int kCriticalTerminalHeight = 8;
+// Rows the tab body (the conversation) keeps however many panels are open:
+// panels share what is left, so a few lines of the reply stay readable while
+// a panel is up.
+inline constexpr int kMinChatBodyRows = 5;
 // The status bar's left and right groups never touch: at least this many
 // columns between them, or a full bar read "cr 17klocal/model".
 inline constexpr std::size_t kStatusGroupGap = 2;
