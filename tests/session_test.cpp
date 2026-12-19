@@ -483,6 +483,59 @@ TEST_CASE("a background result landing on an idle session wakes it (wake_on_inje
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 }
 
+TEST_CASE("every turn is bracketed by TurnStarted and TurnCompleted, wake turns too",
+          "[session]") {
+    // A client attached mid-turn, or watching a wake turn's prefill, reads
+    // "a turn is running" from TurnStarted (and the resync notice the
+    // broadcaster stamps from it); a wake turn without one read idle --
+    // "stopped" -- until its first delta.
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    auto tool = std::make_unique<InjectionProbeTool>();
+    auto* probe = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "probe", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("first turn done"));
+    fixture.Script(testing::TextResponse("woken by the background result"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("start a task");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(probe->channel);
+    const std::size_t calls_before = fixture.provider->call_count();
+    llm::ToolResultBlock result;
+    result.tool_use_id = "bg-1";
+    result.content.push_back(llm::TextBlock{"task finished"});
+    probe->channel(llm::Message{llm::Role::User, {std::move(result)}});
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (fixture.provider->call_count() == calls_before &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(fixture.provider->call_count() > calls_before);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    std::vector<std::uint64_t> started_ids;
+    int depth = 0;
+    int completed = 0;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_turn_started()) {
+            started_ids.push_back(event.turn_started().turn_id());
+            CHECK(depth == 0);   // never two open at once
+            ++depth;
+        } else if (event.has_turn_completed()) {
+            CHECK(depth == 1);   // every completion closes a start
+            --depth;
+            ++completed;
+        }
+    }
+    CHECK(depth == 0);
+    CHECK(completed == 2);
+    REQUIRE(started_ids.size() == 2);
+    CHECK(started_ids[0] != 0);   // the submission's id
+    CHECK(started_ids[1] == 0);   // the wake turn: server-started, no id
+}
+
 TEST_CASE("tool execution is bracketed by lifecycle events", "[session]") {
     // A client that showed a tool as started must always see it finish, or its
     // running-tools panel accumulates entries that never clear.

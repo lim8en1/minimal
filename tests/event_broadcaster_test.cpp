@@ -62,7 +62,7 @@ TEST_CASE("publish broadcasts the same sequence to every subscriber", "[broadcas
     }
 }
 
-TEST_CASE("a full subscriber drops its oldest and latches exactly one resync",
+TEST_CASE("a full subscriber drops its oldest and always holds one resync for the gap",
           "[broadcaster][invariant]") {
     // THE INVARIANT: Publish never blocks and never refuses for capacity --
     // the session's progress is never gated on any subscriber. The queue at
@@ -95,31 +95,100 @@ TEST_CASE("a full subscriber drops its oldest and latches exactly one resync",
         CHECK(fast_saw[static_cast<std::size_t>(i)] == "e" + std::to_string(i));
     }
 
-    // The slow subscriber holds the newest slice the cap allowed. The drop
-    // latched at its first overflow; the notice rode the tail through the
-    // later evictions (drop-oldest removes the head, so the tail-delivered
-    // notice can never be silently evicted) and arrives after the events it
-    // vouches for may have holes in.
+    // The slow subscriber holds the newest slice the cap allowed, and
+    // exactly one notice: 92 overflows past a queue of 8 evicted the first
+    // notice many times over, and each eviction queued a fresh one -- a drop
+    // is never left unannounced -- while one still queued covers every drop
+    // older than it, so there is never a second.
     std::vector<std::string> slow_saw;
+    int notices = 0;
     std::optional<v1::ServerEvent> popped;
     while ((popped = broadcaster.TryPop(slow)).has_value()) {
         if (popped->has_resync_required()) {
+            ++notices;
             CHECK(popped->resync_required().reason() == "overflow");
         } else {
             slow_saw.push_back(popped->stream_event().text_delta().text());
         }
     }
+    CHECK(notices == 1);
     REQUIRE_FALSE(slow_saw.empty());
     CHECK(slow_saw.front() != "e0");   // the oldest were dropped
     CHECK(slow_saw.back() == "e99");   // the cap held: the newest slice is whole
 
-    // A re-latch (another drop) does not queue a second notice.
+    // The client took that notice and resynced; a later overflow is a NEW
+    // gap and gets its own notice -- once.
     for (int i = 0; i < 20; ++i) REQUIRE(broadcaster.Publish(Text("s1", "more")));
-    bool saw_second_resync = false;
+    int second_notices = 0;
     while (const auto event = broadcaster.TryPop(slow)) {
-        if (event->has_resync_required()) saw_second_resync = true;
+        if (event->has_resync_required()) ++second_notices;
     }
-    CHECK_FALSE(saw_second_resync);
+    CHECK(second_notices == 1);
+}
+
+TEST_CASE("a resync notice says whether a turn is running where it sits",
+          "[broadcaster]") {
+    const auto turn_started = [] {
+        v1::ServerEvent event;
+        event.set_session_id("s1");
+        event.mutable_turn_started()->set_turn_id(0);
+        return event;
+    };
+    const auto turn_completed = [] {
+        v1::ServerEvent event;
+        event.set_session_id("s1");
+        event.mutable_turn_completed()->set_stop_reason(v1::STOP_REASON_END_TURN);
+        return event;
+    };
+    const auto notice_of = [](EventBroadcaster& broadcaster, const auto& handle) {
+        std::optional<v1::ResyncRequiredEvent> notice;
+        while (const auto event = broadcaster.TryPop(handle)) {
+            if (event->has_resync_required()) notice = event->resync_required();
+        }
+        return notice;
+    };
+
+    SECTION("a late attacher mid-turn learns the turn it missed the start of") {
+        EventBroadcaster broadcaster{"s1"};
+        auto first = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        auto late = Subscribe(broadcaster);
+        const auto notice = notice_of(broadcaster, late);
+        REQUIRE(notice.has_value());
+        CHECK(notice->reason() == "late_attach");
+        REQUIRE(notice->has_turn_in_flight());
+        CHECK(notice->turn_in_flight());
+    }
+    SECTION("between turns it says idle") {
+        EventBroadcaster broadcaster{"s1"};
+        auto first = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        REQUIRE(broadcaster.Publish(turn_completed()));
+        auto late = Subscribe(broadcaster);
+        const auto notice = notice_of(broadcaster, late);
+        REQUIRE(notice.has_value());
+        CHECK_FALSE(notice->turn_in_flight());
+    }
+    SECTION("an overflow that evicted the TurnCompleted says the turn is over") {
+        EventBroadcaster broadcaster{"s1", /*max_events=*/4, /*max_bytes=*/0};
+        auto slow = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        REQUIRE(broadcaster.Publish(turn_completed()));
+        for (int i = 0; i < 10; ++i) REQUIRE(broadcaster.Publish(Text("s1", "x")));
+        const auto notice = notice_of(broadcaster, slow);
+        REQUIRE(notice.has_value());
+        CHECK(notice->reason() == "overflow");
+        CHECK_FALSE(notice->turn_in_flight());
+    }
+    SECTION("an overflow mid-turn says the turn is still running") {
+        EventBroadcaster broadcaster{"s1", /*max_events=*/4, /*max_bytes=*/0};
+        auto slow = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        for (int i = 0; i < 10; ++i) REQUIRE(broadcaster.Publish(Text("s1", "x")));
+        const auto notice = notice_of(broadcaster, slow);
+        REQUIRE(notice.has_value());
+        CHECK(notice->turn_in_flight());
+    }
 }
 
 TEST_CASE("the backlog seeds the first subscriber and is a resync for later ones",
