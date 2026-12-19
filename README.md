@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" width="96" alt=""></p>
+
 # minimal
 
 An extensible, plugin-based agent harness: the program around a model that
