@@ -35,7 +35,8 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     record.first_seq = summary.first_seq;
     record.last_seq = summary.last_seq;
     try {
-        store_.AppendTurn(info.session_id, info.parent_session_id, record);
+        store_.AppendTurn(info.session_id, info.parent_session_id, info.project_root.string(),
+                          record);
     } catch (const std::exception& error) {
         // Observers are plugin code; one failed append must never stop the
         // others or wedge the dispatch thread. The cost history loses a turn;
@@ -68,7 +69,8 @@ void CostSessionObserver::OnBilledCall(const agent::SessionInfo& info,
          call.usage.cache_read_input_tokens > 0 || call.usage.cache_creation_input_tokens > 0);
     // first_seq/last_seq stay -1: no transcript range, so a rewind keeps it.
     try {
-        store_.AppendTurn(info.session_id, info.parent_session_id, record);
+        store_.AppendTurn(info.session_id, info.parent_session_id, info.project_root.string(),
+                          record);
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("cost-tracker: recording a {} call for session {} failed: {}",
                                      call.purpose, info.session_id, error.what());

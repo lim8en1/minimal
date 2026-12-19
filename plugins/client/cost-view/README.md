@@ -18,7 +18,7 @@ and 40), and are unfilled until the session has spent something.
   binding `alt+u`, rebindable under that id in `keybindings.json`):
 
   ```
-   spend · by day (tab: hour/day/week/month)
+   spend · by day (tab: period · p: project)
    today >= $2.00 · this week >= $3.00 · this month $7.50
    last 30 days: >= $9.12 · 41 turn(s) (1 unpriced)
    2026-12-18 Fri ████████████████████ >= $2.00
@@ -27,8 +27,11 @@ and 40), and are unfilled until the session has spent something.
   ```
 
   Newest first, each bucket with a bar proportional to the window's largest.
-  `Tab`, while the panel has focus, cycles hour / day / week / month; the
-  choice is kept across restarts. The buckets are cost-tracker's `spend`
+  `Tab`, while the panel has focus, cycles hour / day / week / month; `p`
+  switches between every session and **this project** -- the sessions
+  started in the client's working directory or under it (the header then
+  reads `spend · project · by day`, with the directory beneath). Both
+  choices are kept across restarts. The buckets are cost-tracker's `spend`
   report (its README, "Spend by period"): local time, ISO weeks, the
   server's default window per period. Unpriced turns render as `/cost`
   renders them: a `>= $X` floor or `cost?`, never `$0`.
@@ -55,9 +58,11 @@ keeps working through the polls. A tab whose one `PluginCall` got no answer
 doubling intervals.
 
 The panel fetches on demand: one `PluginCall("cost-tracker", "spend")`
-when it opens or switches to a period it has not shown, then again every
+(with `"project"` set to `ClientApi::ProjectRoot()` in the project scope)
+when it opens or switches to a period or scope it has not shown, then again every
 10 s while it stays open (a report reads every stored session, so nothing
-is fetched while the panel is hidden). Each period's last report is cached.
+is fetched while the panel is hidden). Each period's and scope's last report
+is cached.
 A failed call keeps the last report on screen marked `(stale; retrying)`
 and retries after 3 s, doubling up to 5 minutes; with no report yet the
 panel says `cost-tracker unavailable; retrying`.

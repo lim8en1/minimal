@@ -88,8 +88,9 @@ std::string WeekReport() {
         .dump();
 }
 
-// A scripted cost-tracker answering "spend" per period; anything else (or a
-// failing server) is the transport's nullopt.
+// A scripted cost-tracker answering "spend" per period -- and per project,
+// keyed "<by>@<project>"; anything else (or a failing server) is the
+// transport's nullopt.
 class SpendApi final : public plugins::ClientApi {
 public:
     std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
@@ -99,7 +100,9 @@ public:
     std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
                                           const std::string& payload) override {
         std::lock_guard<std::mutex> lock(mtx_);
-        const std::string by = nlohmann::json::parse(payload).value("by", "");
+        const auto request = nlohmann::json::parse(payload);
+        const std::string project = request.value("project", "");
+        const std::string by = request.value("by", "") + (project.empty() ? "" : "@" + project);
         ++calls_[by];
         if (fail_ || plugin != "cost-tracker" || method != "spend") return std::nullopt;
         const auto it = reports_.find(by);
@@ -121,6 +124,7 @@ public:
         return std::nullopt;
     }
     bool DeleteSession(const std::string&, std::string*) override { return false; }
+    std::string ProjectRoot() const override { return project_root; }
     minimal::client::SubscribeOutcome PluginSubscribe(
         const std::string&, const std::string&, const std::string&,
         const std::function<bool(const std::string&)>&) override {
@@ -139,6 +143,8 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         return calls_[by];
     }
+
+    std::string project_root;  // set before the feed is built: it reads it once
 
 private:
     std::mutex mtx_;
@@ -227,38 +233,38 @@ TEST_CASE("the spend feed fetches on demand, refreshes when due, and keeps a sta
     std::this_thread::sleep_for(30ms);
     CHECK(api.Calls("day") == 0);
 
-    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kDay).snapshot != nullptr; }));
+    REQUIRE(WaitFor([&] { return feed.Get({SpendPeriod::kDay}).snapshot != nullptr; }));
     CHECK(api.Calls("day") == 1);
-    CHECK_FALSE(feed.Get(SpendPeriod::kDay).stale);
+    CHECK_FALSE(feed.Get({SpendPeriod::kDay}).stale);
     // Fresh: asked again only once the refresh interval passes.
-    CHECK(feed.Get(SpendPeriod::kDay).due_in > 0ms);
+    CHECK(feed.Get({SpendPeriod::kDay}).due_in > 0ms);
     REQUIRE(WaitFor([&] {
-        (void)feed.Get(SpendPeriod::kDay);
+        (void)feed.Get({SpendPeriod::kDay});
         return api.Calls("day") >= 2;
     }));
 
     // A failing server keeps the last report, marked stale, and backs off.
     api.SetFail(true);
-    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kDay).stale; }));
-    const auto stale = feed.Get(SpendPeriod::kDay);
+    REQUIRE(WaitFor([&] { return feed.Get({SpendPeriod::kDay}).stale; }));
+    const auto stale = feed.Get({SpendPeriod::kDay});
     REQUIRE(stale.snapshot != nullptr);
     CHECK(stale.snapshot->buckets.size() == 3);
 
     // Healed: fresh again.
     api.SetFail(false);
-    REQUIRE(WaitFor([&] { return !feed.Get(SpendPeriod::kDay).stale; }));
+    REQUIRE(WaitFor([&] { return !feed.Get({SpendPeriod::kDay}).stale; }));
 
     // Each period has its own report.
     api.SetReport("week", WeekReport());
-    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kWeek).snapshot != nullptr; }));
-    CHECK(feed.Get(SpendPeriod::kWeek).snapshot->buckets.size() == 1);
-    CHECK(feed.Get(SpendPeriod::kDay).snapshot->buckets.size() == 3);
+    REQUIRE(WaitFor([&] { return feed.Get({SpendPeriod::kWeek}).snapshot != nullptr; }));
+    CHECK(feed.Get({SpendPeriod::kWeek}).snapshot->buckets.size() == 1);
+    CHECK(feed.Get({SpendPeriod::kDay}).snapshot->buckets.size() == 3);
 }
 
 TEST_CASE("a spend feed without an api stays quiet; teardown stays bounded",
           "[cost_view][spend][feed]") {
     SpendFeed feed(nullptr, kFastTiming);
-    const auto view = feed.Get(SpendPeriod::kDay);
+    const auto view = feed.Get({SpendPeriod::kDay});
     CHECK(view.snapshot == nullptr);
     CHECK_FALSE(view.failed);
 }
@@ -278,7 +284,7 @@ TEST_CASE("the spend panel renders the summary and newest-first bars; Tab cycles
     ftxui::Component component = view.component();
 
     CHECK(ToText(component->Render()).find("fetching") != std::string::npos);
-    REQUIRE(WaitFor([&] { return feed->Get(SpendPeriod::kDay).snapshot != nullptr; }));
+    REQUIRE(WaitFor([&] { return feed->Get({SpendPeriod::kDay}).snapshot != nullptr; }));
     const std::string text = ToText(component->Render());
     CHECK(text.find("spend · by day") != std::string::npos);
     CHECK(text.find("today >= $2.00 · this week >= $3.00 · this month $7.50") !=
@@ -309,8 +315,8 @@ TEST_CASE("the spend panel renders the summary and newest-first bars; Tab cycles
     // Tab: the next period, remembered in the plugin's state.
     REQUIRE(component->OnEvent(ftxui::Event::Tab));
     CHECK(view.period() == SpendPeriod::kWeek);
-    CHECK(ui.state == nlohmann::json{{"period", "week"}});
-    REQUIRE(WaitFor([&] { return feed->Get(SpendPeriod::kWeek).snapshot != nullptr; }));
+    CHECK(ui.state == nlohmann::json{{"period", "week"}, {"scope", "all"}});
+    REQUIRE(WaitFor([&] { return feed->Get({SpendPeriod::kWeek}).snapshot != nullptr; }));
     CHECK(ToText(component->Render()).find("spend · by week") != std::string::npos);
 
     // A new panel over the same state opens on the kept period.
@@ -328,7 +334,7 @@ TEST_CASE("the spend panel says when cost-tracker cannot answer", "[cost_view][s
     ftxui::Component component = view.component();
     REQUIRE(WaitFor([&] {
         (void)component->Render();
-        return feed->Get(SpendPeriod::kDay).failed;
+        return feed->Get({SpendPeriod::kDay}).failed;
     }));
     CHECK(ToText(component->Render()).find("cost-tracker unavailable") != std::string::npos);
 
@@ -337,14 +343,93 @@ TEST_CASE("the spend panel says when cost-tracker cannot answer", "[cost_view][s
     api.SetReport("day", DayReport());
     REQUIRE(WaitFor([&] {
         (void)component->Render();
-        return feed->Get(SpendPeriod::kDay).snapshot != nullptr;
+        return feed->Get({SpendPeriod::kDay}).snapshot != nullptr;
     }));
     api.SetFail(true);
     REQUIRE(WaitFor([&] {
         (void)component->Render();
-        return feed->Get(SpendPeriod::kDay).stale;
+        return feed->Get({SpendPeriod::kDay}).stale;
     }));
     const std::string stale = ToText(component->Render());
     CHECK(stale.find("stale") != std::string::npos);
     CHECK(stale.find("2026-12-18 Fri") != std::string::npos);
+}
+
+TEST_CASE("the spend feed asks for this client's project when scoped to it, cached apart",
+          "[cost_view][spend]") {
+    SpendApi api;
+    api.project_root = "/work/repo";
+    api.SetReport("day", DayReport());
+    api.SetReport("day@/work/repo", WeekReport());
+    SpendFeed feed(&api, kFastTiming);
+    CHECK(feed.project() == "/work/repo");
+
+    const SpendKey project{SpendPeriod::kDay, SpendScope::kProject};
+    REQUIRE(WaitFor([&] { return feed.Get(project).snapshot != nullptr; }));
+    CHECK(feed.Get(project).snapshot->buckets.size() == 1);
+    CHECK(api.Calls("day@/work/repo") == 1);
+    CHECK(api.Calls("day") == 0);
+
+    REQUIRE(WaitFor([&] { return feed.Get({SpendPeriod::kDay}).snapshot != nullptr; }));
+    CHECK(feed.Get({SpendPeriod::kDay}).snapshot->buckets.size() == 3);
+    CHECK(feed.Get(project).snapshot->buckets.size() == 1);
+}
+
+TEST_CASE("without a known project the project scope never fetches", "[cost_view][spend]") {
+    SpendApi api;
+    api.SetReport("day", DayReport());
+    SpendFeed feed(&api, kFastTiming);
+    CHECK(feed.project().empty());
+    const auto view = feed.Get({SpendPeriod::kDay, SpendScope::kProject});
+    CHECK(view.failed);
+    CHECK(view.snapshot == nullptr);
+    CHECK(api.Calls("day@") == 0);
+}
+
+TEST_CASE("p flips the spend panel between every session and this project, kept",
+          "[cost_view][spend][panel]") {
+    SpendApi api;
+    api.project_root = "/work/repo";
+    api.SetReport("day", DayReport());
+    api.SetReport("day@/work/repo", WeekReport());
+    StateUi ui;
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, &ui);
+    view.OnTheme(Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor));
+    view.OnShow();
+    ftxui::Component component = view.component();
+    CHECK(view.scope() == SpendScope::kAll);
+    CHECK(ToText(component->Render()).find("p: project") != std::string::npos);
+
+    REQUIRE(component->OnEvent(ftxui::Event::Character('p')));
+    CHECK(view.scope() == SpendScope::kProject);
+    CHECK(ui.state == nlohmann::json{{"period", "day"}, {"scope", "project"}});
+    REQUIRE(WaitFor([&] {
+        return feed->Get({SpendPeriod::kDay, SpendScope::kProject}).snapshot != nullptr;
+    }));
+    const std::string text = ToText(component->Render());
+    CHECK(text.find("spend · project · by day") != std::string::npos);
+    CHECK(text.find("/work/repo") != std::string::npos);
+    CHECK(text.find("p: all") != std::string::npos);
+    CHECK(text.find("2026-W51") != std::string::npos);   // the project's report, not every session's
+
+    SpendPanelView reopened(feed, &ui);
+    reopened.OnShow();
+    CHECK(reopened.scope() == SpendScope::kProject);
+}
+
+TEST_CASE("p falls through, and a kept project scope is dropped, without a project",
+          "[cost_view][spend][panel]") {
+    SpendApi api;
+    api.SetReport("day", DayReport());
+    StateUi ui;
+    ui.state = nlohmann::json{{"period", "day"}, {"scope", "project"}};
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, &ui);
+    view.OnShow();
+    CHECK(view.scope() == SpendScope::kAll);
+    ftxui::Component component = view.component();
+    CHECK_FALSE(component->OnEvent(ftxui::Event::Character('p')));
+    CHECK(view.scope() == SpendScope::kAll);
+    CHECK(ToText(component->Render()).find("p: ") == std::string::npos);
 }

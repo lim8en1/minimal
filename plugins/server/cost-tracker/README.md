@@ -13,7 +13,9 @@ only writer).
   keeps compaction records: the call happened.
 - **Command**: `/cost [session-id|all]` — renders a session's (or every
   session's) totals as text; `/cost by hour|day|week|month [N]` renders
-  every session's spend by period (below). Read-only.
+  every session's spend by period (below); `/cost project` and
+  `/cost project by …` narrow either to this session's project tree
+  (below). Read-only.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
   `rate_sources` entry on a bounded background thread as the server boots. No
@@ -24,8 +26,8 @@ only writer).
   fetches; one removed or renamed has its cached snapshot deleted at that
   start (`dropped the cached prices of …`) -- its prices no longer count.
 - **RPC service**: `cost-tracker.rpc` — serves the same state as JSON over the
-  generic PluginCall channel: `totals {"session_id"}`, `list {}`,
-  `spend {"by", "last"?, "format"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
+  generic PluginCall channel: `totals {"session_id"}`, `list {"project"?}`,
+  `spend {"by", "last"?, "format"?, "project"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
   staleness gate; there is no TUI command for refreshing prices).
 - **Endpoint**: `cost-tracker.endpoint` — the UI data path
   ([cost-view](../../client/cost-view/)). `PluginCall` answers the `.rpc`
@@ -54,6 +56,8 @@ minimal plugin call cost-tracker totals '{"session_id": "<id>"}'
 minimal plugin call cost-tracker refresh_rates
 # the last 30 days' spend, as /cost by's table
 minimal plugin call cost-tracker spend '{"by":"day","last":30,"format":"text"}'
+# the same, only for sessions started in this directory or under it
+minimal plugin call cost-tracker spend "{\"by\":\"day\",\"format\":\"text\",\"project\":\"$PWD\"}"
 ```
 
 `totals` merges the running turn's finished provider rounds (`"in_flight":
@@ -78,8 +82,8 @@ bucket's cost renders `>= $X` (a floor) or `?`, never `$0`. An unreadable
 session history is skipped and counted.
 
 `spend` payload: `{"by": "hour"|"day"|"week"|"month", "last": N, "format":
-"json"|"text"}` (`last` and `format` optional). `"text"` answers the
-command's table. The JSON:
+"json"|"text", "project": dir}` (`last`, `format` and `project` optional).
+`"text"` answers the command's table. The JSON:
 
 ```json
 {"by": "day", "currency": "USD",
@@ -90,13 +94,36 @@ command's table. The JSON:
               "models": [{"model": "...", "turns": 2, "cost": 2.0, "cost_known": true, "...": "..."}]}],
  "total": {"turns": 3, "cost": 2.0, "cost_known": false, "...": "..."},
  "current": {"hour": {...}, "day": {...}, "week": {...}, "month": {...}},
- "skipped_sessions": 0}
+ "skipped_sessions": 0, "project": ""}
 ```
 
 `start`/`end` are unix ms (end exclusive); `models` rows are the `totals`
 method's; `total` is the whole window; `current` holds the bucket containing
 now for each period, whatever `by` asked -- a "today / this week / this
-month" line without three more calls.
+month" line without three more calls. `project` echoes the scope (`""`:
+every session).
+
+## Per project
+
+A session belongs to the directory its client was started in -- its project
+root, which a subagent shares with its parent. A project scope holds every
+session whose root is the given directory **or lies under it**, so a
+monorepo's root sums its sub-projects too; `/a/foo` is not under `/a/fo`.
+
+- `/cost project` -- this session's project tree, all time, by model, with
+  the number of sessions counted.
+- `/cost project by hour|day|week|month [N]` -- the spend report above,
+  narrowed to it.
+- `"project": "<absolute dir>"` on `spend` and `list` -- any tree. A
+  relative or empty directory is refused.
+
+Each history records its session's root on the first turn. Histories
+written before that come from the session database (core's
+`core.session_support` service), asked once per report and only when such a
+history is met; one whose session is gone from the database too belongs to
+no project -- it still counts in the unscoped reports. Paths are compared as
+the clients sent them, normalised but not resolved: a session started
+through a symlink belongs to the link's spelling.
 
 ## Pricing
 
