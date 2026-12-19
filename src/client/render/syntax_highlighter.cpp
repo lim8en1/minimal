@@ -1,5 +1,6 @@
 #include "minimal/client/render/syntax_highlighter.hpp"
 #include "minimal/client/policy.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
 
 #include <algorithm>
 #include <array>
@@ -529,7 +530,7 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
         ApplySpanOverrides(code, Collect(code, language, /*include_plain=*/false, block_id));
 
     ftxui::Elements lines;
-    ftxui::Elements current_line;
+    std::vector<TextRun> current_line;
     uint32_t pos = 0;
 
     // The seven category colors resolved ONCE per call: emit_text used to call
@@ -548,19 +549,18 @@ ftxui::Elements SyntaxHighlighter::Highlight(std::string_view code, std::string_
         return category_colors[static_cast<std::size_t>(category)];
     };
 
+    // Each line wraps (WrappedLine): an hbox of text() runs clipped a line
+    // wider than the terminal at the edge -- a closing brace, a trailing
+    // argument gone, with nothing on screen to say so.
+    const ftxui::Color marker_color = MutedColor(theme_);
     const auto flush_line = [&]() {
-        lines.push_back(current_line.empty() ? ftxui::text("") : ftxui::hbox(current_line));
+        lines.push_back(WrappedLine(std::move(current_line), marker_color));
         current_line.clear();
     };
     const auto emit_text = [&](std::string_view text, HighlightCategory category) {
-        ftxui::Element element = ftxui::text(std::string(text));
-        const ftxui::Color c = color_of(category);
         // Plain included: syntax_plain used to be looked up and then skipped,
         // leaving untagged tokens in the terminal's own foreground.
-        if (c != ftxui::Color::Default) {
-            element = element | ftxui::color(c);
-        }
-        current_line.push_back(element);
+        current_line.push_back({std::string(text), color_of(category)});
     };
 
     // Emits text between [cursor, end), splitting at newlines. Positions are

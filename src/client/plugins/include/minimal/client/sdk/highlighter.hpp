@@ -65,7 +65,9 @@ struct LanguageDefinition {
 class CodeHighlighter {
 public:
     virtual ~CodeHighlighter() = default;
-    // `code` as highlighted lines, colored by the current theme. `block_id`
+    // `code` as highlighted lines, colored by the current theme: one Element
+    // per source line, each wrapping to the width it is laid out at
+    // (wrapped_line.hpp) rather than clipping. `block_id`
     // (non-zero) names a growing streaming block, so its parse is
     // incremental. An unknown language renders plain.
     virtual ftxui::Elements Highlight(std::string_view code, std::string_view language,

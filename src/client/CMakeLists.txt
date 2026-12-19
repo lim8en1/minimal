@@ -48,7 +48,8 @@ add_library(minimal_client_core SHARED
     view/modal_stack.cpp
     render/color_downsample.cpp
     render/theme.cpp
-    render/syntax_highlighter.cpp)
+    render/syntax_highlighter.cpp
+    render/wrapped_line.cpp)
 add_library(minimal::client_core ALIAS minimal_client_core)
 
 target_include_directories(minimal_client_core PUBLIC

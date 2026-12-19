@@ -1,5 +1,7 @@
 #include "minimal/client/render/syntax_highlighter.hpp"
 #include "syntax_grammars.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
+#include "ftxui_harness.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -303,6 +305,56 @@ TEST_CASE("function names highlight through the registry's table, as the TUI bui
     CHECK(highlighter.CanonicalLanguageFor("py") == "python");
     CHECK(highlighter.CanonicalLanguageFor("YML") == "yaml");
     CHECK(highlighter.CanonicalLanguageFor("cobol").empty());
+}
+
+TEST_CASE("a highlighted line wider than its box wraps behind a marker instead of losing its tail",
+          "[syntax_highlighter][wrap]") {
+    // Each highlighted line used to be an hbox of text() runs: wider than the
+    // terminal, its tail (here the closing brace) was clipped with nothing on
+    // screen to say so.
+    const Theme theme = TestTheme();
+    const SyntaxHighlighter highlighter(theme, Bundled());
+    const std::string code = "int sum() { return first_value + second_value + third_value; }";
+    const ftxui::Elements lines = highlighter.Highlight(code, "cpp");
+    REQUIRE(lines.size() == 1);
+
+    // Indented like a markdown code block: the indent stays, the line wraps.
+    ftxui::Screen screen(30, 5);
+    ftxui::Render(screen, ftxui::vbox({ftxui::hbox({ftxui::text("  "), lines[0]})}));
+    const std::string frame = screen.ToString();
+    CHECK(frame.find("  int sum() {") != std::string::npos);
+    CHECK(frame.find("  " + std::string(kWrapMarker)) != std::string::npos);
+    CHECK(frame.find("}") != std::string::npos);
+    // Nothing dropped: the screen's characters, markers and indents aside,
+    // spell the whole line.
+    std::string drawn;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        for (int x = 2; x < screen.dimx(); ++x) drawn += screen.CellAt(x, y).character;
+    }
+    std::string squeezed;
+    for (std::size_t at = 0; at < drawn.size();) {
+        if (drawn.compare(at, kWrapMarker.size(), kWrapMarker) == 0) {
+            at += kWrapMarker.size();
+            continue;
+        }
+        if (drawn[at] != ' ') squeezed += drawn[at];
+        ++at;
+    }
+    std::string expected;
+    for (const char c : code) {
+        if (c != ' ') expected += c;
+    }
+    CHECK(squeezed == expected);
+}
+
+TEST_CASE("a wrapped line that fits takes one row and draws no marker", "[syntax_highlighter][wrap]") {
+    const ftxui::Element line = WrappedLine({{"short", ftxui::Color::Default}}, ftxui::Color::Default);
+    ftxui::Screen screen(30, 3);
+    ftxui::Render(screen, ftxui::vbox({line, ftxui::text("next")}));
+    const std::string frame = screen.ToString();
+    CHECK(frame.find("short") != std::string::npos);
+    CHECK(frame.find(std::string(kWrapMarker)) == std::string::npos);
+    CHECK(minimal_test::ScreenLineOf(frame, "next") == 1);
 }
 
 }  // namespace minimal::client
