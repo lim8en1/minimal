@@ -17,6 +17,8 @@ namespace minimal::agent {
 
 namespace {
 
+constexpr const char* kRegistryClosed = "the server is shutting down; no new session";
+
 template <typename T>
 T& Required(T* registry, const char* name) {
     if (registry == nullptr) {
@@ -203,6 +205,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     const std::string session_id = params.session_id;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) throw std::runtime_error(kRegistryClosed);
         if (sessions_.count(session_id) || reserved_.count(session_id)) {
             throw SessionAlreadyOpen("session '" + session_id + "' is already open");
         }
@@ -216,6 +219,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
             if (committed) return;
             std::lock_guard<std::mutex> lock(registry.mutex_);
             registry.reserved_.erase(id);
+            registry.reservations_cv_.notify_all();
         }
     } guard{*this, session_id};
 
@@ -317,7 +321,12 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // subscriptions and inserts it into sessions_ -- an internal signal or
     // command addressed to this session_id must never be able to observe it
     // before that.
-    PublishSession(session_id, session, signal_router, signal_selectors, resume);
+    // Refused once TerminateAll closed the registry: unpublished, the session
+    // is destroyed on the unwind (its worker joined) and `guard` releases the
+    // id -- which is what TerminateAll waits for.
+    if (!PublishSession(session_id, session, signal_router, signal_selectors, resume)) {
+        throw std::runtime_error(kRegistryClosed);
+    }
 
     AnnounceIgnoredProjectContent(*session);
 
@@ -481,12 +490,13 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     params.environment.project_commands = project_commands_;
 }
 
-void SessionRegistry::PublishSession(const std::string& session_id,
+bool SessionRegistry::PublishSession(const std::string& session_id,
                                      const std::shared_ptr<Session>& session,
                                      SignalRouter* signal_router,
                                      const std::vector<std::string>& signal_selectors,
                                      bool signal_resume) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return false;
     // Signal subscriptions register HERE, inside the same critical section
     // that makes the session findable in sessions_ -- not afterward from
     // the RPC layer. ApplySignals already validated every selector before
@@ -511,6 +521,8 @@ void SessionRegistry::PublishSession(const std::string& session_id,
     // the same critical section leaves no window between the two states.
     sessions_[session_id] = session;
     reserved_.erase(session_id);
+    reservations_cv_.notify_all();
+    return true;
 }
 
 std::shared_ptr<Session> SessionRegistry::Find(const std::string& session_id) const {
@@ -578,6 +590,7 @@ void SessionRegistry::TerminateAll() {
     std::vector<std::shared_ptr<Session>> doomed;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        closed_ = true;
         for (auto& [id, session] : sessions_) {
             doomed.push_back(session);
             if (signal_router_ != nullptr) signal_router_->Unsubscribe(id);
@@ -587,6 +600,12 @@ void SessionRegistry::TerminateAll() {
         idle_marks_.clear();
     }
     for (auto& session : doomed) session->Terminate();
+    // A construction that reserved before the close is refused at its publish
+    // and unwinds on its own thread (a spawning parent's worker has already
+    // been joined above, so it is not one of them). Waiting it out is what
+    // lets the caller tear down what that construction still touches.
+    std::unique_lock<std::mutex> lock(mutex_);
+    reservations_cv_.wait(lock, [this] { return reserved_.empty(); });
 }
 
 std::unordered_map<std::string, std::size_t> SessionRegistry::LiveChildCountsLocked() const {
