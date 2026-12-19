@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 
+#include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
@@ -230,6 +231,50 @@ TEST_CASE("PerTabPromptEditors: WantsFrames peeks without building",
     CHECK_FALSE(h.tabs.WantsFrames("nowhere"));
     CHECK_FALSE(h.tabs.Built("nowhere"));
     CHECK(h.built.empty());
+}
+
+namespace {
+
+// An editor whose every call throws: the host contains each one and answers
+// "not claimed / not consumed / nothing armed".
+class ThrowingEditor final : public plugins::PromptEditor {
+public:
+    ThrowingEditor()
+        : component_(ftxui::CatchEvent(ftxui::Renderer([] { return ftxui::text("x"); }),
+                                       [](const ftxui::Event&) -> bool {
+                                           throw std::runtime_error("OnEvent boom");
+                                       })) {}
+    ftxui::Component component() override { return component_; }
+    std::string Text() const override { return {}; }
+    void SetText(const std::string&) override {}
+    bool Claims(const ftxui::Event&) const override { throw std::runtime_error("Claims boom"); }
+    bool WantsFrames() const override { throw std::runtime_error("WantsFrames boom"); }
+
+private:
+    ftxui::Component component_;
+};
+
+}  // namespace
+
+TEST_CASE("PerTabPromptEditors: an editor that throws is contained, call by call",
+          "[prompt_editor][per_tab]") {
+    PerTabPromptEditors tabs;
+    tabs.SetBuilder([] { return std::make_unique<ThrowingEditor>(); });
+    // Claims never builds: an unbuilt tab's editor claims nothing.
+    CHECK_FALSE(tabs.Claims("A", ftx::Event::Character("a")));
+    CHECK_FALSE(tabs.Built("A"));
+
+    auto host = MakePerTabPromptEditor(tabs, [] { return std::string("A"); });
+    bool consumed = true;
+    CHECK_NOTHROW(consumed = host->OnEvent(ftx::Event::Character("a")));
+    CHECK_FALSE(consumed);
+    REQUIRE(tabs.Built("A"));
+    bool claimed = true;
+    CHECK_NOTHROW(claimed = tabs.Claims("A", ftx::Event::Character("a")));
+    CHECK_FALSE(claimed);
+    bool wants = true;
+    CHECK_NOTHROW(wants = tabs.WantsFrames("A"));
+    CHECK_FALSE(wants);
 }
 
 TEST_CASE("PerTabPromptEditors: a factory that throws leaves the tab without an editor",

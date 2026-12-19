@@ -598,10 +598,7 @@ KeyContext TuiApp::MakeKeyContext() {
         },
         // The focused editor's own keys outrank every binding (Claims).
         [this](const ftxui::Event& event) {
-            const std::string tab = app_->FocusedTabId();
-            if (!prompt_editors_.Built(tab)) return false;
-            auto* editor = prompt_editors_.Editor(tab);
-            return editor != nullptr && editor->Claims(event);
+            return prompt_editors_.Claims(app_->FocusedTabId(), event);
         },
         [this](int x, int y) { return frame_renderer_->TabAt(x, y); },
         [this](int x, int y) { return frame_renderer_->NoticeCloseAt(x, y); }};

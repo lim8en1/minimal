@@ -80,6 +80,9 @@ public:
     bool Built(const std::string& tab) const;
     // The pump thread's read of the focused tab's editor. Never builds.
     bool WantsFrames(const std::string& tab) const;
+    // Whether the tab's editor claims `event` ahead of the key bindings.
+    // Never builds: an unbuilt editor claims nothing.
+    bool Claims(const std::string& tab, const ftxui::Event& event);
     // Whether building the tab's editor failed (a peek: never builds).
     bool Failed(const std::string& tab) const;
     // Tab close: drops the editor, or the failure. The "" pre-tab entry is

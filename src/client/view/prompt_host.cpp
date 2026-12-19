@@ -31,6 +31,21 @@ std::string HistoryLine(const std::string& line, const CommandCatalogSource& cat
     return line;
 }
 
+// Plugin code on every key and every pump tick: a throw is logged and the
+// call answers false (not claimed, not consumed, nothing armed) -- that one
+// call dropped, never the TUI.
+template <typename Call>
+bool GuardEditor(const char* what, const Call& call) {
+    try {
+        return call();
+    } catch (const std::exception& error) {
+        common::DefaultLogger().error("prompt editor: {} threw: {}", what, error.what());
+    } catch (...) {
+        common::DefaultLogger().error("prompt editor: {} threw a non-standard exception", what);
+    }
+    return false;
+}
+
 }  // namespace
 
 // --- PromptHistory -----------------------------------------------------------
@@ -143,7 +158,22 @@ bool PerTabPromptEditors::WantsFrames(const std::string& tab) const {
     // find, not EntryFor: a tab the pump peeked at must not have an editor
     // built for it from another thread; absent means "nothing armed".
     const auto it = entries_.find(tab);
-    return it != entries_.end() && it->second.editor->WantsFrames();
+    if (it == entries_.end()) return false;
+    const auto& editor = *it->second.editor;
+    return GuardEditor("WantsFrames", [&] { return editor.WantsFrames(); });
+}
+
+bool PerTabPromptEditors::Claims(const std::string& tab, const ftxui::Event& event) {
+    plugins::PromptEditor* editor = nullptr;
+    {
+        std::lock_guard lock(mtx_);
+        const auto it = entries_.find(tab);
+        if (it == entries_.end()) return false;
+        editor = it->second.editor.get();
+    }
+    // Outside the lock, like every other loop-thread editor call: plugin code
+    // may reach back into the host (and so into Editor()).
+    return GuardEditor("Claims", [&] { return editor->Claims(event); });
 }
 
 bool PerTabPromptEditors::Failed(const std::string& tab) const {
@@ -197,7 +227,8 @@ private:
         // and keep propagating up (to with_keys' HandleGlobalKey and the
         // outer containers), the same posture as any leaf component.
         ftxui::Component editor = resolve();
-        return editor != nullptr && editor->OnEvent(std::move(event));
+        return editor != nullptr &&
+               GuardEditor("OnEvent", [&] { return editor->OnEvent(std::move(event)); });
     }
 
     // The ModalHost contract: being the focused tab's editor IS being the
