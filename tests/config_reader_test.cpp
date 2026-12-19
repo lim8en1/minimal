@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 #include "minimal/common/config_reader.hpp"
@@ -59,6 +60,23 @@ TEST_CASE("Reader: ranges are enforced, including huge unsigned values", "[confi
     // A negative max used to wrap in the unsigned guard, letting 2^64-1
     // through as -1.
     CHECK_THAT(ErrorOf([&] { reader.Int("b", -5, -10, -1); }), ContainsSubstring("at most -1"));
+}
+
+TEST_CASE("Reader: a number's range message names only the bounds that exist",
+          "[config_reader][regression]") {
+    // An infinite default bound dumped as JSON null: "between null and 1.0".
+    nlohmann::json doc = nlohmann::json::parse(R"({"low": -2.5, "high": 3.5, "mid": 7.0})");
+    doc["inf"] = std::numeric_limits<double>::infinity();
+    Reader reader(doc, "f.json");
+    CHECK_THAT(ErrorOf([&] { reader.Double("low", 0.0, 0.0); }),
+               Equals("f.json: low: must be at least 0.0, got -2.5"));
+    CHECK_THAT(ErrorOf([&] { reader.Double("high", 0.0, -std::numeric_limits<double>::infinity(),
+                                           1.0); }),
+               Equals("f.json: high: must be at most 1.0, got 3.5"));
+    CHECK_THAT(ErrorOf([&] { reader.Double("mid", 0.0, 0.0, 1.0); }),
+               ContainsSubstring("must be between 0.0 and 1.0"));
+    CHECK_THAT(ErrorOf([&] { reader.Double("inf", 0.0); }),
+               ContainsSubstring("inf: must be a finite number"));
 }
 
 TEST_CASE("Reader: an enum lists its choices", "[config_reader]") {

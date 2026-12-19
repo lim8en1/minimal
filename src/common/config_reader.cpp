@@ -258,9 +258,17 @@ std::optional<double> Reader::MaybeDouble(std::string_view key, double min, doub
     if (value == nullptr) return std::nullopt;
     if (!value->is_number()) Fail(key, "must be a number, got " + Quoted(*value));
     const double number = value->get<double>();
-    if (!std::isfinite(number) || number < min || number > max) {
-        Fail(key, "must be between " + nlohmann::json(min).dump() + " and " +
-                      nlohmann::json(max).dump() + ", got " + Quoted(*value));
+    // Phrased from the bounds that exist: an infinite default bound dumps as
+    // `null` ("between null and 1.0").
+    const auto bound = [](double limit) { return nlohmann::json(limit).dump(); };
+    const std::string got = ", got " + Quoted(*value);
+    if (!std::isfinite(number)) Fail(key, "must be a finite number" + got);
+    if (number < min || number > max) {
+        if (std::isfinite(min) && std::isfinite(max)) {
+            Fail(key, "must be between " + bound(min) + " and " + bound(max) + got);
+        }
+        if (number < min) Fail(key, "must be at least " + bound(min) + got);
+        Fail(key, "must be at most " + bound(max) + got);
     }
     return number;
 }
