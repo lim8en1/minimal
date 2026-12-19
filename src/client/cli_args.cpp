@@ -21,6 +21,10 @@ namespace {
 // is what the --flag=value form is for.
 bool LooksLikeFlag(std::string_view token) { return token.size() > 1 && token.front() == '-'; }
 
+// The spelling a value hint names: only "--" tokens split on '=', so "-p=x"
+// would be an unexpected argument -- the hint must name the long form.
+std::string_view LongFlagName(std::string_view flag) { return flag == "-p" ? "--print" : flag; }
+
 std::string ExpandTilde(std::string_view path) {
     if (path.empty() || path.front() != '~') return std::string(path);
     if (path.size() > 1 && path[1] != '/') return std::string(path);  // ~user is not handled
@@ -164,7 +168,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                                                    "another flag: " +
                                std::string(value) + "\n" + "if that really is the value, write it "
                                                            "as " +
-                               std::string(flag) + "=" + std::string(value);
+                               std::string(LongFlagName(flag)) + "=" + std::string(value);
                 return std::nullopt;
             }
             ++i;
