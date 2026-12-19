@@ -140,4 +140,9 @@ inline constexpr std::size_t kDefaultSessionNameMaxChars = 60;
 // an ask question): enough to judge the call on one line.
 inline constexpr std::size_t kPermissionPreviewChars = 100;
 
+// A non-blocking subagent's background-task label ("<preset>: <task>"): the
+// task's first line, cut here -- a tasks-panel row and a wait_tasks line, not
+// the brief itself.
+inline constexpr std::size_t kSubagentTaskLabelChars = 80;
+
 }  // namespace minimal::agent

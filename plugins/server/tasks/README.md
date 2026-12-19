@@ -2,7 +2,8 @@
 
 The operator's view of background tasks: work a tool started that outlives
 the call (a detached or alt+b-moved `bash` command, an async or demoted
-`python_exec` request). The client half is
+`python_exec` request, a non-blocking `spawn_subagent` child). The client
+half is
 [tasks-view](../../client/tasks-view/).
 
 ## What it provides

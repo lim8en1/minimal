@@ -1,11 +1,16 @@
 #include "minimal/agent/subagent_manager.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
+#include <string_view>
 #include <utility>
 
+#include "minimal/agent/policy.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/common/utf8.hpp"
 
 namespace minimal::agent {
 namespace {
@@ -17,6 +22,25 @@ struct ChildResult {
     bool is_error;
     std::string text;
 };
+
+// A non-blocking child as a background task: "<preset>: <first line of the
+// task>", cut to a row's width.
+std::string TaskLabel(const std::string& preset_name, const std::string& task) {
+    const std::string_view first_line = std::string_view(task).substr(0, task.find('\n'));
+    std::string label = common::TruncateCodePoints(first_line, kSubagentTaskLabelChars);
+    if (label.size() < first_line.size() || first_line.size() < task.size()) label += "...";
+    return preset_name + ": " + label;
+}
+
+// How a finished non-blocking child reads as a task: cancelled (its parent's
+// teardown, or its own tab) is killed; an error result failed.
+tools::BackgroundTaskEvent::State TaskStateOf(const TurnResult& result, bool is_error) {
+    if (result.stop_reason == llm::StopReason::Cancelled) {
+        return tools::BackgroundTaskEvent::State::kKilled;
+    }
+    return is_error ? tools::BackgroundTaskEvent::State::kFailed
+                    : tools::BackgroundTaskEvent::State::kCompleted;
+}
 
 ChildResult ResultOf(const TurnResult& result) {
     if (result.stop_reason == llm::StopReason::Cancelled) {
@@ -352,8 +376,32 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     const bool blocking = request.blocking;
     std::shared_ptr<Session> parent_ref = parent;
     common::Logger& logger = logger_;
+    // A non-blocking child is one of the parent's background tasks, reported
+    // through the same lifecycle path background bash and python use
+    // (ToolContext::emit_task_event: the wire, the parent's live-task count,
+    // session observers -- the tasks plugin's index, so its view and
+    // wait_tasks cover children with no special case). STARTED goes out once
+    // the child exists, the terminal event when it finishes -- each at most
+    // once, and no end for a task whose start was never reported (a child
+    // torn down before its turn was submitted).
+    std::function<void(const tools::BackgroundTaskEvent&)> emit_task_event;
+    if (!blocking) emit_task_event = ctx.emit_task_event;
+    enum TaskPhase : int { kNotStarted, kRunning, kEnded };
+    auto task_phase = std::make_shared<std::atomic<int>>(kNotStarted);
+    const auto task_event = [emit_task_event, child_id, tool_use_id,
+                             label = TaskLabel(preset_name, request.task)](
+                                tools::BackgroundTaskEvent::State state) {
+        if (!emit_task_event) return;
+        tools::BackgroundTaskEvent event;
+        event.task_id = child_id;
+        event.tool_use_id = tool_use_id;
+        event.command = label;
+        event.state = state;
+        emit_task_event(event);
+    };
     params.on_turn_finished = [completion, blocking, parent_ref, child_id, tool_use_id,
-                               &logger, hooks = hooks_](const TurnResult& result) {
+                               &logger, hooks = hooks_, task_event,
+                               task_phase](const TurnResult& result) {
         completion->set_value(result);
         // core.subagent_completed: observe-only, fired from the child's
         // completion hook, which lands on EVERY exit path -- success, failure,
@@ -375,6 +423,12 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
         // result arrives at the parent's next turn boundary as a task-result
         // notification (see MakeTaskResultMessage), never a second tool_result.
         const ChildResult child_result = ResultOf(result);
+        // The terminal event first, then the staged result -- the order
+        // background bash and python keep (sidecar::TaskRegistry::Finish), so
+        // a reader of the task's state never sees the result before its end.
+        if (task_phase->exchange(kEnded) == kRunning) {
+            task_event(TaskStateOf(result, child_result.is_error));
+        }
         if (parent_ref->QueueInjectedMessage(
                 llm::MakeTaskResultMessage(tool_use_id, child_result.is_error, child_result.text))) {
             logger.info("subagent {} finished ({}); result queued for its parent", child_id,
@@ -450,6 +504,11 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                                          {"blocking", blocking},
                                          {"agent_preset", preset_name},
                                          {"task", request.task}});
+    }
+
+    // Before its turn is submitted: the child cannot finish before it starts.
+    if (int phase = kNotStarted; !blocking && task_phase->compare_exchange_strong(phase, kRunning)) {
+        task_event(tools::BackgroundTaskEvent::State::kStarted);
     }
 
     // The child's budget rides its first message: a child that cannot see its

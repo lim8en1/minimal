@@ -1963,3 +1963,138 @@ TEST_CASE("a failed fork leaves nothing behind", "[subagent][fork][invariant]") 
     }
     CHECK_FALSE(found_doomed);
 }
+
+// --- non-blocking children as background tasks ---------------------------------
+
+namespace {
+
+// Every background-task event the parent's observers see, in order.
+class TaskEventLog final : public agent::SessionObserver {
+public:
+    void OnBackgroundTask(const agent::SessionInfo& info,
+                          const tools::BackgroundTaskEvent& event) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        events_.emplace_back(info.session_id, event);
+    }
+    std::vector<std::pair<std::string, tools::BackgroundTaskEvent>> Events() {
+        std::lock_guard<std::mutex> lock(mu_);
+        return events_;
+    }
+
+private:
+    std::mutex mu_;
+    std::vector<std::pair<std::string, tools::BackgroundTaskEvent>> events_;
+};
+
+bool Eventually(const std::function<bool()>& done, std::chrono::milliseconds timeout = 10s) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (done()) return true;
+        std::this_thread::sleep_for(5ms);
+    }
+    return done();
+}
+
+// A child that parks in a tool until released: the test decides when it ends.
+testing::GatedTool* RegisterGate(SubagentFixture& fixture, std::atomic<bool>& started) {
+    auto gate = std::make_unique<testing::GatedTool>("gate", started);
+    auto* raw = gate.get();
+    fixture.permission_models.SetAttribution("gate");
+    fixture.permission_models.RegisterSpec({.tools = {{"gate", tools::PermissionMode::AlwaysAllow}}});
+    fixture.permission_models.ClearAttribution();
+    fixture.tools.Register(std::move(gate));
+    return raw;
+}
+
+// Spawns a non-blocking child that parks in the gate, then answers.
+void ScriptGatedChild(SubagentFixture& fixture, const std::string& task) {
+    fixture.scripts["parent-script"]->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", task}, {"blocking", false}, {"agent_preset", "child"}}));
+    fixture.scripts["child-script"]->Push(
+        testing::ToolUseResponse("c1", "gate", nlohmann::json::object()));
+    fixture.scripts["child-script"]->Push(testing::TextResponse("the child's answer"));
+}
+
+}  // namespace
+
+TEST_CASE("a non-blocking subagent reports as one of its parent's background tasks",
+          "[subagent][nonblocking][background]") {
+    SubagentFixture fixture;
+    std::atomic<bool> gate_started{false};
+    auto* gate = RegisterGate(fixture, gate_started);
+    fixture.Build();
+    auto log = std::make_shared<TaskEventLog>();
+    fixture.observers->Register(log);
+    auto parent = fixture.CreateParent();
+    const std::string parent_id = parent->info().session_id;
+
+    ScriptGatedChild(fixture, "work in the background\nwith details");
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent continues"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+
+    // Running: one live task, and one live child in the registry's map -- the
+    // settled and quiescent rules require both clear, so the overlap only
+    // restates one condition; nothing waits twice.
+    REQUIRE(Eventually([&] { return gate_started.load(); }));
+    CHECK(parent->background_tasks_live() == 1);
+    CHECK(fixture.sessions->ChildCount(parent_id) == 1);
+    REQUIRE(Eventually([&] { return log->Events().size() == 1; }));
+    {
+        const auto [session_id, started] = log->Events().front();
+        CHECK(session_id == parent_id);
+        CHECK(started.state == tools::BackgroundTaskEvent::State::kStarted);
+        CHECK(started.task_id == *child_id);
+        CHECK(started.tool_name == "spawn_subagent");
+        CHECK(started.tool_use_id == "call-spawn");
+        CHECK(started.command == "child: work in the background...");
+        CHECK(started.pid == 0);
+    }
+
+    gate->Release();
+    REQUIRE(Eventually([&] { return log->Events().size() == 2; }));
+    const auto ended = log->Events().back().second;
+    CHECK(ended.state == tools::BackgroundTaskEvent::State::kCompleted);
+    CHECK(ended.task_id == *child_id);
+    CHECK(parent->background_tasks_live() == 0);
+
+    // Its result still arrives as before: staged after the terminal event.
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("turn two"));
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(Eventually([&] { return child->subagent_finished(); }));
+    parent->SubmitTurn("next");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    bool delivered = false;
+    const auto page = fixture.db->GetMessagesPage(parent_id, std::nullopt, 100);
+    for (const auto& stored : page.messages) {
+        const auto text = llm::TextOf(stored.message.content);
+        if (text.starts_with(llm::kTaskResultTag) &&
+            text.find("the child's answer") != std::string::npos) {
+            delivered = true;
+        }
+    }
+    CHECK(delivered);
+    // Exactly one start and one end, however the result travelled.
+    CHECK(log->Events().size() == 2);
+}
+
+TEST_CASE("a blocking subagent is not a background task", "[subagent][background]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto log = std::make_shared<TaskEventLog>();
+    fixture.observers->Register(log);
+    auto parent = fixture.CreateParent();
+    fixture.scripts["parent-script"]->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent", {{"task", "inline work"}, {"agent_preset", "child"}}));
+    fixture.scripts["child-script"]->Push(testing::TextResponse("inline answer"));
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent done"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    fixture.observers->WaitForIdleForTesting();
+    CHECK(log->Events().empty());
+    CHECK(parent->background_tasks_live() == 0);
+}
