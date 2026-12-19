@@ -1,0 +1,87 @@
+// The core-facing adapters over the hub: the tool source, the generic plugin
+// channel endpoint, and the session observer.
+
+#include "minimal/plugins/plugin_refusal.hpp"
+#include "sdk_tools.hpp"
+
+namespace minimal::sdk_tools {
+
+using nlohmann::json;
+
+// --- tool source "sdk" -------------------------------------------------------------------
+
+std::vector<std::string> SdkToolSource::Members() const {
+    // Every toolset served now or ever (remembered across restarts), so a
+    // preset naming one is not flagged at startup, before any client connects.
+    return hub_->KnownToolsets();
+}
+
+std::string SdkToolSource::GroupOf(const std::string& member) const { return Group(member); }
+
+bool SdkToolSource::Activate(const std::string& member, std::string& error) {
+    if (hub_->IsServed(member)) return true;
+    error = "no SDK client is serving toolset '" + member + "' yet; its tools appear once one does";
+    return false;
+}
+
+std::string SdkToolSource::ReconnectHint(const std::string& member) const {
+    (void)member;
+    return "start the SDK program that serves it";
+}
+
+// --- endpoint "sdk-tools.endpoint" --------------------------------------------------------
+
+namespace {
+
+json ParsePayload(const std::string& payload) {
+    if (payload.empty()) return json::object();
+    try {
+        return json::parse(payload);
+    } catch (const json::parse_error& e) {
+        throw plugins::PluginRefusal(std::string("the payload is not JSON: ") + e.what());
+    }
+}
+
+}  // namespace
+
+std::string SdkEndpoint::Call(const std::string& method, const std::string& json_payload) {
+    const json request = ParsePayload(json_payload);
+    if (method == "hello") {
+        return json{{"plugin", kPluginName}, {"protocol", kProtocolVersion}}.dump();
+    }
+    if (method == "result") {
+        hub_->Result(request);
+        return "{}";
+    }
+    if (method == "bind") {
+        hub_->Bind(request);
+        return "{}";
+    }
+    if (method == "unbind") {
+        hub_->Unbind(request);
+        return "{}";
+    }
+    if (method == "status") return hub_->Status().dump();
+    throw plugins::PluginRefusal("sdk-tools has no call '" + method +
+                                 "' (hello, result, bind, unbind, status; serve is a "
+                                 "subscription)");
+}
+
+bool SdkEndpoint::Subscribe(const std::string& method, const std::string& json_payload,
+                            std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
+    if (method != "serve") return false;
+    hub_->Serve(ParsePayload(json_payload), std::move(sink));
+    return true;
+}
+
+// --- session observer ---------------------------------------------------------------------
+
+void SdkSessionObserver::OnSessionCreated(const agent::SessionInfo& info) {
+    if (const auto hub = hub_.lock()) hub->NoteSession(info.session_id, info.parent_session_id);
+}
+
+void SdkSessionObserver::OnSessionEnded(const agent::SessionInfo& info) {
+    if (const auto hub = hub_.lock()) hub->ForgetSession(info.session_id);
+}
+
+}  // namespace minimal::sdk_tools

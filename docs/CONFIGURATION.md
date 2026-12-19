@@ -226,6 +226,13 @@ plugin.
 `grep.max_line_length` (2000), `glob.default_limit` (200), `glob.max_results`
 (2000), `glob.timeout_ms` (10000).
 
+**`sdk-tools`** — flat object (every field optional): `call_timeout_ms`
+(600000 — how long one SDK tool call waits for its client), `bind_wait_ms`
+(2000 — how long a call from a session no client bound waits for a bind, when
+several clients serve its toolset). Its `"permissions"` member takes
+`default`, `toolsets` and `tools` (default allow); see
+[plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
+
 The per-preset DECLARED package contract is NOT plugin config — it lives in
 `agents/<name>.md` frontmatter under `tool_config.python`
 (`packages`: list of pip specs, `requirements`: list of project-relative
