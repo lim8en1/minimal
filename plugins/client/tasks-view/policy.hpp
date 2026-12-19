@@ -12,6 +12,11 @@ namespace minimal::tasks_view {
 // session has going reads with its plan.
 inline constexpr int kTasksOrder = 55;
 
+// A session the panel has had nothing for this long reads as unavailable
+// rather than "fetching": a working server answers its first fetch in well
+// under a second, and a disabled tasks plugin never does.
+inline constexpr std::chrono::milliseconds kUnavailableAfter{5000};
+
 // How often the panel redraws while it shows a running task: its elapsed
 // time is counted in seconds, so a second is the coarsest that still ticks.
 inline constexpr std::chrono::milliseconds kElapsedRedraw{1000};

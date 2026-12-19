@@ -356,3 +356,19 @@ TEST_CASE("the panel says when the tab has no background tasks", "[tasks_view]")
     CHECK(text.find("(no background tasks)") != std::string::npos);
     CHECK(ui.redraw_after == 0);  // nothing running, nothing to tick
 }
+
+TEST_CASE("the tasks panel says the server is not answering once fetching goes on too long",
+          "[tasks_view]") {
+    // "fetching…" forever could not be told from loading.
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", ""}});
+    // No api: nothing ever arrives, as with the server plugin disabled.
+    auto feed = std::make_shared<TasksFeed>(nullptr, &focus, FastTiming());
+    TasksPanelView patient(feed, &focus, &ui);
+    CHECK(ToText(patient.component()->Render()).find("fetching") != std::string::npos);
+    TasksPanelView view(feed, &focus, &ui, std::chrono::milliseconds{0});
+    const auto text = ToText(view.component()->Render());
+    CHECK(text.find("fetching") == std::string::npos);
+    CHECK(text.find("no answer from") != std::string::npos);
+}
