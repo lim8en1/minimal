@@ -349,5 +349,14 @@ TEST_CASE("startup trust question: asked only for an undecided project under mod
     CHECK_FALSE(TrustQuestionFrom(R"({"mode": "all", "root": "/r", "decision": "undecided"})"));
     CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": "", "decision": "undecided"})"));
     CHECK_FALSE(TrustQuestionFrom("not json"));
+    // Wrong-typed fields are an unparseable answer too, not a json::type_error
+    // thrown out of the TUI's startup.
+    CHECK_NOTHROW(TrustQuestionFrom(R"({"mode": 1, "root": "/r", "decision": "undecided"})"));
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": 1, "root": "/r", "decision": "undecided"})"));
+    CHECK_FALSE(TrustQuestionFrom(R"({"mode": "trusted", "root": 42, "decision": "undecided"})"));
+    const auto odd_found = TrustQuestionFrom(
+        R"({"mode": "trusted", "root": "/r", "decision": "undecided", "found": 3})");
+    REQUIRE(odd_found);
+    CHECK(odd_found->detail.find("found now: nothing") != std::string::npos);
     CHECK(minimal::client::TrustOptions() == std::vector<std::string>{"yes", "no", "quit"});
 }
