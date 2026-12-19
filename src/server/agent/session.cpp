@@ -1564,9 +1564,14 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
         logger_.warn("session {}: setting the default name failed", params_.session_id);
     }
     try {
+        // dump()'s default handler throws on a tool result holding invalid
+        // UTF-8 -- caught below, which would drop the turn's terminator.
         EmitTurnCompleted(result.stop_reason, result.last_usage, result.hit_max_turns,
                           result.usage_estimated,
-                          result.turn_result ? result.turn_result->dump() : std::string(),
+                          result.turn_result
+                              ? result.turn_result->dump(-1, ' ', false,
+                                                         nlohmann::json::error_handler_t::replace)
+                              : std::string(),
                           result.turn_failure.value_or(std::string()));
     } catch (...) {
         logger_.warn("session {}: emitting TurnCompletedEvent failed", params_.session_id);

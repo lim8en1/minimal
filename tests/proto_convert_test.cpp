@@ -594,3 +594,37 @@ TEST_CASE("free text with ill-formed UTF-8 is scrubbed at the wire boundary", "[
     v1::ServerEvent reparsed;
     CHECK(reparsed.ParseFromString(error.SerializeAsString()));
 }
+
+TEST_CASE("turn results, session rows and stored attribution are scrubbed too",
+          "[proto_convert][regression]") {
+    // The bug: these fields bypassed Clean(), so one invalid byte dropped a
+    // turn's terminator or a whole ListSessions page on the client.
+    const std::string bad = std::string("x\xFFy");
+
+    agent::TurnCompleted completed;
+    completed.result_json = "\"" + bad + "\"";
+    completed.result_failure = bad;
+    const auto event = ToProto("s1", agent::SessionEvent{completed});
+    v1::ServerEvent reparsed_event;
+    CHECK(reparsed_event.ParseFromString(event.SerializeAsString()));
+    CHECK(event.turn_completed().result_failure() == "x\xEF\xBF\xBDy");
+
+    session::SessionSummary summary;
+    summary.session_id = "s1";
+    summary.name = bad;
+    summary.project_root = "/home/" + bad;
+    summary.agent_preset = bad;
+    summary.model = bad;
+    const auto row = ToProto(summary);
+    v1::SessionSummary reparsed_row;
+    CHECK(reparsed_row.ParseFromString(row.SerializeAsString()));
+    CHECK(row.project_root() == "/home/x\xEF\xBF\xBDy");
+
+    session::StoredMessage stored;
+    stored.message = llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}};
+    stored.attribution.agent_preset = bad;
+    stored.attribution.model = bad;
+    const auto message = ToProto(stored);
+    v1::StoredMessage reparsed_message;
+    CHECK(reparsed_message.ParseFromString(message.SerializeAsString()));
+}

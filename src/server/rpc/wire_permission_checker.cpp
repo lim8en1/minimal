@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "minimal/common/logger.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/rpc/proto_convert.hpp"
 
 namespace minimal::rpc {
@@ -36,14 +37,21 @@ tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRe
     out.decision = answer->decision;
     out.deny_message = answer->deny_message;
     out.stop_turn = answer->stop_turn;
+    // Matched against the WIRE spelling (ToProto scrubs a non-UTF-8 key) and
+    // granted as the offer's own key, so a path with an invalid byte stays
+    // grantable. Each offer is granted at most once however often the client
+    // repeats it.
     for (const auto& key : answer->granted_keys) {
-        const bool was_offered =
-            std::any_of(request.disclosure.grants.begin(), request.disclosure.grants.end(),
-                        [&key](const tools::GrantOffer& offer) { return offer.key == key; });
-        if (was_offered) {
-            out.granted_keys.push_back(key);
-        } else {
+        const auto offer =
+            std::find_if(request.disclosure.grants.begin(), request.disclosure.grants.end(),
+                         [&key](const tools::GrantOffer& candidate) {
+                             return common::ScrubUtf8(candidate.key) == key;
+                         });
+        if (offer == request.disclosure.grants.end()) {
             common::DefaultLogger().warn("wire_permission_checker: ignoring ungranted key '{}'", key);
+        } else if (std::find(out.granted_keys.begin(), out.granted_keys.end(), offer->key) ==
+                   out.granted_keys.end()) {
+            out.granted_keys.push_back(offer->key);
         }
     }
     return out;

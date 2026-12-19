@@ -209,6 +209,33 @@ TEST_CASE("a grant the request never offered is refused", "[wire_permission]") {
     CHECK(response.granted_keys[0] == "bash:/usr/bin/make");
 }
 
+TEST_CASE("a non-UTF-8 grant key reaches the client and stays grantable",
+          "[wire_permission][regression]") {
+    // The bug: grant keys went on the wire unscrubbed, so a path with an
+    // invalid byte made the whole PermissionRequest unparsable client-side.
+    // Scrubbed, the echoed key must still grant the offer's real key -- and
+    // repeating it must not grant it twice.
+    auto harness = std::make_shared<Harness>();
+    const std::string raw_key = std::string("bash:/opt/\xFF/make");
+    auto request = BashRequest();
+    request.disclosure.grants = {{raw_key, "make *"}};
+    auto answered = RunInBackground([harness, request] { return harness->checker.check(request); });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    v1::ServerEvent reparsed;
+    REQUIRE(reparsed.ParseFromString(event->SerializeAsString()));
+    const std::string wire_key = reparsed.permission_request().grants(0).key();
+    CHECK(wire_key != raw_key);
+    harness->pending.Resolve(event->permission_request().request_id(),
+                             Answer(tools::PermissionDecision::Allow, {wire_key, wire_key}));
+
+    REQUIRE(answered.Ready());
+    const auto response = answered.Get();
+    REQUIRE(response.granted_keys.size() == 1);
+    CHECK(response.granted_keys[0] == raw_key);
+}
+
 TEST_CASE("an incomplete disclosure says so on the wire", "[wire_permission]") {
     auto harness = std::make_shared<Harness>();
     auto answered =
