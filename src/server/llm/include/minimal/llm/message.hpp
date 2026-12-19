@@ -85,11 +85,17 @@ inline std::string TextOf(const Message& message) { return TextOf(message.conten
 // (agent::IsUserTextMessage ignores it: not a rewind target, not a steer, no wake).
 inline constexpr std::string_view kTaskResultTag = "<task-result";
 
+// The opening of the notification for `tool_use_id`, up to and including the
+// id's closing quote -- what finds a staged one again (InjectionQueue::
+// ClaimTaskResult), spelled once so the two cannot drift.
+inline std::string TaskResultOpening(const std::string& tool_use_id) {
+    return std::string(kTaskResultTag) + " tool_use_id=\"" + tool_use_id + "\"";
+}
+
 inline llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error,
                                           const std::string& text) {
-    std::string body = std::string(kTaskResultTag) + " tool_use_id=\"" + tool_use_id +
-                       "\" status=\"" + (is_error ? "error" : "ok") + "\">\n" + text +
-                       "\n</task-result>";
+    std::string body = TaskResultOpening(tool_use_id) + " status=\"" +
+                       (is_error ? "error" : "ok") + "\">\n" + text + "\n</task-result>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

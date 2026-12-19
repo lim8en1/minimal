@@ -315,6 +315,64 @@ TEST_CASE("a session gives its tools a working deferred-completion channel", "[s
     CHECK(found);
 }
 
+// Stages two task results and an unrelated out-of-band message, then claims
+// one result back through ToolContext::claim_task_result -- what wait_tasks
+// does with a result it hands to the model inline.
+class ClaimProbeTool : public tools::Tool {
+public:
+    ClaimProbeTool() {
+        spec_.name = "claim_probe";
+        spec_.definition.name = "claim_probe";
+        spec_.definition.description = "claim probe";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        had_claim = static_cast<bool>(ctx.claim_task_result);
+        if (!had_claim || !ctx.schedule_injection) return {true, "no seam", {}};
+        ctx.schedule_injection(llm::MakeTaskResultMessage("tu-a", false, "result a"));
+        ctx.schedule_injection(llm::Message{llm::Role::User, {llm::TextBlock{"unrelated"}}});
+        ctx.schedule_injection(llm::MakeTaskResultMessage("tu-b", true, "result b"));
+        claimed = ctx.claim_task_result("tu-a");
+        claimed_twice = ctx.claim_task_result("tu-a");
+        return tools::ToolResult{false, "ok", {}};
+    }
+    bool had_claim = false;
+    std::optional<std::string> claimed, claimed_twice;
+
+private:
+    tools::ToolSpec spec_;
+};
+
+TEST_CASE("a claimed task result is taken out of the session's injection queue",
+          "[session][background]") {
+    SessionFixture fixture;
+    auto tool = std::make_unique<ClaimProbeTool>();
+    auto* probe = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "claim_probe", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("probe it");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    REQUIRE(probe->had_claim);
+    REQUIRE(probe->claimed.has_value());
+    CHECK(*probe->claimed == "<task-result tool_use_id=\"tu-a\" status=\"ok\">\nresult a\n"
+                             "</task-result>");
+    CHECK_FALSE(probe->claimed_twice.has_value());
+    // The turn boundary flushed the rest, and only the rest.
+    std::vector<std::string> injected;
+    for (const auto& stored : fixture.store->messages) {
+        const auto text = llm::TextOf(stored.content);
+        if (text == "unrelated" || text.starts_with(llm::kTaskResultTag)) injected.push_back(text);
+    }
+    REQUIRE(injected.size() == 2);
+    CHECK(injected[0] == "unrelated");
+    CHECK(injected[1].find("tool_use_id=\"tu-b\"") != std::string::npos);
+}
+
 TEST_CASE("session_lifetime expires at Terminate even while a tool holds its sinks",
           "[session]") {
     // A background watcher keeps schedule_injection (and the task-event and
@@ -1751,6 +1809,39 @@ TEST_CASE("the injection queue withdraws steered turns by id and leaves out-of-b
         left.push_back(std::get<llm::TextBlock>(message.content.front()).text);
     });
     CHECK(left == std::vector<std::string>{"background result"});
+}
+
+TEST_CASE("the injection queue gives back exactly the claimed task result",
+          "[session][background]") {
+    agent::InjectionQueue queue;
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-1", false, "one")));
+    REQUIRE(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{"plain"}}}));
+    // An id that is a prefix of another must not match it.
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-10", false, "ten")));
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-2", true, "two")));
+    // A steered turn and a gated message are never claimed, whatever they say.
+    const auto lookalike = llm::MakeTaskResultMessage("tu-3", false, "typed");
+    REQUIRE(queue.PushSteered(7, lookalike));
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-4", false, "gated"),
+                       agent::InjectionGate{"owner", {}, "summary"}));
+
+    const auto claimed = queue.ClaimTaskResult("tu-1");
+    REQUIRE(claimed.has_value());
+    CHECK(llm::TextOf(*claimed).find("\none\n") != std::string::npos);
+    CHECK_FALSE(queue.ClaimTaskResult("tu-1").has_value());
+    CHECK_FALSE(queue.ClaimTaskResult("tu-3").has_value());
+    CHECK_FALSE(queue.ClaimTaskResult("tu-4").has_value());
+    CHECK_FALSE(queue.ClaimTaskResult("tu-9").has_value());
+    CHECK_FALSE(queue.ClaimTaskResult("").has_value());
+
+    std::vector<std::string> left;
+    queue.DrainAll([&](llm::Message message) { left.push_back(llm::TextOf(message)); });
+    REQUIRE(left.size() == 5);
+    CHECK(left[0] == "plain");
+    CHECK(left[1].find("\nten\n") != std::string::npos);
+    CHECK(left[2].find("\ntwo\n") != std::string::npos);
+    CHECK(left[3].find("\ntyped\n") != std::string::npos);
+    CHECK(left[4].find("\ngated\n") != std::string::npos);
 }
 
 TEST_CASE("SetRunMode applies immediately and announces the mode", "[session][run_mode]") {

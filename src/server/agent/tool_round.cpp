@@ -100,6 +100,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                               // its own invocation captures these, and their lifetime is the
                               // session's shared channels block -- not this call, not this loop.
                               ctx.schedule_injection = session_.injection_sink;
+                              ctx.claim_task_result = session_.claim_task_result;
                               ctx.session_lifetime = session_.session_lifetime;
                               // Stamped with the invoking tool's surface name, so
                               // a client labels a background row without knowing

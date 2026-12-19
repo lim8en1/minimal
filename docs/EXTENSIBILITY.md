@@ -71,7 +71,7 @@ Constraints that keep it safe:
 
 **Cost.** Low — one member, one producer, tests against an in-memory or SQLite reader.
 
-**Postscript — the pattern held.** This section's "optional member, filled per invocation by the agent loop, null when unavailable" became the template for every later `ToolContext` growth: background bash's three lifetime-safe handles (`schedule_injection` / `session_lifetime` / `emit_task_event`), and now `prompt_user` — the opaque plugin prompt the `tool-ask` plugin blocks on (ARCHITECTURE.md, "Asking the user"). Same three properties each time: plain-data types cross no agent-layer boundary, the handle is produced in the ctx-builder from session-owned wiring, and null is a degrade path the tool surfaces, never a hang.
+**Postscript — the pattern held.** This section's "optional member, filled per invocation by the agent loop, null when unavailable" became the template for every later `ToolContext` growth: background bash's three lifetime-safe handles (`schedule_injection` / `session_lifetime` / `emit_task_event`), `claim_task_result` -- `schedule_injection`'s other end: it takes a staged `<task-result>` back out of the session's injection queue by its `tool_use_id`, so the tasks plugin's `wait_tasks` hands a result to the model inline and it is never delivered (or woken for) again -- and now `prompt_user` — the opaque plugin prompt the `tool-ask` plugin blocks on (ARCHITECTURE.md, "Asking the user"). Same three properties each time: plain-data types cross no agent-layer boundary, the handle is produced in the ctx-builder from session-owned wiring, and null is a degrade path the tool surfaces, never a hang.
 
 ### 2.2 No sanctioned cross-plugin channel
 

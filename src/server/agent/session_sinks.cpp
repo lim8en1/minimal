@@ -41,6 +41,15 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         if (staged) channels->Wake();
         return staged;
     };
+    // Its other end: a tool waiting on background work inside the turn claims
+    // the result it waited for, so it is delivered inline and never again --
+    // and, gone from the queue, never wakes the session afterwards.
+    context.claim_task_result = [channels](const std::string& tool_use_id)
+        -> std::optional<std::string> {
+        auto claimed = channels->injections.ClaimTaskResult(tool_use_id);
+        if (!claimed) return std::nullopt;
+        return llm::TextOf(*claimed);
+    };
 
     // The plugin prompt: the loop copies this into every ToolContext (see
     // SessionContext::prompt_user). Null broker leaves it null -- the tool

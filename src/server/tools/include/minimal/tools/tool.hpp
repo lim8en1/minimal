@@ -141,6 +141,17 @@ struct ToolContext {
     // Optional -- a session may wire none -- and safe to call from any thread.
     std::function<void(const BackgroundTaskEvent&)> emit_task_event;
 
+    // The other end of schedule_injection, for a tool that WAITS on background
+    // work inside the turn (the tasks plugin's `wait_tasks`): removes the
+    // staged <task-result> notification for `tool_use_id` (the call that
+    // started the task) from the session's injection queue and returns its
+    // text, so the tool can hand the result to the model inline -- delivered
+    // once, and no wake turn for it. nullopt: nothing is staged for that id,
+    // either NOT YET (a producer reports the task finished before it stages
+    // the result) or no longer (a turn boundary already delivered it). Safe
+    // from any thread; null when the session wires no injection queue.
+    std::function<std::optional<std::string>(const std::string& tool_use_id)> claim_task_result;
+
     // --- Plugin prompt (see prompt.hpp; the tool-ask plugin's `ask_user`) ---
     //
     // Blocks until a human answers the plugin-shaped prompt, then returns the
