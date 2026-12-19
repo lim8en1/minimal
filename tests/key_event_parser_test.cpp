@@ -108,6 +108,15 @@ TEST_CASE("ParseKeySpec: ctrl+letter matches FTXUI's own per-letter constants",
     CHECK(Has(ParseKeySpec("ctrl+a"), Event::CtrlA));
 }
 
+TEST_CASE("ParseKeySpec: ctrl+m and ctrl+h bind to the events FTXUI delivers for them",
+         "[key_event_parser]") {
+    // FTXUI uniformizes 0x0D to \n and 0x08 to DEL on input, so a binding
+    // on the raw byte (Event::CtrlM / Event::CtrlH) never fired.
+    CHECK(Has(ParseKeySpec("ctrl+m"), Event::Return));
+    CHECK(Has(ParseKeySpec("ctrl+h"), Event::Backspace));
+    CHECK_FALSE(Has(ParseKeySpec("ctrl+h"), Event::CtrlH));
+}
+
 TEST_CASE("ParseKeySpec: alt+letter matches FTXUI's own per-letter constants",
          "[key_event_parser]") {
     CHECK(Has(ParseKeySpec("alt+j"), Event::AltJ));
