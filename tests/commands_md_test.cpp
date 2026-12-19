@@ -494,10 +494,10 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
     testing::CommandFixture fixture;
     commands::CommandRegistry registry;
     testing::TempDir files;
-    // `$2` in the body desugars to {2} at parse time (existing behavior); with
-    // only one positional supplied, {2} names nothing fillable and stays
-    // literal -- exactly what the known-names-only render guarantees for
-    // brace-bearing prose like JSON and awk programs.
+    // The braces of JSON and awk stay as written: the render fills known
+    // names only. `$2` is a position, though -- desugared to {2} at parse
+    // time -- and with one argument supplied it renders empty, as
+    // opencode's `$N` does, not as a literal `{2}`.
     auto commands = WriteAndLoad(
         files.path(), "prose.md",
         "---\nargs: [name]\n---\n"
@@ -508,7 +508,7 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
     CHECK(result.status == commands::CommandResult::Status::kOk);
     REQUIRE_FALSE(fixture.submitted_turns().empty());
     CHECK(fixture.submitted_turns().front() ==
-          "Send ada this JSON: {\"type\": \"object\", \"n\": {print {2}}}.\n");
+          "Send ada this JSON: {\"type\": \"object\", \"n\": {print }}.\n");
 }
 
 TEST_CASE("commands-md: positional tokens inside a shell injection desugar into the script",

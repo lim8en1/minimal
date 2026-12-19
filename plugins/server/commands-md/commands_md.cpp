@@ -460,6 +460,11 @@ public:
             values[std::to_string(i + 1)] = args.positional[i];
         }
         values["args"] = joined;
+        // A position the invocation did not supply renders EMPTY, as
+        // opencode's `$N` does: `$2` left in the prompt as a literal `{2}`
+        // was neither the argument nor nothing. (Positions are the single
+        // digits the desugarer and the reserved-name check know.)
+        for (char digit = '1'; digit <= '9'; ++digit) values.emplace(std::string(1, digit), "");
 
         for (std::size_t i = 0; i < spec_.args.size(); ++i) {
             if (i >= args.positional.size()) {
