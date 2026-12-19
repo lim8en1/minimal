@@ -126,10 +126,11 @@ WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::str
         // group/other-readable). mkstemp's own 0600 is already correct for
         // that case, but set it explicitly rather than relying on an
         // implementation detail of mkstemp to keep meaning what it means here.
-        std::filesystem::permissions(temp.path(), *create_perms,
-                                     std::filesystem::perm_options::replace, ec);
-        if (ec) {
-            outcome.error = "cannot set requested file mode: " + ec.message();
+        // fchmod on the open fd, never chmod by path, in every branch: in a
+        // directory others can write to, the temp could be swapped for a
+        // symlink between mkstemp and a by-path chmod, which would follow it.
+        if (::fchmod(fd, static_cast<mode_t>(*create_perms & std::filesystem::perms::mask)) != 0) {
+            outcome.error = "cannot set requested file mode: " + Errno();
             return outcome;
         }
     } else {
@@ -142,16 +143,13 @@ WriteOutcome write_file(const std::filesystem::path& confined_abs_path, std::str
                                      std::filesystem::perms::group_write |
                                      std::filesystem::perms::others_read |
                                      std::filesystem::perms::others_write;
-        std::filesystem::permissions(
-            temp.path(),
-            kCreateMode & ~static_cast<std::filesystem::perms>(kProcessUmask) &
-                std::filesystem::perms::all,
-            std::filesystem::perm_options::replace, ec);
-        if (ec) {
+        const auto mode = kCreateMode & ~static_cast<std::filesystem::perms>(kProcessUmask) &
+                          std::filesystem::perms::all;
+        if (::fchmod(fd, static_cast<mode_t>(mode)) != 0) {
             // Fail the write rather than rename silently-wrong modes in: a
-            // permissions() failure here would otherwise publish 0600 where
-            // 0644 was intended (or vice versa after a umask change).
-            outcome.error = "cannot set default file mode: " + ec.message();
+            // chmod failure here would otherwise publish 0600 where 0644 was
+            // intended (or vice versa after a umask change).
+            outcome.error = "cannot set default file mode: " + Errno();
             return outcome;
         }
     }
