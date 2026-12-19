@@ -9,9 +9,11 @@ namespace minimal::checklist_view {
 using minimal::client::Theme;
 
 ChecklistPanelView::ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed,
-                                       plugins::FocusProvider* focus)
+                                       plugins::FocusProvider* focus,
+                                       std::chrono::milliseconds unavailable_after)
     : feed_(std::move(feed)), focus_(focus),
-      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Panel, "alt+l"} {
+      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Panel, "alt+l"},
+      unavailable_after_(unavailable_after) {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
     // Surface toggle: Tab flips FOCUSED <-> SUMMARY. The core's panel focus
     // routing means this handler runs only while the panel holds focus, so
@@ -53,6 +55,22 @@ ftxui::Element ChecklistPanelView::StatusGlyph(const Item& item) const {
     return text("    ");
 }
 
+// "fetching…" while a first answer may still come, then -- the server's
+// checklist plugin disabled, say, or its stream failing -- that it is not
+// answering: "fetching" forever could not be told from loading.
+ftxui::Element ChecklistPanelView::Unfetched(const std::string& session_id) const {
+    const auto now = std::chrono::steady_clock::now();
+    if (session_id != unfetched_session_) {
+        unfetched_session_ = session_id;
+        unfetched_since_ = now;
+    }
+    if (now - unfetched_since_ < unavailable_after_) {
+        return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
+    }
+    return ftxui::paragraph(" no answer from the server's checklist plugin (is it enabled?)") |
+           ftxui::color(ColorFor("error"));
+}
+
 ftxui::Element ChecklistPanelView::StaleMarker() const {
     return ftxui::text(" (stale; reconnecting)") | ftxui::color(ColorFor("error"));
 }
@@ -68,7 +86,7 @@ ftxui::Element ChecklistPanelView::FocusedSurface() const {
     }
     const ChecklistFeed::SessionSnapshot snapshot = feed_->Session(session_id);
     if (!snapshot.known) {
-        rows.push_back(text(" fetching…") | color(ColorFor("system_message")));
+        rows.push_back(Unfetched(session_id));
         return vbox(std::move(rows));
     }
     if (snapshot.stale) rows.push_back(StaleMarker());

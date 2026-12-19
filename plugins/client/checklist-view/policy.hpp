@@ -4,7 +4,14 @@
 // derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <chrono>
+
 namespace minimal::checklist_view {
+
+// A session the panel has had nothing for this long reads as unavailable
+// rather than "fetching": a working server answers its first fetch in well
+// under a second, and a disabled checklist plugin never does.
+inline constexpr std::chrono::milliseconds kUnavailableAfter{5000};
 
 // {todo}'s place in the status bar: the left side's end, after what is
 // happening and what it costs (cost-view sits at left 30-40) -- progress
