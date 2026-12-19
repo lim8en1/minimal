@@ -973,6 +973,14 @@ TEST_CASE("insert into a CRLF file writes CRLF, never a bare LF line", "[tools_f
                                 ctx)
                       .is_error);
     CHECK(f.Read("m.txt") == "zero\none\r\ntwo\n");
+
+    // A \r ending an unterminated last line is content, not a terminator.
+    f.Write("u.txt", "one\r\ntwo\r");
+    REQUIRE_FALSE(tool->execute({{"command", "insert"}, {"path", "u.txt"}, {"insert_line", 0},
+                                 {"insert_text", "zero"}},
+                                ctx)
+                      .is_error);
+    CHECK(f.Read("u.txt") == "zero\r\none\r\ntwo\r");
 }
 
 TEST_CASE("str_replace matches an LF old_str in a CRLF file and keeps CRLF",
@@ -988,12 +996,21 @@ TEST_CASE("str_replace matches an LF old_str in a CRLF file and keeps CRLF",
     REQUIRE_FALSE(result.is_error);
     CHECK(f.Read("w.txt") == "A\r\nB\r\ngamma\r\n");
 
-    // An exact match is taken as-is, bytes untouched by any translation.
+    // A single-line old_str matches exactly, yet a multi-line new_str still
+    // lands as CRLF: the model cannot write the \r it never sees.
     REQUIRE_FALSE(tool->execute({{"command", "str_replace"}, {"path", "w.txt"},
                                  {"old_str", "gamma"}, {"new_str", "g\nG"}},
                                 ctx)
                       .is_error);
-    CHECK(f.Read("w.txt") == "A\r\nB\r\ng\nG\r\n");
+    CHECK(f.Read("w.txt") == "A\r\nB\r\ng\r\nG\r\n");
+
+    // A mixed file is edited byte-exact.
+    f.Write("m.txt", "one\r\ntwo\n");
+    REQUIRE_FALSE(tool->execute({{"command", "str_replace"}, {"path", "m.txt"},
+                                 {"old_str", "one"}, {"new_str", "a\nb"}},
+                                ctx)
+                      .is_error);
+    CHECK(f.Read("m.txt") == "a\nb\r\ntwo\n");
 }
 
 TEST_CASE("edit view accepts end -1 as 'to the end of the file'", "[tools_fs][edit]") {
