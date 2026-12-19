@@ -357,6 +357,24 @@ TEST_CASE("web_fetch: an absolute redirect is followed", "[tools_web][fetch]") {
     CHECK(result.content_text == "final");
 }
 
+TEST_CASE("web_fetch: timeout_ms bounds the whole redirect chain, not each hop",
+          "[tools_web][fetch]") {
+    // Each hop alone fits the timeout; the two together do not.
+    using namespace std::chrono_literals;
+    LoopbackServer target({HttpResponseOf(200, "OK", "text/plain", "final")}, 400ms);
+    const std::string target_url = target.url();
+    LoopbackServer redirector(
+        {HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + target_url})}, 400ms);
+
+    auto settings = LocalSettings();
+    settings.fetch_timeout_ms = 600;
+    auto tool = MakeWebFetchTool(settings, net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"url", redirector.url()}}, ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("final") == std::string::npos);
+}
+
 TEST_CASE("web_fetch: a redirect to another host is handed back, not followed",
           "[tools_web][fetch]") {
     // Permission was decided for this host; the other host's fetch must be

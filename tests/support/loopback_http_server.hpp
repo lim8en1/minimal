@@ -1,7 +1,8 @@
 #pragma once
 
 // One-shot loopback HTTP server for tests that exercise a real HTTP client:
-// one canned response per accepted connection, in order. Each request's head
+// one canned response per accepted connection, in order, each optionally
+// held back by `delay` (a slow server). Each request's head
 // (request line + headers) is recorded, so a test can check what was sent --
 // the URL a paginating client built, the auth header it carried.
 
@@ -13,6 +14,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -23,8 +25,9 @@ namespace minimal::test {
 
 class LoopbackHttpServer {
 public:
-    explicit LoopbackHttpServer(std::vector<std::string> responses)
-        : responses_(std::move(responses)) {
+    explicit LoopbackHttpServer(std::vector<std::string> responses,
+                                std::chrono::milliseconds delay = std::chrono::milliseconds(0))
+        : responses_(std::move(responses)), delay_(delay) {
         listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
         REQUIRE(listen_fd_ >= 0);
         sockaddr_in address{};
@@ -97,6 +100,7 @@ private:
                 std::lock_guard<std::mutex> lock(mutex_);
                 requests_.push_back(request.substr(0, request.find("\r\n\r\n")));
             }
+            if (delay_.count() > 0) std::this_thread::sleep_for(delay_);
             SendAll(fd, response);
             ::close(fd);
         }
@@ -105,6 +109,7 @@ private:
     int listen_fd_ = -1;
     int port_ = 0;
     std::vector<std::string> responses_;
+    std::chrono::milliseconds delay_;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;

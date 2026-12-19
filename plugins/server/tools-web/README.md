@@ -44,13 +44,13 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `fetch.timeout_ms` | `15000` | Hard wall-clock bound on a fetch. |
+| `fetch.timeout_ms` | `15000` | Hard wall-clock bound on a fetch, every redirect hop included. A cancelled turn stops a transfer mid-hop. |
 | `fetch.max_redirects` | `5` | Redirect follow limit. |
 | `fetch.default_max_bytes` | `65536` (64 KiB) | Text returned when the model supplies no `max_bytes`. |
-| `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below the default is raised, not honoured. |
+| `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below `fetch.default_max_bytes` is a config error. |
 | `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. |
 | `search.api_url` | *(empty = no `web_search` tool)* | Queried as `GET <url>?q=<query>&count=<n>` (`&q=` when the URL already has a query string); must return `{"results": [{"title", "url", "snippet"}, ...]}`, with `content` accepted in place of `snippet`. SearXNG works directly (below); a vendor whose API differs needs a thin adapter in front of it. |
-| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `search.auth` says. A stored secret is read per search; an `"env:"` variable that is UNSET is a fail-loud startup error. Unset = no header (a local SearXNG needs none). |
+| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `search.auth` says. A stored secret is read per search; an `"env:"` variable that is UNSET fails each search, naming the variable. Unset = no header (a local SearXNG needs none). |
 | `search.auth` | `bearer` | `bearer`: `Authorization: Bearer <key>`. `basic`: the key is `user:password`, sent as HTTP Basic auth -- for a SearXNG behind a reverse proxy's password. `basic` without `api_key` is a startup error; a key with no `:` fails each search, never sent. |
 | `search.default_max_results` | `5` | Result count when the model supplies none. |
 | `search.max_results` | `20` | Absolute ceiling. |
