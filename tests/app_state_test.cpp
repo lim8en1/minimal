@@ -425,6 +425,27 @@ TEST_CASE("HasQueuedWork sees a sessionless tab's queued action before "
     CHECK_FALSE(app.HasQueuedWork());   // drained once the create resolved
 }
 
+TEST_CASE("RpcQueueBusy reports the bulk lane too", "[app_state]") {
+    // Shutdown's "waiting for a pending request" notice keys on this; a bulk
+    // ListModels refresh blocks StopRpcQueue's join just like an interactive
+    // job does.
+    AppState app(nullptr);
+    CHECK_FALSE(app.RpcQueueBusy());
+    std::promise<void> release;
+    std::promise<void> parked;
+    app.RunOnRpcQueue(
+        [&release, &parked] {
+            parked.set_value();
+            release.get_future().wait();
+        },
+        /*must_run=*/true, AppState::RpcLane::kBulk);
+    parked.get_future().wait();
+    CHECK(app.RpcQueueBusy());
+    release.set_value();
+    app.StopRpcQueue();
+    CHECK_FALSE(app.RpcQueueBusy());
+}
+
 TEST_CASE("two tabs do not cross-talk", "[app_state]") {
     ClientFixture fixture;
     fixture.Script("scripted reply");
