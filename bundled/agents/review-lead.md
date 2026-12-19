@@ -1,7 +1,7 @@
 ---
 name: review-lead
 description: Splits a code review into scopes, runs a headless review-node per scope in parallel, merges the results.
-tools: [ask_user, checklist]
+tools: [ask_user, checklist, wait_tasks]
 plugins:
   - skills:
       # In the system prompt: every brief is an agent task.

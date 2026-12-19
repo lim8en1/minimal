@@ -120,7 +120,8 @@ std::vector<TaskView> TaskIndex::List(const std::string& session_id) const {
         out.push_back(TaskView{
             record.id, record.tool_use_id, record.tool, record.label, record.pid, record.state,
             std::chrono::duration_cast<std::chrono::milliseconds>(end - record.started_at)
-                .count()});
+                .count(),
+            record.ended_at, record.result_claimed});
     }
     return out;
 }
@@ -141,6 +142,20 @@ bool TaskIndex::EraseSession(const std::string& session_id) {
     const bool had_records = !it->second.empty();
     sessions_.erase(it);
     return had_records;
+}
+
+bool TaskIndex::MarkResultClaimed(const std::string& session_id, const std::string& tool,
+                                  const std::string& task_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return false;
+    for (auto& record : it->second) {
+        if (record.id == task_id && record.tool == tool) {
+            record.result_claimed = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 }  // namespace minimal::tasks

@@ -46,6 +46,14 @@
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
 #include "skills_preset.hpp"
+#include "task_index.hpp"
+#include "task_waiters.hpp"
+#include "tasks_endpoint.hpp"
+#include "tasks_hub.hpp"
+#include "tasks_observer.hpp"
+#include "tasks_rpc_service.hpp"
+#include "wait_tasks_tool.hpp"
+#include "../plugins/server/tasks/permission.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -2096,5 +2104,140 @@ TEST_CASE("a blocking subagent is not a background task", "[subagent][background
     REQUIRE(parent->WaitForIdleForTesting(10s));
     fixture.observers->WaitForIdleForTesting();
     CHECK(log->Events().empty());
+    CHECK(parent->background_tasks_live() == 0);
+}
+
+// --- ... and the tasks plugin over them ------------------------------------------
+
+namespace {
+
+// The tasks plugin, wired as its plugin.cpp wires it. Declared BEFORE the
+// fixture so it outlives the observer registry that holds its observer.
+struct TasksPlugin {
+    tasks::TaskIndex index;
+    tasks::TasksHub hub{index, 10ms, 1ms};
+    tasks::TaskWaiters waiters;
+
+    // Before Build(): the tool and its permission spec.
+    void RegisterTool(SubagentFixture& fixture) {
+        fixture.permission_models.SetAttribution("tasks");
+        fixture.permission_models.RegisterSpec(tasks::MakePermissionSpec());
+        fixture.permission_models.ClearAttribution();
+        fixture.tools.Register(tasks::MakeWaitTasksTool(index, waiters));
+    }
+    // After Build(): the observer.
+    void Observe(SubagentFixture& fixture) {
+        fixture.observers->Register(std::make_shared<tasks::TasksObserver>(index, hub, waiters));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the tasks index and view list a non-blocking subagent",
+          "[subagent][nonblocking][tasks]") {
+    TasksPlugin plugin;
+    SubagentFixture fixture;
+    std::atomic<bool> gate_started{false};
+    auto* gate = RegisterGate(fixture, gate_started);
+    fixture.Build();
+    plugin.Observe(fixture);
+    auto parent = fixture.CreateParent();
+    const std::string parent_id = parent->info().session_id;
+
+    ScriptGatedChild(fixture, "work in the background");
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent continues"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+
+    REQUIRE(Eventually([&] { return !plugin.index.List(parent_id).empty(); }));
+    {
+        const auto listed = plugin.index.List(parent_id);
+        REQUIRE(listed.size() == 1);
+        CHECK(listed[0].id == *child_id);
+        CHECK(listed[0].tool == "spawn_subagent");
+        CHECK(listed[0].label == "child: work in the background");
+        CHECK(listed[0].state == tasks::State::kStarted);
+    }
+
+    gate->Release();
+    REQUIRE(Eventually([&] {
+        const auto listed = plugin.index.List(parent_id);
+        return listed.size() == 1 && listed[0].state == tasks::State::kCompleted;
+    }));
+
+    // The view's data path (tasks.endpoint `list`) carries it.
+    tasks::TasksRpcService rpc(plugin.index);
+    tasks::TasksEndpoint endpoint(rpc, plugin.hub);
+    const auto listed = nlohmann::json::parse(
+        endpoint.Call("list", nlohmann::json{{"session_ids", {parent_id}}}.dump()));
+    REQUIRE(listed.at("sessions").size() == 1);
+    const auto& row = listed.at("sessions")[0].at("tasks")[0];
+    CHECK(row.at("id") == *child_id);
+    CHECK(row.at("tool") == "spawn_subagent");
+    CHECK(row.at("state") == "completed");
+}
+
+TEST_CASE("wait_tasks hands a non-blocking subagent's result over inline, with no wake turn",
+          "[subagent][nonblocking][tasks][wait]") {
+    TasksPlugin plugin;
+    SubagentFixture fixture;
+    std::atomic<bool> gate_started{false};
+    auto* gate = RegisterGate(fixture, gate_started);
+    plugin.RegisterTool(fixture);
+    fixture.Build();
+    plugin.Observe(fixture);
+
+    // Wakes on injection: a result left staged WOULD run a turn by itself.
+    const auto row = fixture.db->CreateSession("", std::nullopt, fixture.workdir.string(), "main");
+    agent::SessionParams params;
+    params.session_id = row.session_id;
+    params.agent_preset = "main";
+    params.project_root = fixture.workdir;
+    params.wake_on_injection = true;
+    auto parent = fixture.sessions->Create(std::move(params));
+    fixture.DrainQueue(parent);  // the attached client
+
+    auto parent_script = fixture.scripts["parent-script"];
+    ScriptGatedChild(fixture, "work in the background");
+    parent_script->Push(testing::ToolUseResponse("call-wait", "wait_tasks", {{"mode", "all"}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+
+    parent->SubmitTurn("go");
+    // The child finishes only once the parent is inside its wait round: no
+    // turn boundary can deliver the result before wait_tasks looks.
+    const auto requests = [&] {
+        std::lock_guard<std::mutex> lock(parent_script->mu);
+        return parent_script->requests.size();
+    };
+    REQUIRE(Eventually([&] { return requests() >= 2 && gate_started.load(); }));
+    gate->Release();
+    REQUIRE(Eventually([&] { return requests() >= 3; }));
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    // No wake turn follows: nothing is left staged for one.
+    std::this_thread::sleep_for(300ms);
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    CHECK(requests() == 3);
+
+    // The wait's own result carries the child's answer; no <task-result>
+    // notification reached the history.
+    bool inline_result = false, notification = false;
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 100);
+    for (const auto& stored : page.messages) {
+        for (const auto& content : stored.message.content) {
+            if (const auto* result = std::get_if<llm::ToolResultBlock>(&content)) {
+                if (result->tool_use_id == "call-wait" &&
+                    TextOf(*result).find("the child's answer") != std::string::npos) {
+                    inline_result = true;
+                }
+            }
+            if (const auto* text = std::get_if<llm::TextBlock>(&content)) {
+                if (text->text.starts_with(llm::kTaskResultTag)) notification = true;
+            }
+        }
+    }
+    CHECK(inline_result);
+    CHECK_FALSE(notification);
     CHECK(parent->background_tasks_live() == 0);
 }

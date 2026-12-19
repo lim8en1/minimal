@@ -93,7 +93,7 @@ Full example (`bundled/settings.json`):
 | `small_model` | string | `""` | opencode-compat: `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable → each session compacts on its own model. The summarizer reads the whole working history, so the small model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse |
 | `default_subagent_model` | string | `""` | `"<provider>/<model>"` for spawned subagents whose preset declares no `model:`; unset/unresolvable → children run on the parent's model |
 | `max_concurrent_subagents` | int | `4` | ≥ 0; `0` (subagents disabled) or `> 8` → warning |
-| `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn |
+| `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. A result the model took with `wait_tasks` is not delivered again and wakes nothing |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume (`sessions.pause_auto_resume_on_submit`) |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
 
@@ -672,6 +672,7 @@ lists the keys.
 | `checklist` | `checklist` | allow | — | |
 | `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
 | `node` | `submit_result`, `report_failure` | allow | — | |
+| `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | ask | — | the message lands in another session's conversation |
 | core | `spawn_subagent` | allow | — | a child is clamped to its parent; `allowed_subagents` limits who may be spawned |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
@@ -1131,6 +1132,7 @@ shows through.
   | signals-message | `message_session`, `search_sessions` |
   | tool-ask | `ask_user` |
   | node | `submit_result`, `report_failure` |
+  | tasks | `wait_tasks` |
 
 - **`allowed_subagents`** — the allow-list of agent preset KEYS (the
   `agents/<name>.md` file stems, what `spawn_subagent`'s `agent_preset`

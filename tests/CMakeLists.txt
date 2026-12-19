@@ -301,6 +301,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_rpc_service.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_endpoint.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tasks/tasks_command.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tasks/wait_tasks_tool.cpp"
     tasks_test.cpp
     # Same pattern for cost-tracker. rates_fetch.cpp is the shared fetch path;
     # its network test uses an unroutable port, never the live snapshot.

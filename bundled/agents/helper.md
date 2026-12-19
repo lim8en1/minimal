@@ -1,7 +1,7 @@
 ---
 name: helper
 description: Answers questions, writes code, helps with research.
-tools: [ask_user, checklist]
+tools: [ask_user, checklist, wait_tasks]
 plugins:
   - tools-fs
   - tools-search
