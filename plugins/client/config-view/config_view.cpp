@@ -48,10 +48,13 @@ std::pair<std::string, bool> Outcome(const std::string& path, const json& answer
     return {path + ": no change", false};
 }
 
-// "on", "off", or what a toggle waiting for its restart will make it.
+// "on", "off", or -- for a toggle waiting for its restart -- the state now,
+// then what the restart makes it. Leading with the file's state read a
+// plugin that runs now and goes off at restart as "on (at restart)".
 std::string OnOff(bool running, bool in_file, const char* restart) {
-    if (running == in_file) return running ? "on " : "off";
-    return std::string(in_file ? "on " : "off") + " (" + restart + ")";
+    const char* now = running ? "on " : "off";
+    if (running == in_file) return now;
+    return std::string(now) + " → " + (in_file ? "on " : "off") + " " + restart;
 }
 
 // What a plugin registered, in a few words: a kind's names when there are
@@ -188,7 +191,10 @@ public:
     }
 
     bool WantsEscape() const override {
-        if (feed_->open_plugin().empty()) return false;
+        // The list: while a filter is typed, Escape is the menu's -- it
+        // clears the filter first, like every other picker -- instead of the
+        // host closing the view with the search in it.
+        if (feed_->open_plugin().empty()) return !list_memory_->filter.empty();
         if (choosing_) return true;
         const auto* aware = dynamic_cast<const client::EscapeAware*>(form_.get());
         return aware != nullptr && aware->WantsEscape();

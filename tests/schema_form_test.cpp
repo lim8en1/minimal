@@ -380,6 +380,7 @@ public:
                     rows.push_back({{"name", name}, {"configurable", true}, {"enabled", true}});
                 }
             }
+            for (const auto& row : extra_rows_) rows.push_back(row);
             return rows.dump();
         }
         if (method == "describe") return describe_.dump();
@@ -435,6 +436,7 @@ public:
     std::atomic<bool> hold_{false};    // `set` waits until cleared
     json describe_ = kDescribe;        // what `describe` answers; set before use
     std::atomic<bool> refuse_{false};  // `set` answers an error
+    json extra_rows_ = json::array();  // listed after the usual rows; set before use
 };
 
 template <typename Pred>
@@ -1163,4 +1165,42 @@ TEST_CASE("schema form: findings show on their fields, `c` checks again, an entr
     frame = minimal_test::RenderFrame(form, 110, 30);
     CHECK(frame.find("sources › #2") != std::string::npos);
     CHECK(frame.find("HTTP 404") != std::string::npos);   // the url's own finding, pinned
+}
+
+TEST_CASE("config-view: a toggle waiting for its restart leads with the state now",
+          "[schema_form][config_view]") {
+    // "on (at server restart)" read as on, for a plugin running now and
+    // going OFF at the restart.
+    EndpointApi api;
+    api.extra_rows_ = json::array(
+        {{{"name", "goingoff"}, {"configurable", true}, {"enabled", true},
+          {"enabled_in_file", false}, {"loaded", true}}});
+    config_view::ConfigView view(&api, &minimal_test::CoreWidgetKit(), nullptr);
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.feed().RefreshList();
+    REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
+    const std::string frame = minimal_test::RenderFrame(component, 120, 30);
+    INFO(frame);
+    CHECK(frame.find("on  \u2192 off at server restart") != std::string::npos);
+}
+
+TEST_CASE("config-view: Escape on the list clears a typed filter before the host closes it",
+          "[schema_form][config_view]") {
+    EndpointApi api;
+    config_view::ConfigView view(&api, &minimal_test::CoreWidgetKit(), nullptr);
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.feed().RefreshList();
+    REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
+    (void)minimal_test::RenderFrame(component, 100, 30);
+    auto* aware = dynamic_cast<client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    CHECK_FALSE(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Character("sam"));
+    (void)minimal_test::RenderFrame(component, 100, 30);
+    CHECK(aware->WantsEscape());
+    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    (void)minimal_test::RenderFrame(component, 100, 30);
+    CHECK_FALSE(aware->WantsEscape());
 }
