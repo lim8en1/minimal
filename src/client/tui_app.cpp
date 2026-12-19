@@ -488,7 +488,7 @@ void TuiApp::BuildFrame() {
         // observers' events.
         [this] {
             picker_controller_->Poll();
-            for (auto& action : env_.host_actions->Take()) action(*this);
+            env_.host_actions->ApplyTo(*this);
             for (const auto& request : env_.host_focus_provider->TakeViewRequests()) {
                 const bool was_modal = show_plugin_modal_;
                 ApplyViewRequest(env_.plugin_views, request, *plugin_modal_child_,

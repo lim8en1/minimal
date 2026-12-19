@@ -586,11 +586,24 @@ void HostActionQueue::Enqueue(std::function<void(HostActions&)> action) {
     if (ui_ != nullptr) ui_->RequestRedraw();  // the frame that applies it
 }
 
-std::vector<std::function<void(HostActions&)>> HostActionQueue::Take() {
-    std::lock_guard lk(mtx_);
-    std::vector<std::function<void(HostActions&)>> out;
-    out.swap(queued_);
-    return out;
+void HostActionQueue::ApplyTo(HostActions& host) {
+    std::vector<std::function<void(HostActions&)>> taken;
+    {
+        std::lock_guard lk(mtx_);
+        taken.swap(queued_);
+    }
+    for (auto& action : taken) {
+        // The TUI's verb calls back into plugin code (SetClientPluginEnabled's
+        // `done`): a throw drops that one action, never the loop thread's
+        // event handler and with it the TUI.
+        try {
+            action(host);
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn("plugin host action threw: {}", error.what());
+        } catch (...) {
+            common::DefaultLogger().warn("plugin host action threw a non-standard exception");
+        }
+    }
 }
 
 }  // namespace minimal::client::plugins
