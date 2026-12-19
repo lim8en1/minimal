@@ -102,8 +102,12 @@ public:
         return std::vector<v1::SessionSummary>{Session("c1", "running child", 5, true, parent),
                                                Session("c2", "ended child", 4, false, parent)};
     }
-    bool DeleteSession(const std::string& id, std::string*) override {
+    bool DeleteSession(const std::string& id, std::string* error) override {
         std::lock_guard<std::mutex> lock(mtx_);
+        if (refuse_delete) {
+            if (error != nullptr) *error = "the session is running";
+            return false;
+        }
         std::erase_if(stored, [&](const v1::SessionSummary& s) { return s.session_id() == id; });
         log_.push_back("delete " + id);
         return true;
@@ -130,6 +134,7 @@ public:
     std::vector<v1::SessionSummary> stored;
     std::vector<SessionQuery> queries;
     std::string focused = "parent-1";
+    bool refuse_delete = false;
 
 private:
     std::mutex mtx_;
@@ -236,6 +241,29 @@ TEST_CASE("the sessions view: ctrl+d asks first; Escape or n cancels, y deletes 
         return shown.find("session 1") != std::string::npos &&
                shown.find("session 0 ") == std::string::npos;
     }));
+}
+
+// The list is not empty after a failed delete (the new-session row and the
+// rest): the error must still show, or the session just silently remains.
+TEST_CASE("the sessions view: a failed delete says so above a non-empty list",
+          "[session_view]") {
+    FakeHost host;
+    host.refuse_delete = true;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 0
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::Character('y'));
+    CHECK(Eventually([&] {
+        return frame().find("delete failed: the session is running") != std::string::npos;
+    }));
+    CHECK(frame().find("session 0") != std::string::npos);
 }
 
 TEST_CASE("the subagents view: the focused session's children, ended ones behind ctrl+a",
