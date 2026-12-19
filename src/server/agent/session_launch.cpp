@@ -220,10 +220,14 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         throw LaunchError(Code::kFailedPrecondition,
                           "subagent sessions cannot be resumed: " + request.session_id);
     }
-    // Two live Sessions on one transcript would interleave appends.
-    if (context.sessions.Find(stored->session_id) != nullptr) {
+    // Two live Sessions on one transcript would interleave appends. An open
+    // session nobody is attached to and that has nothing in flight is closed
+    // first (a finished headless run leaves exactly that); an attached or busy
+    // one is attached to, not resumed.
+    if (!context.sessions.ReleaseForResume(stored->session_id)) {
         throw LaunchError(Code::kAlreadyExists,
-                          "session '" + stored->session_id + "' is already open");
+                          "session '" + stored->session_id +
+                              "' is already open (attached or busy); attach to it instead");
     }
 
     SessionParams params;

@@ -586,6 +586,36 @@ void SessionRegistry::Terminate(const std::string& session_id) {
     session->Terminate();
 }
 
+bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = sessions_.find(session_id);
+        if (it == sessions_.end()) return true;
+        // The reaper's own rule, checked under the same lock it is checked
+        // under there: a session someone is attached to, or one with work in
+        // flight, is not this resume's to close.
+        if (!DetachedQuiescentLocked(session_id, *it->second, LiveChildCountsLocked())) {
+            return false;
+        }
+        session = it->second;
+        sessions_.erase(it);
+        quiescent_since_.erase(session_id);
+        idle_marks_.erase(session_id);
+        if (signal_router_ != nullptr) signal_router_->Unsubscribe(session_id);
+        // Held until the old Session is fully stopped: a concurrent resume
+        // must not build a second Session on the transcript while this one's
+        // worker is still unwinding.
+        reserved_.insert(session_id);
+    }
+    logger_.info("session {}: detached and idle; closing it for resume", session_id);
+    session->Terminate();
+    std::lock_guard<std::mutex> lock(mutex_);
+    reserved_.erase(session_id);
+    reservations_cv_.notify_all();
+    return true;
+}
+
 void SessionRegistry::TerminateAll() {
     std::vector<std::shared_ptr<Session>> doomed;
     {

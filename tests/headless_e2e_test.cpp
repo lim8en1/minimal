@@ -774,14 +774,18 @@ TEST_CASE("a stored session resumes headlessly", "[headless][resume]") {
                 .ok());
     CHECK(first_text == "the answer is 42");
 
-    // S5.2: RunTurn returning only detaches the stream now, and a detached
-    // session is still "open" as far as resume's ALREADY_EXISTS guard is
-    // concerned -- correctly so, since it may still be mid-turn. The client
-    // does not yet have a graceful terminate call (that is S5.4); until then,
-    // simulate what will eventually be an explicit close, directly through
-    // the registry this fixture already owns.
-    fixture.sessions->Terminate(created.session_id);
-    REQUIRE(fixture.sessions->Find(created.session_id) == nullptr);
+    // RunTurn returning only detaches the stream: the session is still open.
+    // Resume closes it itself once it is detached and idle -- no explicit
+    // terminate, no waiting out the reaper. The wait covers the instant
+    // between TurnCompletedEvent and the worker going idle.
+    const auto detached = fixture.sessions->Find(created.session_id);
+    REQUIRE(detached != nullptr);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while ((detached->has_subscribers() || !detached->idle()) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(detached->idle());
 
     // Resume it rather than creating a new one.
     client::SessionClient::CreateOptions resume;

@@ -212,6 +212,16 @@ public:
     // Terminates and forgets. Safe for an id that is already gone.
     void Terminate(const std::string& session_id);
 
+    // Frees `session_id` for a resume. A session that is open but detached
+    // and quiescent (the reaper's rule: no subscribers, idle, no live
+    // background task or subagent child) holds nothing a resume would lose --
+    // its transcript is in the store -- so it is terminated now instead of at
+    // the reaper's TTL; otherwise a finished headless run could not be resumed
+    // until the reaper or the idle exit got to it. Returns true when the id is
+    // free (it was not open, or has been closed); false when the session is
+    // attached or busy and stays open.
+    bool ReleaseForResume(const std::string& session_id);
+
     // Terminates every live session and CLOSES the registry: a creation
     // already in flight is refused at its publish, a later one at its
     // reservation, and this returns only once no construction is in flight.
