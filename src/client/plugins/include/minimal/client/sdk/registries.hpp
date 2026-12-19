@@ -127,6 +127,7 @@ public:
         surfaces_.push_back(key);
         owners_.push_back(attribution_);
         attributions_.push_back({attribution_, std::move(key)});
+        attribution_is_fallback_.push_back(false);
         entries_.push_back(std::move(entry));
     }
 
@@ -136,6 +137,7 @@ public:
         std::string key(KeyOf{}(*entry));
         if (key.empty()) return;
         attributions_.push_back({attribution_, std::string(kFallbackPrefix) + key});
+        attribution_is_fallback_.push_back(true);
         fallback_keys_.push_back(std::move(key));
         fallback_owners_.push_back(attribution_);
         fallbacks_.push_back(std::move(entry));
@@ -167,8 +169,9 @@ public:
 
     void ApplyAliases(const std::map<std::string, std::string>& aliases) override {
         std::size_t entry = 0;
-        for (const auto& attribution : attributions_) {
-            if (IsFallback(attribution)) continue;
+        for (std::size_t i = 0; i < attributions_.size(); ++i) {
+            if (attribution_is_fallback_[i]) continue;
+            const auto& attribution = attributions_[i];
             const auto it = aliases.find(minimal::plugins::StableIdentity(
                 attribution.plugin_name, attribution.original_name));
             if (it != aliases.end()) surfaces_[entry] = it->second;
@@ -181,9 +184,9 @@ public:
         // attributions (attributions_ minus the fallback ones).
         std::size_t write = 0;
         std::size_t entry = 0;
-        for (const auto& attribution : attributions_) {
-            if (IsFallback(attribution)) continue;
-            if (attribution.plugin_name != plugin_name) {
+        for (std::size_t i = 0; i < attributions_.size(); ++i) {
+            if (attribution_is_fallback_[i]) continue;
+            if (attributions_[i].plugin_name != plugin_name) {
                 if (write != entry) {
                     entries_[write] = std::move(entries_[entry]);
                     surfaces_[write] = std::move(surfaces_[entry]);
@@ -209,17 +212,28 @@ public:
         fallbacks_.resize(write);
         fallback_keys_.resize(write);
         fallback_owners_.resize(write);
-        std::erase_if(attributions_, [&](const Attribution& attribution) {
-            return attribution.plugin_name == plugin_name;
-        });
+        write = 0;
+        for (std::size_t read = 0; read < attributions_.size(); ++read) {
+            if (attributions_[read].plugin_name == plugin_name) continue;
+            if (write != read) {
+                attributions_[write] = std::move(attributions_[read]);
+                attribution_is_fallback_[write] = attribution_is_fallback_[read];
+            }
+            ++write;
+        }
+        attributions_.resize(write);
+        attribution_is_fallback_.resize(write);
     }
 
 private:
     static constexpr std::string_view kFallbackPrefix = "fallback:";
-    static bool IsFallback(const Attribution& attribution) {
-        return attribution.original_name.rfind(kFallbackPrefix, 0) == 0;
-    }
 
+    // Index-aligned with attributions_: which records are fallbacks. A flag,
+    // not the "fallback:" prefix of the recorded name -- keys are plugin
+    // strings, and a CLAIM keyed "fallback:diff" read as a fallback threw the
+    // claim/attribution alignment off (aliases renamed the wrong surface,
+    // rollback dropped another plugin's live claim).
+    std::vector<bool> attribution_is_fallback_;
     std::vector<std::unique_ptr<T>> entries_;
     std::vector<std::string> surfaces_;
     std::vector<std::string> owners_;

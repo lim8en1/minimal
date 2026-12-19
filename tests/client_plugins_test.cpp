@@ -261,6 +261,29 @@ TEST_CASE("additive registries: owners() stays aligned with All() past fallbacks
     CHECK(registry.surfaces() == std::vector<std::string>{"a", "d"});
 }
 
+TEST_CASE("additive registries: a claim keyed like a fallback is still a claim",
+          "[client_plugins][fallback]") {
+    // Fallback-ness was read off a "fallback:" key prefix, and keys are the
+    // plugins' own strings: a CLAIM keyed "fallback:x" was skipped as a
+    // fallback, so a rollback realigned the claims wrongly and dropped
+    // another plugin's live entry.
+    StartViewRegistry registry;
+    registry.SetAttribution("odd");
+    registry.Register(std::make_unique<StubStartView>("fallback:x"));
+    registry.SetAttribution("bundled");
+    registry.RegisterFallback(std::make_unique<StubStartView>("y"));
+    registry.SetAttribution("other");
+    registry.Register(std::make_unique<StubStartView>("z"));
+    registry.RemoveByAttribution("bundled");
+    REQUIRE(registry.All().size() == 2);
+    CHECK(registry.surfaces() == std::vector<std::string>{"fallback:x", "z"});
+    CHECK(registry.owners() == std::vector<std::string>{"odd", "other"});
+    CHECK(registry.Find("z") != nullptr);
+
+    registry.ApplyAliases({{minimal::plugins::StableIdentity("other", "z"), "renamed"}});
+    CHECK(registry.surfaces() == std::vector<std::string>{"fallback:x", "renamed"});
+}
+
 TEST_CASE("start view registry: additive, attributed, id-addressable", "[client_plugins]") {
     StartViewRegistry registry;
     registry.SetAttribution("plugin-a");
