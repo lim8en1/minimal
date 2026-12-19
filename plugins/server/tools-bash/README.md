@@ -54,7 +54,8 @@ the pipe and outlives the session).
 ## Configuration
 
 The plugin's own file, `plugins.d/<name>.json` (one per plugin, beside `plugins.json`), flat keys. Every
-field is optional; non-positive values fall back to defaults.
+field is optional; a value out of range (non-positive, or `memory_max_percent`
+outside 0-100) is a config error.
 
 `plugins.d/tools-bash.json`:
 
@@ -79,6 +80,7 @@ field is optional; non-positive values fall back to defaults.
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
 | `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names. Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
+| `memory_max_percent` | `50` | Per-command memory ceiling, percent of RAM, enforced through a systemd scope on Linux; `0` = none. |
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |
 | `inherit_env` | `allowlist` | How the session's shell environment is seeded. `allowlist` filters to `$HOME`, `$PATH`, `$TMPDIR`, ... (the server process env carries provider API keys; seeding all of it let `env` persist credentials into the transcript). `all` restores the full seed as an explicit operator choice. Any other value is a named startup error. |
 
