@@ -83,6 +83,22 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                                                   " -- put this object there");
                     }
                     reader.Finish();
+                    // A second entry for the same (provenance, file): discovery
+                    // takes the first match, while the hosts' toggles and their
+                    // "what does the file say" reads walk every row, so boot and
+                    // the /config view would disagree. A problem (the file is
+                    // then never rewritten), and the copy is dropped so every
+                    // reader of `plugins` sees the first entry alone.
+                    const bool duplicate = std::any_of(
+                        config.plugins.begin(), config.plugins.end(),
+                        [&](const PluginConfigFile::Entry& e) {
+                            return e.file == entry.file && e.provenance == entry.provenance;
+                        });
+                    if (duplicate) {
+                        throw config::ConfigError(label + ": " + segment + ": a second entry for '" +
+                                                  entry.file +
+                                                  "' with the same provenance -- remove one");
+                    }
                     config.plugins.push_back(std::move(entry));
                 } catch (const config::ConfigError& error) {
                     problem(error);

@@ -75,6 +75,31 @@ TEST_CASE("a wrong-typed entry is named and dropped; later entries still parse",
     CHECK(config.problems[2].find("plugins[2].file: must be a string") != std::string::npos);
 }
 
+TEST_CASE("a second entry for the same (provenance, file) is a problem; the first stands",
+          "[plugin_config][regression]") {
+    // Discovery honoured the first entry while the server's toggle and its
+    // "enabled in file" read walked every row (last wins): boot and /config
+    // disagreed, and the file kept the contradiction.
+    const auto config = ParsePluginConfig(R"({
+      "plugins": [
+        {"file": "a.so", "provenance": "bundled", "enabled": false},
+        {"file": "a.so", "provenance": "user", "enabled": true},
+        {"file": "a.so", "provenance": "bundled", "enabled": true}
+      ]
+    })");
+    REQUIRE(config.plugins.size() == 2);
+    CHECK(config.plugins[0].enabled == false);
+    CHECK(config.plugins[1].provenance == Provenance::User);
+    REQUIRE(config.problems.size() == 1);
+    CHECK(config.problems[0].find("plugins[2]: a second entry for 'a.so'") != std::string::npos);
+
+    // Two entries that both name no provenance are the same claim too.
+    const auto loose = ParsePluginConfig(
+        R"({"plugins": [{"file": "b.so"}, {"file": "b.so", "enabled": true}]})");
+    CHECK(loose.plugins.size() == 1);
+    CHECK(loose.problems.size() == 1);
+}
+
 TEST_CASE("an entry without provenance or enabled resolves at discovery",
           "[plugin_discovery]") {
     // A hand-written {"file": ...} used to be read as a USER plugin that is
