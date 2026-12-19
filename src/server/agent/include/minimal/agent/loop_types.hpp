@@ -323,6 +323,10 @@ struct SessionContext {
     std::weak_ptr<const void> session_lifetime;
     // BackgroundTaskEvent lifecycle, mapped onto a wire event by the session.
     std::function<void(const tools::BackgroundTaskEvent&)> task_event_sink;
+    // Takes a staged <task-result> back out of the injection queue by its
+    // tool_use_id (ToolContext::claim_task_result); backed by the same
+    // channels block as injection_sink. Null where injection_sink is.
+    std::function<std::optional<std::string>(const std::string&)> claim_task_result;
 
     // The plugin prompt (ToolContext::prompt_user), forwarded from the
     // session's PromptBroker wiring. Null when the session has no prompt

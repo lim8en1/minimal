@@ -17,8 +17,8 @@
 // an invocation therefore cannot dangle, and it needs no knowledge of Session
 // or AgentLoop: neither type is plugin surface.
 //
-// THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered are
-// callable from ANY thread. DrainAll, Clear and empty
+// THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered/
+// ClaimTaskResult are callable from ANY thread. DrainAll, Clear and empty
 // are session-worker-only (DrainAll via the agent loop's flush; Clear via
 // /clear; empty via Session's wake predicate, which holds the session mutex).
 // Close is called by Session::Terminate.
@@ -125,6 +125,31 @@ public:
             return true;
         });
         return removed;
+    }
+
+    // Any thread (a tool waiting on background work, ToolContext::
+    // claim_task_result). Removes the staged <task-result> notification for
+    // `tool_use_id` (llm::MakeTaskResultMessage) and returns it, so a tool
+    // that hands the result to the model inline keeps it from arriving a
+    // second time -- and from waking an idle session for it. Only an ungated,
+    // out-of-band message matches: a steered turn is the user's, and a gated
+    // one must pass its gate at the flush. nullopt: none is staged -- not yet
+    // (its producer stages it after reporting the task finished), or already
+    // drained into the history.
+    std::optional<llm::Message> ClaimTaskResult(const std::string& tool_use_id) {
+        if (tool_use_id.empty()) return std::nullopt;
+        const std::string opening = llm::TaskResultOpening(tool_use_id);
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = pending_.begin(); it != pending_.end(); ++it) {
+            if (it->turn_id != 0 || it->gate.has_value()) continue;
+            if (it->message.role != llm::Role::User || it->message.content.size() != 1) continue;
+            const auto* text = std::get_if<llm::TextBlock>(&it->message.content.front());
+            if (text == nullptr || !text->text.starts_with(opening)) continue;
+            llm::Message claimed = std::move(it->message);
+            pending_.erase(it);
+            return claimed;
+        }
+        return std::nullopt;
     }
 
     // Session worker. Drains everything staged so far, in arrival order,

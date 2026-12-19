@@ -6,8 +6,8 @@
 // The point is the CAPTURE DISCIPLINE, which used to be ambient in a 190-line
 // constructor. Two kinds of callable come out of here:
 //
-//   * OUTLIVING sinks -- injection_sink, task_event_sink, tool_output_sink,
-//     compaction_sink, session_lifetime. A background watcher or a detached
+//   * OUTLIVING sinks -- injection_sink, claim_task_result, task_event_sink,
+//     tool_output_sink, compaction_sink, session_lifetime. A background watcher or a detached
 //     thread keeps a copy past the tool call, the turn and the Session itself,
 //     so they capture ONLY by-value shared state (the channels block, the event
 //     sink, ids) -- never the Session.

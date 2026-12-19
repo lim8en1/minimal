@@ -512,6 +512,10 @@ struct ToolContext {
     std::function<bool(llm::Message)> schedule_injection;
     std::weak_ptr<const void> session_lifetime;
     std::function<void(const BackgroundTaskEvent&)> emit_task_event;
+    // schedule_injection's other end: takes the staged <task-result> for a
+    // tool_use_id back out of the injection queue (the tasks plugin's
+    // wait_tasks returns it inline instead); nullopt when none is staged.
+    std::function<std::optional<std::string>(const std::string&)> claim_task_result;
     // The active preset's `tool_config` slice for THIS tool (its declared
     // config_namespace()), as plain data -- the per-preset plugin-config
     // delivery. Null when the
