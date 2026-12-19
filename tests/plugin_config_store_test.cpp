@@ -83,6 +83,36 @@ TEST_CASE("command-line text parses by the field's type, with the schema's limit
     CHECK_THROWS(common::ParseFieldValue(Field("names"), "[1, 2]"));
 }
 
+TEST_CASE("structured text is refused here when the plugin's reader would refuse it",
+          "[plugin_config_store][regression]") {
+    // Accepted by the CLI and the client form, then refused by the plugin's
+    // own parse on the next load.
+    const json list = {{"path", "rules"}, {"type", "object_list"}};
+    CHECK(common::ParseFieldValue(list, R"([{"a": 1}])") == json::parse(R"([{"a": 1}])"));
+    CHECK_THROWS_WITH(common::ParseFieldValue(list, "[1, 2]"),
+                      "rules: must be a JSON list of objects");
+    const json map = {{"path", "servers"}, {"type", "object_map"}};
+    CHECK(common::ParseFieldValue(map, R"({"x": {}, "//": "note"})").size() == 2);
+    CHECK_THROWS_WITH(common::ParseFieldValue(map, R"({"a": 1})"),
+                      "servers: must be a JSON object of entries");
+    const json headers = {{"path", "headers"}, {"type", "string_map"}};
+    CHECK_THROWS(common::ParseFieldValue(headers, R"({"X-A": "1\r\nX-B: 2"})"));
+    CHECK_THROWS(common::ParseFieldValue(headers, R"({"X-A\n": "1"})"));
+    CHECK(common::ParseFieldValue(headers, R"({"X-A": "1"})") == json{{"X-A", "1"}});
+}
+
+TEST_CASE("a malformed schema has no fields rather than throwing",
+          "[plugin_config_store][regression]") {
+    // From a broken plugin's describe hook: json's type_error escaped the
+    // CLI and the config endpoint.
+    const json not_a_list = {{"fields", "oops"}};
+    CHECK(common::SchemaField(not_a_list, "x") == nullptr);
+    CHECK(common::EffectiveConfig(not_a_list, json::object()).empty());
+    const json stray_entry = json::parse(R"({"fields": [1, {"path": "x", "type": "string"}]})");
+    REQUIRE(common::SchemaField(stray_entry, "x") != nullptr);
+    CHECK(common::EffectiveConfig(stray_entry, json::object()).size() == 1);
+}
+
 TEST_CASE("the effective config is the file over the defaults", "[plugin_config_store]") {
     const auto rows = common::EffectiveConfig(kSchema, json{{"mode", "slow"}});
     REQUIRE(rows.size() == 8);
@@ -111,6 +141,10 @@ TEST_CASE("a change is live only when every changed field is", "[plugin_config_s
     change = common::DiffConfig(kSchema, json::object(), json{{"stray", 1}});
     CHECK(change.paths == std::vector<std::string>{"stray"});
     CHECK_FALSE(change.all_live);
+
+    // Named as written: a key's '/' and '~' were left JSON-pointer-escaped.
+    change = common::DiffConfig(kSchema, json::object(), json{{"x", {{"a/b~c", 1}}}});
+    CHECK(change.paths == std::vector<std::string>{"x.a/b~c"});
 }
 
 TEST_CASE("a field whose condition is unmet is unused, and changing it has no effect",
