@@ -290,6 +290,7 @@ struct State {
             const std::string child_rel =
                 frame.rel.empty() ? filename.generic_string()
                                   : frame.rel + "/" + filename.generic_string();
+            if (options.admit && !options.admit(child_rel)) continue;
 
             // Directory prune: a directory the rules ignore is skipped
             // wholesale -- nothing below it is ever considered, which is also

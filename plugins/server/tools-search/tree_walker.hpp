@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "ignore_rules.hpp"
 
@@ -54,6 +55,14 @@ struct WalkOptions {
     // named an ignored tree explicitly, and the ancestor sets are not loaded
     // (the walk root's own and deeper .gitignore files still apply).
     std::filesystem::path boundary_root;
+
+    // Null (default): every surviving entry is reported and every directory
+    // descended. Set: an entry whose rel_path it rejects is neither reported
+    // nor descended. glob's literal pattern names one path, so its walk lists
+    // only the directories on the way there -- yet under the same .git/.hg,
+    // gitignore and no-symlink rules as any other walk, so a literal can
+    // never find what the equivalent wildcard would have excluded.
+    std::function<bool(std::string_view rel_path)> admit;
 };
 
 struct WalkEntry {

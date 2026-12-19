@@ -1041,6 +1041,33 @@ TEST_CASE("glob: the literal fast path does not follow a symlinked directory out
     CHECK(tool->execute({{"pattern", "link/nope.txt"}}, ctx).content_text == "No files found");
 }
 
+TEST_CASE("glob: a literal pattern sees exactly what a wildcard would",
+          "[tools_search][glob_tool]") {
+    Fixture f;
+    f.WriteIgnore("", "build/\n");
+    f.Write("build/out.txt", "x");
+    f.Write(".git/config", "x");
+    f.Write("src/keep.txt", "x");
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    // Ignored and VCS-internal paths stay hidden, as they do from `**/*`.
+    CHECK(tool->execute({{"pattern", "build/out.txt"}}, ctx).content_text == "No files found");
+    CHECK(tool->execute({{"pattern", ".git/config"}}, ctx).content_text == "No files found");
+    // A literal directory ends in `/`, like every listed directory; the
+    // spelling of the literal does not matter.
+    CHECK(tool->execute({{"pattern", "src"}}, ctx).content_text == "src/\n");
+    CHECK(tool->execute({{"pattern", "./src/keep.txt"}}, ctx).content_text == "src/keep.txt\n");
+
+    // An operator-permitted search root outside the project finds its file.
+    TempDir outside;
+    std::ofstream(outside.path() / "data.txt") << "x";
+    const auto found =
+        tool->execute({{"pattern", "data.txt"}, {"path", outside.path().string()}}, ctx);
+    CHECK_FALSE(found.is_error);
+    CHECK(found.content_text.find("data.txt\n") != std::string::npos);
+}
+
 TEST_CASE("glob: a literal pattern naming a file-valued path finds that file",
           "[tools_search][glob_tool]") {
     Fixture f;

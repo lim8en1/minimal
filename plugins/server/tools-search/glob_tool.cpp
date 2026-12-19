@@ -151,20 +151,23 @@ public:
         }
 
         // Literal fast path: no metacharacters means at most one concrete
-        // path; walking the tree to find it would be theatre.
+        // path, so the walk descends only the directories on the way to it
+        // (WalkOptions::admit). It is still a WALK, not a join onto the root:
+        // a join answered `build/out.txt` (gitignored) and `.git/config`
+        // (VCS internals) that `**/*` excludes, and confining the join to the
+        // project root hid files under an operator-permitted outside `path`.
+        // Through the walker a literal sees exactly what a wildcard would --
+        // ignore rules, the .git/.hg skip, no symlink followed, the per-path
+        // permission rules -- and nothing outside the search root.
+        std::string glob = pattern;
+        std::string literal;
         if (IsLiteralGlob(pattern)) {
-            // CONFINEMENT BOUNDARY, not input validation: the join below puts
-            // the pattern straight against the confined root, so an absolute
-            // pattern would replace the root and a ".." component would
-            // escape it -- an existence oracle outside project_root from a
-            // ReadOnly (pre-allowed) tool with no permission prompt. The
-            // non-literal path needs no such check: the walker anchors at
-            // resolved.absolute_path and a pattern component can only match a
-            // real filename, which ".." never is.
+            // Rejected outright rather than walked to "No files found": a
+            // pattern can only name something UNDER the search root, and the
+            // model should learn that instead of concluding the file is
+            // absent. The rejected pattern is deliberately not echoed.
             const std::filesystem::path pattern_path(pattern);
             if (pattern_path.is_absolute()) {
-                // The rejected pattern is deliberately not echoed: the reply
-                // must carry nothing a probing model could learn from.
                 return Error("pattern must be relative to the search root");
             }
             for (const auto& component : pattern_path) {
@@ -172,38 +175,18 @@ public:
                     return Error("pattern must not traverse out of the search root");
                 }
             }
-            const std::string rel = pattern_path.generic_string();
-            if (!root_is_dir) {
-                // A file-valued `path`: the only thing a literal can name is
-                // that file itself (joining onto a FILE names nothing).
-                if (rel == resolved.absolute_path.filename().generic_string()) {
-                    return ToolResult{false, path_prefix + rel + "\n"};
-                }
-                return ToolResult{false, "No files found"};
-            }
-            // Resolved through confine, like every model-supplied path: a
-            // plain symlink_status on the join followed symlinked
-            // INTERMEDIATE components, so `link/x` with link -> /etc
-            // answered whether /etc/x exists -- the same oracle as above,
-            // one indirection later. Only a target that canonicalizes inside
-            // the project counts as found.
-            const auto target = tools::confine(
-                ctx.project_root, (resolved.absolute_path / pattern_path).string(),
-                /*must_exist=*/true);
-            if (!target.ok || target.outside_project_root) {
-                return ToolResult{false, "No files found"};
-            }
-            if (ctx.path_permitted && !ctx.path_permitted(target.absolute_path)) {
-                return ToolResult{false, "No files found (1 path(s) withheld by permission rules)"};
-            }
-            return ToolResult{false, path_prefix + rel + "\n"};
+            // `./src/x` and `src/x/` name the same path the walker spells
+            // `src/x`.
+            literal = pattern_path.lexically_normal().generic_string();
+            while (!literal.empty() && literal.back() == '/') literal.pop_back();
+            glob = literal;
         }
 
         // Glob patterns are always anchored to the search root (VS Code
         // semantics): `*.cpp` is top level only, `**/*.cpp` is everywhere.
         // A pattern that cannot be translated is a tool error, unlike in
         // gitignore where one bad line must not void a whole file.
-        const auto regex_source = GlobToRegex(pattern, GlobFlags::kBraceAlternation);
+        const auto regex_source = GlobToRegex(glob, GlobFlags::kBraceAlternation);
         if (!regex_source) return Error("invalid glob pattern: " + pattern);
         re2::RE2::Options regex_options;
         regex_options.set_log_errors(false);  // the error goes to the model
@@ -220,6 +203,14 @@ public:
         // root's .gitignore, or `glob(path="packages/x")` returns hits inside
         // `packages/x/build/` that a root-level search would have excluded.
         options.boundary_root = ctx.project_root;
+        if (!literal.empty()) {
+            // The literal itself, or a directory on the way to it.
+            options.admit = [&literal](std::string_view rel) {
+                return rel == literal || (literal.size() > rel.size() &&
+                                          std::string_view(literal).starts_with(rel) &&
+                                          literal[rel.size()] == '/');
+            };
+        }
 
         // The newest `head_limit` matches, kept in a bounded heap while the
         // WHOLE tree is walked: memory is O(head_limit) however many files

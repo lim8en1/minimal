@@ -31,7 +31,9 @@ point of the harness.
 - `glob` walks the whole tree (within its timeout) and returns the newest
   matches with an exact total; `glob.max_results` caps the rows returned, not
   the walk. `glob` has no offset: past the cap, the footer tells the model to
-  narrow the pattern or path instead.
+  narrow the pattern or path instead. A literal pattern (no metacharacters)
+  descends only the directories on the way to the path it names, under the
+  same ignore, `.git`/`.hg`, symlink and permission rules as any other walk.
 
 ## Permissions
 
@@ -59,7 +61,7 @@ Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
 ## Configuration
 
 The plugin's own file, `plugins.d/<name>.json` (one per plugin, beside `plugins.json`), one sub-object
-per tool. Every field is optional; non-positive values fall back to defaults.
+per tool. Every field is optional; a non-positive value is a config error.
 
 `plugins.d/tools-search.json`:
 
