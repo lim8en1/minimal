@@ -2553,3 +2553,35 @@ TEST_CASE("chat view: a live tool's output line wider than the row folds instead
     CHECK(out.find("↪") != std::string::npos);
     CHECK(out.find("TAIL") != std::string::npos);
 }
+
+TEST_CASE("prompt editor: the suggestion list shares the editor's height budget",
+          "[prompt_editor]") {
+    // A tall draft plus a full 8-row list outgrew a short screen and pushed
+    // the status bar off it; the list now gets what the draft leaves of the
+    // editor's half-screen -- one row (it scrolls) under a draft that fills it.
+    const auto theme = TestTheme();
+    PromptEditorState state;
+    const std::string name = "cmd" + std::string(4000, 'x');
+    const std::vector<CommandCatalogEntry> catalog = [&name] {
+        std::vector<CommandCatalogEntry> entries;
+        for (int i = 0; i < 8; ++i) {
+            entries.push_back({name + std::to_string(i), "summary " + std::to_string(i), false,
+                               false});
+        }
+        return entries;
+    }();
+    auto editor = MakeTestPromptEditor(
+        theme, state, [](const std::string&) {}, [](const std::string&) {},
+        [](const std::string&) { return std::vector<std::string>{}; }, SnapshotOf(catalog));
+    state.content = "/" + name;
+    state.cursor_position = static_cast<int>(state.content.size());
+    RenderFrame(editor);
+    REQUIRE(state.list_open);
+    const std::string frame = RenderFrame(editor, 80, 80);
+    int list_rows = 0;
+    for (std::size_t at = frame.find("  /cmd"); at != std::string::npos;
+         at = frame.find("  /cmd", at + 1)) {
+        ++list_rows;
+    }
+    CHECK(list_rows == 1);
+}

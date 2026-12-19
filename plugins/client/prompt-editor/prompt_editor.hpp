@@ -149,6 +149,11 @@ struct PromptEditorState {
     std::string history_draft;
     // Per-tab like the draft it reverts.
     PromptUndo undo;
+    // The top wrapped row of the visible window over a draft taller than
+    // it. Kept between frames so the window moves only when the caret
+    // leaves it: re-derived from the caret alone, it pinned the caret to the
+    // bottom row and never showed a line below it.
+    std::size_t first_row = 0;
 };
 
 // The editor over `state`, talking to core through `host` (submit paths,

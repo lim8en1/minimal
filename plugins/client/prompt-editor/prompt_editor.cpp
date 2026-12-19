@@ -890,14 +890,18 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
             static_cast<std::size_t>(std::max(term.dimx - kPromptGutter - kCaretCell, 0)));
 
         // Visible window over the wrapped rows: at most half the screen (min
-        // 4), anchored so the caret row is always inside it. Stateless on
-        // purpose: the content only changes by editing, and editing moves the
-        // caret with it, so re-anchoring on the caret row each frame is the
-        // whole scroll model -- there is nothing to look at without also
-        // moving the caret there.
+        // 4), always holding the caret row. It moves only as far as the caret
+        // left it, so moving up through a tall draft shows the rows below
+        // the caret too; and it never hangs past the draft's end once the
+        // draft shrinks.
         const std::size_t cap =
             std::max(kMinPromptRows, static_cast<std::size_t>(std::max(term.dimy, 0)) / 2);
-        const std::size_t first_row = wrap.cursor_row >= cap ? wrap.cursor_row - cap + 1 : 0;
+        std::size_t first_row = std::min(state.first_row, wrap.lines.size() > cap
+                                                              ? wrap.lines.size() - cap
+                                                              : std::size_t{0});
+        if (wrap.cursor_row < first_row) first_row = wrap.cursor_row;
+        if (wrap.cursor_row >= first_row + cap) first_row = wrap.cursor_row - cap + 1;
+        state.first_row = first_row;
         const std::size_t last_row = std::min(wrap.lines.size(), first_row + cap);
 
         // Focused: the terminal's bar cursor AND a painted cell (CaretStyle).
@@ -951,13 +955,25 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
             }
         }
         // The gutter: "❯ " marks where input goes (on the first logical row
-        // only -- a scrolled window shows blanks), two spaces keep the
-        // wrapped rows aligned under it.
+        // only), two spaces keep the wrapped rows aligned under it. A window
+        // scrolled over a taller draft says so: "↑" atop it while rows hide
+        // above, "↓" at its foot while rows hide below.
+        //
+        // The prompt mark in the focused color only while the prompt has
+        // the keyboard: a panel or modal holding it must not look like
+        // typing goes here.
+        const ftxui::Color mark =
+            theme.ColorFor(input->Focused() ? "border_focused" : "border_unfocused");
         for (std::size_t k = 0; k < body.size(); ++k) {
             const bool first_line = k == 0 && first_row == 0;
-            body[k] = hbox({text(first_line ? "❯ " : "  ") |
-                                color(theme.ColorFor("border_focused")) | bold,
-                            std::move(body[k])});
+            const bool more_above = k == 0 && first_row > 0;
+            const bool more_below = k + 1 == body.size() && last_row < wrap.lines.size() &&
+                                    !state.content.empty();
+            Element gutter = first_line   ? text("❯ ") | color(mark) | bold
+                             : more_above ? text("↑ ") | Muted(theme)
+                             : more_below ? text("↓ ") | Muted(theme)
+                                          : text("  ");
+            body[k] = hbox({std::move(gutter), std::move(body[k])});
         }
         // Publish the geometry the mouse handler maps clicks against (see
         // PromptMouseMap): the rendered vbox is exactly `last_row -
@@ -1001,8 +1017,16 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
             // past the edge stopped moving the view. yframe-first keeps the
             // full content height inside the frame, so the `focus` anchor on
             // the selected row actually scrolls it into view.
-            lines.push_back(vbox(std::move(items)) | yframe |
-                            size(HEIGHT, LESS_THAN, kSuggestionListMaxHeight) | vscroll_indicator);
+            //
+            // The list shares the prompt's budget (`cap`, half the screen):
+            // on a short terminal the draft plus a full list used to outgrow
+            // the screen and push the status bar off it. At least one row,
+            // which scrolls.
+            const int body_rows = state.content.empty() ? 1 : static_cast<int>(last_row - first_row);
+            const int list_rows =
+                std::clamp(static_cast<int>(cap) - body_rows, 1, kSuggestionListMaxHeight);
+            lines.push_back(vbox(std::move(items)) | yframe | size(HEIGHT, LESS_THAN, list_rows) |
+                            vscroll_indicator);
         }
         return vbox(std::move(lines));
     });
