@@ -130,7 +130,7 @@ Every value the invocation has, by the time the body renders:
 | Placeholder | Filled from |
 |---|---|
 | `{args}` | all positionals joined with spaces |
-| `{1}` … `{9}` | positional N |
+| `{1}` … `{9}` | positional N (not supplied renders as nothing, like opencode's `$N`) |
 | `{argname}` | a required `args:` entry |
 | `{optname}` | an `optional:` entry (unfilled renders as nothing) |
 | `{sourcename}` | that source's stdout (trailing newlines stripped) |
