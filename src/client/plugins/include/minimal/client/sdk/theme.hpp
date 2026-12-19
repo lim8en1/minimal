@@ -102,12 +102,11 @@ ftxui::Decorator SelectionStyle(const Theme& theme);
 ftxui::Decorator CaretStyle(const Theme& theme);
 
 // Secondary text -- hints, footers, gutters, collapse affordances: the `muted`
-// role, falling back to system_message. This replaces SGR `dim`, which the
-// terminal renders however it likes (unreadable in practice). With neither
-// role set (NO_COLOR) it is a no-op: plain text, never dim.
-// The muted foreground: the "muted" role, falling back to "system_message".
-// The one resolution rule -- every de-emphasized element uses this color or
-// the Muted() decorator below.
+// role, falling back to system_message. The one resolution rule: every
+// de-emphasized element uses MutedColor or the Muted() decorator. This
+// replaces SGR `dim`, which the terminal renders however it likes
+// (unreadable in practice). With neither role set (NO_COLOR) it is a no-op:
+// plain text, never dim.
 ftxui::Color MutedColor(const Theme& theme);
 ftxui::Decorator Muted(const Theme& theme);
 
