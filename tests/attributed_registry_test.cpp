@@ -47,6 +47,26 @@ TEST_CASE("AttributedRegistry: ownership queries and removal are per plugin",
     CHECK_FALSE(registry.Has("a"));
 }
 
+TEST_CASE("AttributedRegistry: a rolled-back plugin's collision records go with it",
+          "[attributed_registry][regression]") {
+    // The loader rolls back a plugin whose hook throws; a collision it left
+    // behind was reported as fatal at startup, naming a plugin not loaded.
+    AttributedRegistry<int> registry;
+    registry.SetAttribution("alpha");
+    REQUIRE(registry.Register("kind", 1));
+    registry.SetAttribution("beta");
+    CHECK_FALSE(registry.Register("kind", 2));
+    registry.SetAttribution("gamma");
+    CHECK_FALSE(registry.Register("kind", 3));
+    registry.ClearAttribution();
+    REQUIRE(registry.collisions().size() == 2);
+
+    registry.RemoveByAttribution("beta");
+    REQUIRE(registry.collisions().size() == 1);
+    CHECK(registry.collisions()[0].second_plugin == "gamma");
+    CHECK(*registry.FindEntry("kind") == 1);  // alpha keeps the slot
+}
+
 namespace {
 class NullCatalog : public minimal::llm::MetadataCatalog {
 public:

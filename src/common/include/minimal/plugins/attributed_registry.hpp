@@ -80,8 +80,15 @@ public:
         return out;
     }
 
+    // Its collision records go too: the startup sanity check reports every
+    // one as fatal, and a rolled-back plugin is not loaded -- a user plugin's
+    // failed registration is only a warning, so its leftover record would
+    // stop the server naming a plugin that holds nothing.
     void RemoveByAttribution(const std::string& plugin_name) {
         std::erase_if(entries_, [&](const auto& item) { return item.second.plugin == plugin_name; });
+        std::erase_if(collisions_, [&](const Collision& collision) {
+            return collision.first_plugin == plugin_name || collision.second_plugin == plugin_name;
+        });
     }
 
 private:
