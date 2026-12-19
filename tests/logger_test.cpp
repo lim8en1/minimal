@@ -55,22 +55,42 @@ TEST_CASE("ConfigureLogging's swap is visible through DefaultLogger", "[logging]
 
 namespace {
 
-// What `write` sends to file descriptor `fd` while it runs.
+// What `write` sends to file descriptor `fd` while it runs. The restore is
+// a scope guard: an assertion failing inside `write` throws, and unwinding
+// past a plain restore left stdout/stderr pointing at a pipe nobody reads --
+// every later test then blocked once its 64 KiB filled.
 std::string CaptureFd(int fd, const std::function<void()>& write) {
     std::fflush(nullptr);
     int pipe_fds[2];
     REQUIRE(::pipe(pipe_fds) == 0);
+    struct Close {
+        int fd;
+        ~Close() { ::close(fd); }
+    };
+    // Declared first, so closed last: the restore below flushes into the
+    // write end, which must still have a reader (no SIGPIPE).
+    const Close read_end{pipe_fds[0]};
     const int saved = ::dup(fd);
-    ::dup2(pipe_fds[1], fd);
-    write();
-    std::fflush(nullptr);
-    ::dup2(saved, fd);
-    ::close(saved);
-    ::close(pipe_fds[1]);
+    if (saved < 0) {
+        ::close(pipe_fds[1]);
+        FAIL("dup failed");
+    }
+    {
+        struct Restore {
+            int fd, saved, write_end;
+            ~Restore() {
+                std::fflush(nullptr);
+                ::dup2(saved, fd);
+                ::close(saved);
+                ::close(write_end);
+            }
+        } restore{fd, saved, pipe_fds[1]};
+        ::dup2(pipe_fds[1], fd);
+        write();
+    }
     std::string out;
     char buffer[4096];
     for (ssize_t n; (n = ::read(pipe_fds[0], buffer, sizeof(buffer))) > 0;) out.append(buffer, n);
-    ::close(pipe_fds[0]);
     return out;
 }
 
