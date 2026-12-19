@@ -143,7 +143,9 @@ public:
 
     ftxui::Element Render(const std::string& session_id, const Theme& theme) const override {
         const auto art = ArtFor(session_id);
-        if (art.empty()) return ftxui::emptyElement();
+        // No art generated (an empty title, a font with no glyph for it):
+        // the plain title block, not an empty start screen.
+        if (art.empty()) return Fallback(theme);
 
         // Width degradation: wrapped glyph art is unreadable, so a terminal
         // too narrow for the art plus margins gets the plain title block
