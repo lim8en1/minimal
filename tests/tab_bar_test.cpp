@@ -246,6 +246,16 @@ TEST_CASE("tab bar: hidden for a lone tab, shown for it under a filter", "[tab_b
     CHECK(row.find("!1") != std::string::npos);
 }
 
+TEST_CASE("tab bar: a filter that matches no tab draws just the badge", "[tab_bar]") {
+    minimal::client::plugins::TabBarModel model;   // no tabs at all
+    model.badge = {.active = true, .label = "agents", .hidden = 3, .attention = 0};
+    minimal::client::plugins::TabBarHits hits;
+    const auto bar = minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits);
+    REQUIRE(bar != nullptr);
+    CHECK(Draw(bar).find("agents ·3") != std::string::npos);
+    CHECK(hits.cells.empty());
+}
+
 TEST_CASE("tab bar: attention is a '!', a subagent a '↳'", "[tab_bar]") {
     minimal::client::plugins::TabBarModel model;
     auto waiting = BarTab("w", "waiter");
