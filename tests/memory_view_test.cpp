@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -106,6 +107,7 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         calls_.push_back(plugin + " " + method + " " + payload);
         cv_.notify_all();
+        if (unavailable) return std::nullopt;
         if (method == "list") return deleted_ ? R"({"entries": []})" : kListing;
         if (method == "get") {
             return json{{"entry",
@@ -142,6 +144,8 @@ public:
         return minimal::client::SubscribeOutcome::kError;
     }
 
+    std::atomic<bool> unavailable{false};   // every call answers nothing
+
     std::vector<std::string> WaitFor(std::size_t count) {
         std::unique_lock<std::mutex> lock(mtx_);
         cv_.wait_for(lock, 5s, [&] { return calls_.size() >= count; });
@@ -159,6 +163,13 @@ class FakeFocus final : public minimal::client::plugins::FocusProvider {
 public:
     std::string FocusedSessionId() const override { return "s1"; }
     std::vector<minimal::client::plugins::TabInfo> Tabs() const override { return {}; }
+};
+
+class SwitchingFocus final : public minimal::client::plugins::FocusProvider {
+public:
+    std::string FocusedSessionId() const override { return session; }
+    std::vector<minimal::client::plugins::TabInfo> Tabs() const override { return {}; }
+    std::string session = "s1";
 };
 
 // Renders until `needle` shows (the feed answers on its own thread).
@@ -209,4 +220,35 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     CHECK(calls[2] == R"(memory delete {"name":"ci","scope":"project","session_id":"s1","type":"fact"})");
     CHECK(FrameWith(component, "nothing saved").find("nothing saved") != std::string::npos);
     CHECK_FALSE(aware->WantsEscape());
+}
+
+// A tab whose list fails must not show the previous tab's entries as its own.
+TEST_CASE("memory-view: a failed list drops the previous session's listing",
+          "[memory_view]") {
+    FakeApi api;
+    SwitchingFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    const auto wait_for = [&](const auto& done) {
+        for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(5ms);
+        return done();
+    };
+    feed.Refresh();
+    REQUIRE(wait_for([&] { return feed.listing().has_value(); }));
+
+    // The same session's list failing: no stale rows under the error.
+    api.unavailable = true;
+    feed.Refresh();
+    REQUIRE(wait_for([&] { return feed.status() == "memory plugin unavailable"; }));
+    CHECK_FALSE(feed.listing().has_value());
+
+    // Another session: s1's rows are gone at once, not when s2's answer lands.
+    api.unavailable = false;
+    feed.Refresh();
+    REQUIRE(wait_for([&] { return feed.listing().has_value(); }));
+    focus.session = "s2";
+    api.unavailable = true;
+    feed.Refresh();
+    CHECK_FALSE(feed.listing().has_value());
+    REQUIRE(wait_for([&] { return feed.status() == "memory plugin unavailable"; }));
+    CHECK_FALSE(feed.listing().has_value());
 }
