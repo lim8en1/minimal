@@ -161,6 +161,20 @@ ftxui::Element FrameRenderer::Render() {
         }
     }
 
+    // Drawing notices is the notice line plugin's (render.hpp NoticeLine);
+    // none registered, none drawn.
+    const auto push_notices = [&](const plugins::NoticeLineModel& model) {
+        const plugins::NoticeLine* line = deps_.notice_line_registry.get();
+        if (line == nullptr || space_critical || (!model.persistent && !model.temporary)) return;
+        Element notices;
+        if (GuardPluginCall(line, "the notice line", {},
+                            [&] { notices = line->Render(model, deps_.theme, notice_hits_); }) &&
+            notices != nullptr) {
+            fixed_rows += RowsOf(notices);
+            rows.push_back(std::move(notices));
+        }
+    };
+
     const std::string& focused = deps_.focused;
     const SessionState::Snapshot& focused_details = deps_.focused_details;
 
@@ -239,28 +253,15 @@ ftxui::Element FrameRenderer::Render() {
         // (the view it opened is the surface). Two slots: the PERSISTENT
         // notice (a failure, held until the user closes it) and the
         // temporary one (counting down in TickNotice); a persistent notice's
-        // temporary copy is not offered twice. Drawing them is the notice
-        // line plugin's (render.hpp NoticeLine); none registered, none drawn.
-        if (const plugins::NoticeLine* line = deps_.notice_line_registry.get();
-            line != nullptr && !space_critical) {
-            plugins::NoticeLineModel model;
-            model.persistent = snap.persistent_notice;
-            if (snap.latest_notice.has_value() && !snap.latest_notice->persistent &&
-                snap.latest_notice->display != v1::COMMAND_DISPLAY_VIEW &&
-                snap.latest_notice->display != v1::COMMAND_DISPLAY_SILENT) {
-                model.temporary = snap.latest_notice;
-            }
-            if (model.persistent || model.temporary) {
-                Element notices;
-                if (GuardPluginCall(line, "the notice line", {}, [&] {
-                        notices = line->Render(model, deps_.theme, notice_hits_);
-                    }) &&
-                    notices != nullptr) {
-                    fixed_rows += RowsOf(notices);
-                    rows.push_back(std::move(notices));
-                }
-            }
+        // temporary copy is not offered twice.
+        plugins::NoticeLineModel model;
+        model.persistent = snap.persistent_notice;
+        if (snap.latest_notice.has_value() && !snap.latest_notice->persistent &&
+            snap.latest_notice->display != v1::COMMAND_DISPLAY_VIEW &&
+            snap.latest_notice->display != v1::COMMAND_DISPLAY_SILENT) {
+            model.temporary = snap.latest_notice;
         }
+        push_notices(model);
     } else {
         Elements start = RenderStartViews("");
         if (start.empty()) {
@@ -272,6 +273,10 @@ ftxui::Element FrameRenderer::Render() {
         } else {
             for (auto& element : start) rows.push_back(std::move(element) | flex);
         }
+        // No tab to carry it: the tab-less screen's own notice (AppNotice).
+        plugins::NoticeLineModel model;
+        model.temporary = deps_.app.CurrentAppNotice();
+        push_notices(model);
     }
 
     // The visible plugin panels' contents; framed below, once the editor and
