@@ -1166,9 +1166,11 @@ TEST_CASE("chat view: scrolling moves within one tall message, not just between 
     // in SCREEN LINES (minimal::client::chat_view::ScrollRegion), so the viewport always moves through
     // the message's interior -- pre-line-scrolling this transcript was one
     // focus anchor (whole-message snaps) and then one CHUNK anchor (leaps).
+    // Hard breaks (two trailing spaces): a bare newline is a soft break,
+    // which reflows into the line before it.
     std::string text;
     for (int i = 0; i < 30; ++i) {
-        if (i > 0) text += "\n";
+        if (i > 0) text += "  \n";
         text += "chunk-point-" + std::to_string(100 + i);
     }
     SessionState::Snapshot snap;

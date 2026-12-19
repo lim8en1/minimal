@@ -15,9 +15,10 @@ namespace minimal::client::markdown_md4c {
 // same call made for openai-cpp: own the boundary rather than depend on a thin,
 // unmaintained integration layer (MarkdownFTXUI was rejected for this).
 //
-// Render output is NOT unit-tested (visual, low yield -- ARCHITECTURE.md
-// "Testing"); the logic that would be (span mapping, debounce) lives in
-// SyntaxHighlighter::HighlightCode and StreamingMarkdownView.
+// Render output is tested for what it must not lose (wrapping, tables,
+// breaks -- tests/client_plugins_test.cpp), not snapshotted; the rest of the
+// logic (span mapping, debounce) lives in SyntaxHighlighter::HighlightCode
+// and StreamingMarkdownView.
 class MarkdownRenderer {
 public:
     // Both may be omitted: no theme -> default terminal colors, no highlighter
