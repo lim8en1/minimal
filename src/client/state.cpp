@@ -568,9 +568,9 @@ uint64_t SessionState::CurrentRewindEpoch() const {
     return window_.rewind_epoch();
 }
 
-void SessionState::DiscardStaleScrollbackPage() {
+void SessionState::DiscardStaleScrollbackPage(bool newest) {
     std::lock_guard lk(mtx_);
-    window_.DiscardStale();
+    window_.DiscardStale(newest);
 }
 
 void SessionState::OnError(const std::string& error_message) {
@@ -842,9 +842,10 @@ void SessionState::OnCompaction(const v1::CompactionEvent& evt) {
     ++fetch_generation_;
 }
 
-void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool delta) {
+void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool delta,
+                                       bool newest) {
     std::lock_guard lk(mtx_);
-    const ScrollbackWindow::Coverage coverage = window_.ApplyPage(resp, delta);
+    const ScrollbackWindow::Coverage coverage = window_.ApplyPage(resp, delta, newest);
     if (!coverage.applied) return;   // an empty page: resolved, nothing changed
     // Content-matched retirement: the rows just applied prove what is now
     // persisted, so live segments whose content they carry retire here rather
@@ -927,7 +928,7 @@ std::string SessionState::SessionId() const {
     return session_id_;
 }
 
-void SessionState::NoteRefreshFailed(const std::string& reason) {
+void SessionState::NoteRefreshFailed(const std::string& reason, bool newest) {
     std::lock_guard lk(mtx_);
     // Retry PACING is scrollback_refresh.hpp's per-tab backoff; the streak
     // only decides when the silence ends. A server that refuses every page
@@ -935,7 +936,7 @@ void SessionState::NoteRefreshFailed(const std::string& reason) {
     // with no user-visible symptom -- a transcript frozen mid-conversation.
     // Fire ONCE per streak (==, not >=): further failures extend the backoff
     // window but must not spam the notice line every retry.
-    const int failures = window_.NoteFailure();
+    const int failures = window_.NoteFailure(newest);
     if (failures == kScrollbackFailureNoticeAfter) {
         CommandNotice notice{
             "transcript refresh failed " + std::to_string(failures) + " times in a row" +
@@ -2542,7 +2543,7 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
                 // this failure was known. The status message rides along: the
                 // failure streak's user-visible notice (NoteRefreshFailed) names
                 // WHY the transcript stopped moving.
-                state->NoteRefreshFailed(status.error_message());
+                state->NoteRefreshFailed(status.error_message(), newest);
                 applied_all = false;
                 break;
             }
@@ -2552,11 +2553,12 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
                 // applying this stale response would silently undo it (re-insert
                 // rows the rewind just cut, or hide the redo's restored ones
                 // behind a page keyed to seqs that no longer mean what they did).
-                state->DiscardStaleScrollbackPage();
+                state->DiscardStaleScrollbackPage(newest);
                 applied_all = false;
                 break;
             }
-            state->ApplyScrollbackPage(resp, /*delta=*/delta);   // bumps transcript_version + refresh_seq
+            // Bumps transcript_version, and refresh_seq for a newest fetch.
+            state->ApplyScrollbackPage(resp, /*delta=*/delta, newest);
             if (!delta) break;
             // Continue only while this page came back full (has_more on an
             // after_seq response = more NEWER rows) and non-empty.

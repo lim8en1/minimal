@@ -1714,10 +1714,34 @@ TEST_CASE("OnSessionRewound trims the window to the active transcript and clears
     CHECK(snap.live_segments.empty());
     CHECK(snap.pending_user_text.empty());
     CHECK_FALSE(snap.cancel_requested);
-    // The refetch triggers: version mismatch for the refresh state machine,
-    // refresh_seq bump for any fetch in flight across the rewind.
+    // The refetch trigger: version mismatch for the refresh state machine.
+    // (A fetch in flight across the rewind resolves itself -- DiscardStale.)
     CHECK(snap.transcript_version > version_before);
     CHECK(snap.refresh_succeeded);
+}
+
+TEST_CASE("only a newest-slice fetch resolves the frame's refresh latch",
+          "[session_state][rewind]") {
+    // refresh_seq moving is how the frame learns ITS newest fetch resolved.
+    // A rewind, an older page, or a stale older page moved it too: the latch
+    // then marked its generation fetched while the real fetch was still in
+    // flight, and that fetch's failure was never retried.
+    SessionState state("s-1");
+    state.ApplyScrollbackPage(PageOf({40, 39, 38, 37}, /*has_more=*/true));
+    const auto before = state.TakeSnapshot().refresh_seq;
+
+    state.OnSessionRewound(/*truncated_to_seq=*/39, /*active_last_seq=*/38);
+    CHECK(state.TakeSnapshot().refresh_seq == before);
+    state.ApplyScrollbackPage(PageOf({36, 35}, /*has_more=*/false), /*delta=*/false,
+                              /*newest=*/false);
+    CHECK(state.TakeSnapshot().refresh_seq == before);
+    state.DiscardStaleScrollbackPage(/*newest=*/false);
+    state.NoteRefreshFailed("older page failed", /*newest=*/false);
+    CHECK(state.TakeSnapshot().refresh_seq == before);
+
+    state.NoteRefreshFailed("newest failed");
+    CHECK(state.TakeSnapshot().refresh_seq == before + 1);
+    CHECK_FALSE(state.TakeSnapshot().refresh_succeeded);
 }
 
 TEST_CASE("a rewind supersedes an in-flight fetch: the stale page is "

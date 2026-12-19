@@ -338,9 +338,13 @@ void ScrollbackWindow::MergeCompaction(const v1::CompactionEvent& evt) {
 }
 
 ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResponse& resp,
-                                                       bool delta) {
+                                                       bool delta, bool newest) {
     Coverage coverage;
-    refresh_succeeded_ = true;   // resolved OK, even when the page is empty
+    // refresh_seq answers the frame's latch for its NEWEST fetch only: an
+    // older page (or a rewind) resolving meanwhile read as that fetch done,
+    // marked its generation fetched, and a later failure of the real fetch
+    // was never retried.
+    if (newest) refresh_succeeded_ = true;   // resolved OK, even when the page is empty
     failures_ = 0;               // a success ends any failure streak (and its notice)
     MergeCompactions(resp.compactions());
     if (resp.messages().empty()) {
@@ -349,7 +353,7 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         // rows", which is definitionally false for an empty one. The
         // load-older affordance must not move.
         if (!delta) has_earlier_ = resp.has_more();
-        ++refresh_seq_;   // a resolved attempt (successful RPC, empty page)
+        if (newest) ++refresh_seq_;   // a resolved attempt (successful RPC, empty page)
         return coverage;
     }
 
@@ -468,7 +472,7 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
     // snapshot's view must stay stable for whatever frame is still reading it.
     Publish();
     RetireEchoes(resp);
-    ++refresh_seq_;
+    if (newest) ++refresh_seq_;
     coverage.applied = true;
     return coverage;
 }
@@ -533,13 +537,13 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     // The rewound turn's echo has nothing left to retire it.
     echoes_.clear();
     Publish();
-    // Resolved like an apply: the refresh_seq bump unsticks the frame's
-    // refresh latch. Neither it nor the facade's fetch bump stops an
-    // ALREADY-IN-FLIGHT fetch from applying its (now stale) response -- that
-    // is the epoch's job (RequestScrollback captures it at submit time;
-    // DiscardStale).
-    refresh_succeeded_ = true;
-    ++refresh_seq_;
+    // No refresh_seq bump: a rewind resolves no fetch. The one in flight
+    // across it resolves itself (its job always runs and sees the epoch
+    // moved: DiscardStale), and resolving the frame's latch here instead let
+    // the NEXT fetch's latch be resolved by that stale discard. Nor does the
+    // facade's fetch bump stop an ALREADY-IN-FLIGHT fetch from applying its
+    // (now stale) response -- that is the epoch's job (RequestScrollback
+    // captures it at submit time).
     ++rewind_epoch_;
 }
 
@@ -591,13 +595,16 @@ bool ScrollbackWindow::EchoCanceled(std::uint64_t turn_id, bool removed) {
     return false;
 }
 
-int ScrollbackWindow::NoteFailure() {
-    refresh_succeeded_ = false;   // resolved with a failure
-    ++refresh_seq_;               // resolved (no content change) -- a mismatch retries next frame
+int ScrollbackWindow::NoteFailure(bool newest) {
+    if (newest) {
+        refresh_succeeded_ = false;   // resolved with a failure
+        ++refresh_seq_;               // resolved (no content change) -- a mismatch retries next frame
+    }
     return ++failures_;
 }
 
-void ScrollbackWindow::DiscardStale() {
+void ScrollbackWindow::DiscardStale(bool newest) {
+    if (!newest) return;
     refresh_succeeded_ = true;
     ++refresh_seq_;
 }
