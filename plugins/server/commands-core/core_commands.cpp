@@ -434,11 +434,12 @@ public:
 
 private:
     // Pins only what was already pinned. With a /model choice in force the
-    // variant replaces it (it IS that choice, at another effort) -- recorded,
-    // so /agent keeps it. Without one the preset's model is swapped in place
-    // and nothing is recorded, so a later /agent X runs X's own model rather
-    // than this session's old one at the chosen effort. Subagents inherit
-    // either way: spawn falls back to the parent's preset().model_ref.
+    // variant replaces it (it IS that choice, at another effort) -- recorded.
+    // Without one the preset's model is swapped in place and nothing is
+    // recorded: no /model choice is invented. A later /agent carries the
+    // current model over either way (switching agents never switches
+    // models), and subagents inherit it: spawn falls back to the parent's
+    // preset().model_ref.
     static CommandResult SwitchTo(CommandContext& context, const config::ModelRef& ref,
                                   std::string ok_message) {
         if (context.session().model_override()) {
