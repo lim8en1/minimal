@@ -80,9 +80,9 @@ nlohmann::json ReadPluginConfigFile(const std::filesystem::path& path, const std
 // (permissions.json) is written as {}.
 enum class EmptyConfig { kRemoveFile, kKeepFile };
 
-// Atomic, creating the directory; a new file is owner-only (0600) since a
-// secret field may hold a literal key, an existing one keeps its mode. "" on
-// success, else the error.
+// Atomic, creating the directory; the file is owner-only since a secret field
+// may hold a literal key (a new one 0600, an existing one loses its group and
+// other bits). "" on success, else the error.
 std::string WritePluginConfigFile(const std::filesystem::path& path, const nlohmann::json& config,
                                   EmptyConfig empty = EmptyConfig::kRemoveFile);
 
