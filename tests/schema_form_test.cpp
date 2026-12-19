@@ -761,6 +761,60 @@ void Type(ftxui::Component& form, const std::string& text) {
 
 }  // namespace
 
+namespace {
+
+// One client plugin to list, and a host that answers a toggle before
+// returning -- the SDK lets `done` run whenever the host decides.
+class ClientPluginHost final : public client::plugins::HostUi,
+                               public client::plugins::HostActions {
+public:
+    void RequestRedraw() override {}
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<client::plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<client::CommandCatalogEntry> CommandCatalog() const override { return {}; }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    std::vector<client::plugins::ClientPluginInfo> ClientPlugins() const override {
+        return {{.id = "tuiplug.so", .name = "tuiplug"}};
+    }
+    void InsertPrompt(const std::string&) override {}
+    void SetTheme(const std::string&) override {}
+    void ChooseAgent(const std::string&) override {}
+    void ChooseModel(const std::string&) override {}
+    void ChooseDefaultModel(const std::string&) override {}
+    void SetSubagentModel(const std::string&) override {}
+    void NewTab() override {}
+    void OpenSession(const std::string&, bool) override {}
+    void OpenSubagent(const std::string&, const std::string&, bool) override {}
+    void SetClientPluginEnabled(const std::string&, bool,
+                                std::function<void(const std::string&)> done) override {
+        if (done) done("client-plugins.json is not writable");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("config-view: a client plugin toggle refused at once stays off",
+          "[schema_form][config_view][toggle]") {
+    EndpointApi api;
+    ClientPluginHost host;
+    config_view::ConfigView view(&api, &minimal_test::CoreWidgetKit(), &host, &host);
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.feed().RefreshList();
+    REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
+    (void)minimal_test::RenderFrame(component, 100, 30);
+    Type(component, "tuiplug");
+    (void)minimal_test::RenderFrame(component, 100, 30);
+    minimal_test::SendEvent(component, ftxui::Event::Character(' '));
+    const std::string frame = minimal_test::RenderFrame(component, 100, 30);
+    INFO(frame);
+    CHECK(frame.find("not writable") != std::string::npos);
+    CHECK(frame.find("at TUI restart") == std::string::npos);
+}
+
 TEST_CASE("form rows: an object list shows a row per item, masked, and an add row",
           "[schema_form][object_list]") {
     const auto rows = client::BuildFormRows(kListDescribe);
