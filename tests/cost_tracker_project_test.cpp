@@ -408,3 +408,41 @@ TEST_CASE("roots whose directories are gone still compare, as stored",
     std::filesystem::create_directory_symlink(base / "nowhere", base / "dangling");
     CHECK_NOTHROW(ResolveProjectRoot((base / "dangling" / "x").string()));
 }
+
+TEST_CASE("the spend cache keeps scoped and unscoped reports apart, and never a short one",
+          "[cost_tracker][project][spend]") {
+    Harness harness;
+    harness.store.AppendTurn("in", "", "/work/repo", Turn(1));
+    harness.store.AppendTurn("out", "", "/elsewhere", Turn(1));
+    StoreLegacyBlob(harness, "legacy", 1);
+    SpendReportCache cache;
+    bool database_up = false;
+    int listings = 0;
+    const StoredProjects stored = [&]() -> std::shared_ptr<const ProjectMap> {
+        ++listings;
+        if (!database_up) return nullptr;
+        return Projects({{"legacy", "/work/repo"}});
+    };
+
+    ProjectScope down("/work/repo", stored);
+    const auto short_report = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1,
+                                        FixedClock(), &down);
+    CHECK(short_report.window.total_turns == 1);   // the legacy session could not be placed
+    CHECK(short_report.project == "/work/repo");
+
+    database_up = true;
+    ProjectScope up("/work/repo", stored);
+    const auto full = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock(),
+                                &up);
+    CHECK(full.window.total_turns == 2);   // rebuilt, not the short report kept
+    CHECK(listings == 2);
+
+    const auto everything =
+        cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock());
+    CHECK(everything.window.total_turns == 3);
+    CHECK(everything.project.empty());
+
+    ProjectScope again("/work/repo", stored);
+    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock(), &again)
+              .window.total_turns == 2);
+}

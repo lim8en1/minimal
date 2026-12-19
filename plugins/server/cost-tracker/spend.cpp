@@ -283,7 +283,13 @@ SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates
                                  [&rates](const std::string& model) { return rates.Resolve(model); });
         report_.skipped_sessions = stored.skipped_sessions;
         report_.project = key.project;
-        key_ = key;
+        // A report that missed older histories' projects is answered, not
+        // kept: the next poll retries the listing.
+        if (scope == nullptr || scope->complete()) {
+            key_ = key;
+        } else {
+            key_.reset();
+        }
     }
     return report_;
 }

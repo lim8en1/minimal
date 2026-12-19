@@ -69,6 +69,11 @@ public:
 
     bool Contains(const std::string& session_id, const SessionHistory& history);
 
+    // False when an older history needed the session database and the lookup
+    // came back empty-handed (a failed listing): the result undercounts, so a
+    // cache must not keep it.
+    bool complete() const { return !asked_ || !stored_ || fallback_ != nullptr; }
+
 private:
     bool Holds(const std::string& session_root);
 
