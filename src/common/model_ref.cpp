@@ -1,20 +1,18 @@
 #include "minimal/common/model_ref.hpp"
 
-#include <cctype>
+#include "minimal/common/utf8.hpp"
 
 namespace minimal::common {
 namespace {
 
+// ASCII whitespace only: under a non-C LC_CTYPE, isspace() is true for some
+// high bytes (0xA0 in Latin-1) that are pieces of a UTF-8 character, and
+// trimming one would change the model id.
 std::string_view Trim(std::string_view text) {
     std::size_t begin = 0;
     std::size_t end = text.size();
-    while (begin < end &&
-           std::isspace(static_cast<unsigned char>(text[begin]))) {
-        ++begin;
-    }
-    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1]))) {
-        --end;
-    }
+    while (begin < end && IsAsciiSpace(text[begin])) ++begin;
+    while (end > begin && IsAsciiSpace(text[end - 1])) --end;
     return text.substr(begin, end - begin);
 }
 
