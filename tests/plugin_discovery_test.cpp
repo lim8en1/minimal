@@ -194,6 +194,22 @@ TEST_CASE("serialization round-trips entries, aliases and unmodelled keys", "[pl
     CHECK(SerializePluginConfig(reparsed) == saved);  // idempotent
 }
 
+TEST_CASE("comment keys inside aliases survive the rewrite", "[plugin_config][regression]") {
+    // The reader skips "//" keys in the aliases map and the serializer
+    // rebuilt it from the map alone: the startup rewrite deleted them.
+    const auto config = ParsePluginConfig(
+        R"({"plugins": [], "aliases": {"//": "why x is renamed", "p.x": "y"}})");
+    REQUIRE(config.problems.empty());
+    CHECK(config.aliases.size() == 1);
+    const auto reparsed = ParsePluginConfig(SerializePluginConfig(config));
+    CHECK(reparsed.alias_comments == nlohmann::json{{"//", "why x is renamed"}});
+    CHECK(reparsed.aliases.at("p.x") == "y");
+
+    // Comments alone are still the user's aliases object.
+    const auto only_comment = ParsePluginConfig(R"({"aliases": {"//": "none yet"}})");
+    CHECK(SerializePluginConfig(only_comment).find("none yet") != std::string::npos);
+}
+
 TEST_CASE("discovery carries each plugin's plugins.d file onto its candidate",
           "[plugin_discovery]") {
     // The candidate is what the loader sees: this is the wire a plugin's

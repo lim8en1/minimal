@@ -125,6 +125,9 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
             config::Reader root(parsed, label);
             if (auto aliases = root.MaybeStringMap("aliases")) {
                 config.aliases = {aliases->begin(), aliases->end()};
+                for (const auto& [key, value] : it->items()) {
+                    if (config::IsCommentKey(key)) config.alias_comments[key] = value;
+                }
             }
         } catch (const config::ConfigError& error) {
             problem(error);
@@ -157,7 +160,11 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config) {
     // Only when non-empty: an always-present empty key is noise in a file the
     // user is invited to edit, and would resurrect "aliases": {} on the very
     // boot after an operator removed their last one.
-    if (!config.aliases.empty()) out["aliases"] = nlohmann::json(config.aliases);
+    if (!config.aliases.empty() || !config.alias_comments.empty()) {
+        nlohmann::json aliases = config.alias_comments;
+        for (const auto& [key, surface] : config.aliases) aliases[key] = surface;
+        out["aliases"] = std::move(aliases);
+    }
     return out.dump(2) + "\n";
 }
 

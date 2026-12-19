@@ -57,6 +57,10 @@ struct PluginConfigFile {
     // registration, before collision checking, so aliasing is itself a valid way
     // to resolve a collision.
     std::map<std::string, std::string> aliases;
+    // The "//" comment keys inside "aliases", which the name map above does
+    // not hold: written back into that object, so the rewrite on every start
+    // does not delete the user's notes there (see `preserved`).
+    nlohmann::json alias_comments = nlohmann::json::object();
 
     // EVERY OTHER TOP-LEVEL KEY, carried through untouched. The file is rewritten
     // on every start (discovery persists what it found), and the serializer
