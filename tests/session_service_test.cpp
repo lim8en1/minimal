@@ -1195,6 +1195,42 @@ TEST_CASE("a stream attaching to a terminating session is refused, not left sile
     CHECK(stream->Finish().error_code() == grpc::StatusCode::NOT_FOUND);
 }
 
+TEST_CASE("a turn shorter than a reaper sweep still re-announces idle",
+          "[session_service][idle]") {
+    // The idle mark only re-armed when a sweep happened to see the session
+    // busy, so a turn that started and ended between two sweeps left it
+    // "reported" and the settle after it went unannounced -- an until-idle
+    // client waited forever. The second turn here is submitted right after
+    // an announcement (which follows a sweep) and finishes in milliseconds,
+    // long before the next sweep.
+    ServiceFixture fixture;
+    fixture.attach_guard = 1s;  // sweeps every 250 ms
+    fixture.Script(testing::TextResponse("one"));
+    fixture.Script(testing::TextResponse("two"));
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 20s);
+    auto stream = fixture.stub->OpenSession(&context);
+
+    const auto turn_then_idle = [&](const std::string& text) {
+        if (!stream->Write(ChatTurn(session_id, text))) return false;
+        bool completed = false;
+        v1::ServerEvent event;
+        while (stream->Read(&event)) {
+            if (event.has_turn_completed()) completed = true;
+            if (event.has_session_idle() && completed) return true;
+        }
+        return false;
+    };
+    REQUIRE(turn_then_idle("first"));
+    CHECK(turn_then_idle("second"));
+
+    context.TryCancel();
+    (void)stream->Finish();
+}
+
 TEST_CASE("a stream whose attach fails leaves the session alone", "[session_service][S5]") {
     // The failure handler terminates only a stream's SOLE subscription, and a
     // failed attach used to count as one: the session -- its other clients,
