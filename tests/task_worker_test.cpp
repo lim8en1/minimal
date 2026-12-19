@@ -79,6 +79,19 @@ TEST_CASE("TaskWorker contains a throwing task and keeps going", "[task_worker]"
     CHECK(Eventually([&] { return after.load() == 3; }));  // after_each runs for a throw too
 }
 
+TEST_CASE("TaskWorker contains a throwing after_each and keeps going", "[task_worker]") {
+    std::atomic<int> ran{0};
+    std::atomic<int> after{0};
+    TaskWorker worker("test", [&] {
+        ++after;
+        throw std::runtime_error("after_each boom");
+    });
+    worker.Post([&] { ++ran; });
+    worker.Post([&] { ++ran; });
+    REQUIRE(Eventually([&] { return after.load() == 2; }));
+    CHECK(ran.load() == 2);
+}
+
 TEST_CASE("TaskWorker's destructor finishes the running task and drops the queued ones",
           "[task_worker]") {
     Gate started;

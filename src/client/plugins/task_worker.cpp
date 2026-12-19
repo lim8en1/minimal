@@ -7,6 +7,20 @@
 
 namespace minimal::client::plugins {
 
+namespace {
+
+void RunContained(const std::string& name, const std::function<void()>& fn, const char* what) {
+    try {
+        fn();
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("{}: {}", name, error.what());
+    } catch (...) {
+        common::DefaultLogger().warn("{}: {} threw a non-standard exception", name, what);
+    }
+}
+
+}  // namespace
+
 TaskWorker::TaskWorker(std::string name, std::function<void()> after_each)
     : name_(std::move(name)), after_each_(std::move(after_each)) {}
 
@@ -43,14 +57,10 @@ void TaskWorker::Run() {
             task = std::move(tasks_.front());
             tasks_.pop_front();
         }
-        try {
-            task();
-        } catch (const std::exception& error) {
-            common::DefaultLogger().warn("{}: {}", name_, error.what());
-        } catch (...) {
-            common::DefaultLogger().warn("{}: a task threw a non-standard exception", name_);
-        }
-        if (after_each_) after_each_();
+        RunContained(name_, task, "a task");
+        // Plugin code too (typically a repaint request): an escape here would
+        // end the worker thread and with it the process.
+        if (after_each_) RunContained(name_, after_each_, "after_each");
     }
 }
 
