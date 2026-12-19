@@ -150,3 +150,26 @@ TEST_CASE("LoadJsonConfig: any exception from the parser is a labelled ConfigErr
     };
     CHECK_THAT(ErrorOf(load), Equals("f.json: hook refused"));
 }
+
+TEST_CASE("LoadJsonConfig: a document past the config file cap is refused unparsed",
+          "[config_reader][regression]") {
+    // Config documents share one bound (kMaxConfigFileBytes) with presets,
+    // themes and the trust file; the loader used to read and parse up to the
+    // general 64 MiB ReadFile default.
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "big.json";
+    std::ofstream(path) << "\"" << std::string(minimal::common::kMaxConfigFileBytes, 'x') << "\"";
+    bool parsed = false;
+    const auto load = [&] {
+        (void)LoadJsonConfig<int>(path, "big.json", AbsencePolicy::kThrow,
+                                  EmptyFilePolicy::kTreatAsMalformed,
+                                  [&parsed](const nlohmann::json&) {
+                                      parsed = true;
+                                      return 0;
+                                  });
+    };
+    const std::string error = ErrorOf(load);
+    CHECK_THAT(error, ContainsSubstring("big.json: file exceeds the " +
+                                        std::to_string(minimal::common::kMaxConfigFileBytes)));
+    CHECK_FALSE(parsed);
+}

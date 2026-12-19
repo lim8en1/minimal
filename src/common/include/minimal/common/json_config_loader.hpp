@@ -19,7 +19,8 @@ enum class AbsencePolicy { kThrow, kDefaultOnMissing };
 enum class EmptyFilePolicy { kTreatAsMalformed, kTreatAsAbsent };
 
 // The one entry point every JSON config file goes through: check existence
-// per `absence`, read the file (common::ReadFile's cap), treat an
+// per `absence`, read the file (capped at common::kMaxConfigFileBytes, the
+// same bound every other config reader applies), treat an
 // empty-but-present file per `empty_policy`, parse, and hand the document to
 // `parse`. Every failure is a ConfigError whose message starts with
 // `<label>` (the file name, e.g. "settings.json") -- callers report it
@@ -31,7 +32,7 @@ T LoadJsonConfig(const std::filesystem::path& path, const std::string& label,
                  AbsencePolicy absence, EmptyFilePolicy empty_policy,
                  const std::function<T(const nlohmann::json&)>& parse) {
     using Status = common::ReadFileResult::Status;
-    common::ReadFileResult file = common::ReadFile(path);
+    common::ReadFileResult file = common::ReadFile(path, common::kMaxConfigFileBytes);
     if (file.status == Status::kNotFound) {
         if (absence == AbsencePolicy::kThrow) throw ConfigError(label + ": " + file.error);
         return T{};
