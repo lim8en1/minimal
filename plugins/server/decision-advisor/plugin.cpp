@@ -58,11 +58,12 @@ void minimal_plugin_register_permission_advisor(
             minimal::common::ConfigDir() / minimal::decision_advisor::kBundledSettingsFile),
         context.config);
 
-    // Bound ONCE, here: a reference that can never resolve (an unset env
-    // var) is a loud, contained registration failure (the plugin loads
+    // Bound ONCE, here: a malformed reference (an unknown scheme, an empty
+    // name) is a loud, contained registration failure (the plugin loads
     // degraded, the sanity check warns that the configured advisor resolves
-    // to nothing), not a silent 401 on the first gated tool call hours later.
-    // core.secrets is core-provided before any plugin loads.
+    // to nothing). An unset env var binds; each Advise then fails to read it
+    // and abstains, naming the variable. core.secrets is core-provided
+    // before any plugin loads.
     static const minimal::config::SecretResolver kDefaultSecrets;
     const auto* found =
         context.services != nullptr

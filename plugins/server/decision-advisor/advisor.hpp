@@ -35,10 +35,10 @@ public:
                     std::filesystem::path decision_log = {},
                     common::Logger logger = common::DefaultLogger());
 
-    // nullopt = abstain: the human decides. A decisive Allow carries every key
-    // the disclosure offered (the point of auto mode is to silence future
-    // prompts; the grant filter downstream makes minting undisclosed keys
-    // impossible). A decisive Deny carries the message the model reads.
+    // nullopt = abstain: the human decides. A decisive Allow is for this
+    // invocation only -- no granted keys: a blanket grant would let one
+    // confident allow skip every later judgement of that binary. A decisive
+    // Deny carries the message the model reads.
     std::optional<tools::PermissionResponse> Advise(const tools::PermissionRequest& request,
                                                     const tools::AdvisorContext& context) override;
 

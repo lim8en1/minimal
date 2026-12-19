@@ -1,8 +1,9 @@
-// permissions-brief -- an allow-only session (every `minimal -p` run) is told
-// its permission rules up front, as a section of its system context: one line
+// permissions-brief -- a session is told its permission rules up front, as a
+// section of its system context. Allow-only (every `minimal -p` run): one line
 // per offered tool, ask counted as deny, and how shell commands are matched
-// where a shell tool is offered. Rendered once per session (creation, resume,
-// subagent spawn) and frozen with the session's context. No config.
+// where a shell tool is offered. Any other run mode: only what no prompt can
+// approve (the denies). Rendered once per session (creation, resume, subagent
+// spawn) and frozen with the session's context. No config.
 // Disabled, no section is added.
 
 #include "minimal/agent/context_contributor.hpp"
