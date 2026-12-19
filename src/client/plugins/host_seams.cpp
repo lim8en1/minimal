@@ -381,16 +381,33 @@ public:
         host_.RequestRedrawAfter(delay);
     }
     nlohmann::json LoadState() const override {
-        if (host_.state_dir_.empty()) return nullptr;
+        if (host_.state_dir_.empty() || !StateNameUsable()) return nullptr;
         std::string text;
         if (!TryReadConfigFile(StatePath(), &text)) return nullptr;
         return nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     }
     bool SaveState(const nlohmann::json& state) override {
         if (host_.state_dir_.empty()) return false;
+        if (!StateNameUsable()) {
+            common::DefaultLogger().warn(
+                "client plugin '{}': its name is not a file name, so its state is not saved",
+                plugin_);
+            return false;
+        }
         std::error_code ec;
         std::filesystem::create_directories(host_.state_dir_, ec);
-        if (!WriteConfigFileAtomic(StatePath(), state.dump(2))) {
+        // dump throws type_error on a string that is not UTF-8; the plugin's
+        // state is whatever it built, and SaveState answers false rather
+        // than throwing into the view that asked.
+        std::string serialized;
+        try {
+            serialized = state.dump(2);
+        } catch (const nlohmann::json::exception& error) {
+            common::DefaultLogger().warn("client plugin '{}': its state is not serializable: {}",
+                                         plugin_, error.what());
+            return false;
+        }
+        if (!WriteConfigFileAtomic(StatePath(), serialized)) {
             common::DefaultLogger().warn("client plugin '{}': could not save its state to {}",
                                          plugin_, StatePath().string());
             return false;
@@ -400,6 +417,13 @@ public:
 
 private:
     std::filesystem::path StatePath() const { return host_.state_dir_ / (plugin_ + ".json"); }
+    // The file is <state dir>/<plugin name>.json: a name that is not one
+    // plain path component ("a/b", "..") would land outside the state dir
+    // or in a directory nobody created.
+    bool StateNameUsable() const {
+        return !plugin_.empty() && plugin_ != "." && plugin_ != ".." &&
+               plugin_.find('/') == std::string::npos && plugin_.find('\0') == std::string::npos;
+    }
 
     HostFocusProvider& host_;
     std::string plugin_;
