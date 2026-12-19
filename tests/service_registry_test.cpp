@@ -93,6 +93,28 @@ TEST_CASE("the attribution window records who provided what", "[service_registry
     CHECK(services.attributions()[1].service_name == "unattributed.service");
 }
 
+TEST_CASE("rolling back a plugin that re-provided a name restores the earlier provider",
+          "[service_registry][regression]") {
+    // The bug: rollback erased by name, so plugin B failing after re-providing
+    // A's service name deleted A's live service.
+    plugins::ServiceRegistry services;
+    RecordingService a_service;
+    RecordingService b_service;
+    services.SetAttribution("a");
+    services.Provide("shared.service", &a_service);
+    services.SetAttribution("b");
+    services.Provide("shared.service", &b_service);
+    services.Provide("b.only", &b_service);
+    services.ClearAttribution();
+    REQUIRE(services.Find("shared.service") == &b_service);
+
+    services.RemoveByAttribution("b");
+    CHECK(services.Find("shared.service") == &a_service);
+    CHECK(services.Find("b.only") == nullptr);
+    REQUIRE(services.attributions().size() == 1);
+    CHECK(services.attributions()[0].plugin_name == "a");
+}
+
 TEST_CASE("two plugins providing one service name collide, and the resolution names both",
           "[service_registry][collision]") {
     plugins::ServiceRegistry services;

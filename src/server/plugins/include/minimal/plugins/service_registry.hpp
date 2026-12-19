@@ -71,7 +71,7 @@ public:
         // Recorded under the open attribution window -- empty for a
         // registration made by core itself, the same convention ToolRegistry
         // uses for built-ins.
-        attributions_.push_back({attribution_, name});
+        attributions_.push_back({attribution_, name, service});
     }
 
     // Named lookup. Null when absent: the provider plugin may be disabled,
@@ -102,22 +102,34 @@ public:
     struct Attribution {
         std::string plugin_name;   // empty for registrations made by core itself
         std::string service_name;
+        void* service = nullptr;  // what this registration provided
     };
     const std::vector<Attribution>& attributions() const { return attributions_; }
 
     // Startup rollback for a plugin whose registration threw. Pre-Seal only
     // (Provide is registration-time by contract, and the map is unguarded).
-    // Provide is LAST-WINS, and removal runs immediately after the failing
-    // hook -- before any later plugin loads -- so every name this plugin
-    // provided currently holds ITS pointer: erasing by name is exact.
+    // Provide is LAST-WINS, so a name this plugin re-provided over an earlier
+    // plugin's must fall back to that earlier provider's pointer, not to
+    // nothing: erasing by name deleted a loaded plugin's live service (and,
+    // with the failed plugin's attribution gone, no collision was reported).
     void RemoveByAttribution(const std::string& plugin_name) {
         std::vector<Attribution> kept;
+        std::vector<std::string> removed;
         kept.reserve(attributions_.size());
         for (auto& attr : attributions_) {
-            if (attr.plugin_name == plugin_name) services_.erase(attr.service_name);
+            if (attr.plugin_name == plugin_name) removed.push_back(std::move(attr.service_name));
             else kept.push_back(std::move(attr));
         }
         attributions_ = std::move(kept);
+        for (const auto& name : removed) {
+            services_.erase(name);
+            for (auto it = attributions_.rbegin(); it != attributions_.rend(); ++it) {
+                if (it->service_name == name) {
+                    services_[name] = it->service;
+                    break;
+                }
+            }
+        }
     }
 
 private:
