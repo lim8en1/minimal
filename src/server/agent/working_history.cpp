@@ -50,9 +50,21 @@ void WorkingHistory::Append(llm::Message message, std::optional<int> output_toke
     messages_.push_back(std::move(message));
 }
 
-bool WorkingHistory::EndsWithUnansweredUserText() const {
-    if (messages_.empty()) return false;
-    return IsUserTextMessage(messages_.back());
+UnansweredTail WorkingHistory::Unanswered() const {
+    // Every trailing message, not just the last: a task result flushed after
+    // a steering message must not hide the prompt behind it.
+    UnansweredTail tail = UnansweredTail::kNone;
+    for (auto it = messages_.rbegin(); it != messages_.rend(); ++it) {
+        if (it->role != llm::Role::User) break;
+        const bool tool_results =
+            std::any_of(it->content.begin(), it->content.end(), [](const llm::ContentBlock& b) {
+                return std::holds_alternative<llm::ToolResultBlock>(b);
+            });
+        if (tool_results) break;
+        if (IsUserTextMessage(*it)) return UnansweredTail::kUserText;
+        tail = UnansweredTail::kNotice;
+    }
+    return tail;
 }
 
 void WorkingHistory::DropThinking(std::size_t first, std::size_t last) {

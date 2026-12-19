@@ -397,21 +397,50 @@ TEST_CASE("steering is open only while a turn runs, closed again on every exit",
     CHECK_FALSE(h.loop->OpenToSteering());
 }
 
-TEST_CASE("HistoryEndsWithUnansweredUserText tracks who owes a reply", "[agent_loop]") {
+TEST_CASE("HistoryUnanswered tracks who owes a reply", "[agent_loop]") {
+    using agent::UnansweredTail;
     Harness h;
     h.provider.PushResponse(TextResponse("answered"));
     h.Build();
 
-    CHECK_FALSE(h.loop->HistoryEndsWithUnansweredUserText());  // empty history
+    CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kNone);  // empty history
     h.loop->RunTurn(UserText("hi"));
-    CHECK_FALSE(h.loop->HistoryEndsWithUnansweredUserText());  // the model had the last word
-    h.loop->PushInjectedMessage(UserText("steered too late"));
-    // The wake path flushes the injection into the history and then asks the
-    // provider, which has no reply scripted and throws -- leaving the user
-    // message unanswered, exactly the state being probed.
-    CHECK_THROWS(h.loop->RunTurn());
-    // The unanswered user message is now in the history.
-    CHECK(h.loop->HistoryEndsWithUnansweredUserText());
+    CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kNone);  // the model had the last word
+
+    // The wake path flushes the injections into the history and then asks the
+    // provider, which has no reply scripted and throws -- leaving them
+    // unanswered, exactly the state being probed.
+    SECTION("a background result is an unanswered notice") {
+        h.loop->PushInjectedMessage(llm::MakeTaskResultMessage("tu-bg", true, "[exit status: 3]"));
+        CHECK_THROWS(h.loop->RunTurn());
+        CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kNotice);
+    }
+    SECTION("a steering message is unanswered user text") {
+        h.loop->PushInjectedMessage(UserText("steered too late"));
+        CHECK_THROWS(h.loop->RunTurn());
+        CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kUserText);
+    }
+    SECTION("a result flushed after a steering message does not hide the prompt") {
+        h.loop->PushInjectedMessage(UserText("steered too late"));
+        h.loop->PushInjectedMessage(llm::MakeTaskResultMessage("tu-bg", false, "ok"));
+        CHECK_THROWS(h.loop->RunTurn());
+        CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kUserText);
+    }
+}
+
+TEST_CASE("a tool round's own results are not an unanswered tail", "[agent_loop]") {
+    // A turn a tool ends (submit_result) stops on its tool results with a
+    // natural EndTurn: those answer the model's call, and must not read as
+    // something it owes a reply to.
+    Harness h;
+    auto counter = std::make_shared<ConcurrencyCounter>();
+    h.AddProbe("probe", counter, [] {});
+    h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
+    h.Build();
+
+    CHECK_THROWS(h.loop->RunTurn(UserText("go")));  // no reply scripted after the round
+    REQUIRE(h.store.messages.back().role == llm::Role::User);
+    CHECK(h.loop->HistoryUnanswered() == agent::UnansweredTail::kNone);
 }
 
 TEST_CASE("every request the loop builds carries the harness session id",

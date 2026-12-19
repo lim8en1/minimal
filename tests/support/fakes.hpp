@@ -44,11 +44,16 @@ public:
         std::optional<llm::ChatResponse> response;
         std::optional<llm::LlmError> error;
         std::vector<llm::StreamEvent> events;  // emitted through the sink first
+        std::function<void()> during;          // run on the calling thread, before events
     };
 
     void PushResponse(llm::ChatResponse response, std::vector<llm::StreamEvent> events = {}) {
         std::lock_guard<std::mutex> lock(mu_);
         steps_.push_back(Step{std::move(response), std::nullopt, std::move(events)});
+    }
+    void PushResponseDuring(llm::ChatResponse response, std::function<void()> during) {
+        std::lock_guard<std::mutex> lock(mu_);
+        steps_.push_back(Step{std::move(response), std::nullopt, {}, std::move(during)});
     }
     void PushError(llm::LlmError error) {
         std::lock_guard<std::mutex> lock(mu_);
@@ -89,6 +94,10 @@ public:
             step = std::move(steps_.front());
             steps_.pop_front();
         }
+        // Something that happens WHILE the model replies (a background result
+        // landing mid-request). Outside the lock: it may call back into the
+        // session, which reads call_count().
+        if (step.during) step.during();
 
         for (const auto& event : step.events) {
             if (sink && !sink(event)) {

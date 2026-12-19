@@ -83,9 +83,7 @@ bool AgentLoop::Cancelled() const { return is_cancelled_ && is_cancelled_(); }
 
 bool AgentLoop::Paused() const { return is_paused_ && is_paused_(); }
 
-bool AgentLoop::HistoryEndsWithUnansweredUserText() const {
-    return working_.EndsWithUnansweredUserText();
-}
+UnansweredTail AgentLoop::HistoryUnanswered() const { return working_.Unanswered(); }
 
 session::MessageAttribution AgentLoop::AssistantAttribution() const {
     session::MessageAttribution attribution;

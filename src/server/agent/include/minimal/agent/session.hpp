@@ -718,13 +718,13 @@ private:
     // The state the worker's wait predicate decides on (see WorkerShouldProceed).
     // Called under mutex_.
     WakeInputs WakeSnapshot() const;
-    // Worker-only (the working history mutates on the worker): does the
-    // history end in an unanswered user-text message? Forwarded to the loop;
-    // combined with last_turn_failed_ it distinguishes "steering flushed
-    // after the model finished" (answer it) from "a seeded turn failed
-    // before its first response" (the seed IS the unanswered text -- the
-    // user retries, no automatic provider call fires).
-    bool HistoryEndsWithUnansweredUserText() const;
+    // Worker-only (the working history mutates on the worker): what does the
+    // history hold after the model's last word? Forwarded to the loop;
+    // combined with last_turn_natural_ it distinguishes "steering or a
+    // background result flushed after the model finished" (answer it) from
+    // "a seeded turn failed before its first response" (the seed IS the
+    // unanswered text -- the user retries, no automatic provider call fires).
+    UnansweredTail HistoryUnanswered() const;
     // The only call to worker_.join(), reached from both branches of
     // Terminate(). std::call_once makes a second, concurrent caller BLOCK
     // here rather than also calling join() -- concurrent join() on one

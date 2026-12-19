@@ -94,15 +94,15 @@ public:
 
     const std::vector<llm::Message>& history() const { return working_.messages(); }
 
-    // True when the working history ends in an UNANSWERED user-text message
-    // -- a real-time steering submission that was flushed after the turn's
-    // last provider call (the model had already finished). The session
-    // worker's wait predicate keys on this to run the seedless continuation
-    // that answers it: keying on the injection QUEUE instead is wrong,
-    // because the final turn-boundary flush already drained the queue. The
-    // durable record is the transcript; "ends in user text" is exactly
+    // What the working history holds after the model's last word: a
+    // real-time steering submission or a background result that the turn's
+    // final flush appended after its last provider call (the model had
+    // already finished). The session worker's wait predicate keys on this to
+    // run the seedless continuation that answers it: keying on the injection
+    // QUEUE instead is wrong, because that flush already drained the queue.
+    // The durable record is the transcript; an unanswered tail is exactly
     // "the model owes a reply". Worker-thread-only (history_ mutates there).
-    bool HistoryEndsWithUnansweredUserText() const;
+    UnansweredTail HistoryUnanswered() const;
 
     // Whether the running turn has passed the point a mid-turn user
     // submission may steer from: its own user-visible content (the seed, or
