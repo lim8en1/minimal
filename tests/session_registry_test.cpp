@@ -447,6 +447,20 @@ TEST_CASE("TerminateAll stops every live session", "[session_registry]") {
     CHECK(second->terminated());
 }
 
+TEST_CASE("TerminateAll closes the registry to new sessions", "[session_registry][regression]") {
+    // The bug: TerminateAll only cleared the map, so a worker mid-spawn could
+    // publish a child into it afterwards -- a live session past the exit
+    // cascade's plugin teardown.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+
+    fixture.registry->TerminateAll();
+    CHECK_THROWS_AS(fixture.registry->Create(Params("late")), std::runtime_error);
+    CHECK(fixture.registry->size() == 0);
+    CHECK(fixture.registry->Find("late") == nullptr);
+}
+
 TEST_CASE("Terminate erases the session's signal-router subscription entry",
           "[session_registry][regression]") {
     // The bug: SignalRouter::Unsubscribe was only ever called from

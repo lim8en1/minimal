@@ -212,6 +212,11 @@ public:
     // Terminates and forgets. Safe for an id that is already gone.
     void Terminate(const std::string& session_id);
 
+    // Terminates every live session and CLOSES the registry: a creation
+    // already in flight is refused at its publish, a later one at its
+    // reservation, and this returns only once no construction is in flight.
+    // Without the close, a worker mid-spawn published a child into the
+    // just-cleared map, alive past the exit cascade's plugin teardown.
     void TerminateAll();
 
     // Stops the reaper thread, exactly as the destructor does. Idempotent --
@@ -268,7 +273,8 @@ private:
     void ApplyConstructorWiring(SessionParams& params);
     // The locked "findable" section: signal subscriptions, then the sessions_
     // insertion, in the same critical section (see the call site for why).
-    void PublishSession(const std::string& session_id, const std::shared_ptr<Session>& session,
+    // False, with nothing published, once TerminateAll has run.
+    bool PublishSession(const std::string& session_id, const std::shared_ptr<Session>& session,
                         SignalRouter* signal_router, const std::vector<std::string>& signal_selectors,
                         bool signal_resume);
 
@@ -319,6 +325,10 @@ private:
     // full work before the loser was refused. A reservation under the same
     // mutex makes the refusal the FIRST thing that happens.
     std::unordered_set<std::string> reserved_;
+    // Set by TerminateAll, never cleared: the registry admits no new session.
+    bool closed_ = false;
+    // Signalled whenever reserved_ shrinks; TerminateAll waits on it.
+    std::condition_variable reservations_cv_;
     // Declared last so it is destroyed first: its thread reads everything
     // above.
     std::unique_ptr<common::PeriodicTask> reaper_;
