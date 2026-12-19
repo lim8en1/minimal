@@ -48,7 +48,7 @@ Installed to `<libdir>/minimal/plugins/client/`.
 |---|---|
 | `logo` | The ASCII-banner start view (random banner per session) |
 | `notice-line` | The notice rows above the prompt, in the optional `notice_line` slot: a persistent failure with a clickable `[x]` (or `notice.dismiss`), and the temporary notice below it. Disabled: no notice rows |
-| `cost-view` | The `{cost}` and `{token_detail}` status-bar segments (subscribe to `cost-tracker.endpoint`'s totals stream, polling only as a fallback; render cumulative $ and the token breakdown) |
+| `cost-view` | The `{cost}` and `{token_detail}` status-bar segments (subscribe to `cost-tracker.endpoint`'s totals stream, polling only as a fallback; render cumulative $ and the token breakdown) + the `cost.panel` view (default binding `alt+u`): today / this week / this month, and spend per hour, day, week or month with proportional bars (`Tab` cycles), fetched from the endpoint's `spend` method while the panel shows |
 | `ask-view` | The client half of `tool-ask`: the `ask` prompt renderer (the question modal) and the `ask` display renderer (the transcript row, expanded by default). Disabled, every ask is answered "unavailable" |
 | `config-view` | `/config [plugin]`: the `config` modal view over core's `plugins` endpoint — the configurable plugins, then a plugin's schema form (values, defaults, live/restart, restart pending), edited in place and validated by the plugin. The form is client core's reusable `client::MakeSchemaForm` |
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |

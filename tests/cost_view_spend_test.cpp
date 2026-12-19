@@ -1,0 +1,350 @@
+// cost-view's spend panel: the pure wire model (spend_model.hpp), the
+// on-demand SpendFeed (compiled in directly, the bundled-plugin pattern) over
+// a scripted cost-tracker, and the panel's render. The extern "C" wiring in
+// cost_view_plugin.cpp stays out, like every other bundled plugin.
+//
+// The feed runs a real worker thread; assertions spin with a deadline rather
+// than sleeping a fixed amount.
+
+#include <chrono>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <ftxui/component/event.hpp>
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/screen.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/client/sdk/theme.hpp"
+#include "spend_feed.hpp"
+#include "spend_model.hpp"
+#include "spend_panel_view.hpp"
+
+using namespace std::chrono_literals;
+using namespace minimal::client::cost_view;
+using minimal::client::ColorDepth;
+using minimal::client::Theme;
+namespace plugins = minimal::client::plugins;
+
+namespace {
+
+constexpr int kScreenWidth = 60;
+
+std::string ToText(const ftxui::Element& element) {
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(kScreenWidth),
+                                        ftxui::Dimension::Fixed(16));
+    ftxui::Render(screen, element);
+    std::string text;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        for (int x = 0; x < screen.dimx(); ++x) text += screen.at(x, y);
+        text += '\n';
+    }
+    return text;
+}
+
+template <typename Pred>
+bool WaitFor(Pred&& pred, std::chrono::milliseconds timeout = 3000ms) {
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < timeout) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(1ms);
+    }
+    return pred();
+}
+
+nlohmann::json Row(const std::string& label, double cost, bool known, int turns,
+                   int unpriced = 0) {
+    return {{"label", label},       {"cost", cost},  {"cost_known", known},
+            {"turns", turns},       {"unpriced_turns", unpriced}};
+}
+
+// A three-day report: an empty day, a $1 day, and today at a $2 floor with
+// one unpriced turn.
+std::string DayReport() {
+    return nlohmann::json{
+        {"by", "day"},
+        {"buckets", nlohmann::json::array({Row("2026-12-16 Wed", 0.0, true, 0),
+                                           Row("2026-12-17 Thu", 1.0, true, 2),
+                                           Row("2026-12-18 Fri", 2.0, false, 3, 1)})},
+        {"total", Row("", 3.0, false, 5, 1)},
+        {"current", {{"hour", Row("2026-12-18 14:00", 0.0, true, 0)},
+                     {"day", Row("2026-12-18 Fri", 2.0, false, 3, 1)},
+                     {"week", Row("2026-W51", 3.0, false, 5, 1)},
+                     {"month", Row("2026-12", 7.5, true, 9)}}},
+        {"skipped_sessions", 0}}
+        .dump();
+}
+
+std::string WeekReport() {
+    return nlohmann::json{{"by", "week"},
+                          {"buckets", nlohmann::json::array({Row("2026-W51", 3.0, true, 5)})},
+                          {"total", Row("", 3.0, true, 5)}}
+        .dump();
+}
+
+// A scripted cost-tracker answering "spend" per period; anything else (or a
+// failing server) is the transport's nullopt.
+class SpendApi final : public plugins::ClientApi {
+public:
+    std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
+                                           int) override {
+        return std::nullopt;
+    }
+    std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
+                                          const std::string& payload) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        const std::string by = nlohmann::json::parse(payload).value("by", "");
+        ++calls_[by];
+        if (fail_ || plugin != "cost-tracker" || method != "spend") return std::nullopt;
+        const auto it = reports_.find(by);
+        if (it == reports_.end()) return std::nullopt;
+        return it->second;
+    }
+    std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
+                                                                  std::string*) override {
+        return std::nullopt;
+    }
+    std::optional<std::vector<minimal::v1::SessionSummary>> ListSubagents(const std::string&,
+                                                                          std::string*) override {
+        return std::nullopt;
+    }
+    bool DeleteSession(const std::string&, std::string*) override { return false; }
+    minimal::client::SubscribeOutcome PluginSubscribe(
+        const std::string&, const std::string&, const std::string&,
+        const std::function<bool(const std::string&)>&) override {
+        return minimal::client::SubscribeOutcome::kError;
+    }
+
+    void SetReport(const std::string& by, std::string body) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        reports_[by] = std::move(body);
+    }
+    void SetFail(bool fail) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        fail_ = fail;
+    }
+    int Calls(const std::string& by) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return calls_[by];
+    }
+
+private:
+    std::mutex mtx_;
+    std::map<std::string, std::string> reports_;
+    std::map<std::string, int> calls_;
+    bool fail_ = false;
+};
+
+// Keeps the plugin state the panel saves, and counts frame requests.
+class StateUi final : public plugins::HostUi {
+public:
+    void RequestRedraw() override {}
+    void RequestRedrawAfter(std::chrono::milliseconds) override { ++delayed_redraws; }
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    nlohmann::json LoadState() const override { return state; }
+    bool SaveState(const nlohmann::json& saved) override {
+        state = saved;
+        return true;
+    }
+    nlohmann::json state;
+    int delayed_redraws = 0;
+};
+
+// Refresh long enough that a fresh report is still fresh when the test looks.
+const SpendFeed::Timing kFastTiming{500ms, 20ms, 80ms};
+
+}  // namespace
+
+TEST_CASE("the spend model parses the report and never prices the unknown as zero",
+          "[cost_view][spend]") {
+    const auto snapshot = ParseSpend(DayReport());
+    REQUIRE(snapshot.has_value());
+    REQUIRE(snapshot->buckets.size() == 3);
+    CHECK(snapshot->buckets[2].label == "2026-12-18 Fri");
+    CHECK(snapshot->buckets[2].unpriced_turns == 1);
+    REQUIRE(snapshot->this_month.has_value());
+    CHECK(snapshot->this_month->cost == 7.5);
+
+    CHECK(FormatSpendCost(snapshot->buckets[0]) == "-");          // nothing happened
+    CHECK(FormatSpendCost(snapshot->buckets[1]) == "$1.00");
+    CHECK(FormatSpendCost(snapshot->buckets[2]) == ">= $2.00");   // a floor
+    CHECK(FormatSpendCost(SpendRow{"", 0.0, false, 2, 2}) == "cost?");
+    CHECK(FormatSpendSummary(*snapshot) == "today >= $2.00 · this week >= $3.00 · this month $7.50");
+
+    // Garbage and other shapes are no report; a hostile field degrades.
+    CHECK_FALSE(ParseSpend("{broken").has_value());
+    CHECK_FALSE(ParseSpend(R"({"buckets": 3})").has_value());
+    CHECK_FALSE(ParseSpend("[]").has_value());
+    const auto hostile = ParseSpend(
+        R"({"buckets": [{"label": 7, "cost": -1.0, "cost_known": true, "turns": "x"}, 5]})");
+    REQUIRE(hostile.has_value());
+    CHECK(hostile->buckets[0].label.empty());
+    CHECK_FALSE(hostile->buckets[0].cost_known);
+    CHECK(hostile->buckets[0].turns == 0);
+    // A missing cost_known is unknown, not free.
+    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 0.0, "turns": 1}]})")->buckets[0].cost_known);
+}
+
+TEST_CASE("spend bars are proportional to the largest bucket", "[cost_view][spend]") {
+    CHECK(SpendBarCells(2.0, 2.0, 20) == 20);
+    CHECK(SpendBarCells(1.0, 2.0, 20) == 10);
+    CHECK(SpendBarCells(0.0001, 2.0, 20) == 1);   // any spend shows
+    CHECK(SpendBarCells(0.0, 2.0, 20) == 0);
+    CHECK(SpendBarCells(1.0, 0.0, 20) == 0);
+    CHECK(SpendBar(1.0, 2.0, 4) == "██");
+    CHECK(NextSpendPeriod(SpendPeriod::kMonth) == SpendPeriod::kHour);
+    CHECK(ParseSpendPeriod("week") == SpendPeriod::kWeek);
+    CHECK_FALSE(ParseSpendPeriod("fortnight").has_value());
+}
+
+TEST_CASE("the spend feed fetches on demand, refreshes when due, and keeps a stale report",
+          "[cost_view][spend][feed]") {
+    SpendApi api;
+    api.SetReport("day", DayReport());
+    SpendFeed feed(&api, kFastTiming);
+
+    // Nothing is asked until something renders.
+    std::this_thread::sleep_for(30ms);
+    CHECK(api.Calls("day") == 0);
+
+    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kDay).snapshot != nullptr; }));
+    CHECK(api.Calls("day") == 1);
+    CHECK_FALSE(feed.Get(SpendPeriod::kDay).stale);
+    // Fresh: asked again only once the refresh interval passes.
+    CHECK(feed.Get(SpendPeriod::kDay).due_in > 0ms);
+    REQUIRE(WaitFor([&] {
+        (void)feed.Get(SpendPeriod::kDay);
+        return api.Calls("day") >= 2;
+    }));
+
+    // A failing server keeps the last report, marked stale, and backs off.
+    api.SetFail(true);
+    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kDay).stale; }));
+    const auto stale = feed.Get(SpendPeriod::kDay);
+    REQUIRE(stale.snapshot != nullptr);
+    CHECK(stale.snapshot->buckets.size() == 3);
+
+    // Healed: fresh again.
+    api.SetFail(false);
+    REQUIRE(WaitFor([&] { return !feed.Get(SpendPeriod::kDay).stale; }));
+
+    // Each period has its own report.
+    api.SetReport("week", WeekReport());
+    REQUIRE(WaitFor([&] { return feed.Get(SpendPeriod::kWeek).snapshot != nullptr; }));
+    CHECK(feed.Get(SpendPeriod::kWeek).snapshot->buckets.size() == 1);
+    CHECK(feed.Get(SpendPeriod::kDay).snapshot->buckets.size() == 3);
+}
+
+TEST_CASE("a spend feed without an api stays quiet; teardown stays bounded",
+          "[cost_view][spend][feed]") {
+    SpendFeed feed(nullptr, kFastTiming);
+    const auto view = feed.Get(SpendPeriod::kDay);
+    CHECK(view.snapshot == nullptr);
+    CHECK_FALSE(view.failed);
+}
+
+TEST_CASE("the spend panel renders the summary and newest-first bars; Tab cycles the period",
+          "[cost_view][spend][panel]") {
+    SpendApi api;
+    api.SetReport("day", DayReport());
+    api.SetReport("week", WeekReport());
+    StateUi ui;
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, &ui);
+    view.OnTheme(Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor));
+    view.OnShow();
+    CHECK(view.spec().id == "cost.panel");
+    CHECK(view.spec().default_keybinding == "alt+u");
+    ftxui::Component component = view.component();
+
+    CHECK(ToText(component->Render()).find("fetching") != std::string::npos);
+    REQUIRE(WaitFor([&] { return feed->Get(SpendPeriod::kDay).snapshot != nullptr; }));
+    const std::string text = ToText(component->Render());
+    CHECK(text.find("spend · by day") != std::string::npos);
+    CHECK(text.find("today >= $2.00 · this week >= $3.00 · this month $7.50") !=
+          std::string::npos);
+    CHECK(text.find("last 3 days: >= $3.00 · 5 turn(s) (1 unpriced)") != std::string::npos);
+    // Newest first, each with its bar: today's is the full width, Thursday's
+    // half, the empty day none.
+    const auto today = text.find("2026-12-18 Fri");
+    const auto thursday = text.find("2026-12-17 Thu");
+    const auto empty = text.find("2026-12-16 Wed");
+    REQUIRE(today != std::string::npos);
+    REQUIRE(thursday != std::string::npos);
+    REQUIRE(empty != std::string::npos);
+    CHECK(today < thursday);
+    CHECK(thursday < empty);
+    std::string full;
+    for (int i = 0; i < kSpendBarWidth; ++i) full += "█";
+    const std::string today_row = text.substr(today, text.find('\n', today) - today);
+    CHECK(today_row.find(full) != std::string::npos);
+    CHECK(today_row.find(">= $2.00") != std::string::npos);
+    const std::string thursday_row = text.substr(thursday, text.find('\n', thursday) - thursday);
+    CHECK(thursday_row.find(SpendBar(1.0, 2.0, kSpendBarWidth) + " ") != std::string::npos);
+    CHECK(thursday_row.find(full) == std::string::npos);
+    const std::string empty_row = text.substr(empty, text.find('\n', empty) - empty);
+    CHECK(empty_row.find("█") == std::string::npos);
+    CHECK(ui.delayed_redraws > 0);   // a frame is asked for when the report falls due
+
+    // Tab: the next period, remembered in the plugin's state.
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+    CHECK(view.period() == SpendPeriod::kWeek);
+    CHECK(ui.state == nlohmann::json{{"period", "week"}});
+    REQUIRE(WaitFor([&] { return feed->Get(SpendPeriod::kWeek).snapshot != nullptr; }));
+    CHECK(ToText(component->Render()).find("spend · by week") != std::string::npos);
+
+    // A new panel over the same state opens on the kept period.
+    SpendPanelView reopened(feed, &ui);
+    reopened.OnShow();
+    CHECK(reopened.period() == SpendPeriod::kWeek);
+}
+
+TEST_CASE("the spend panel says when cost-tracker cannot answer", "[cost_view][spend][panel]") {
+    SpendApi api;
+    api.SetFail(true);
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, nullptr);
+    view.OnTheme(Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor));
+    ftxui::Component component = view.component();
+    REQUIRE(WaitFor([&] {
+        (void)component->Render();
+        return feed->Get(SpendPeriod::kDay).failed;
+    }));
+    CHECK(ToText(component->Render()).find("cost-tracker unavailable") != std::string::npos);
+
+    // A report that lands later replaces the notice; a later failure keeps it, stale.
+    api.SetFail(false);
+    api.SetReport("day", DayReport());
+    REQUIRE(WaitFor([&] {
+        (void)component->Render();
+        return feed->Get(SpendPeriod::kDay).snapshot != nullptr;
+    }));
+    api.SetFail(true);
+    REQUIRE(WaitFor([&] {
+        (void)component->Render();
+        return feed->Get(SpendPeriod::kDay).stale;
+    }));
+    const std::string stale = ToText(component->Render());
+    CHECK(stale.find("stale") != std::string::npos);
+    CHECK(stale.find("2026-12-18 Fri") != std::string::npos);
+}

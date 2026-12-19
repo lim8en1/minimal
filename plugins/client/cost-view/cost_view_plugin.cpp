@@ -1,4 +1,5 @@
-// cost-view -- the bundled `{cost}` and `{token_detail}` status-bar segments.
+// cost-view -- the bundled `{cost}` and `{token_detail}` status-bar segments,
+// and the `cost.panel` spend-by-period view.
 //
 // Paired with the server's bundled `cost-tracker` plugin (plugins/server/
 // cost-tracker): that plugin computes real cumulative $ costs and per-model
@@ -11,6 +12,11 @@
 // never block" contract (render.hpp), so the segments only ever read the
 // per-session cache TotalsFeed keeps (totals_feed.hpp) -- one stream and
 // one cache behind both segments.
+//
+// The panel (spend_panel_view.hpp) reads a different report -- every
+// session's spend by local period, not the focused session's totals -- so it
+// has its own on-demand feed (spend_feed.hpp), which fetches only while the
+// panel shows.
 
 #include <memory>
 #include <string>
@@ -18,8 +24,10 @@
 
 #include "minimal/client/sdk/client_plugin_abi.h"
 #include "minimal/common/abi_tag.hpp"
-#include "totals_feed.hpp"
 #include "policy.hpp"
+#include "spend_feed.hpp"
+#include "spend_panel_view.hpp"
+#include "totals_feed.hpp"
 
 namespace {
 
@@ -94,6 +102,17 @@ void minimal_client_plugin_register_status_segments(
     registry.Register(std::make_unique<TotalsSegment>("cost", TotalsField::kCost, kCostOrder, feed));
     registry.Register(std::make_unique<TotalsSegment>("token_detail", TotalsField::kTokenDetail,
                                                       kTokenDetailOrder, feed));
+}
+
+void minimal_client_plugin_register_views(
+    plugins::ViewRegistry& registry,
+    const plugins::ClientPluginRegistrationContext& context) {
+    // No api seam: the panel could never fetch, so there is no panel.
+    if (context.client_api == nullptr) return;
+    auto feed = std::make_shared<minimal::client::cost_view::SpendFeed>(context.client_api);
+    feed->SetHostUi(context.ui);
+    registry.Register(
+        std::make_unique<minimal::client::cost_view::SpendPanelView>(std::move(feed), context.ui));
 }
 
 // Runs after register_status_segments (the host's hook order): no feed
