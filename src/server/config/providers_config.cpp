@@ -4,7 +4,9 @@
 #include "minimal/config/providers_internal.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -290,14 +292,54 @@ namespace {
 // OpenRouter app-attribution opt-in ("openrouter_app_id": true). Every request
 // on the entry -- chat and /models discovery alike -- carries the project's
 // identity, so usage is credited to it on OpenRouter's app leaderboard: the
-// same opt-in opencode bakes into its openrouter provider (HTTP-Referer +
-// X-Title). The headers are SYNTHESIZED at parse time; an explicit "headers"
-// entry of the same name wins (the file's native-keys-always-win rule), so an
-// operator can rebrand or point the referer elsewhere without losing the
-// other half. Backend-agnostic: any backend kind simply carries two extra
-// headers it ignores.
+// same opt-in opencode bakes into its openrouter provider. HTTP-Referer is the
+// app's identity (without it no app page exists); X-OpenRouter-Title names it
+// and X-OpenRouter-Categories files it in the marketplace. The headers are
+// SYNTHESIZED at parse time; an explicit "headers" entry of the same name wins
+// (the file's native-keys-always-win rule), so an operator can rebrand or
+// point the referer elsewhere without losing the rest. Backend-agnostic: any
+// backend kind simply carries extra headers it ignores.
+//
+// Categories: the terminal client is a cli-agent, and the harness is
+// general-purpose rather than coding-only, so personal-agent. Two is
+// OpenRouter's per-request cap, and it MERGES each request's categories into
+// the app's set with no header to withdraw one -- every category sent here is
+// permanent, so add one only deliberately.
 constexpr const char* kAppAttributionTitle = "minimal";
 constexpr const char* kAppAttributionReferer = "https://github.com/lim8en1/minimal";
+constexpr const char* kAppAttributionCategories = "cli-agent,personal-agent";
+
+// HTTP header names are case-insensitive (RFC 9110 §5.1): an operator's
+// "x-openrouter-title" must suppress the synthesized one, not ride beside it.
+bool HeaderNameEquals(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
+        return std::tolower(x) == std::tolower(y);
+    });
+}
+
+// Appends the attribution headers an explicit "headers" entry does not
+// already cover. A synthesized header is suppressed by any of its names: the
+// legacy X-Title still works on OpenRouter, so an operator who set it would
+// otherwise send two competing titles.
+void SynthesizeAppAttribution(std::vector<std::pair<std::string, std::string>>& headers) {
+    struct Synthesized {
+        std::initializer_list<std::string_view> names;  // first is the one sent
+        const char* value;
+    };
+    const Synthesized synthesized[] = {
+        {{"HTTP-Referer"}, kAppAttributionReferer},
+        {{"X-OpenRouter-Title", "X-Title"}, kAppAttributionTitle},
+        {{"X-OpenRouter-Categories"}, kAppAttributionCategories},
+    };
+    for (const auto& header : synthesized) {
+        const bool present = std::ranges::any_of(headers, [&](const auto& existing) {
+            return std::ranges::any_of(header.names, [&](std::string_view name) {
+                return HeaderNameEquals(existing.first, name);
+            });
+        });
+        if (!present) headers.emplace_back(std::string(*header.names.begin()), header.value);
+    }
+}
 
 }  // namespace
 
@@ -497,16 +539,7 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         // OpenRouter app attribution: headers synthesized here; an explicit
         // "headers" entry of the same name wins.
         if (provider.Bool("openrouter_app_id", false)) {
-            const std::pair<const char*, const char*> synthesized[] = {
-                {"X-Title", kAppAttributionTitle},
-                {"HTTP-Referer", kAppAttributionReferer},
-            };
-            for (const auto& [name, value] : synthesized) {
-                const bool present = std::any_of(
-                    entry.connection.headers.begin(), entry.connection.headers.end(),
-                    [&](const auto& header) { return header.first == name; });
-                if (!present) entry.connection.headers.emplace_back(name, value);
-            }
+            SynthesizeAppAttribution(entry.connection.headers);
         }
         entry.whitelist = provider.StringList("whitelist");
         entry.blacklist = provider.StringList("blacklist");

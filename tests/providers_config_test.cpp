@@ -1115,7 +1115,8 @@ TEST_CASE("openrouter_app_id synthesizes the attribution headers on every reques
     // openai backend reads headers from: the resolved static model (chat
     // requests) and the ProviderEntry's connection (shared with /models
     // discovery), so attributed usage is not undercut by unattributed
-    // discovery fetches.
+    // discovery fetches. The title rides the current X-OpenRouter-Title name,
+    // not the legacy X-Title.
     const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {
         "closedrouter": {
@@ -1129,47 +1130,48 @@ TEST_CASE("openrouter_app_id synthesizes the attribution headers on every reques
 
     const auto model = config.Resolve(ModelRef{"closedrouter", "glm"});
     REQUIRE(model != nullptr);
-    REQUIRE(model->provider.headers.size() == 2);
-    bool saw_title = false, saw_referer = false;
-    for (const auto& [name, value] : model->provider.headers) {
-        if (name == "X-Title") {
-            saw_title = true;
-            CHECK(value == "minimal");
-        }
-        if (name == "HTTP-Referer") {
-            saw_referer = true;
-            CHECK(value == "https://github.com/lim8en1/minimal");
-        }
-    }
-    CHECK(saw_title);
-    CHECK(saw_referer);
+    const std::map<std::string, std::string> headers(model->provider.headers.begin(),
+                                                     model->provider.headers.end());
+    CHECK(headers == std::map<std::string, std::string>{
+                         {"HTTP-Referer", "https://github.com/lim8en1/minimal"},
+                         {"X-OpenRouter-Title", "minimal"},
+                         {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
+                     });
 
     const auto& entry = config.provider_entries().at("closedrouter");
-    REQUIRE(entry.connection.headers.size() == 2);
+    CHECK(entry.connection.headers == model->provider.headers);
 }
 
 TEST_CASE("explicit headers win over the openrouter_app_id synthesis, per name",
           "[providers][attribution]") {
-    // The native-keys-always-win rule: an operator who sets their own X-Title
-    // (rebranding) keeps it and still receives the synthesized HTTP-Referer.
-    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
-      "providers": {
-        "closedrouter": {
-          "backend": "openai",
-          "url": "https://openrouter.ai/api/v1",
-          "openrouter_app_id": true,
-          "headers": {"X-Title": "my-own-app"},
-          "models": {"glm": {}}
-        }
-      }
-    })"));
+    // The native-keys-always-win rule: an operator who sets their own title
+    // (rebranding) keeps it and still receives the other synthesized headers.
+    // Header names are case-insensitive, and the legacy X-Title counts as the
+    // title too -- either must suppress ours rather than send two titles.
+    for (const char* title_name : {"X-OpenRouter-Title", "x-openrouter-title", "X-Title"}) {
+        CAPTURE(title_name);
+        nlohmann::json document = nlohmann::json::parse(R"({
+          "providers": {
+            "closedrouter": {
+              "backend": "openai",
+              "url": "https://openrouter.ai/api/v1",
+              "openrouter_app_id": true,
+              "models": {"glm": {}}
+            }
+          }
+        })");
+        document["providers"]["closedrouter"]["headers"] = {{title_name, "my-own-app"}};
+        const auto config = ParseProvidersConfig(document);
 
-    const auto model = config.Resolve(ModelRef{"closedrouter", "glm"});
-    REQUIRE(model != nullptr);
-    REQUIRE(model->provider.headers.size() == 2);
-    for (const auto& [name, value] : model->provider.headers) {
-        if (name == "X-Title") CHECK(value == "my-own-app");
-        if (name == "HTTP-Referer") CHECK(value == "https://github.com/lim8en1/minimal");
+        const auto model = config.Resolve(ModelRef{"closedrouter", "glm"});
+        REQUIRE(model != nullptr);
+        const std::map<std::string, std::string> headers(model->provider.headers.begin(),
+                                                         model->provider.headers.end());
+        CHECK(headers == std::map<std::string, std::string>{
+                             {title_name, "my-own-app"},
+                             {"HTTP-Referer", "https://github.com/lim8en1/minimal"},
+                             {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
+                         });
     }
 }
 
