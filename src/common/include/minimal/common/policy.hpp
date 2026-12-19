@@ -78,4 +78,10 @@ inline constexpr std::chrono::milliseconds kPeriodicTaskFallbackInterval{1000};
 // it, short enough to keep the error on one line.
 inline constexpr std::size_t kConfigErrorValuePreviewChars = 80;
 
+// The soft open-file limit a server raises itself to (RaiseOpenFileLimit),
+// at most. A 19-way review fan-out held ~250 descriptors; this is room for
+// forty of those. Not the kernel's ceiling (macOS: 184320): every bash child
+// inherits the limit, and programs that close() up to it on start get slow.
+inline constexpr std::uint64_t kOpenFileLimitTarget = 10240;
+
 }  // namespace minimal::common

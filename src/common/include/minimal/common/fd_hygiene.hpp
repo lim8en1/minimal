@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 
 namespace minimal::common {
 
@@ -16,6 +18,21 @@ namespace minimal::common {
 //
 // Returns the number of descriptors newly marked.
 std::size_t MarkInheritedFdsCloseOnExec();
+
+// Raises the soft RLIMIT_NOFILE to kOpenFileLimitTarget (policy.hpp), or the
+// hard limit if lower -- and on macOS no higher than kern.maxfilesperproc,
+// the most setrlimit accepts there. One server process
+// holds every session's descriptors (bash tasks' pipes, provider sockets,
+// client streams), and the soft limit it inherits is often macOS's 256: a
+// review fan-out of 19 background launches exhausted it, and the next turn
+// failed opening secrets.json with EMFILE. Children inherit the raised limit.
+// Returns {before, after} when it raised the limit; nullopt when it was
+// already there or the platform refused.
+struct OpenFileLimit {
+    std::uint64_t before = 0;
+    std::uint64_t after = 0;
+};
+std::optional<OpenFileLimit> RaiseOpenFileLimit();
 
 // Call before every fork() of a process that may have other threads running.
 // macOS: libSystem's fork child handler initializes libnotify's globals

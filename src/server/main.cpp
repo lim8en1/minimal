@@ -141,6 +141,10 @@ static int RunServer(int argc, char** argv) {
     // SIGPIPE semantics back can trap it.
     std::signal(SIGPIPE, SIG_IGN);
 
+    // Before anything opens a descriptor: the soft limit a server inherits
+    // (macOS: 256) does not cover a fan-out of sessions (fd_hygiene.hpp).
+    const auto open_files = minimal::common::RaiseOpenFileLimit();
+
     // SIGINT/SIGTERM route through the same graceful shutdown the idle reaper
     // uses (RequestShutdown), so `kill` and Ctrl+C run TerminateAll, the
     // session_ended hooks and a clean database close instead of skipping all
@@ -957,6 +961,11 @@ static int RunServer(int argc, char** argv) {
     const auto cloexec_marked = minimal::common::MarkInheritedFdsCloseOnExec();
     if (cloexec_marked != 0) {
         std::printf("  fd hygiene: %zu descriptor(s) marked close-on-exec\n", cloexec_marked);
+    }
+    if (open_files) {
+        std::printf("  open files: soft limit raised %llu -> %llu\n",
+                    static_cast<unsigned long long>(open_files->before),
+                    static_cast<unsigned long long>(open_files->after));
     }
 
     // The process's own periodic duties. S5: a session outlives the client
