@@ -37,17 +37,20 @@ TEST_CASE("already-marked descriptors are left alone and stdio is never touched"
     const auto probe = dir.path() / "probe";
     const int fd = ::open(probe.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     REQUIRE(fd >= 0);
+    // stdio is exempt by definition: children legitimately keep 0/1/2. What
+    // the sweep must not do is CHANGE them, so their flags are compared with
+    // a snapshot: an ambient FD_CLOEXEC from whatever launched the test is
+    // not the sweep's doing.
+    int stdio_before[3];
+    for (const int stdio : {0, 1, 2}) stdio_before[stdio] = ::fcntl(stdio, F_GETFD);
 
     minimal::common::MarkInheritedFdsCloseOnExec();
 
     CHECK((::fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
     ::close(fd);
-    // stdio is exempt by definition: children legitimately keep 0/1/2. The
-    // sweep must not have marked them even if the ambient environment did not.
     for (const int stdio : {0, 1, 2}) {
-        const int flags = ::fcntl(stdio, F_GETFD);
-        if (flags < 0) continue;  // no such descriptor in this harness
-        CHECK((flags & FD_CLOEXEC) == 0);
+        CAPTURE(stdio);
+        CHECK(::fcntl(stdio, F_GETFD) == stdio_before[stdio]);
     }
 }
 
@@ -56,6 +59,8 @@ TEST_CASE("RaiseOpenFileLimit lifts an inherited low soft limit to what the kern
     // In a child: the test process's own limit is left alone. The child
     // starts at macOS's default 256, raises, and opens past it -- the 19-way
     // review fan-out that hit EMFILE needed about that many.
+    // The repo's rule for any fork: earlier tests may have left threads.
+    minimal::common::PrepareForFork();
     const pid_t pid = ::fork();
     REQUIRE(pid >= 0);
     if (pid == 0) {
