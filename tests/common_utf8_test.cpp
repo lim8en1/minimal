@@ -76,6 +76,20 @@ TEST_CASE("the boundary walks are bounded on malformed runs of continuation byte
     CHECK(Utf8CeilToBoundary(junk, 5) == 5);
 }
 
+TEST_CASE("a cut on a stray continuation byte keeps the character before it",
+          "[utf8][regression]") {
+    using minimal::common::TruncateUtf8Bytes;
+    using minimal::common::Utf8FloorToBoundary;
+    // The walk stepped back to the previous lead without asking whether its
+    // sequence reached the cut, so a whole valid character was dropped.
+    CHECK(TruncateUtf8Bytes("a\x80", 1) == "a");
+    CHECK(TruncateUtf8Bytes("abc\x80\x80", 4) == "abc\x80");
+    // A two-byte character followed by a stray byte: the character is whole.
+    CHECK(Utf8FloorToBoundary("\xC3\xA9\x80", 2) == 2);
+    // A lead whose sequence does reach the cut still pulls it back.
+    CHECK(Utf8FloorToBoundary("x\xE2\x82\xAC", 3) == 1);
+}
+
 // --- the primitives: the one home of the bit layout every encoder/decoder in
 // the tree goes through.
 
