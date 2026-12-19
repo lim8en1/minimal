@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -40,6 +41,14 @@ TEST_CASE("ReadFileOrEmpty throws past the size cap instead of truncating") {
     CHECK_THROWS_AS(ReadFileOrEmpty(path, 64), std::runtime_error);
     // Under the cap: fine.
     CHECK(ReadFileOrEmpty(path, 128) == std::string(128, 'x'));
+}
+
+TEST_CASE("ReadFileOrEmpty with a SIZE_MAX cap reads the whole file", "[regression]") {
+    // max_bytes + 1 used to wrap to 0: a 0-byte read, taken as end of file.
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "f.txt";
+    { std::ofstream(path) << "hello"; }
+    CHECK(ReadFileOrEmpty(path, SIZE_MAX) == "hello");
 }
 
 TEST_CASE("ReadFileOrEmpty rejects an over-cap file without reading it whole") {
