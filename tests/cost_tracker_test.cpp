@@ -526,6 +526,7 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
     agent::SessionInfo info;
     info.session_id = "s1";
     info.parent_session_id = "root";
+    info.project_root = "/work/repo";
 
     agent::TurnSummary good;
     good.model = "gpt-4o";
@@ -540,6 +541,7 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
 
     const auto history = harness.store.Load("s1");
     REQUIRE(history.parent_session_id == "root");
+    CHECK(history.project_root == "/work/repo");   // forwarded for project scopes
     REQUIRE(history.turns.size() == 2);
     CHECK(history.turns[0].model == "gpt-4o");
     CHECK(history.turns[0].usage.input_tokens == 100);

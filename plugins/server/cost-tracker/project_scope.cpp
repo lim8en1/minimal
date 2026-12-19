@@ -2,6 +2,8 @@
 
 #include <exception>
 #include <filesystem>
+#include <memory>
+#include <mutex>
 #include <system_error>
 #include <utility>
 
@@ -36,27 +38,38 @@ bool PathWithin(std::string_view root, std::string_view path) {
 
 StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services) {
     if (services == nullptr) return {};
-    return [services]() {
-        std::unordered_map<std::string, std::string> projects;
+    struct Memo {
+        std::mutex mtx;
+        std::shared_ptr<const ProjectMap> projects;
+    };
+    // Shared by every copy of the function: the RPC and the command list once
+    // between them. Reports run on gRPC handler and command threads at once.
+    auto memo = std::make_shared<Memo>();
+    return [services, memo]() -> std::shared_ptr<const ProjectMap> {
+        std::lock_guard<std::mutex> lock(memo->mtx);
+        if (memo->projects) return memo->projects;
         auto* support = static_cast<agent::SessionSupportService*>(
             services->Find(agent::kSessionSupportServiceName));
-        if (support == nullptr) return projects;
+        if (support == nullptr) return nullptr;
         agent::SessionListQuery query;
         query.live_only = false;  // every stored session, subagents included
-        // A database that cannot answer leaves old histories unplaced, not the
-        // report failed: they would otherwise count as unreadable.
+        auto projects = std::make_shared<ProjectMap>();
+        // A database that cannot answer leaves old histories unplaced for this
+        // report, not the report failed: they would otherwise count as
+        // unreadable. Not kept, so the next report asks again.
         try {
             for (auto& listing : support->ListSessions(query)) {
-                projects.emplace(std::move(listing.session_id), std::move(listing.project_root));
+                projects->emplace(std::move(listing.session_id), std::move(listing.project_root));
             }
         } catch (const std::exception& error) {
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: cannot list stored sessions to place older cost histories in a "
                 "project: {}",
                 error.what());
-            projects.clear();
+            return nullptr;
         }
-        return projects;
+        memo->projects = std::move(projects);
+        return memo->projects;
     };
 }
 
@@ -70,7 +83,9 @@ ProjectScope::ProjectScope(std::string_view root, StoredProjects stored)
     : root_(ResolveProjectRoot(root)), stored_(std::move(stored)) {}
 
 bool ProjectScope::Holds(const std::string& session_root) {
-    if (session_root.empty()) return false;
+    // A relative root would resolve against the SERVER's cwd, which is no
+    // session's directory.
+    if (session_root.empty() || !std::filesystem::path(session_root).is_absolute()) return false;
     const auto [it, inserted] = held_.try_emplace(session_root, false);
     if (inserted) it->second = PathWithin(root_, ResolveProjectRoot(session_root));
     return it->second;
@@ -78,7 +93,11 @@ bool ProjectScope::Holds(const std::string& session_root) {
 
 bool ProjectScope::Contains(const std::string& session_id, const SessionHistory& history) {
     if (!history.project_root.empty()) return Holds(history.project_root);
-    if (!fallback_) fallback_ = stored_ ? stored_() : std::unordered_map<std::string, std::string>{};
+    if (!asked_) {
+        asked_ = true;
+        if (stored_) fallback_ = stored_();
+    }
+    if (fallback_ == nullptr) return false;
     const auto it = fallback_->find(session_id);
     return it != fallback_->end() && Holds(it->second);
 }

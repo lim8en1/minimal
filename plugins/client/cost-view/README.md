@@ -30,8 +30,9 @@ and 40), and are unfilled until the session has spent something.
   `Tab`, while the panel has focus, cycles hour / day / week / month; `p`
   switches between every session and **this project** -- the sessions
   started in the client's working directory or under it (the header then
-  reads `spend · project · by day`, with the directory beneath). Both
-  choices are kept across restarts. The buckets are cost-tracker's `spend`
+  reads `spend · project · by day`, with the directory beneath, symlinks
+  resolved). `p` and its hint are there only when the client knows its
+  working directory. Both choices are kept across restarts. The buckets are cost-tracker's `spend`
   report (its README, "Spend by period"): local time, ISO weeks, the
   server's default window per period. Unpriced turns render as `/cost`
   renders them: a `>= $X` floor or `cost?`, never `$0`.

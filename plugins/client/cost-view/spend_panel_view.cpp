@@ -96,6 +96,16 @@ ftxui::Element SpendPanelView::RenderBody() const {
     if (ui_ != nullptr && view.due_in.count() > 0) ui_->RequestRedrawAfter(view.due_in);
 
     Elements rows;
+    // Which tree the figures cover -- the client's cwd may be a sub-directory
+    // the operator did not think of as "the project". Above the fetch and
+    // failure notices too, so the scope is never unlabelled. The server's
+    // echo once a report is in: the directory it matched, symlinks resolved.
+    if (project) {
+        const std::string shown = view.snapshot != nullptr && !view.snapshot->project.empty()
+                                      ? view.snapshot->project
+                                      : feed_->project();
+        rows.push_back(text(" " + shown) | color(ColorFor("muted")));
+    }
     if (view.snapshot == nullptr) {
         rows.push_back(view.failed
                            ? text(" cost-tracker unavailable; retrying") | color(ColorFor("error"))
@@ -104,9 +114,6 @@ ftxui::Element SpendPanelView::RenderBody() const {
     }
     const SpendSnapshot& snapshot = *view.snapshot;
     if (view.stale) rows.push_back(text(" (stale; retrying)") | color(ColorFor("error")));
-    // Which tree the figures cover: the client's cwd may be a sub-directory
-    // the operator did not think of as "the project".
-    if (project) rows.push_back(text(" " + feed_->project()) | color(ColorFor("muted")));
 
     // The summary and the window's total sit above the list, so neither
     // scrolls away.

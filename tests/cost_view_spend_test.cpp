@@ -88,6 +88,13 @@ std::string WeekReport() {
         .dump();
 }
 
+// A project-scoped report, as the server echoes it: the directory resolved.
+std::string ProjectReport() {
+    auto body = nlohmann::json::parse(WeekReport());
+    body["project"] = "/private/work/repo";
+    return body.dump();
+}
+
 // A scripted cost-tracker answering "spend" per period -- and per project,
 // keyed "<by>@<project>"; anything else (or a failing server) is the
 // transport's nullopt.
@@ -142,6 +149,12 @@ public:
     int Calls(const std::string& by) {
         std::lock_guard<std::mutex> lock(mtx_);
         return calls_[by];
+    }
+    int TotalCalls() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        int total = 0;
+        for (const auto& [by, count] : calls_) total += count;
+        return total;
     }
 
     std::string project_root;  // set before the feed is built: it reads it once
@@ -287,6 +300,7 @@ TEST_CASE("the spend panel renders the summary and newest-first bars; Tab cycles
     REQUIRE(WaitFor([&] { return feed->Get({SpendPeriod::kDay}).snapshot != nullptr; }));
     const std::string text = ToText(component->Render());
     CHECK(text.find("spend · by day") != std::string::npos);
+    CHECK(text.find("project") == std::string::npos);   // unscoped: no scope label, no p hint
     CHECK(text.find("today >= $2.00 · this week >= $3.00 · this month $7.50") !=
           std::string::npos);
     CHECK(text.find("last 3 days: >= $3.00 · 5 turn(s) (1 unpriced)") != std::string::npos);
@@ -383,7 +397,8 @@ TEST_CASE("without a known project the project scope never fetches", "[cost_view
     const auto view = feed.Get({SpendPeriod::kDay, SpendScope::kProject});
     CHECK(view.failed);
     CHECK(view.snapshot == nullptr);
-    CHECK(api.Calls("day@") == 0);
+    std::this_thread::sleep_for(50ms);   // a wrongly woken worker would have called by now
+    CHECK(api.TotalCalls() == 0);
 }
 
 TEST_CASE("p flips the spend panel between every session and this project, kept",
@@ -391,7 +406,8 @@ TEST_CASE("p flips the spend panel between every session and this project, kept"
     SpendApi api;
     api.project_root = "/work/repo";
     api.SetReport("day", DayReport());
-    api.SetReport("day@/work/repo", WeekReport());
+    api.SetReport("day@/work/repo", ProjectReport());
+    api.SetReport("week@/work/repo", ProjectReport());
     StateUi ui;
     auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
     SpendPanelView view(feed, &ui);
@@ -409,13 +425,29 @@ TEST_CASE("p flips the spend panel between every session and this project, kept"
     }));
     const std::string text = ToText(component->Render());
     CHECK(text.find("spend · project · by day") != std::string::npos);
-    CHECK(text.find("/work/repo") != std::string::npos);
+    CHECK(text.find("/private/work/repo") != std::string::npos);   // the server's resolved echo
     CHECK(text.find("p: all") != std::string::npos);
     CHECK(text.find("2026-W51") != std::string::npos);   // the project's report, not every session's
+
+    // Tab keeps the scope: the next period's PROJECT report.
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+    REQUIRE(WaitFor([&] {
+        (void)component->Render();
+        return api.Calls("week@/work/repo") > 0;
+    }));
+    CHECK(api.Calls("week") == 0);
 
     SpendPanelView reopened(feed, &ui);
     reopened.OnShow();
     CHECK(reopened.scope() == SpendScope::kProject);
+
+    // And back: every session, saved, no directory row.
+    REQUIRE(component->OnEvent(ftxui::Event::Character('p')));
+    CHECK(view.scope() == SpendScope::kAll);
+    CHECK(ui.state == nlohmann::json{{"period", "week"}, {"scope", "all"}});
+    const std::string all = ToText(component->Render());
+    CHECK(all.find("spend · by week") != std::string::npos);
+    CHECK(all.find("/work/repo") == std::string::npos);
 }
 
 TEST_CASE("p falls through, and a kept project scope is dropped, without a project",

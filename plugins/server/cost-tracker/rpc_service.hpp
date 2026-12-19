@@ -26,8 +26,9 @@
 //                                   SpendAsJson). "text" answers /cost by's
 //                                   table instead of JSON.
 //   "project" (list, spend): an absolute directory; only sessions whose
-//   project root is it or lies under it count (project_scope.hpp). The
-//   spend body echoes it ("" when unscoped).
+//   project root is it or lies under it count (project_scope.hpp). Absent
+//   or null: unscoped. The spend body echoes the directory with its
+//   symlinks resolved -- what was matched ("" when unscoped).
 //   refresh_rates {}             -> fetches every rate source's snapshot now;
 //                                   same path as the startup auto-refresh;
 //                                   `minimal plugin call cost-tracker

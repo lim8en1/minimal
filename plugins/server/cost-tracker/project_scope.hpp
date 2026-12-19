@@ -9,7 +9,16 @@
 // row for it -- blobs written before the field existed have none, and the
 // database has every session's root (a subagent's is its parent's). A
 // session neither knows (its database row deleted, its blob old) belongs to
-// no project: it still counts in "all", never in a project's total.
+// no project: it still counts in "all", never in a project's total. Nor does
+// a session whose root is relative -- it names no directory without the
+// client's cwd.
+//
+// THE DATABASE IS LISTED ONCE PER PROCESS, not per report. The listing is
+// unbounded (every stored session, with its message count), but it is only
+// needed for blobs that predate project_root, and that set never grows: every
+// new turn records its root. So the first project report that meets such a
+// blob pays for one listing, and every later report reuses it. A listing that
+// fails is not kept: the next report asks again.
 //
 // PHYSICAL PATHS. Both sides are compared with their symlinks resolved, as
 // far as the directory still exists (ResolveProjectRoot): a client's
@@ -19,6 +28,7 @@
 // compares as stored.
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,16 +42,19 @@ namespace minimal::cost_tracker {
 
 // True when `path` is `root` or lies under it, component by component
 // ("/a/foo" is not under "/a/fo"). An empty root or path holds nothing.
+// LEXICAL: "." and ".." are normalised away, symlinks are not resolved --
+// ProjectScope resolves both sides before asking.
 bool PathWithin(std::string_view root, std::string_view path);
 
 // Session id -> project root for every session the session database holds.
-// An empty function means no database to ask (a test, or a host without
-// the session-support seam): old blobs then belong to no project.
-using StoredProjects = std::function<std::unordered_map<std::string, std::string>()>;
+// Null when there is nothing to ask (a test, or a host without the
+// session-support seam): old blobs then belong to no project.
+using ProjectMap = std::unordered_map<std::string, std::string>;
+using StoredProjects = std::function<std::shared_ptr<const ProjectMap>()>;
 
 // The production StoredProjects: core's session-support service, found
-// through `services` when called (it is provided after plugins register).
-// Null `services` gives the empty function.
+// through `services` when called (it is provided after plugins register),
+// listed once and kept (above). Null `services` gives the empty function.
 StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services);
 
 // One report's filter. Asks `stored` at most once, and only when a blob
@@ -62,7 +75,8 @@ private:
     std::string root_;
     std::unordered_map<std::string, bool> held_;  // per distinct session root
     StoredProjects stored_;
-    std::optional<std::unordered_map<std::string, std::string>> fallback_;
+    bool asked_ = false;
+    std::shared_ptr<const ProjectMap> fallback_;  // null: none to ask
 };
 
 // `root` with its symlinks resolved, as far as it exists (weakly_canonical);
