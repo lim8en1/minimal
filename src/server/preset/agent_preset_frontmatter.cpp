@@ -41,27 +41,6 @@ std::string OptionalString(const YAML::Node& node, const std::string& key, std::
     return value.as<std::string>();
 }
 
-// A present non-list is an error, not "no entries": `tools: "*"` or
-// `tools: read, grep` would read as an empty list -- a preset that silently
-// served zero tools.
-std::vector<std::string> OptionalStringList(const YAML::Node& node, const std::string& key) {
-    std::vector<std::string> result;
-    const YAML::Node value = node[key];
-    if (!value) return result;
-    if (!value.IsSequence()) {
-        throw std::runtime_error("agent preset: field '" + key +
-                                 "' must be a list (e.g. " + key + ": [a, b])");
-    }
-    for (const auto& item : value) {
-        if (!item.IsScalar() || item.as<std::string>().empty()) {
-            throw std::runtime_error("agent preset: field '" + key +
-                                     "' must contain non-empty names");
-        }
-        result.push_back(item.as<std::string>());
-    }
-    return result;
-}
-
 // Booleans accept YAML bools only: a quoted "true" is a mistake worth naming,
 // because silently treating it as absent hides that the operator's flag never
 // took.
@@ -375,8 +354,8 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     DecodeEntries(node, "plugins", result.plugins, result.plugin_slices);
     result.tool_sources = DecodeToolSources(node);
     // Present-vs-absent is semantic here (absent = no restriction, present =
-    // the exact allowlist), so this cannot go through OptionalStringList,
-    // whose empty result is ambiguous. An empty entry would silently match
+    // the exact allowlist), so an empty list is kept distinct from an absent
+    // key. An empty entry would silently match
     // nothing-or-everything depending on downstream comparison, so it is
     // named instead.
     if (const YAML::Node value = node["allowed_subagents"]) {

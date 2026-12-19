@@ -42,6 +42,13 @@ inline constexpr int kWatchdogTicksPerDeadline = 4;
 inline constexpr std::chrono::milliseconds kMaxWatchdogTick{250};
 inline constexpr std::chrono::milliseconds kMinWatchdogTick{10};
 
+// --- wire prompts (WirePrompt) ------------------------------------------------------
+
+// How often a parked prompt re-reads whether a client is attached, for the
+// unattended timeout: an attach or detach is noticed within this, and the
+// timeout overshoots by at most this.
+inline constexpr std::chrono::milliseconds kUnattendedPollSlice{200};
+
 // --- server lifecycle ---------------------------------------------------------------
 
 // In-flight RPCs get this long to finish at shutdown before they are
