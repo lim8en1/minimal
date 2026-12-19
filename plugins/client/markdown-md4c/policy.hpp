@@ -22,4 +22,10 @@ inline constexpr std::size_t kMarkdownReparseScaleThresholdBytes = 8 * common::k
 // Past the threshold the interval grows by a millisecond per this many bytes.
 inline constexpr std::size_t kMarkdownReparseBytesPerExtraMs = 64;
 
+// A word (a run with no space: a URL, a path, base64) at least this many
+// columns wide may break mid-word when a line cannot hold it, rather than
+// clip at the edge. Narrower words never need to on any usable terminal, and
+// each breakable word costs a scratch draw, so ordinary prose stays plain.
+inline constexpr std::size_t kBreakableWordColumns = 20;
+
 }  // namespace minimal::client::markdown_md4c

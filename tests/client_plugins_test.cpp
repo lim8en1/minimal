@@ -857,6 +857,124 @@ TEST_CASE("the md4c engine never wraps a word's punctuation away from an inline 
     }
 }
 
+namespace {
+
+// The rendered rows, cell by cell (ToString's style escapes would split
+// runs), trailing blanks trimmed. A cell nothing drew reads as a space (no
+// wide glyphs in these cases, whose second cells are empty too).
+std::vector<std::string> RenderedRows(const ftxui::Element& element, int width, int height) {
+    ftxui::Screen screen(width, height);
+    ftxui::Render(screen, element);
+    std::vector<std::string> rows;
+    for (int y = 0; y < screen.dimy(); ++y) {
+        std::string row;
+        for (int x = 0; x < screen.dimx(); ++x) {
+            const std::string& cell = screen.PixelAt(x, y).character;
+            row += cell.empty() ? " " : cell;
+        }
+        while (!row.empty() && row.back() == ' ') row.pop_back();
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+std::string Joined(const std::vector<std::string>& rows) {
+    std::string out;
+    for (const std::string& row : rows) out += row + "\n";
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("the md4c engine folds a long code line under a marker instead of clipping it",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    const std::string line = "call(first_argument, second_argument, LAST_ARG);";
+    const auto rows = RenderedRows(renderer.Render("```\n" + line + "\n```\n"), 24, 8);
+    INFO(Joined(rows));
+    // Every character survives, in order: the first row under the block's
+    // rule, the rest each under the rule and a continuation marker.
+    const std::string rule = "\u258F ";
+    const std::string folded = rule + "\u21AA ";
+    REQUIRE(rows.size() > 2);
+    REQUIRE(rows[0].rfind(rule, 0) == 0);
+    std::string drawn = rows[0].substr(rule.size());
+    for (std::size_t i = 1; i < rows.size() && !rows[i].empty(); ++i) {
+        REQUIRE(rows[i].rfind(folded, 0) == 0);
+        drawn += rows[i].substr(folded.size());
+    }
+    CHECK(drawn == line);
+}
+
+TEST_CASE("the md4c engine marks a fence with no language apart from prose",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    const auto rows = RenderedRows(renderer.Render("prose\n\n```pyhton\ncode  here\n```\n"),
+                                   40, 6);
+    INFO(Joined(rows));
+    REQUIRE(rows.size() > 2);
+    CHECK(rows[0] == "prose");
+    CHECK(rows[2] == "\u258F code  here");
+}
+
+TEST_CASE("the md4c engine breaks a word wider than the line instead of clipping it",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    const auto rows = RenderedRows(
+        renderer.Render("see https://example.com/a/very/long/path/to/the-END here"), 20, 6);
+    INFO(Joined(rows));
+    std::string drawn;
+    for (const std::string& row : rows) drawn += row;
+    CHECK(drawn.find("the-END") != std::string::npos);
+    CHECK(drawn.find("here") != std::string::npos);
+}
+
+TEST_CASE("the md4c engine reflows a soft line break; a typed message keeps its lines",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    CHECK(RenderedRows(renderer.Render("one two\nthree"), 40, 3)[0] == "one two three");
+    // A hard break (two trailing spaces) still breaks.
+    CHECK(RenderedRows(renderer.Render("one two  \nthree"), 40, 3)[0] == "one two");
+    minimal::client::plugins::MarkdownOptions typed;
+    typed.keep_indent = true;
+    CHECK(RenderedRows(renderer.Render("one two\nthree", typed), 40, 3)[0] == "one two");
+}
+
+TEST_CASE("the md4c engine stacks a table's rows when the grid does not fit",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    const std::string table =
+        "| Name | Description |\n| --- | --- |\n"
+        "| alpha | the first entry of a fairly wide table |\n"
+        "| beta | RIGHTMOST |\n";
+    // Wide enough: one grid row per table row.
+    const auto wide = RenderedRows(renderer.Render(table), 80, 6);
+    INFO(Joined(wide));
+    CHECK(wide[0].find("Name") != std::string::npos);
+    CHECK(wide[0].find("Description") != std::string::npos);
+    // Too narrow for the grid: every cell still shows, under its header.
+    const auto narrow = RenderedRows(renderer.Render(table), 30, 12);
+    INFO(Joined(narrow));
+    const std::string drawn = Joined(narrow);
+    CHECK(drawn.find("RIGHTMOST") != std::string::npos);
+    CHECK(drawn.find("Description") != std::string::npos);
+    CHECK(narrow[0].rfind("Name", 0) == 0);
+    CHECK(narrow[0].find("alpha") != std::string::npos);
+}
+
+TEST_CASE("the md4c engine decodes the typography entities models write",
+          "[client_plugins][markdown]") {
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    CHECK(RenderedRows(renderer.Render("a &mdash; b&hellip;"), 40, 2)[0] ==
+          "a \u2014 b\u2026");
+}
+
 TEST_CASE("client plugin discovery: provenance defaults, merge, and round-trip",
           "[client_plugins][discovery]") {
     // Round-trip: unmodelled keys survive the rewrite.

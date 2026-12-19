@@ -1,5 +1,6 @@
 #include "markdown_renderer.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -8,10 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include <ftxui/dom/node.hpp>
 #include <md4c.h>
 
 #include "minimal/client/sdk/highlighter.hpp"
 #include "minimal/client/sdk/utf8.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
+#include "policy.hpp"
 
 namespace minimal::client::markdown_md4c {
 
@@ -29,6 +33,16 @@ struct InlineStyle {
     bool underline = false;
     bool code = false;
     bool muted = false;
+};
+
+// One GFM table cell, kept as its runs: the table is laid out at its leave,
+// as a grid while it fits the width and as stacked rows while it does not
+// (FitOrNode), and each layout builds its own cell Elements from these.
+struct TableCell {
+    std::vector<Elements> lines;
+    std::string text;   // its plain text: the stacked layout's row labels
+    bool header = false;
+    MD_ALIGN align = MD_ALIGN_DEFAULT;
 };
 
 // A block being accumulated. Inline-bearing blocks (paragraph, heading, table
@@ -57,9 +71,12 @@ struct Block {
     char task_mark = ' ';
     std::string link_href;      // set while inside MD_SPAN_A
     std::string link_text;      // concatenated text inside it (autolink detect)
+    std::string cell_text;      // a table cell's plain text (TableCell::text)
     std::string img_src;        // set while inside MD_SPAN_IMG
-    // Table state: one entry per finished row, one Element per cell.
-    std::vector<Elements> table_rows;
+    // Table state: the cells of a row (on a TR), the finished rows (on the
+    // TABLE).
+    std::vector<TableCell> cells;
+    std::vector<std::vector<TableCell>> table_rows;
 };
 
 
@@ -73,8 +90,17 @@ std::string DecodeEntity(std::string_view entity) {
         std::string_view source;
         const char* utf8;
     };
+    // The markup five, plus the typography models write as entities: left
+    // literal, "&mdash;" in a reply read as source text.
     static constexpr Named kNamed[] = {
-        {"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"},
+        {"&amp;", "&"},           {"&lt;", "<"},          {"&gt;", ">"},
+        {"&quot;", "\""},         {"&apos;", "'"},        {"&nbsp;", "\u00A0"},
+        {"&mdash;", "\u2014"},    {"&ndash;", "\u2013"},  {"&hellip;", "\u2026"},
+        {"&lsquo;", "\u2018"},    {"&rsquo;", "\u2019"},  {"&ldquo;", "\u201C"},
+        {"&rdquo;", "\u201D"},    {"&laquo;", "\u00AB"},  {"&raquo;", "\u00BB"},
+        {"&middot;", "\u00B7"},   {"&bull;", "\u2022"},   {"&times;", "\u00D7"},
+        {"&copy;", "\u00A9"},     {"&reg;", "\u00AE"},    {"&trade;", "\u2122"},
+        {"&deg;", "\u00B0"},      {"&rarr;", "\u2192"},   {"&larr;", "\u2190"},
     };
     for (const Named& named : kNamed) {
         if (entity == named.source) return std::string(named.utf8);
@@ -136,6 +162,49 @@ Element LinesToElement(std::vector<Elements> lines) {
     if (as_elements.size() == 1) return as_elements.front();
     return ftxui::vbox(std::move(as_elements));
 }
+
+// The wide layout while it fits the width the parent gives, the narrow one
+// while it does not -- a choice only the layout pass can make, since only it
+// knows the width. A GFM table as a grid fixed at its widest cells lost its
+// right-hand columns past the edge of an 80-column terminal.
+class FitOrNode : public ftxui::Node {
+public:
+    FitOrNode(Element wide, Element narrow) : ftxui::Node({std::move(wide), std::move(narrow)}) {}
+
+    void ComputeRequirement() override {
+        children_[0]->ComputeRequirement();
+        wide_ = children_[0]->requirement().min_x <= asked_;
+        if (!wide_) children_[1]->ComputeRequirement();
+        requirement_ = Chosen().requirement();
+    }
+
+    void SetBox(ftxui::Box box) override {
+        ftxui::Node::SetBox(box);
+        const int width = box.x_max - box.x_min + 1;
+        // The choice depends on this width: lay out again with it known.
+        need_iteration_ = width != asked_;
+        asked_ = width;
+        Chosen().SetBox(box);
+    }
+
+    void Check(Status* status) override {
+        Chosen().Check(status);
+        status->need_iteration |= need_iteration_;
+    }
+
+    void Select(ftxui::Selection& selection) override { Chosen().Select(selection); }
+    std::string GetSelectedContent(ftxui::Selection& selection) override {
+        return Chosen().GetSelectedContent(selection);
+    }
+    void Render(ftxui::Screen& screen) override { Chosen().Render(screen); }
+
+private:
+    ftxui::Node& Chosen() const { return *children_[wide_ ? 0 : 1]; }
+
+    int asked_ = std::numeric_limits<int>::max();
+    bool wide_ = true;
+    bool need_iteration_ = false;
+};
 
 class Renderer {
 public:
@@ -204,18 +273,15 @@ public:
         stack_.pop();
 
         // Table structure is composed here rather than through generic child
-        // append: cells land in their row (padded, so gridbox columns do not
-        // abut), rows in their section, sections in the table.
+        // append: cells land in their row, rows in their section, sections in
+        // the table, which lays them out at its own leave (RenderTable).
         if (type == MD_BLOCK_TR) {
-            for (Element& cell : block.children) {
-                cell = ftxui::hbox({std::move(cell), ftxui::text("  ")});
-            }
-            stack_.top().table_rows.push_back(std::move(block.children));
+            stack_.top().table_rows.push_back(std::move(block.cells));
             return 0;
         }
         if (type == MD_BLOCK_THEAD || type == MD_BLOCK_TBODY) {
             Block& table = stack_.top();
-            for (Elements& row : block.table_rows) table.table_rows.push_back(std::move(row));
+            for (auto& row : block.table_rows) table.table_rows.push_back(std::move(row));
             return 0;
         }
 
@@ -257,9 +323,7 @@ public:
                 }
                 break;
             case MD_BLOCK_TABLE:
-                rendered = block.table_rows.empty()
-                               ? ftxui::text("")
-                               : ftxui::gridbox(std::move(block.table_rows));
+                rendered = RenderTable(std::move(block.table_rows));
                 break;
             case MD_BLOCK_TH:
             case MD_BLOCK_TD: {
@@ -270,16 +334,11 @@ public:
                 // reports it per cell; the first draft ignored it, so every
                 // numeric column LLMs love to right-align rendered left.
                 const auto* d = static_cast<const MD_BLOCK_TD_DETAIL*>(detail);
-                rendered = RenderInlineBlock(block);
-                if (type == MD_BLOCK_TH) rendered = rendered | ftxui::bold;
-                switch (d->align) {
-                    case MD_ALIGN_CENTER: rendered = rendered | ftxui::hcenter; break;
-                    case MD_ALIGN_RIGHT: rendered = rendered | ftxui::align_right; break;
-                    case MD_ALIGN_LEFT:
-                    case MD_ALIGN_DEFAULT:
-                        break;
-                }
-                break;
+                block.lines.push_back(std::move(block.current_runs));
+                stack_.top().cells.push_back(TableCell{std::move(block.lines),
+                                                       std::move(block.cell_text),
+                                                       type == MD_BLOCK_TH, d->align});
+                return 0;
             }
             case MD_BLOCK_HTML:
                 // Raw HTML passes through dimmed; interpreting it is a browser's
@@ -368,11 +427,19 @@ public:
         if (top.current_runs.empty()) KeepIndent(top, data);
         switch (type) {
             case MD_TEXT_SOFTBR:
-                // A terminal does not reflow an hbox, so a soft break rendered
-                // as a space would let long lines clip. Render it as a line
-                // break; the source's own wrapping becomes the wrapping.
-                top.lines.push_back(std::move(top.current_runs));
-                top.current_runs.clear();
+                // A soft break is the source's own line wrapping, which reads
+                // as a space: the line reflows to the terminal's width
+                // (RunsToElement's flexbox). Hard-wrapped source used to keep
+                // its source width, ragged on a narrow terminal. A typed
+                // message (keep_indent) keeps the lines the user typed.
+                if (!indent_source_.empty()) {
+                    top.lines.push_back(std::move(top.current_runs));
+                    top.current_runs.clear();
+                } else if (top.last_run_open && !top.current_runs.empty()) {
+                    top.current_runs.back() =
+                        ftxui::hbox({std::move(top.current_runs.back()), ftxui::text(" ")});
+                    top.last_run_open = false;
+                }
                 break;
             case MD_TEXT_BR:
                 top.lines.push_back(std::move(top.current_runs));
@@ -451,6 +518,7 @@ private:
     // (MuteLast) -- an HTML tag, a link target -- never part of a word.
     void PushStyledText(Block& block, std::string text, InlineStyle style, bool glue = true) {
         if (!block.link_href.empty()) block.link_text += text;
+        if (block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD) block.cell_text += text;
         if (text.empty()) {
             block.current_runs.push_back(ApplyStyle(ftxui::text(""), style, theme_));
             return;
@@ -471,7 +539,7 @@ private:
         while (start < text.size()) {
             const std::size_t space = text.find(' ', start);
             const std::size_t end = (space == std::string::npos) ? text.size() : space + 1;
-            Element run = ApplyStyle(ftxui::text(text.substr(start, end - start)), style, theme_);
+            Element run = ApplyStyle(Word(block, text.substr(start, end - start)), style, theme_);
             if (start == 0 && continues) {
                 block.current_runs.back() =
                     ftxui::hbox({std::move(block.current_runs.back()), std::move(run)});
@@ -483,6 +551,23 @@ private:
         // Even an annotation can be followed by its sentence's "." -- which
         // then glues onto it (after MuteLast styled it; the "." stays plain).
         block.last_run_open = text.back() != ' ';
+    }
+
+    // One word's Element. A word too wide for any line (a URL, a path,
+    // base64) used to clip at the edge as one flexbox item: a long one may
+    // break mid-word instead, behind the SDK's continuation marker. Not in a
+    // table cell, which lays itself out by its cells' natural widths
+    // (FitOrNode).
+    Element Word(const Block& block, std::string word) const {
+        const bool cell = block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD;
+        if (cell || Utf8ColumnWidth(word) < kBreakableWordColumns) {
+            return ftxui::text(std::move(word));
+        }
+        return WrappedLine({TextRun{std::move(word)}}, MarkerColor());
+    }
+
+    ftxui::Color MarkerColor() const {
+        return theme_ != nullptr ? MutedColor(*theme_) : ftxui::Color::Default;
     }
 
     // A top-level paragraph line's leading spaces, which CommonMark strips,
@@ -531,28 +616,34 @@ private:
         // text() drops them, which silently deleted Makefile/YAML-style tab
         // indentation (ExpandCodeTabs, above, for why 4-column stops).
         block.code_text = ExpandTabs(block.code_text, /*strip_cr=*/false);
+        // Every line wraps behind the SDK's continuation marker instead of
+        // losing its tail at the edge: the highlighter's lines already do
+        // (WrappedLine), and an unhighlighted fence's lines are built the
+        // same way here.
         Elements lines;
         if (highlighter_ != nullptr && !block.code_language.empty()) {
             lines = highlighter_->Highlight(block.code_text, block.code_language,
                                             block.code_block_id);
-        } else if (block.code_text.empty()) {
-            lines.push_back(ftxui::text(""));
         } else {
             size_t cursor = 0;
             while (cursor <= block.code_text.size()) {
-                const size_t next = block.code_text.find('\n', cursor);
-                if (next == std::string::npos) {
-                    lines.push_back(ftxui::text(block.code_text.substr(cursor)));
-                    break;
-                }
-                lines.push_back(ftxui::text(block.code_text.substr(cursor, next - cursor)));
+                size_t next = block.code_text.find('\n', cursor);
+                if (next == std::string::npos) next = block.code_text.size();
+                lines.push_back(WrappedLine({TextRun{block.code_text.substr(cursor, next - cursor)}},
+                                            MarkerColor()));
                 cursor = next + 1;
             }
         }
+        // A rule down the block's left edge: a fence with no or an unknown
+        // language renders in syntax_plain, which a theme may well make the
+        // body color, and two spaces of indent alone did not tell it from
+        // prose. separatorCharacter: the rule runs down a wrapped line's rows
+        // too.
         Elements indented;
         indented.reserve(lines.size());
         for (Element& line : lines) {
-            indented.push_back(ftxui::hbox({ftxui::text("  "), std::move(line)}));
+            indented.push_back(ftxui::hbox({ftxui::separatorCharacter("\u258F") | Mute(),
+                                            ftxui::text(" "), std::move(line)}));
         }
         // syntax_plain as the block's base color: untagged blocks and the
         // highlighter's plain gaps read as code, not as the surrounding prose
@@ -562,6 +653,74 @@ private:
                    ftxui::color(theme_->ColorFor("syntax_plain"));
         }
         return ftxui::vbox(std::move(indented));
+    }
+
+    // A cell's runs as Elements: `wrap` lets its lines reflow (the stacked
+    // layout); a grid cell keeps each line whole, so the grid's width is its
+    // cells' natural width.
+    static Element CellElement(const TableCell& cell, bool wrap) {
+        Elements lines;
+        for (const Elements& line : cell.lines) {
+            if (wrap) {
+                lines.push_back(RunsToElement(line));
+            } else {
+                lines.push_back(line.empty() ? ftxui::text("") : ftxui::hbox(line));
+            }
+        }
+        Element element = lines.size() == 1 ? lines.front() : ftxui::vbox(std::move(lines));
+        return cell.header ? element | ftxui::bold : element;
+    }
+
+    // A GFM table: a grid while it fits, else each body row stacked as
+    // "header  value" lines, rows apart by a rule -- every cell stays
+    // readable, however narrow the terminal.
+    Element RenderTable(std::vector<std::vector<TableCell>> rows) {
+        if (rows.empty()) return ftxui::text("");
+        std::vector<Elements> grid;
+        for (const std::vector<TableCell>& row : rows) {
+            Elements cells;
+            for (const TableCell& cell : row) {
+                Element element = CellElement(cell, /*wrap=*/false);
+                switch (cell.align) {
+                    case MD_ALIGN_CENTER: element = element | ftxui::hcenter; break;
+                    case MD_ALIGN_RIGHT: element = element | ftxui::align_right; break;
+                    case MD_ALIGN_LEFT:
+                    case MD_ALIGN_DEFAULT:
+                        break;
+                }
+                // Padded, so the grid's columns do not abut.
+                cells.push_back(ftxui::hbox({std::move(element), ftxui::text("  ")}));
+            }
+            grid.push_back(std::move(cells));
+        }
+        // GFM: the first row is the header row, the rest are the body. Each
+        // body row repeats the header labels, each repeat a fresh text() of
+        // the header's plain text: one Element laid out in several places
+        // draws only in the last.
+        const std::vector<TableCell>& header = rows.front();
+        Elements stacked;
+        if (rows.size() == 1) {
+            for (const TableCell& cell : header) stacked.push_back(CellElement(cell, true));
+        }
+        int label_width = 0;
+        for (const TableCell& cell : header) {
+            label_width = std::max(label_width, static_cast<int>(Utf8ColumnWidth(cell.text)));
+        }
+        for (std::size_t r = 1; r < rows.size(); ++r) {
+            if (r > 1) stacked.push_back(ftxui::separatorLight() | Mute());
+            for (std::size_t c = 0; c < rows[r].size(); ++c) {
+                Elements line;
+                if (c < header.size()) {
+                    line.push_back(ftxui::text(header[c].text) | ftxui::bold |
+                                   ftxui::size(ftxui::WIDTH, ftxui::EQUAL, label_width));
+                    line.push_back(ftxui::text("  "));
+                }
+                line.push_back(CellElement(rows[r][c], /*wrap=*/true) | ftxui::flex_shrink);
+                stacked.push_back(ftxui::hbox(std::move(line)));
+            }
+        }
+        return std::make_shared<FitOrNode>(ftxui::gridbox(std::move(grid)),
+                                           ftxui::vbox(std::move(stacked)));
     }
 
     Element RenderQuote(Elements children) {
