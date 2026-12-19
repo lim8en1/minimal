@@ -992,7 +992,7 @@ ascending by order, ties by id:
 
 An empty segment takes its separator with it; when the bar overflows, whole
 segments drop lowest-priority first (`version`, `session` … `permission_mode`
-last); a segment with a column cap (`session`) is cut with an ellipsis, any other value is never clipped. To see the bar without starting a session:
+last); a segment that declares a column cap (of the bundled ones, `session`) is cut to it with an ellipsis, a value without one is never clipped. To see the bar without starting a session:
 
 ```sh
 minimal status-bar --width 120 --width 80
