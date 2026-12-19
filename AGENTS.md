@@ -37,7 +37,7 @@ you changed.
   permission policy and its UI.
 - No speculative extension points: add one together with its first real
   consumer.
-- While in beta: remove obsolete code paths outright instead of keeping
+- Pre-2.0: remove obsolete code paths outright instead of keeping
   compatibility shims.
 - Match the surrounding code's naming, comment density and idioms; comments
   say why. New behaviour comes with tests under `tests/`.

@@ -1743,8 +1743,8 @@ the way the category engine did (a frozen table of the old categories lives in
 the migrator, so it outlives the engine) and writes only the difference from
 what the new specs plus the migrated operator slices give. Each rewritten file
 is backed up as `<file>.pre-migrate`, and what cannot be carried exactly is
-reported rather than dropped. Beta-only: deleted with the category model's last
-users.
+reported rather than dropped. Pre-2.0 only: deleted with the category model's
+last users.
 
 **`providers.json` seeds with no providers**, with `providers.example.json` beside it. It is
 the one thing seeding cannot do for you: a `base_url` that is right on the machine
