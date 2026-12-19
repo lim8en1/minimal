@@ -244,6 +244,35 @@ TEST_CASE("a dead stream marks figures stale, polls, and resubscribes", "[cost_v
     CHECK(WaitFor([&] { return api.Subscribes() >= 2; }));
 }
 
+TEST_CASE("a failed seed keeps the last good figures, marked stale", "[cost_view]") {
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming);
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
+
+    // The stream drops and comes back; the server still cannot answer
+    // "totals", so the resubscribed stream's seed fails.
+    api.EndStream();
+    const std::string stale = std::string("$1.00") + kStaleSuffix;
+    REQUIRE(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == stale; }));
+    REQUIRE(WaitFor([&] { return api.Subscribes() >= 2; }));
+    std::this_thread::sleep_for(100ms);   // heartbeats on the new stream: seeds that fail
+    CHECK(feed.Render("s1", TotalsField::kCost) == stale);
+}
+
+TEST_CASE("a malformed totals push keeps the figures, marked stale", "[cost_view]") {
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming);
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
+
+    api.Push(R"({"type":"totals","session_id":"s1","turns":"many"})");
+    const std::string stale = std::string("$1.00") + kStaleSuffix;
+    CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == stale; }));
+    std::this_thread::sleep_for(50ms);
+    CHECK(feed.Render("s1", TotalsField::kCost) == stale);
+}
+
 TEST_CASE("a server without the stream still fills through polling", "[cost_view]") {
     StreamApi api;
     api.SetRefuse(true);
