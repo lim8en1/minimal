@@ -101,6 +101,16 @@ TEST_CASE("SaveThemePreference refuses to rewrite a ui.json it cannot read") {
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("SaveThemePreference warns instead of throwing when the config dir cannot exist") {
+    // A regular file where the config dir belongs: create_directories threw
+    // filesystem_error out of the /theme handler inside the running TUI.
+    const auto dir = TestDir("blocked");
+    { std::ofstream(dir / "file") << "x"; }
+    CHECK_NOTHROW(SaveThemePreference(dir / "file" / "config", "lucent-crm"));
+    CHECK_NOTHROW(SaveThemePreference(dir, "bad\xff-name"));
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.json still reads") {
     // Regression: Entries() threw outside the lenient wrapper -- the TUI
     // exited with "internal error" and `minimal status-bar` terminated.
