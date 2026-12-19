@@ -402,6 +402,12 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/mcp_command.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/mcp_plugin_endpoint.cpp"
     mcp_plugin_test.cpp
+    # sdk-tools: the hub, adapters and permission model; plugin.cpp stays out.
+    "${CMAKE_SOURCE_DIR}/plugins/server/sdk-tools/hub.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/sdk-tools/adapters.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/sdk-tools/naming.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/sdk-tools/permission_model.cpp"
+    sdk_tools_plugin_test.cpp
     # The client half of the pair: the picker's row model, and the picker
     # itself over a fake endpoint.
     "${CMAKE_SOURCE_DIR}/plugins/client/mcp-view/mcp_picker_model.cpp"
@@ -482,6 +488,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/sdk-tools"
     "${CMAKE_SOURCE_DIR}/plugins/client/mcp-view"
     "${CMAKE_SOURCE_DIR}/plugins/client/memory-view"
     "${CMAKE_SOURCE_DIR}/plugins/client/session-export"
