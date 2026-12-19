@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include <catch2/catch_test_macros.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/dom/node.hpp>
@@ -592,6 +594,33 @@ TEST_CASE("host reads answer empty until the TUI attaches them, then through eve
     CHECK(provider->CommandCatalog().empty());
     CHECK(provider->Activity() != nullptr);  // the interface's "no tabs", never null
     CHECK(provider->Activity()->tabs.empty());
+}
+
+TEST_CASE("a plugin's saved state stays in the state dir and never throws",
+          "[client_plugins][host_actions]") {
+    // The file is <state dir>/<plugin name>.json: a name like "../escape"
+    // wrote outside the state dir, and a state holding invalid UTF-8 threw
+    // json::type_error out of SaveState into the view that called it.
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("minimal-plugin-state-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    auto provider = MakeHostFocusProvider();
+    provider->SetStateDir(root / "state");
+
+    HostUi* good = provider->UiFor("good");
+    CHECK(good->SaveState(nlohmann::json{{"a", 1}}));
+    CHECK(good->LoadState() == nlohmann::json{{"a", 1}});
+
+    HostUi* escaping = provider->UiFor("../escape");
+    CHECK_FALSE(escaping->SaveState(nlohmann::json{{"a", 1}}));
+    CHECK_FALSE(std::filesystem::exists(root / "escape.json"));
+    CHECK(escaping->LoadState().is_null());
+
+    bool saved = true;
+    CHECK_NOTHROW(saved = good->SaveState(nlohmann::json{{"a", "bad\xff"}}));
+    CHECK_FALSE(saved);
+    CHECK(good->LoadState() == nlohmann::json{{"a", 1}});   // the last good state stands
+    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("attention state: plugin raise wins until cleared", "[client_plugins]") {
