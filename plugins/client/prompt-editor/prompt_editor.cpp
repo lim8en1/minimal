@@ -560,7 +560,7 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
         // the first edit (prefix change re-derives the match). Tab still
         // completes while browsing (its branch at the top is not
         // history-gated) -- completing a recalled line is a reasonable edit.
-        // Single-line drafts only: a multi-line draft (built with Alt+Enter)
+        // Browsing starts from single-line drafts only: a multi-line draft (built with Alt+Enter)
         // has its own use for Up -- moving the cursor up a line -- and
         // recalling history over it silently discarded the draft. Falling
         // through hands the event to the wrapped Input, which already moves
@@ -576,8 +576,12 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
             return entries[static_cast<std::size_t>(*state.history_cursor - hist.FirstSeq())];
         };
         const std::uint64_t newest_seq = hist.FirstSeq() + entries.size() - 1;
+        // Already browsing, a recalled multi-line entry is history's too:
+        // gating on its '\n' left Up moving the caret and every older entry
+        // out of reach.
         if (event == Event::ArrowUp && !entries.empty() &&
-            state.content.find('\n') == std::string::npos) {
+            (state.history_cursor.has_value() ||
+             state.content.find('\n') == std::string::npos)) {
             // Entering browse mode dismisses whatever suggestion list is
             // showing (see the guard comment above). Walking OLDER while
             // already browsing keeps going from the current position.
