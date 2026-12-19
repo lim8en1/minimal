@@ -11,10 +11,12 @@
 // session neither knows (its database row deleted, its blob old) belongs to
 // no project: it still counts in "all", never in a project's total.
 //
-// LEXICAL, NOT CANONICAL. Roots are compared as the clients sent them,
-// normalised ("a/./b/" is "a/b") but never resolved: a session started
-// through a symlinked path belongs to the link's spelling. Resolving would
-// stat directories that may be long gone, on every report.
+// PHYSICAL PATHS. Both sides are compared with their symlinks resolved, as
+// far as the directory still exists (ResolveProjectRoot): a client's
+// getcwd() already names /tmp/x as /private/tmp/x on macOS, while a shell's
+// `"project": "$PWD"` or another client's root may keep the link. Each
+// distinct root is resolved once per report; a root whose directory is gone
+// compares as stored.
 
 #include <functional>
 #include <optional>
@@ -46,18 +48,26 @@ StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services)
 // lacking project_root is met.
 class ProjectScope {
 public:
-    ProjectScope(std::string root, StoredProjects stored)
-        : root_(std::move(root)), stored_(std::move(stored)) {}
+    // `root` is resolved by ResolveProjectRoot.
+    ProjectScope(std::string_view root, StoredProjects stored);
 
+    // The resolved directory the scope holds -- what a report echoes.
     const std::string& root() const { return root_; }
 
     bool Contains(const std::string& session_id, const SessionHistory& history);
 
 private:
+    bool Holds(const std::string& session_root);
+
     std::string root_;
+    std::unordered_map<std::string, bool> held_;  // per distinct session root
     StoredProjects stored_;
     std::optional<std::unordered_map<std::string, std::string>> fallback_;
 };
+
+// `root` with its symlinks resolved, as far as it exists (weakly_canonical);
+// unchanged when resolving fails.
+std::string ResolveProjectRoot(std::string_view root);
 
 // "" when `root` can scope a report, else why not -- the RPC's and the
 // command's shared check. Relative paths are refused: a server has no

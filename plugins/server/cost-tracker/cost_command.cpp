@@ -353,9 +353,9 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
     const StoredTurns stored = CollectStoredTurns(store_, &scope);
     std::ostringstream out;
     if (stored.turns.empty()) {
-        out << "no recorded cost yet under " << root << '\n';
+        out << "no recorded cost yet under " << scope.root() << '\n';
     } else {
-        out << "  project " << root << ": " << stored.sessions << " session(s)\n\n"
+        out << "  project " << scope.root() << ": " << stored.sessions << " session(s)\n\n"
             << FormatSessionTotals(Aggregate("", "", stored.turns, [this](const std::string& model) {
                    return rates_.Resolve(model);
                }));

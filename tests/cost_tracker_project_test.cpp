@@ -6,6 +6,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -185,16 +186,17 @@ TEST_CASE("/cost project sums this session's project tree, all time or by period
     harness.store.AppendTurn("c", "", root + "-other", Turn(10));    // not in it
     fixture.registry.Register(
         std::make_unique<CostCommand>(harness.store, harness.rates, FixedClock()));
+    const std::string shown = ResolveProjectRoot(root);   // reports name the physical path
 
     const auto all_time = fixture.Run("cost", {"project"});
     REQUIRE(all_time.status == Status::kOk);
-    CHECK(all_time.message.find("project " + root + ": 2 session(s)") != std::string::npos);
+    CHECK(all_time.message.find("project " + shown + ": 2 session(s)") != std::string::npos);
     CHECK(all_time.message.find("$6.0000") != std::string::npos);
     CHECK(all_time.message.find("$26.0000") == std::string::npos);
 
     const auto by_day = fixture.Run("cost", {"project", "by", "day", "2"});
     REQUIRE(by_day.status == Status::kOk);
-    CHECK(by_day.message.find("project " + root) != std::string::npos);
+    CHECK(by_day.message.find("project " + shown) != std::string::npos);
     CHECK(by_day.message.find("2026-12-18 Fri") != std::string::npos);
     CHECK(by_day.message.find("$6.0000") != std::string::npos);
 
@@ -212,4 +214,28 @@ TEST_CASE("/cost project with nothing recorded under the project says so",
     const auto result = fixture.Run("cost", {"project"});
     REQUIRE(result.status == Status::kOk);
     CHECK(result.message.find("no recorded cost yet under") != std::string::npos);
+}
+
+TEST_CASE("a project queried through a symlink matches the physical roots sessions record",
+          "[cost_tracker][project]") {
+    minimal::testing::TempDir dir;
+    const auto real = std::filesystem::weakly_canonical(dir.path()) / "repo";
+    std::filesystem::create_directories(real / "sub");
+    const auto link = dir.path() / "link";
+    std::filesystem::create_directory_symlink(real, link);
+
+    CHECK(ResolveProjectRoot(link.string()) == real.string());
+    CHECK(ResolveProjectRoot((link / "sub").string()) == (real / "sub").string());
+    // A directory that is gone resolves as far as it exists, else stays as given.
+    CHECK(ResolveProjectRoot("/no/such/dir/anywhere") == "/no/such/dir/anywhere");
+
+    ProjectScope scope(link.string(), StoredProjects{});
+    CHECK(scope.root() == real.string());
+    SessionHistory history;
+    history.project_root = (real / "sub").string();
+    CHECK(scope.Contains("s", history));
+    // A root recorded through the link matches a query by the real path.
+    ProjectScope by_real(real.string(), StoredProjects{});
+    history.project_root = (link / "sub").string();
+    CHECK(by_real.Contains("s", history));
 }
