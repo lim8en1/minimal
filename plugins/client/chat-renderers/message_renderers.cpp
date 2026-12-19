@@ -227,7 +227,7 @@ Elements RenderThinkingBlocks(const ChatRow& row, const Theme& theme, const RowR
     using namespace ftxui;
     if (ctx.collapsed) {
         return {hbox({ThinkingHeader(ctx, theme),
-                      text("  " + std::to_string(row.text.size()) + " chars") | Muted(theme)})};
+                      text("  " + std::to_string(common::CountCodePoints(row.text)) + " chars") | Muted(theme)})};
     }
     Elements blocks;
     const auto chunks = SplitTextBlocks(row.text);
