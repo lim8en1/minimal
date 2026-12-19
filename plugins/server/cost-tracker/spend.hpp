@@ -2,7 +2,8 @@
 
 // Spend by period: every stored turn, whichever session recorded it, bucketed
 // by LOCAL calendar hour / day / ISO week (Monday first) / month. The `spend`
-// method and `/cost by` both render a SpendReport.
+// method and `/cost by` both render a SpendReport. A ProjectScope narrows it
+// to the sessions of one directory tree (project_scope.hpp).
 //
 // PURE BY INJECTION. The clock and the zone are parameters (SpendClock), so
 // the tests pin "now" and a fixed UTC offset; production passes the system
@@ -33,6 +34,7 @@
 
 #include "cost_model.hpp"
 #include "cost_store.hpp"
+#include "project_scope.hpp"
 
 namespace minimal::cost_tracker {
 
@@ -84,6 +86,8 @@ struct SpendReport {
     std::vector<std::pair<SpendPeriod, SpendBucket>> current;
     // Stored sessions whose blob could not be read: their turns are missing.
     int skipped_sessions = 0;
+    // The project directory the report is scoped to; "" = every session.
+    std::string project;
 };
 
 // Turns outside the window (older, or stamped in the future) are left out.
@@ -91,25 +95,33 @@ SpendReport AggregateSpend(const std::vector<TurnRecord>& turns, SpendPeriod per
                            std::int64_t now_unix_ms, const UtcOffset& utc_offset,
                            const RateResolver& resolve);
 
-// Every stored turn of every session, plus how many blobs were unreadable
-// (skipped and logged -- the "list" and /cost all rule).
-std::vector<TurnRecord> AllStoredTurns(const CostStore& store, int& skipped_sessions);
+// Every stored turn of every session `scope` holds (null: every session),
+// how many sessions contributed, and how many blobs were unreadable --
+// skipped and logged, the "list" and /cost all rule. An unreadable blob's
+// project is unknowable, so it counts as skipped under any scope.
+struct StoredTurns {
+    std::vector<TurnRecord> turns;
+    int sessions = 0;
+    int skipped_sessions = 0;
+};
+StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope = nullptr);
 
-// AllStoredTurns + AggregateSpend: what `spend` and `/cost by` answer.
+// CollectStoredTurns + AggregateSpend: what `spend` and `/cost by` answer.
 SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
-                             int count, const SpendClock& clock);
+                             int count, const SpendClock& clock, ProjectScope* scope = nullptr);
 
 // BuildSpendReport for a POLLED caller: the open spend panel asks every few
 // seconds, and each build reads and decodes every stored session. A report
 // depends only on the stored histories, the rates, the request, and the
 // local hour `now` falls in (every bucket edge, day/week/month included, is
 // a local hour start), so it is rebuilt only when one of those moves -- in
-// practice once per completed turn, not once per poll. One entry: a panel
-// shows one period at a time.
+// practice once per completed turn, not once per poll. A project scope is
+// part of the request: its resolved directory is in the key. One entry: a
+// panel shows one period and one scope at a time.
 class SpendReportCache {
 public:
     SpendReport Get(const CostStore& store, const RateTable& rates, SpendPeriod period, int count,
-                    const SpendClock& clock);
+                    const SpendClock& clock, ProjectScope* scope = nullptr);
 
 private:
     struct Key {
@@ -118,6 +130,7 @@ private:
         std::uint64_t history_generation = 0;
         std::uint64_t rates_generation = 0;
         std::int64_t hour_start_unix_ms = 0;
+        std::string project;  // the scope's resolved root; "" = every session
         bool operator==(const Key&) const = default;
     };
 

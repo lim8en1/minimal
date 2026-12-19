@@ -10,6 +10,7 @@ namespace minimal::cost_tracker {
 namespace {
 
 constexpr const char* kParentKey = "parent_session_id";
+constexpr const char* kProjectKey = "project_root";
 constexpr const char* kTurnsKey = "turns";
 
 constexpr const char* kModelKey = "model";
@@ -29,6 +30,24 @@ nlohmann::json ParseOrThrow(std::string_view json, const std::string& session_id
         throw std::runtime_error("cost-tracker: stored history for session " + session_id +
                                  " is not valid JSON: " + error.what());
     }
+}
+
+// The blob's session-level fields. Both TOLERANT of absence: blobs written
+// before project_root existed decode with it empty (project_scope.hpp fills
+// the gap from the session database).
+SessionHistory DecodeHistory(const nlohmann::json& document, const std::string& session_id) {
+    if (!document.is_object()) {
+        throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                 " is not an object");
+    }
+    SessionHistory history;
+    if (const auto it = document.find(kParentKey); it != document.end() && it->is_string()) {
+        history.parent_session_id = it->get<std::string>();
+    }
+    if (const auto it = document.find(kProjectKey); it != document.end() && it->is_string()) {
+        history.project_root = it->get<std::string>();
+    }
+    return history;
 }
 
 nlohmann::json EncodeTurn(const TurnRecord& turn) {
@@ -89,7 +108,7 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
 CostStore::CostStore(plugins::PluginStorage* storage) : storage_(storage) {}
 
 void CostStore::AppendTurn(const std::string& session_id, const std::string& parent_session_id,
-                           const TurnRecord& turn) {
+                           const std::string& project_root, const TurnRecord& turn) {
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
     if (session_id.empty()) {
         // An empty id would store under the degenerate key "session:" --
@@ -97,25 +116,16 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
         // forgot its id. Same guard checklist_store applies.
         throw std::runtime_error("cost-tracker: no session to record the turn under");
     }
-    SessionHistory history;
-    if (const auto existing = storage_->Get(kStorageNamespace, kSessionKeyPrefix + session_id)) {
-        const nlohmann::json document = ParseOrThrow(*existing, session_id);
-        if (!document.is_object()) {
-            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
-                                     " is not an object");
-        }
-        if (const auto it = document.find(kParentKey); it != document.end() && it->is_string()) {
-            history.parent_session_id = it->get<std::string>();
-        }
-        if (const auto it = document.find(kTurnsKey); it != document.end() && it->is_array()) {
-            for (const auto& entry : *it) history.turns.push_back(DecodeTurn(entry, session_id));
-        }
-    }
-    // The first recorded turn pins the parent: subagent attribution is a
-    // property of the session, and SessionInfo repeats it identically on
-    // every later OnTurnCompleted anyway.
+    SessionHistory history = Load(session_id);
+    // The first recorded turn pins the parent and the project: both are
+    // properties of the session, and SessionInfo repeats them identically on
+    // every later OnTurnCompleted anyway. A blob from before project_root
+    // existed gains it on its next turn.
     if (history.parent_session_id.empty() && !parent_session_id.empty()) {
         history.parent_session_id = parent_session_id;
+    }
+    if (history.project_root.empty() && !project_root.empty()) {
+        history.project_root = project_root;
     }
     history.turns.push_back(turn);
     Save(session_id, history);
@@ -125,6 +135,7 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
     nlohmann::json document = nlohmann::json::object();
     document[kParentKey] = history.parent_session_id;
+    document[kProjectKey] = history.project_root;
     nlohmann::json turns = nlohmann::json::array();
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
     document[kTurnsKey] = std::move(turns);
@@ -137,14 +148,7 @@ SessionHistory CostStore::Load(const std::string& session_id) const {
     const auto existing = storage_->Get(kStorageNamespace, kSessionKeyPrefix + session_id);
     if (!existing) return {};
     const nlohmann::json document = ParseOrThrow(*existing, session_id);
-    if (!document.is_object()) {
-        throw std::runtime_error("cost-tracker: stored history for session " + session_id +
-                                 " is not an object");
-    }
-    SessionHistory history;
-    if (const auto it = document.find(kParentKey); it != document.end() && it->is_string()) {
-        history.parent_session_id = it->get<std::string>();
-    }
+    SessionHistory history = DecodeHistory(document, session_id);
     if (const auto it = document.find(kTurnsKey); it != document.end() && it->is_array()) {
         for (const auto& entry : *it) history.turns.push_back(DecodeTurn(entry, session_id));
     }

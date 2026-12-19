@@ -3,6 +3,9 @@
 // /cost -- token usage and estimated cost for this session, or a one-line
 // summary per session with "/cost all", or every session's spend by local
 // hour / day / ISO week / month with "/cost by <period> [N]" (spend.hpp).
+// "/cost project" narrows to the sessions started in this session's project
+// directory or under it -- all-time by model, or "/cost project by ..." per
+// period (project_scope.hpp).
 //
 // A HarnessCommand, ReadOnly: it touches no conversation state, so it may run
 // beside a live turn (on the RPC layer's command pool). It reads the same
@@ -11,10 +14,13 @@
 // tools-bash/checklist "a plugin owns the commands that touch its state"
 // shape, minus the tool.
 
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "cost_model.hpp"
 #include "cost_store.hpp"
+#include "project_scope.hpp"
 #include "spend.hpp"
 #include "minimal/commands/command.hpp"
 
@@ -28,15 +34,18 @@ std::string FormatSpend(const SpendReport& report);
 
 class CostCommand : public commands::Command {
 public:
-    CostCommand(CostStore& store, RateTable& rates, SpendClock clock = SpendClock::System())
-        : store_(store), rates_(rates), clock_(std::move(clock)) {}
+    CostCommand(CostStore& store, RateTable& rates, SpendClock clock = SpendClock::System(),
+                StoredProjects stored_projects = {})
+        : store_(store), rates_(rates), clock_(std::move(clock)),
+          stored_projects_(std::move(stored_projects)) {}
 
     std::string_view Name() const override { return "cost"; }
     std::string_view Summary() const override {
-        return "show token usage and estimated cost (this session, `all`, or `by` period)";
+        return "show token usage and estimated cost (this session, `all`, this `project`, or "
+               "`by` period)";
     }
     std::string_view Usage() const override {
-        return "/cost [all | by hour|day|week|month [N]]";
+        return "/cost [all | [project] by hour|day|week|month [N] | project]";
     }
     bool ReadOnly() const override { return true; }
 
@@ -44,11 +53,16 @@ public:
                                     const commands::CommandArgs& args) override;
 
 private:
-    commands::CommandResult ExecuteBy(const commands::CommandArgs& args);
+    // `positional` starts at "by"; a null scope reports every session.
+    commands::CommandResult ExecuteBy(const std::vector<std::string>& positional,
+                                      ProjectScope* scope);
+    commands::CommandResult ExecuteProject(commands::CommandContext& context,
+                                           const std::vector<std::string>& positional);
 
     CostStore& store_;
     RateTable& rates_;
     SpendClock clock_;
+    StoredProjects stored_projects_;  // old blobs' projects
 };
 
 }  // namespace minimal::cost_tracker

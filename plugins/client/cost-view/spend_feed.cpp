@@ -16,7 +16,8 @@ constexpr char kMethod[] = "spend";
 
 }  // namespace
 
-SpendFeed::SpendFeed(plugins::ClientApi* api, Timing timing) : api_(api), timing_(timing) {
+SpendFeed::SpendFeed(plugins::ClientApi* api, Timing timing)
+    : api_(api), project_(api != nullptr ? api->ProjectRoot() : std::string()), timing_(timing) {
     // Constructor BODY, not an initializer -- see background_poller.hpp.
     Start([this] { RunLoop(); });
 }
@@ -26,16 +27,21 @@ SpendFeed::~SpendFeed() {
     Stop();
 }
 
-SpendFeed::View SpendFeed::Get(SpendPeriod period) const {
+SpendFeed::View SpendFeed::Get(SpendKey key) const {
+    if (key.scope == SpendScope::kProject && project_.empty()) {
+        View none;
+        none.failed = true;
+        return none;
+    }
     const auto now = std::chrono::steady_clock::now();
     bool wake = false;
     View view;
     {
         std::lock_guard<std::mutex> lock(mtx_);
-        Entry& entry = cache_[period];
+        Entry& entry = cache_[key];
         const bool due = now >= entry.due;
         if (due && !in_flight_ && api_ != nullptr) {
-            requested_ = period;
+            requested_ = key;
             in_flight_ = true;
             wake = true;
         }
@@ -51,7 +57,7 @@ SpendFeed::View SpendFeed::Get(SpendPeriod period) const {
 
 void SpendFeed::Refresh() const {
     std::lock_guard<std::mutex> lock(mtx_);
-    for (auto& [period, entry] : cache_) entry.due = {};
+    for (auto& [key, entry] : cache_) entry.due = {};
 }
 
 void SpendFeed::RunLoop() {
@@ -60,13 +66,13 @@ void SpendFeed::RunLoop() {
     for (;;) {
         cv_.wait(lock, [this] { return stop_ || requested_.has_value(); });
         if (stop_) return;
-        const SpendPeriod period = *requested_;
+        const SpendKey key = *requested_;
         requested_.reset();
         lock.unlock();
-        auto snapshot = Fetch(period);
+        auto snapshot = Fetch(key);
         lock.lock();
         if (stop_) return;
-        Entry& entry = cache_[period];
+        Entry& entry = cache_[key];
         const auto now = std::chrono::steady_clock::now();
         if (snapshot != nullptr) {
             entry.snapshot = std::move(snapshot);
@@ -91,8 +97,9 @@ void SpendFeed::RunLoop() {
     }
 }
 
-std::shared_ptr<const SpendSnapshot> SpendFeed::Fetch(SpendPeriod period) const {
-    const nlohmann::json payload{{"by", SpendPeriodName(period)}};
+std::shared_ptr<const SpendSnapshot> SpendFeed::Fetch(SpendKey key) const {
+    nlohmann::json payload{{"by", SpendPeriodName(key.period)}};
+    if (key.scope == SpendScope::kProject) payload["project"] = project_;
     const auto response = api_->PluginCall(kPluginName, kMethod, payload.dump());
     if (!response.has_value()) return nullptr;   // refused, no such method, or transport
     auto snapshot = ParseSpend(*response);

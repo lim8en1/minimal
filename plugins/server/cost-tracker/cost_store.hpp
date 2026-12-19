@@ -6,10 +6,12 @@
 // ABI surface).
 //
 // SHAPE. One blob per session, key "sessions/<session_id>", value JSON:
-//   {"parent_session_id": "...", "turns": [{"model", "at", "in", "out",
-//    "cr", "cw", "reported", "fs", "ls"}, ...]}
+//   {"parent_session_id": "...", "project_root": "...", "turns": [{"model",
+//    "at", "in", "out", "cr", "cw", "reported", "fs", "ls"}, ...]}
 // "fs"/"ls" are the turn's transcript seq bounds; blobs written before they
 // existed lack them and decode with the -1 sentinel (never re-cut on rewind).
+// "project_root" is the session's project directory, pinned by the first
+// write like the parent; blobs older than it decode with it empty.
 // One blob (not one row per turn) because the only readers are /cost and the
 // .rpc service, both of which want the whole session anyway, and the write
 // path is turn-granularity (seconds apart), so read-modify-write under
@@ -43,6 +45,7 @@ namespace minimal::cost_tracker {
 
 struct SessionHistory {
     std::string parent_session_id;
+    std::string project_root;  // "" when the blob predates it
     std::vector<TurnRecord> turns;
 };
 
@@ -55,9 +58,10 @@ public:
 
     // Throws std::runtime_error on I/O failure or a corrupt stored blob.
     void AppendTurn(const std::string& session_id, const std::string& parent_session_id,
-                    const TurnRecord& turn);
+                    const std::string& project_root, const TurnRecord& turn);
 
-    // Empty turns (and empty parent) when the session has none recorded.
+    // Empty turns (and empty parent and project) when the session has none
+    // recorded.
     SessionHistory Load(const std::string& session_id) const;
 
     // Overwrites the session's blob wholesale -- the OnSessionRewound rollback

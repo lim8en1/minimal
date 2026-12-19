@@ -218,9 +218,9 @@ TEST_CASE("aggregation fills buckets, keeps empty ones, and never prices the unp
 TEST_CASE("the report spans every session; a subagent's turns count once",
           "[cost_tracker][spend]") {
     Harness harness;
-    harness.store.AppendTurn("root", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
-    harness.store.AppendTurn("child", "root", TurnAt(Utc(2026, 12, 18, 10), "m1", 500'000, 0));
-    harness.store.AppendTurn("other", "", TurnAt(Utc(2026, 12, 17, 10), "m1", 500'000, 0));
+    harness.store.AppendTurn("root", "", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
+    harness.store.AppendTurn("child", "root", "", TurnAt(Utc(2026, 12, 18, 10), "m1", 500'000, 0));
+    harness.store.AppendTurn("other", "", "", TurnAt(Utc(2026, 12, 17, 10), "m1", 500'000, 0));
     harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "broken", "{nope");
 
     const auto report =
@@ -236,8 +236,8 @@ TEST_CASE("the report spans every session; a subagent's turns count once",
 TEST_CASE("the endpoint's spend method answers JSON, text, and refuses bad requests",
           "[cost_tracker][spend][rpc]") {
     Harness harness;
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 10), "mystery", 5, 5));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 10), "mystery", 5, 5));
     CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
                            harness.index, FixedClock(kNow));
 
@@ -288,7 +288,7 @@ TEST_CASE("the spend cache rebuilds on a stored turn, a rates change, a new hour
           "request -- not per poll",
           "[cost_tracker][spend]") {
     Harness harness;
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
     std::int64_t now = kNow;
     const SpendClock clock{[&now] { return now; }, FixedUtcOffset(seconds{0})};
     SpendReportCache cache;
@@ -301,28 +301,28 @@ TEST_CASE("the spend cache rebuilds on a stored turn, a rates change, a new hour
     // storage) bumps no generation, so it is unseen: the poll was served
     // from the cache, not from a fresh read.
     CostStore behind_its_back{&harness.storage};
-    behind_its_back.AppendTurn("s2", "", TurnAt(Utc(2026, 12, 18, 10), "m1", 1'000'000, 0));
+    behind_its_back.AppendTurn("s2", "", "", TurnAt(Utc(2026, 12, 18, 10), "m1", 1'000'000, 0));
     CHECK(window().total_turns == 1);
 
     now = Utc(2026, 12, 18, 15);  // the local hour turned
     CHECK(window().total_turns == 2);
 
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 14), "m1", 1'000'000, 0));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 14), "m1", 1'000'000, 0));
     CHECK(window().total_turns == 3);
     CHECK(window().total_cost == 6.0);
 
     harness.rates.SetConfigRates(nlohmann::json::parse(R"({"m1": {"input": 4.0, "output": 8.0}})"));
     CHECK(window().total_cost == 12.0);
 
-    behind_its_back.AppendTurn("s2", "", TurnAt(Utc(2026, 12, 18, 11), "m1", 1'000'000, 0));
+    behind_its_back.AppendTurn("s2", "", "", TurnAt(Utc(2026, 12, 18, 11), "m1", 1'000'000, 0));
     CHECK(window(2).total_turns == 4);  // a different window is a fresh build
 }
 
 TEST_CASE("/cost by renders the period table, the window by model, and refuses bad forms",
           "[cost_tracker][spend][commands]") {
     Harness harness;
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 16, 9), "m1", 1'000'000, 0));
-    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 9), "mystery", 5, 5));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 16, 9), "m1", 1'000'000, 0));
+    harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 9), "mystery", 5, 5));
     testing::CommandFixture fixture;
     fixture.registry.Register(
         std::make_unique<CostCommand>(harness.store, harness.rates, FixedClock(kNow)));

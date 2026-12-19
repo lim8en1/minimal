@@ -6,7 +6,8 @@
 //     total, so a live UI can show usage MID-turn -- subagent runs included
 //     -- without waiting for the turn to end;
 //   - /cost renders a session's (or every session's) totals as text, and
-//     every session's spend by local period with `/cost by` (spend.hpp);
+//     every session's spend by local period with `/cost by` (spend.hpp),
+//     either narrowed to one project tree with `/cost project`;
 //   - "cost-tracker.tracking" exposes read-only totals to other server-side
 //     plugins through the §2.2 service channel;
 //   - "cost-tracker.rpc" serves the same state as JSON over the generic
@@ -56,6 +57,7 @@
 #include "cost_tracking_service.hpp"
 #include "cost_tracking_service_impl.hpp"
 #include "endpoint.hpp"
+#include "project_scope.hpp"
 #include "in_flight.hpp"
 #include "rates_refresh.hpp"
 #include "rpc_service.hpp"
@@ -174,7 +176,9 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
     }
     if (!SharedRpc()) {
         SharedRpc() = std::make_shared<minimal::cost_tracker::CostRpcService>(
-            *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex());
+            *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex(),
+            minimal::cost_tracker::SpendClock::System(),
+            minimal::cost_tracker::SessionDatabaseProjects(context.services));
     }
     if (!SharedHub()) {
         SharedHub() = std::make_shared<minimal::cost_tracker::TotalsHub>(
@@ -223,7 +227,8 @@ void minimal_plugin_register_commands(
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
     registry.Register(std::make_unique<minimal::cost_tracker::CostCommand>(
-        *SharedStore(), *SharedRates()));
+        *SharedStore(), *SharedRates(), minimal::cost_tracker::SpendClock::System(),
+        minimal::cost_tracker::SessionDatabaseProjects(context.services)));
 }
 
 void minimal_plugin_register_session_observer(
