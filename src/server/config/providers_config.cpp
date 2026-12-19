@@ -306,7 +306,10 @@ namespace {
 // the app's set with no header to withdraw one -- every category sent here is
 // permanent, so add one only deliberately.
 constexpr const char* kAppAttributionTitle = "minimal";
-constexpr const char* kAppAttributionReferer = "https://github.com/lim8en1/minimal";
+// The project site, not the repository: the referer is the app's identity, and
+// OpenRouter shows the referer site's favicon as the app's icon -- github.com's
+// could never be the project's own.
+constexpr const char* kAppAttributionReferer = "https://lim8en1.github.io/minimal/";
 constexpr const char* kAppAttributionCategories = "cli-agent,personal-agent";
 
 // HTTP header names are case-insensitive (RFC 9110 §5.1): an operator's

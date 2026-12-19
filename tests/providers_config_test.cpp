@@ -1133,7 +1133,7 @@ TEST_CASE("openrouter_app_id synthesizes the attribution headers on every reques
     const std::map<std::string, std::string> headers(model->provider.headers.begin(),
                                                      model->provider.headers.end());
     CHECK(headers == std::map<std::string, std::string>{
-                         {"HTTP-Referer", "https://github.com/lim8en1/minimal"},
+                         {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
                          {"X-OpenRouter-Title", "minimal"},
                          {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
                      });
@@ -1169,7 +1169,7 @@ TEST_CASE("explicit headers win over the openrouter_app_id synthesis, per name",
                                                          model->provider.headers.end());
         CHECK(headers == std::map<std::string, std::string>{
                              {title_name, "my-own-app"},
-                             {"HTTP-Referer", "https://github.com/lim8en1/minimal"},
+                             {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
                              {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
                          });
     }
