@@ -33,7 +33,7 @@ minimal/
                                   #   session-titler (shipped disabled -- see naming),
                                   #   cost-tracker, tool-ask, memory (see its own
                                   #   README)
-    client/                       # logo (the ASCII-banner start view)
+    client/                       # logo (the start-view banner)
   bundled/                    # non-code assets that ship WITH the binary
     prompts/{compression,subagent}.md  # all of it copied into the config dir by
     agents/{build,explore,general,plan,review}.md

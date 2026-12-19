@@ -34,7 +34,7 @@
 add_subdirectory(server)
 
 # plugins/client/ -- the logo plugin is the first bundled client plugin (the
-# ASCII-banner start view; deliberately the thinnest possible real plugin).
+# start-view banner; deliberately the thinnest possible real plugin).
 # E5 proved the host with test fixtures (tests/fixtures/client-*), which use
 # minimal_add_client_fixture_plugin. The subtree exists so a bundled client
 # plugin lands here the same way a server plugin lands in plugins/server/.

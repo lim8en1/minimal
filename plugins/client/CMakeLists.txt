@@ -7,7 +7,7 @@
 # without (chat-view, prompt-editor, ui-kit, consent-prompts); the rest add
 # views, segments and renderers.
 #
-# logo: the ASCII-banner start view -- deliberately the thinnest real plugin,
+# logo: the start-view banner -- deliberately the thinnest real plugin,
 # a reference shape as much as a feature.
 
 add_subdirectory(logo)

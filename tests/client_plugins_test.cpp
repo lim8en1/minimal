@@ -1284,12 +1284,14 @@ TEST_CASE("host seams survive the load: a plugin raises attention AFTER LoadAll"
 // The FIRST bundled client plugin, loaded as a real artifact: proves the
 // start-view seam end to end through dlopen, and pins the contract the TUI
 // relies on (a start view renders for BOTH the app-level empty state and a
-// session, and -- regenerate_per_session being the default -- two sessions do
-// not share one banner).
+// session, and -- with block styles and regenerate_per_session being the
+// default -- two sessions do not share one banner). The terminal width here
+// is whatever the test runs in; logo_view_test drives chosen widths.
 TEST_CASE("the bundled logo plugin loads through the real loader and renders art",
           "[client_plugins][logo]") {
     const auto fixtures = LoadedFixtures::Load({PluginCandidate{
-        MINIMAL_LOGO_PLUGIN, Provenance::Bundled, /*enabled=*/true, {}}});
+        MINIMAL_LOGO_PLUGIN, Provenance::Bundled, /*enabled=*/true,
+        {{"styles", {"blocks", "runes", "digits", "hex", "noise"}}}}});
     REQUIRE(fixtures->records.size() == 1);
     const auto& record = fixtures->records.front();
     REQUIRE(record.ok());
@@ -1479,6 +1481,27 @@ TEST_CASE("with no markdown plugin, markdown reads as plain text", "[client_plug
     CHECK(claimed.holder() == "markdown-md4c");
 }
 
+// Unconfigured, the banner is the fixed wordmark: every session shows the
+// same one -- art or, on a narrow terminal, its `# minimal_` fallback.
+TEST_CASE("the bundled logo plugin draws the wordmark by default", "[client_plugins][logo]") {
+    const auto fixtures = LoadedFixtures::Load({PluginCandidate{
+        MINIMAL_LOGO_PLUGIN, Provenance::Bundled, /*enabled=*/true, {}}});
+    REQUIRE(fixtures->records.size() == 1);
+    REQUIRE(fixtures->records.front().ok());
+    const auto* view = fixtures->registries.start_views.Find("logo.banner");
+    REQUIRE(view != nullptr);
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+
+    const auto first = ToText(view->Render("session-1", theme));
+    // A braille cell (U+2800 block, "\xE2\xA0".."\xE2\xA3") or the fallback.
+    const bool braille = first.find("\xE2\xA0") != std::string::npos ||
+                         first.find("\xE2\xA1") != std::string::npos ||
+                         first.find("\xE2\xA2") != std::string::npos ||
+                         first.find("\xE2\xA3") != std::string::npos;
+    CHECK((braille || first.find("# minimal_") != std::string::npos));
+    CHECK(ToText(view->Render("session-2", theme)) == first);
+}
+
 // regenerate_per_session=false must share one banner across every session
 // EVEN WHEN the app-level empty state (session id "") is never rendered --
 // that used to be the only path that populated the shared cache slot, so a
@@ -1488,7 +1511,9 @@ TEST_CASE("the bundled logo plugin shares one banner when regenerate_per_session
           "[client_plugins][logo]") {
     const auto fixtures = LoadedFixtures::Load({PluginCandidate{
         MINIMAL_LOGO_PLUGIN, Provenance::Bundled, /*enabled=*/true,
-        {{"regenerate_per_session", false}}}});
+        // Block styles: the default wordmark would be shared regardless.
+        {{"regenerate_per_session", false},
+         {"styles", {"blocks", "runes", "digits", "hex", "noise"}}}}});
     REQUIRE(fixtures->records.size() == 1);
     REQUIRE(fixtures->records.front().ok());
 
