@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
@@ -775,6 +776,52 @@ TEST_CASE("a concurrent duplicate construction is refused before any side effect
     CHECK(fixture.registry->Find(row.session_id) != nullptr);
     // The winner's own resume repair landed exactly once.
     CHECK(fixture.db->LoadMessages(row.session_id).size() == 3);
+}
+
+TEST_CASE("a session's id stays claimed until its teardown has finished",
+          "[session_registry][resume][invariant]") {
+    // Terminate and the reaper used to drop the id from the map BEFORE the
+    // worker was joined, so a resume in that window built a second live
+    // Session on the transcript the first one was still unwinding over. The
+    // teardown parks here in its completion hook -- inside Session::Terminate,
+    // after the id left the map -- making the window observable.
+    const bool reaped = GENERATE(false, true);
+    RegistryFixture fixture(reaped ? 200ms : std::chrono::milliseconds(std::chrono::seconds(60)));
+    fixture.config.WriteDefaults();
+    fixture.Build();
+
+    std::promise<void> teardown_entered;
+    std::promise<void> teardown_release;
+    auto release = teardown_release.get_future().share();
+    auto params = Params("s1");
+    params.on_turn_finished = [&teardown_entered, release](const agent::TurnResult&) {
+        teardown_entered.set_value();
+        release.wait();
+    };
+    auto session = fixture.registry->Create(std::move(params));
+
+    // Never attached: with the short guard the reaper collects it; otherwise
+    // it is terminated explicitly.
+    std::thread terminator;
+    if (!reaped) terminator = std::thread([&] { fixture.registry->Terminate("s1"); });
+    REQUIRE(teardown_entered.get_future().wait_for(5s) == std::future_status::ready);
+
+    CHECK(fixture.registry->Find("s1") == nullptr);
+    CHECK_THROWS_AS(fixture.registry->Create(Params("s1")), agent::SessionAlreadyOpen);
+
+    teardown_release.set_value();
+    if (terminator.joinable()) terminator.join();
+    // Released once the teardown returned: the id opens again.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    std::shared_ptr<agent::Session> reopened;
+    while (reopened == nullptr && std::chrono::steady_clock::now() < deadline) {
+        try {
+            reopened = fixture.registry->Create(Params("s1"));
+        } catch (const agent::SessionAlreadyOpen&) {
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    CHECK(reopened != nullptr);
 }
 
 // --- Subagents -------------------------------------------------------------

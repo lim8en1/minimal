@@ -579,11 +579,19 @@ void SessionRegistry::Terminate(const std::string& session_id) {
         // this, subs_ only ever shrank on a resume, so a session that
         // terminates normally leaked its entry for the life of the process.
         if (signal_router_ != nullptr) signal_router_->Unsubscribe(session_id);
+        reserved_.insert(session_id);
     }
     // Terminate() joins the worker, so it runs OUTSIDE the lock: a worker
     // blocked on a permission prompt takes a moment to unwind, and holding the
     // registry lock through that would stall every other session's lookups.
+    TerminateReserved(session);
+}
+
+void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session) {
     session->Terminate();
+    std::lock_guard<std::mutex> lock(mutex_);
+    reserved_.erase(session->info().session_id);
+    reservations_cv_.notify_all();
 }
 
 bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
@@ -603,16 +611,10 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
         quiescent_since_.erase(session_id);
         idle_marks_.erase(session_id);
         if (signal_router_ != nullptr) signal_router_->Unsubscribe(session_id);
-        // Held until the old Session is fully stopped: a concurrent resume
-        // must not build a second Session on the transcript while this one's
-        // worker is still unwinding.
         reserved_.insert(session_id);
     }
     logger_.info("session {}: detached and idle; closing it for resume", session_id);
-    session->Terminate();
-    std::lock_guard<std::mutex> lock(mutex_);
-    reserved_.erase(session_id);
-    reservations_cv_.notify_all();
+    TerminateReserved(session);
     return true;
 }
 
@@ -716,6 +718,7 @@ void SessionRegistry::ReapOnce() {
             quiescent_since_.erase(it->first);
             idle_marks_.erase(it->first);
             if (signal_router_ != nullptr) signal_router_->Unsubscribe(it->first);
+            reserved_.insert(it->first);
             it = sessions_.erase(it);
         };
         for (auto it = sessions_.begin(); it != sessions_.end();) {
@@ -772,7 +775,7 @@ void SessionRegistry::ReapOnce() {
         }
     }
     for (const auto& message : logs) logger_.warn("{}", message);
-    for (auto& session : doomed) session->Terminate();
+    for (auto& session : doomed) TerminateReserved(session);
     // Outside the lock like the rest; the sink never blocks, and refuses only
     // a session terminating meanwhile, which says so with its own event.
     for (auto& session : settled) session->EmitEvent(SessionEvent{SessionIdle{}});

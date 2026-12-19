@@ -256,6 +256,10 @@ private:
     // hold mutex_: ChildCount() would relock a non-recursive mutex on the
     // same thread and deadlock.
     std::size_t ChildCountLocked(const std::string& parent_id) const;
+    // Stops a session already moved out of sessions_ into reserved_ (under
+    // mutex_), then releases the id. Called without the lock: Terminate()
+    // joins the worker.
+    void TerminateReserved(const std::shared_ptr<Session>& session);
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
     // Split out of one ~250-line function; CreateResolved is now the ~15-line
@@ -333,7 +337,10 @@ private:
     // construction -- after the resume transcript load, the torn-tail repair
     // append, and the worker start -- so two concurrent resumes both did the
     // full work before the loser was refused. A reservation under the same
-    // mutex makes the refusal the FIRST thing that happens.
+    // mutex makes the refusal the FIRST thing that happens. A session leaving
+    // the map (Terminate, the reaper, ReleaseForResume) holds its id here too
+    // until its worker is joined: the old Session may still append to the
+    // transcript while it unwinds, so a resume must not build a second one.
     std::unordered_set<std::string> reserved_;
     // Set by TerminateAll, never cleared: the registry admits no new session.
     bool closed_ = false;
