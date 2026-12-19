@@ -385,8 +385,10 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/mcp_command.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/mcp/mcp_plugin_endpoint.cpp"
     mcp_plugin_test.cpp
-    # The client half of the pair: the picker's pure row model.
+    # The client half of the pair: the picker's row model, and the picker
+    # itself over a fake endpoint.
     "${CMAKE_SOURCE_DIR}/plugins/client/mcp-view/mcp_picker_model.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/mcp-view/mcp_picker.cpp"
     # config-view: its feed and component, over a fake endpoint.
     "${CMAKE_SOURCE_DIR}/plugins/client/config-view/config_view.cpp"
     schema_form_test.cpp
