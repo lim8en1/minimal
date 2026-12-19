@@ -286,6 +286,34 @@ TEST_CASE("a rewind resets the gap and bumps the fetch, leaving prompts, tools a
     CHECK(state.NewestScrollbackSeq() == 4);
 }
 
+TEST_CASE("a rewind that cuts the evicted rows clears the trimmed marker",
+          "[session_state][invariants]") {
+    const auto trimmed_window = [](SessionState& state) {
+        state.SetBounds(3, minimal::client::kDefaultToolOutputBufferBytes);
+        state.ApplyScrollbackPage(Page({{6}, {5}, {4}}, /*has_more=*/true));
+        state.ApplyScrollbackPage(Page({{3}, {2}}, /*has_more=*/true));   // evicts 6, 5
+        REQUIRE(state.TakeSnapshot().scrollback_trimmed);
+    };
+    SECTION("the cut reaches into the window: everything evicted is gone") {
+        SessionState state("s");
+        trimmed_window(state);
+        state.OnSessionRewound(/*truncated_to_seq=*/3, /*active_last_seq=*/2);
+        CHECK_FALSE(state.TakeSnapshot().scrollback_trimmed);
+    }
+    SECTION("a redo clears the window") {
+        SessionState state("s");
+        trimmed_window(state);
+        state.OnSessionRewound(/*truncated_to_seq=*/-1, /*active_last_seq=*/6);
+        CHECK_FALSE(state.TakeSnapshot().scrollback_trimmed);
+    }
+    SECTION("an evicted row survives the cut: still marked") {
+        SessionState state("s");
+        trimmed_window(state);
+        state.OnSessionRewound(/*truncated_to_seq=*/6, /*active_last_seq=*/5);
+        CHECK(state.TakeSnapshot().scrollback_trimmed);
+    }
+}
+
 TEST_CASE("a resync bumps both counters and keeps the pending prompt",
           "[session_state][invariants]") {
     SessionState state("s");
