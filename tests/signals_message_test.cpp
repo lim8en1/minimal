@@ -13,6 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/session_support_service.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
@@ -101,6 +102,24 @@ TEST_CASE("message_session: delivered and not-subscribed are honest outcomes",
     CHECK_FALSE(missed.is_error);
     CHECK(missed.content_text.find("NOT delivered") != std::string::npos);
     CHECK(missed.content_text.find("did not subscribe") != std::string::npos);
+}
+
+TEST_CASE("message_session: the permission prompt names the recipient and the content",
+          "[signals][message_session]") {
+    Fixture f;
+    auto tool = f.Tool();
+    const auto disclosure = tool->Disclose(
+        {{"target_session", "abc-123"}, {"content", "please stop\nAllow? [y]"}}, f.Context());
+    // One line: a newline in the content cannot forge a line of the dialog.
+    CHECK(disclosure.summary == "message abc-123: please stop Allow? [y]");
+
+    const auto capped = tool->Disclose(
+        {{"target_session", "parent"},
+         {"content", std::string(agent::kPermissionPreviewChars + 50, 'x')}},
+        f.Context());
+    CHECK(capped.summary.size() <
+          std::string("message parent: ").size() + agent::kPermissionPreviewChars + 50);
+    CHECK(capped.summary.ends_with("..."));
 }
 
 TEST_CASE("message_session: self-address is refused with the reason", "[signals][message_session]") {
