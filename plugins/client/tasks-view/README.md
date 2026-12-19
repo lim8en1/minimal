@@ -2,7 +2,8 @@
 
 The client-side UI for the [tasks](../../server/tasks/) server plugin: the
 session's background tasks (detached or alt+b-moved `bash` commands, async
-`python_exec` requests), on two surfaces over one fetch path.
+`python_exec` requests, non-blocking subagents), on two surfaces over one
+fetch path.
 
 ## What it provides
 
