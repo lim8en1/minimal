@@ -5,7 +5,8 @@
 // over the mcp plugin's endpoint ("mcp.endpoint": `list`, `set_enabled`);
 // Enter on a row toggles that server's enabled flag live, then re-fetches so
 // the list shows the server's actual post-toggle status rather than an
-// optimistic local flip. Escape is the host's (it closes every plugin modal).
+// optimistic local flip. Escape closes the view, but clears a typed filter
+// first.
 //
 // Every PluginCall runs on the view's own worker thread -- the UI thread
 // never blocks on the server. OnShow queues a fresh fetch; the component
@@ -51,6 +52,10 @@ public:
     std::uint64_t generation() const;
     std::vector<McpServerStatus> snapshot() const;
     std::string status() const;  // "" | "loading" | an error line
+    // The server a toggle is in flight for ("" = none), and why the last
+    // toggle failed ("" = it did not).
+    std::string pending() const;
+    std::string action_error() const;
 
 private:
     void Post(std::function<void()> task);
@@ -66,6 +71,8 @@ private:
     std::vector<McpServerStatus> servers_;
     std::uint64_t generation_ = 0;
     std::string status_;
+    std::string pending_;
+    std::string action_error_;
     std::thread worker_;  // last: starts after every member above exists
 };
 
