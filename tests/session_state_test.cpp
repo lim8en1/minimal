@@ -2647,3 +2647,138 @@ TEST_CASE("interrupting a command's script ends with the command's answer, not a
     CHECK_FALSE(snap.cancel_requested);
     CHECK(snap.state == SessionStateKind::Idle);
 }
+
+// --- Turn liveness as a wire fact (TurnStartedEvent, the resync notice's
+// turn_in_flight). The bug: "the TUI shows the agent stopped while the server
+// keeps working" -- a tab whose only evidence of a running turn was its next
+// delta read Idle (or Error) through every silent stretch.
+
+namespace {
+
+v1::TurnCompletedEvent Completed(v1::StopReason reason) {
+    v1::TurnCompletedEvent evt;
+    evt.set_stop_reason(reason);
+    return evt;
+}
+
+}  // namespace
+
+TEST_CASE("TurnStarted arms a turn the client did not submit before its first delta",
+          "[session_state][turn_liveness]") {
+    // A queued turn popped after the last one went Idle, a wake turn (subagent
+    // or background completion), the resume kick: a long prefill before the
+    // first delta used to read Idle -- "stopped" -- the whole time.
+    SessionState state("s-1");
+    state.AppendStreamingText("first turn");
+    state.OnTurnCompleted(Completed(v1::STOP_REASON_END_TURN));
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Idle);
+
+    state.OnTurnStarted(0);   // server-started: no submission id
+    auto snap = state.TakeSnapshot();
+    CHECK(snap.state == SessionStateKind::Working);
+    CHECK(snap.turn_in_flight);
+
+    // Its first delta still opens the live block as a NEW turn.
+    state.AppendStreamingText("second turn");
+    CHECK(state.FlatStreamingText() == "second turn");
+    state.OnTurnCompleted(Completed(v1::STOP_REASON_END_TURN));
+    CHECK(state.TakeSnapshot().state == SessionStateKind::Idle);
+}
+
+TEST_CASE("a resync takes the server's word on whether a turn is running",
+          "[session_state][turn_liveness]") {
+    SECTION("attached mid-turn: idle-looking tab reads Working") {
+        // A restarted TUI resumes a session whose long tool started before
+        // the attach: no event will arm the turn until the tool finishes.
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", true);
+        auto snap = state.TakeSnapshot();
+        CHECK(snap.state == SessionStateKind::Working);
+        CHECK(snap.turn_in_flight);
+        // The turn's real end still clears it.
+        state.OnTurnCompleted(Completed(v1::STOP_REASON_END_TURN));
+        CHECK(state.TakeSnapshot().state == SessionStateKind::Idle);
+    }
+    SECTION("an evicted TurnCompleted no longer pins Working") {
+        SessionState state("s-1");
+        state.AppendStreamingText("hi");
+        state.FinalizeStreamingText();
+        REQUIRE(state.TakeSnapshot().state == SessionStateKind::Working);
+        state.OnResyncRequired("overflow", false);
+        auto snap = state.TakeSnapshot();
+        CHECK(snap.state == SessionStateKind::Idle);
+        CHECK_FALSE(snap.turn_in_flight);
+    }
+    SECTION("no flag keeps the local derivation") {
+        SessionState state("s-1");
+        state.AppendStreamingText("hi");
+        state.FinalizeStreamingText();
+        state.OnResyncRequired("overflow");
+        CHECK(state.TakeSnapshot().turn_in_flight);
+    }
+}
+
+TEST_CASE("a server error during a running turn does not end it",
+          "[session_state][turn_liveness]") {
+    // A hook refusing a steered message, a rejected rewind, a tool source
+    // failing to start: each arrives as an ErrorEvent while the turn keeps
+    // running. Ending the turn on it showed the agent stopped mid-work.
+    SessionState state("s-1");
+    state.OnChatSubmitted("do the thing");
+    state.OnTurnStarted(1);
+    state.OnToolStarted(StartTool("t-1"));
+    state.OnServerError("steered message rejected by hook: nope");
+    auto snap = state.TakeSnapshot();
+    CHECK(snap.turn_in_flight);
+    CHECK(snap.state == SessionStateKind::Working);
+    REQUIRE(snap.latest_notice.has_value());
+    CHECK(snap.latest_notice->is_error);
+    REQUIRE(snap.tools.size() == 1);
+    CHECK(snap.tools[0].started);   // the tool is still running
+
+    SECTION("a turn that still ends normally keeps the notice, not the tint") {
+        state.OnTurnCompleted(Completed(v1::STOP_REASON_END_TURN));
+        CHECK(state.TakeSnapshot().state == SessionStateKind::Idle);
+    }
+    SECTION("a turn that failed reads Error at its end") {
+        state.OnTurnCompleted(Completed(v1::STOP_REASON_UNSPECIFIED));
+        CHECK(state.TakeSnapshot().state == SessionStateKind::Error);
+    }
+}
+
+TEST_CASE("a server error before the server confirmed the turn still ends it",
+          "[session_state][turn_liveness]") {
+    // A refused submit ("session backlog is full") never gets a TurnStarted
+    // or a TurnCompleted: the optimistic local turn must end with it.
+    SessionState state("s-1");
+    state.OnChatSubmitted("one more");
+    state.OnServerError("session backlog is full; turn refused");
+    auto snap = state.TakeSnapshot();
+    CHECK(snap.state == SessionStateKind::Error);
+    CHECK_FALSE(snap.turn_in_flight);
+}
+
+TEST_CASE("a new turn clears the last turn's Error; a steer during a turn does not",
+          "[session_state][turn_liveness]") {
+    SessionState state("s-1");
+    state.OnError("gateway timeout");
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Error);
+    state.OnChatSubmitted("try again");
+    CHECK(state.TakeSnapshot().state == SessionStateKind::Working);
+}
+
+TEST_CASE("terminal stream ends sweep tool rows nothing will finish",
+          "[session_state][turn_liveness]") {
+    SECTION("session ended") {
+        SessionState state("s-1");
+        state.OnToolStarted(StartTool("t-1"));
+        state.OnSessionEnded();
+        CHECK(state.TakeSnapshot().tools.empty());
+    }
+    SECTION("connection lost") {
+        SessionState state("s-1");
+        state.OnToolStarted(StartTool("t-1"));
+        state.OnError("connection lost: socket closed");
+        CHECK(state.TakeSnapshot().tools.empty());
+    }
+}
