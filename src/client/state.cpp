@@ -372,6 +372,8 @@ void SessionState::OnTurnCompleted(const v1::TurnCompletedEvent& evt) {
     std::lock_guard lk(mtx_);
     live_.EndTurn();
     EndTurnLocked(/*completed=*/true);   // the turn ended, whatever the stop reason
+    server_turn_active_ = false;
+    const bool errored = std::exchange(turn_error_seen_, false);
     cancel_requested_ = false;   // the interrupted turn ended -- whatever the stop reason
     last_turn_cancelled_ = evt.stop_reason() == v1::STOP_REASON_CANCELLED;
     input_tokens_ = evt.usage().input_tokens();
@@ -414,6 +416,23 @@ void SessionState::OnTurnCompleted(const v1::TurnCompletedEvent& evt) {
     // it out stranded the tab Waiting with a dead prompt modal after ESC.
     prompts_.ClearAll();
     MaybeGoIdleLocked();
+    // An error reported during the turn (OnServerError) did not end it; the
+    // turn's own outcome decides whether the tab reads Error now. A turn that
+    // still finished normally (a refused steering message, say) keeps the
+    // notice but not the tint.
+    if (errored) {
+        switch (evt.stop_reason()) {
+            case v1::STOP_REASON_END_TURN:
+            case v1::STOP_REASON_CANCELLED:
+            case v1::STOP_REASON_PAUSED:
+                break;
+            default:
+                if (state_ != SessionStateKind::Done) state_ = SessionStateKind::Error;
+                // As OnError: a failed turn (a rejected prompt is never
+                // persisted) leaves an echo no page apply will retire.
+                window_.ClearEchoes();
+        }
+    }
     // The completed turn's messages are persisted now but NOT yet in the
     // scrollback window; bumping the version is what makes the chat view
     // re-fetch and swap its streaming block for the real rows.
@@ -579,10 +598,30 @@ void SessionState::DiscardStaleScrollbackPage(bool newest) {
     window_.DiscardStale(newest);
 }
 
+void SessionState::OnServerError(const std::string& error_message) {
+    {
+        std::lock_guard lk(mtx_);
+        if (server_turn_active_) {
+            turn_error_seen_ = true;
+            CommandNotice notice{error_message, /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
+                                 /*view_hint=*/{}};
+            notice.persistent = true;   // as OnError: the failure the user comes back to
+            SetNoticeLocked(std::move(notice));
+            return;
+        }
+    }
+    OnError(error_message);
+}
+
 void SessionState::OnError(const std::string& error_message) {
     std::lock_guard lk(mtx_);
     live_.EndTurn();   // the errored turn is over; the next stream is a new one
     EndTurnLocked(/*completed=*/false);   // dead streams end turns too -- the probe must not latch
+    server_turn_active_ = false;
+    turn_error_seen_ = false;
+    // A dead stream finishes no tool: a foreground row still "running" kept
+    // the timer and the redraw cadence going on a tab nothing will answer.
+    tools_.SweepForResync();
     commands_in_flight_.clear();   // nothing will answer them on this stream
     command_runs_.SweepForResync();   // nor finish their running rows
     cancel_requested_ = false;   // a cancel can BE the error path (dead stream)
@@ -639,6 +678,11 @@ void SessionState::OnSessionEnded() {
     std::lock_guard lk(mtx_);
     live_.EndTurn();   // terminal: a final newest-fetch may still swap the partial stream
     EndTurnLocked(/*completed=*/false);   // terminal -- the probe must not survive the session
+    server_turn_active_ = false;
+    turn_error_seen_ = false;
+    // Terminal: nothing will finish a running row, background ones included
+    // (the session's detached work died with it).
+    tools_.EraseIf([](const ToolExecutionState& row) { return row.started; });
     commands_in_flight_.clear();
     command_runs_.EraseIf([](const ToolExecutionState&) { return true; });   // terminal
     cancel_requested_ = false;
@@ -656,7 +700,8 @@ bool SessionState::IsEnded() const {
     return ended_;
 }
 
-void SessionState::OnResyncRequired(const std::string& reason) {
+void SessionState::OnResyncRequired(const std::string& reason,
+                                    std::optional<bool> turn_in_flight) {
     std::lock_guard lk(mtx_);
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
@@ -674,6 +719,23 @@ void SessionState::OnResyncRequired(const std::string& reason) {
     {
         tools_.SweepForResync();   // bumps ToolsVersion when it swept rows
         command_runs_.SweepForResync();
+    }
+    // The gap may have swallowed a turn edge -- the TurnStarted of the turn
+    // running now (a tab attached mid-turn: idle until the next delta, which a
+    // long tool or prefill holds off for minutes), or the TurnCompleted of
+    // one that ended (pinned Working until the next turn's end). The server
+    // says which; edges after the notice still apply on top.
+    if (turn_in_flight) {
+        if (*turn_in_flight) {
+            BeginTurnLocked();
+            server_turn_active_ = true;
+            if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Working;
+        } else {
+            live_.EndTurn();
+            EndTurnLocked(/*completed=*/false);
+            server_turn_active_ = false;
+            turn_error_seen_ = false;
+        }
     }
     // Nothing else re-derives state_ after a resync otherwise -- a resync
     // that arrived while the tab looked idle-but-actually-Working (or vice
@@ -879,15 +941,22 @@ void SessionState::OnChatSubmitted(const std::string& text) {
     // echo surviving meant every later queued message was invisible -- and
     // unaddressable by a per-message cancel -- for the whole wait.
     window_.SubmitEcho(text);
+    const bool was_in_flight = turn_in_flight_;
     // The turn is in flight from this instant, whatever the display state
     // does -- UNCONDITIONALLY, not only from Idle: a submit right after a
     // Done/Error session must still be interruptible before the first wire
     // event arrives. (The state transition below stays conditional; it is a
-    // display choice, and Done/Error mean something to the renderer.)
+    // display choice, and Done means something to the renderer.)
     BeginTurnLocked();
     // Immediate state feedback, too: the turn was ACCEPTED onto the wire, so
-    // the tab is no longer Idle even before the server says anything.
-    if (state_ == SessionStateKind::Idle) state_ = SessionStateKind::Working;
+    // the tab is no longer Idle even before the server says anything. Nor
+    // Error, when this starts a new turn: the user tried again, and the last
+    // turn's error tint must not sit over this one's whole prefill (its
+    // notice stays). A submit that only steers a running turn leaves it.
+    if (state_ == SessionStateKind::Idle ||
+        (state_ == SessionStateKind::Error && !was_in_flight)) {
+        state_ = SessionStateKind::Working;
+    }
     // A stale /-command notice (an old /help listing, a stale error) used to
     // sit pinned across the WHOLE next turn -- persisted transcript rows are
     // the record of what happened, so a status line about the LAST command
@@ -903,7 +972,21 @@ void SessionState::OnTurnQueued(std::uint64_t turn_id, const std::string& text, 
 
 void SessionState::OnTurnStarted(std::uint64_t turn_id) {
     std::lock_guard lk(mtx_);
-    window_.EchoStarted(turn_id);
+    if (turn_id != 0) window_.EchoStarted(turn_id);   // 0: a server-started turn, no echo
+    // Liveness only: the live buffer is armed by the turn's first content
+    // event (its new-turn edge), and consuming that edge here would leave the
+    // first delta unable to tell a new turn from a straggler.
+    const bool was_in_flight = turn_in_flight_;
+    BeginTurnLocked();
+    server_turn_active_ = true;
+    turn_error_seen_ = false;
+    // A queued turn popped after the last one went Idle, a wake turn, the
+    // resume kick: the prefill before their first delta is work, not idle.
+    // Error yields only to a NEW turn (as on submit); Thinking/Waiting stand.
+    if (state_ == SessionStateKind::Idle ||
+        (state_ == SessionStateKind::Error && !was_in_flight)) {
+        state_ = SessionStateKind::Working;
+    }
 }
 
 void SessionState::OnTurnCanceled(std::uint64_t turn_id, bool removed) {
@@ -984,6 +1067,10 @@ bool IsTransportDeath(const grpc::Status& status) {
         case grpc::StatusCode::UNAVAILABLE:
         case grpc::StatusCode::INTERNAL:
         case grpc::StatusCode::DEADLINE_EXCEEDED:
+        // A single message over the channel's size cap kills the stream, not
+        // the session: reading it as "ended" told the user the agent had
+        // stopped while it kept working server-side.
+        case grpc::StatusCode::RESOURCE_EXHAUSTED:
             return true;
         default:
             return false;
@@ -1484,14 +1571,18 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         }
         if (!tag.empty()) message += " (" + tag + ")";
         if (!err.is_retryable()) message += " [non-retryable]";
-        target->OnError(message);
+        target->OnServerError(message);
     } else if (event.has_notice()) {
         target->OnNotice(event.notice().message());
     } else if (event.has_resync_required()) {
         // S5: this stream's delivery had a hole. The durable record is the
         // transcript; bumping the version makes the next maintain() pass
         // refetch the newest scrollback through the async RPC queue (T2).
-        target->OnResyncRequired(event.resync_required().reason());
+        const auto& resync = event.resync_required();
+        target->OnResyncRequired(resync.reason(),
+                                 resync.has_turn_in_flight()
+                                     ? std::optional<bool>(resync.turn_in_flight())
+                                     : std::nullopt);
     } else if (event.has_prompt_resolved()) {
         // S5.3: another subscriber answered first. Dismiss this tab's modal
         // for that request_id if it still has one open -- a no-op on the tab

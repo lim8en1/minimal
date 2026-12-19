@@ -383,6 +383,13 @@ public:
     // --- Turn boundaries (ToolExecution / TextDelta set Working/Thinking; these clear it) ---
     void OnTurnCompleted(const v1::TurnCompletedEvent& evt);
     void OnError(const std::string& error_message);
+    // A server ErrorEvent. During a turn the server has confirmed running
+    // (TurnStartedEvent), an error does not end it -- a refused steering
+    // message, a rejected rewind, a tool source that failed to start all
+    // leave the turn running, and only its TurnCompletedEvent ends it. The
+    // message is surfaced at once; the tab reads Error at that turn's end
+    // when the turn failed. Outside one, the same as OnError.
+    void OnServerError(const std::string& error_message);
     // A local send failure for an in-flight answer (Answer*'s stream->Send()
     // returned false: the stream is closing or its bounded queue is
     // stalled) -- NOT the same as OnError's "the session is dead" meaning.
@@ -543,8 +550,13 @@ public:
     // or a late attach that missed events another subscriber took. Events are
     // ephemeral; the durable record is the transcript, so the response is to
     // discard the possibly-incomplete live material (streaming segments) and
-    // let the frame pump refetch the newest scrollback.
-    void OnResyncRequired(const std::string& reason);
+    // let the frame pump refetch the newest scrollback. `turn_in_flight` is
+    // the server's word on whether a turn is running at this point in the
+    // stream (ResyncRequiredEvent.turn_in_flight) -- the one thing the gap may
+    // have hidden that the transcript cannot say; nullopt keeps the local
+    // derivation.
+    void OnResyncRequired(const std::string& reason,
+                          std::optional<bool> turn_in_flight = std::nullopt);
 
     // The server cut or restored the transcript tail (SessionRewoundEvent):
     // rewind trims the window to the ACTIVE transcript (rows with seq <=
@@ -631,7 +643,10 @@ public:
     // making it addressable by a per-message cancel. An event with no
     // matching echo (another client's submission) is ignored.
     void OnTurnQueued(std::uint64_t turn_id, const std::string& text, bool steered);
-    // TurnStartedEvent: the queued turn with this id is running now.
+    // TurnStartedEvent: a turn is running now -- every turn, including one
+    // the server started itself (turn_id 0). Arms turn liveness so a silent
+    // prefill reads Working, not Idle; a non-zero id also moves that queued
+    // echo off "queued".
     void OnTurnStarted(std::uint64_t turn_id);
 
     // A queued turn left the server's work queue without running
@@ -722,6 +737,15 @@ private:
     // cleared ONLY by the turn-terminal events. Never disarmed mid-turn --
     // unlike turn_ended, which flips at every turn end.
     bool turn_in_flight_ = false;
+    // The SERVER has confirmed the running turn (TurnStartedEvent, or a
+    // resync saying so) and not yet ended it. turn_in_flight_ is also armed
+    // optimistically by a local submit the server may still refuse; this is
+    // what tells OnServerError whether an error ends the turn or rides it.
+    bool server_turn_active_ = false;
+    // A server ErrorEvent arrived during the server-confirmed turn: at its
+    // TurnCompletedEvent the tab reads Error if the turn did not finish
+    // normally.
+    bool turn_error_seen_ = false;
     std::uint64_t turns_started_ = 0;
     std::uint64_t turns_ended_ = 0;
     bool last_turn_completed_ = true;
