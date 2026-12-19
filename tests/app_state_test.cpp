@@ -29,6 +29,7 @@
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/keybinding_dispatch.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/policy.hpp"
 #include "minimal/client/session_client.hpp"
@@ -1997,6 +1998,44 @@ TEST_CASE("HandleGlobalKey: with no tab open, Escape clears the welcome screen's
     CHECK_FALSE(app.CurrentAppNotice().has_value());
     // Nothing left: the key falls through to the editor.
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+}
+
+TEST_CASE("HandleGlobalKey: pause and the permission cycle on a sessionless tab say why "
+          "nothing happened",
+          "[app_state][keybinding_dispatch][notice]") {
+    // Both used to return having done nothing, with nothing on screen: the
+    // key read as broken.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("first"));
+    const auto keys = minimal::client::Keybindings::Parse(
+        R"({"session.pause": "alt+p", "permission.cycle": "shift+tab"})");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    minimal::client::KeyContext ctx{
+        app, keymap, tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr, nullptr,
+        [](const ftxui::Event&) { return false; }};
+
+    const auto notice = [&] {
+        const auto details = app.GetDetails(tab);
+        return details.latest_notice ? details.latest_notice->message : std::string();
+    };
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+p").at(0)));
+    CHECK(notice().find("nothing to pause") != std::string::npos);
+    CHECK(minimal::client::HandleGlobalKey(ctx,
+                                           minimal::client::ParseKeySpec("shift+tab").at(0)));
+    CHECK(notice().find("no permission mode to cycle") != std::string::npos);
 }
 
 TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persistent notice",

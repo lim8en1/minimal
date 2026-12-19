@@ -584,7 +584,12 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
                                              ? details.permission_mode
                                              : details.desired_permission_mode;
             const std::string session = ctx.app.FocusedSessionId();
-            if (session.empty()) return true;
+            if (session.empty()) {
+                // Said, not swallowed: a dead key reads as a broken one.
+                ctx.app.TabNotice(sid, "no permission mode to cycle yet: the session starts "
+                                       "with this tab's first message");
+                return true;
+            }
             ctx.app.SendSetRunMode(session, NextPermissionRunMode(current));
         }
         return true;
@@ -618,7 +623,11 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         // A sessionless tab has nothing to pause.
         if (!sid.empty()) {
             const std::string session = ctx.app.FocusedSessionId();
-            if (session.empty()) return true;
+            if (session.empty()) {
+                ctx.app.TabNotice(sid, "nothing to pause yet: the session starts with this "
+                                       "tab's first message");
+                return true;
+            }
             const bool current = ctx.app.GetDetails(sid).paused;
             ctx.app.SendSetPaused(session, !current);
         }
