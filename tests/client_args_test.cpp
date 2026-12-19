@@ -41,7 +41,12 @@ TEST_CASE("the -p flag does not swallow the next flag as its prompt", "[client_a
     CHECK(parsed.error.find("--server") != std::string::npos);
     // The message has to carry the fix, not just the complaint: the reason this
     // took a while to spot is that every symptom pointed somewhere else.
-    CHECK(parsed.error.find("-p=--server") != std::string::npos);
+    // ...and the fix has to be one the parser accepts: only "--" tokens split
+    // on '=', so the hint names the long form, and that form parses.
+    CHECK(parsed.error.find("--print=--server") != std::string::npos);
+    const auto hinted = Parse({"--print=--server", "--server", "unix:///tmp/x.sock"});
+    REQUIRE(hinted.action == ParsedArgs::Action::Headless);
+    CHECK(hinted.headless.prompt == "--server");
 }
 
 TEST_CASE("the same command in the other order works", "[client_args]") {
