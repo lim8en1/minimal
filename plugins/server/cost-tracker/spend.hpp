@@ -116,8 +116,9 @@ SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, Spe
 // local hour `now` falls in (every bucket edge, day/week/month included, is
 // a local hour start), so it is rebuilt only when one of those moves -- in
 // practice once per completed turn, not once per poll. A project scope is
-// part of the request: its resolved directory is in the key. One entry: a
-// panel shows one period and one scope at a time.
+// part of the request: its resolved directory is in the key, and a report
+// built while the session database could not place older histories is not
+// kept. One entry: a panel shows one period and one scope at a time.
 class SpendReportCache {
 public:
     SpendReport Get(const CostStore& store, const RateTable& rates, SpendPeriod period, int count,
