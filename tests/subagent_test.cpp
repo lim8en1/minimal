@@ -41,6 +41,7 @@
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/hooks/hook_dispatcher.hpp"
 #include "temp_dir.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
@@ -165,7 +166,8 @@ struct SubagentFixture {
                                                            std::move(default_subagent_model),
                                                            common::DefaultLogger(),
                                                            /*mcp_manager=*/nullptr,
-                                                           std::move(advisor), advisor_inherit);
+                                                           std::move(advisor), advisor_inherit,
+                                                           config::kDefaultAdvisorTimeout, hooks);
         agent::SubagentManager* mgr = manager.get();
         tools.Register(std::make_unique<agent::SpawnSubagentTool>(
             [mgr](const agent::SubagentRequest& request, const tools::ToolContext& ctx) {
@@ -175,6 +177,7 @@ struct SubagentFixture {
 
     // Optional; set before Build().
     commands::CommandRegistry* commands = nullptr;
+    hooks::HookDispatcher* hooks = nullptr;
 
     void BuildWithLimit(std::int64_t max_concurrent) {
         presets = std::make_unique<agent::AgentPresetRegistry>(
@@ -594,6 +597,51 @@ TEST_CASE("a blocking subagent returns its final text as the parent's tool resul
         }
     }
     CHECK(saw_result);
+}
+
+TEST_CASE("core.subagent_completed classifies a submitted result as the parent does",
+          "[subagent][blocking][hooks]") {
+    // A child that answers through a tool (a node's submit_result) ends
+    // EndTurn with no text. The parent is told it succeeded; the hook used its
+    // own rule -- not EndTurn, or no text -- and reported an error.
+    testing::TempDir hook_dir;
+    const auto record = hook_dir.path() / "completed.json";
+    config::HookActionConfig action;
+    action.on = hooks::kSubagentCompleted;
+    action.command = "cat > '" + record.string() + "'";
+    config::HooksConfig hooks_config;
+    hooks_config.hooks.push_back(std::move(action));
+    hooks::HookDispatcher dispatcher(common::DefaultLogger());
+    (void)dispatcher.Configure(hooks_config);
+
+    SubagentFixture fixture;
+    fixture.hooks = &dispatcher;
+    // "read" is allowed outright, so the child runs it unasked.
+    auto submit = std::make_unique<testing::FakeTool>("read", "submitted");
+    submit->set_turn_result(nlohmann::json{{"answer", 42}});
+    fixture.tools.Register(std::move(submit));
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent", {{"task", "answer it"}}));
+    parent_script->Push(testing::ToolUseResponse("call-submit", "read", {{"path", "x"}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    // Observe-only points dispatch asynchronously.
+    nlohmann::json payload;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::ifstream in(record);
+        payload = nlohmann::json::parse(in, nullptr, /*allow_exceptions=*/false);
+        if (payload.is_object()) break;
+        std::this_thread::sleep_for(20ms);
+    }
+    REQUIRE(payload.is_object());
+    CHECK(payload["is_error"] == false);
 }
 
 // --- non-blocking spawn -------------------------------------------------------------
