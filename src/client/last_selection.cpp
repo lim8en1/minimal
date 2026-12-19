@@ -1,5 +1,8 @@
 #include "minimal/client/last_selection.hpp"
 
+#include <optional>
+#include <system_error>
+
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/config_file_io.hpp"
@@ -8,18 +11,40 @@
 namespace minimal::client {
 namespace {
 
-nlohmann::json ReadDoc(const std::filesystem::path& file) {
+// nullopt: the file exists but could not be read (permissions, I/O). Never
+// "empty" (config_file_io.hpp): a Record after that rewrote the file with
+// only the new pick, dropping every other project's.
+std::optional<nlohmann::json> ReadDoc(const std::filesystem::path& file) {
+    std::error_code ec;
+    if (!std::filesystem::exists(file, ec)) return nlohmann::json::object();
     std::string text;
-    if (!TryReadConfigFile(file, &text)) return nlohmann::json::object();
+    if (!TryReadConfigFile(file, &text)) return std::nullopt;
     auto doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (doc.is_discarded() || !doc.is_object()) return nlohmann::json::object();
+    return doc;
+}
+
+// The document a change starts from, or nullopt (warned) when the file is
+// there but unreadable: the change is then not recorded rather than
+// recorded over everything else.
+std::optional<nlohmann::json> ReadDocForUpdate(const std::filesystem::path& file) {
+    auto doc = ReadDoc(file);
+    if (!doc) {
+        common::DefaultLogger().warn("{} exists but could not be read -- the last pick is not "
+                                     "remembered",
+                                     file.string());
+    }
     return doc;
 }
 
 void WriteDoc(const std::filesystem::path& file, const nlohmann::json& doc) {
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
-    if (!WriteConfigFileAtomic(file, doc.dump(2) + "\n")) {
+    // replace: a project root is the filesystem's bytes, not always UTF-8,
+    // and dump would otherwise throw type_error out of a picker choice.
+    const std::string serialized =
+        doc.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+    if (!WriteConfigFileAtomic(file, serialized)) {
         common::DefaultLogger().warn("could not write {} -- the last pick is not remembered",
                                      file.string());
     }
@@ -49,7 +74,7 @@ void Erase(nlohmann::json& entry, const char* key) {
 LastSelectionStore::LastSelectionStore(std::filesystem::path file) : file_(std::move(file)) {}
 
 LastSelection LastSelectionStore::For(const std::string& project_root) const {
-    const auto doc = ReadDoc(file_);
+    const auto doc = ReadDoc(file_).value_or(nlohmann::json::object());
     const nlohmann::json* project = nullptr;
     if (const auto projects = doc.find("projects");
         projects != doc.end() && projects->is_object() && !project_root.empty()) {
@@ -72,7 +97,9 @@ void LastSelectionStore::Record(const std::string& project_root,
                                 const std::optional<std::string>& agent,
                                 const std::optional<std::string>& model) const {
     if (!agent && !model) return;
-    auto doc = ReadDoc(file_);
+    auto read = ReadDocForUpdate(file_);
+    if (!read) return;
+    auto& doc = *read;
     if (!project_root.empty()) {
         if (!doc["projects"].is_object()) doc["projects"] = nlohmann::json::object();
         auto& entry = doc["projects"][project_root];
@@ -86,7 +113,9 @@ void LastSelectionStore::Record(const std::string& project_root,
 
 void LastSelectionStore::Forget(const std::string& project_root, bool agent, bool model) const {
     if (!agent && !model) return;
-    auto doc = ReadDoc(file_);
+    auto read = ReadDocForUpdate(file_);
+    if (!read) return;
+    auto& doc = *read;
     for (auto* entry : {project_root.empty() || !doc["projects"].is_object()
                             ? static_cast<nlohmann::json*>(nullptr)
                             : &doc["projects"][project_root],
