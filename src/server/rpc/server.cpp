@@ -67,6 +67,14 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
     // opaque RESOURCE_EXHAUSTED), send unlimited.
     builder.SetMaxReceiveMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
     builder.SetMaxSendMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
+    // Accept the client's keepalive (common/policy.hpp). The gRPC default
+    // allows one data-less ping per five minutes and GOAWAYs the connection
+    // after two early ones: a client pinging an idle session stream would
+    // lose every stream on it within a minute. Pings are permitted without an
+    // open call too, so one racing the last call's end is not a strike.
+    builder.AddChannelArgument(GRPC_ARG_HTTP2_MIN_RECV_PING_INTERVAL_WITHOUT_DATA_MS,
+                               static_cast<int>(common::kWireMinPingInterval.count()));
+    builder.AddChannelArgument(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 1);
     int selected_port = 0;
     builder.AddListeningPort(SocketTarget(socket_path_), grpc::InsecureServerCredentials(),
                              &selected_port);
