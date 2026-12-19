@@ -30,6 +30,8 @@
 // the observer catches, logs, and moves on, so a corrupt session never wedges
 // a turn.
 
+#include <atomic>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -65,6 +67,13 @@ public:
     // Every session id with a recorded turn, sorted.
     std::vector<std::string> SessionIds() const;
 
+    // Bumped by every session-blob write (AppendTurn, Save). This store is
+    // the histories' only writer -- plugins.db is locked to one server
+    // process -- so an unchanged generation means unchanged histories.
+    std::uint64_t history_generation() const {
+        return history_generation_.load(std::memory_order_acquire);
+    }
+
     // One snapshot per rate source, under FetchedRatesKey(source_name): separate
     // blobs so each refreshes (and corrupts) independently.
     std::optional<FetchedRates> GetFetchedRates(const std::string& source_name) const;
@@ -76,6 +85,7 @@ public:
 
 private:
     plugins::PluginStorage* storage_;  // borrowed; may be null
+    std::atomic<std::uint64_t> history_generation_{0};
 };
 
 }  // namespace minimal::cost_tracker

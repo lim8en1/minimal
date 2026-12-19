@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -97,5 +98,34 @@ std::vector<TurnRecord> AllStoredTurns(const CostStore& store, int& skipped_sess
 // AllStoredTurns + AggregateSpend: what `spend` and `/cost by` answer.
 SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
                              int count, const SpendClock& clock);
+
+// BuildSpendReport for a POLLED caller: the open spend panel asks every few
+// seconds, and each build reads and decodes every stored session. A report
+// depends only on the stored histories, the rates, the request, and the
+// local hour `now` falls in (every bucket edge, day/week/month included, is
+// a local hour start), so it is rebuilt only when one of those moves -- in
+// practice once per completed turn, not once per poll. One entry: a panel
+// shows one period at a time.
+class SpendReportCache {
+public:
+    SpendReport Get(const CostStore& store, const RateTable& rates, SpendPeriod period, int count,
+                    const SpendClock& clock);
+
+private:
+    struct Key {
+        SpendPeriod period = SpendPeriod::kDay;
+        int count = 0;
+        std::uint64_t history_generation = 0;
+        std::uint64_t rates_generation = 0;
+        std::int64_t hour_start_unix_ms = 0;
+        bool operator==(const Key&) const = default;
+    };
+
+    // Held across a build: a concurrent poll waits for the report being
+    // built instead of building its own.
+    std::mutex mu_;
+    std::optional<Key> key_;
+    SpendReport report_;
+};
 
 }  // namespace minimal::cost_tracker

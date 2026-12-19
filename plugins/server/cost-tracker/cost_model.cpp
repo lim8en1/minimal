@@ -293,6 +293,12 @@ void RateTable::SetConfigRates(const nlohmann::json& config_rates) {
     auto parsed = ParseRateTable(config_rates);
     std::lock_guard<std::mutex> lock(mu_);
     config_ = std::move(parsed);
+    ++generation_;
+}
+
+std::uint64_t RateTable::generation() const {
+    const std::lock_guard<std::mutex> lock(mu_);
+    return generation_;
 }
 
 void RateTable::RefreshFetched() {
@@ -311,6 +317,7 @@ void RateTable::RefreshFetched() {
     {
         const std::lock_guard<std::mutex> lock(mu_);
         fetched_ = std::move(fetched);
+        ++generation_;
     }
 }
 

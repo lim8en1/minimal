@@ -265,4 +265,24 @@ SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, Spe
     return report;
 }
 
+SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates,
+                                  SpendPeriod period, int count, const SpendClock& clock) {
+    const std::int64_t now = clock.now_unix_ms();
+    // The generations are read BEFORE the build: a write racing it bumps
+    // past the stored key, so the next call rebuilds rather than keeping a
+    // report that may have missed it.
+    const Key key{period, count, store.history_generation(), rates.generation(),
+                  SpendBuckets(SpendPeriod::kHour, 1, now, clock.utc_offset).front().start_unix_ms};
+    const std::lock_guard<std::mutex> lock(mu_);
+    if (key_ != key) {
+        int skipped = 0;
+        const auto turns = AllStoredTurns(store, skipped);
+        report_ = AggregateSpend(turns, period, count, now, clock.utc_offset,
+                                 [&rates](const std::string& model) { return rates.Resolve(model); });
+        report_.skipped_sessions = skipped;
+        key_ = key;
+    }
+    return report_;
+}
+
 }  // namespace minimal::cost_tracker

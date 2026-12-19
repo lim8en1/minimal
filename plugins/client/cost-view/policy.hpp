@@ -23,9 +23,10 @@ inline constexpr int kCostOrder = 30;
 inline constexpr int kTokenDetailOrder = 40;
 
 // How often the open spend panel asks for its report again. Spend moves by
-// the turn (seconds to minutes apart), and each report reads every stored
-// session on the server -- often enough to follow a running session, rare
-// enough not to scan the store per frame.
+// the turn (seconds to minutes apart) -- often enough to follow a running
+// session. The server rebuilds the report (a read of every stored session)
+// only when a turn lands, the rates change or the local hour turns, so an
+// idle panel's polls are cheap.
 inline constexpr std::chrono::milliseconds kSpendRefreshInterval = std::chrono::seconds(10);
 
 // The spend panel's bars at their longest (the window's largest bucket):
