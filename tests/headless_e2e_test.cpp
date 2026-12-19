@@ -15,6 +15,7 @@
 #include <chrono>
 #include <filesystem>
 #include <optional>
+#include <sstream>
 #include <thread>
 #include <fstream>
 #include <memory>
@@ -188,8 +189,14 @@ struct HeadlessFixture {
             observers->Register(std::make_shared<session_titler::TitlerObserver>(
                 titler_config, &services, common::DefaultLogger()));
         }
-        service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db, service_settings,
-                                                             common::DefaultLogger());
+        // The commands registry and presets reach the service as in main:
+        // ListCommands and RunSessionlessCommand (the -p /command fast path)
+        // answer from them.
+        rpc::SessionServiceImpl::Options service_options;
+        service_options.presets = presets.get();
+        service = std::make_unique<rpc::SessionServiceImpl>(
+            *sessions, *db, service_settings, common::DefaultLogger(),
+            plugins::HostRegistries{.commands = &commands}, std::move(service_options));
         socket = dir / "headless.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
         REQUIRE(server->listening());
@@ -269,6 +276,20 @@ public:
             return commands::CommandResult::Error("could not submit");
         }
         return commands::CommandResult::Ok("submitted 'ask'");
+    }
+};
+
+// A sessionless command (/help's kind): answers with no session at all, so
+// `minimal -p /pong` runs it without minting a row.
+class PongCommand final : public commands::Sessionless<commands::HarnessCommand> {
+public:
+    std::string_view Name() const override { return "pong"; }
+    std::string_view Summary() const override { return "answers pong"; }
+    std::string_view Usage() const override { return "/pong"; }
+    bool ReadOnly() const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext&,
+                                    const commands::CommandArgs&) override {
+        return commands::CommandResult::Ok("pong\nsecond line");
     }
 };
 
@@ -1541,4 +1562,53 @@ TEST_CASE("an interrupted minimal -p /command ends its session and exits cancell
         std::this_thread::sleep_for(20ms);
     }
     CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
+}
+
+TEST_CASE("minimal -p /sessionless-command honours --output-format", "[headless][command]") {
+    // The sessionless fast path printed the command's prose to stdout in
+    // every format: a jsonl consumer's stream was unparseable from its first
+    // byte, and result mode wrote prose where only the result belongs.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<PongCommand>());
+    fixture.Start();
+
+    const auto text = RunClient(fixture, {"-p", "/pong"});
+    CHECK(text.exit_code == 0);
+    CHECK(text.out == "pong\nsecond line\n");
+
+    const auto jsonl = RunClient(fixture, {"-p", "/pong", "--output-format", "jsonl"});
+    CHECK(jsonl.exit_code == 0);
+    std::istringstream lines(jsonl.out);
+    std::string line;
+    int count = 0;
+    while (std::getline(lines, line)) {
+        const auto parsed = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
+        REQUIRE_FALSE(parsed.is_discarded());
+        CHECK(parsed.value("type", "") == "command_result");
+        ++count;
+    }
+    CHECK(count == 1);
+
+    const auto result = RunClient(fixture, {"-p", "/pong", "--output-format", "result"});
+    CHECK(result.exit_code == 0);
+    CHECK(result.out.empty());
+    CHECK(result.err.find("pong") != std::string::npos);
+
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());   // no row minted
+}
+
+TEST_CASE("minimal --resume <id> -p /sessionless-command runs in the resumed session",
+          "[headless][command][resume]") {
+    // The fast path returned before CreateSession whatever --resume said: the
+    // resume was dropped without a word.
+    HeadlessFixture fixture;
+    fixture.commands.Register(std::make_unique<PongCommand>());
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("stored", std::nullopt,
+                                               (fixture.dir / "work").string(), "main");
+
+    const auto run = RunClient(fixture, {"--resume", row.session_id, "-p", "/pong"});
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("pong") != std::string::npos);
+    CHECK(SessionIdFrom(run) == row.session_id);
 }

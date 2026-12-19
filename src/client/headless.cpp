@@ -88,16 +88,14 @@ int ExitCodeFor(minimal::v1::StopReason stop_reason) {
 // ClientEvent -- instead of killing the process, so the exit code reflects the
 // server's own StopReason::Cancelled (exit 4) rather than dying with 130.
 //
-// The handler itself may only do async-signal-safe work: set a flag, write one
-// byte to a self-pipe. The gRPC write happens on the watcher thread, which
+// The handler itself may only do async-signal-safe work: write one byte to a
+// self-pipe. The gRPC write happens on the watcher thread, which
 // blocks on the pipe and acts on what it reads: 'c' means a signal arrived,
 // 'q' is the main thread's wake so the watcher can be joined once the turn has
 // ended on its own.
-std::atomic<bool> g_cancel_requested{false};
 int g_cancel_pipe[2] = {-1, -1};
 
 void CancelSignalHandler(int) {
-    g_cancel_requested.store(true, std::memory_order_relaxed);
     const char byte = 'c';
     const ssize_t ignored = write(g_cancel_pipe[1], &byte, 1);
     (void)ignored;
@@ -275,17 +273,35 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // 0-message row behind. An unknown command or one that needs a session
     // falls through to the ordinary create-and-run path below, whose
     // refusals read exactly as they always did.
-    if (options.command) {
-        const auto listed = client.ListCommands();
+    //
+    // Not on --resume: the session exists already (running the command in
+    // it mints no row), and its own root scopes the command -- skipping it
+    // here silently dropped the resume. The catalog is asked for THIS
+    // project, as the TUI asks: a project command shadowing a global one of
+    // the same name must be the one that runs.
+    if (options.command && options.resume_session_id.empty()) {
+        const auto listed = client.ListCommands(create.project_root);
         if (listed.status.ok()) {
             for (const auto& info : listed.response.commands()) {
                 if (info.name() == options.command->name && !info.requires_session()) {
                     const auto result = client.RunSessionlessCommand(
                         options.command->name, options.command->positional,
                         options.command->raw);
-                    if (!result.message().empty()) {
-                        std::fputs(result.message().c_str(), stdout);
-                        if (result.message().back() != '\n') std::fputc('\n', stdout);
+                    // The output formats hold here as on the session path:
+                    // jsonl is one JSON value per line (the command_result
+                    // line, session_id empty -- there is none), and text and
+                    // result modes keep stdout for the output, which a
+                    // command's answer only is in text mode.
+                    if (options.jsonl) {
+                        minimal::v1::ServerEvent event;
+                        *event.mutable_command_result() = result;
+                        PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
+                    } else if (!result.message().empty()) {
+                        const bool is_output = !options.result_only &&
+                                               result.status() == minimal::v1::COMMAND_STATUS_OK;
+                        std::FILE* sink = is_output ? stdout : stderr;
+                        std::fputs(result.message().c_str(), sink);
+                        if (result.message().back() != '\n') std::fputc('\n', sink);
                     }
                     // Cancelled too: a script asked for the command's effect
                     // and did not get it.
@@ -399,12 +415,17 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // How the run ended, for the ordinary turn (RunTurn) and a prompt
     // command's submitted turn (RunCommand) alike: children joined, then the
     // exit code, a reported failure, and -- in result mode -- the result.
-    const auto finish = [&](const grpc::Status& status) -> int {
-        // Wait out every child before reporting: their streams hold the
-        // server's refcount, and jsonl consumers expect the children's events.
+    // Wait out every child before reporting: their streams hold the server's
+    // refcount, and jsonl consumers expect the children's events. Every exit
+    // past this point joins: a joinable thread left in child_attaches is
+    // std::terminate when the vector dies.
+    const auto join_children = [&] {
         for (auto& thread : child_attaches) {
             if (thread.joinable()) thread.join();
         }
+    };
+    const auto finish = [&](const grpc::Status& status) -> int {
+        join_children();
 
         if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
 
@@ -545,12 +566,20 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             publish_turn_handle, /*until_idle=*/true);
         unwire();
         if (submitted_turn) return finish(command_status);
+        // No turn of its own, but the stream is the session's: a child it
+        // saw start was attached, and a server-side kill ends the run as
+        // unavailable here exactly as it does on the turn path.
+        join_children();
         if (!command_status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          command_status.error_message().c_str());
             return kUnavailable;
         }
         if (interrupted.load(std::memory_order_acquire)) return kCancelled;
+        if (outcome.session_ended) {
+            std::fprintf(stderr, "the session was terminated by the server\n");
+            return kUnavailable;
+        }
         return command_failed || outcome.saw_error ? kModelError : kOk;
     }
 
