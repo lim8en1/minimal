@@ -519,6 +519,7 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
         // window so the refresh refetches them from the top.
         page_.clear();
         has_earlier_ = true;
+        trimmed_ = false;   // nothing held, so nothing newer evicted from it
     } else {
         // Descending window: the cut rows sit at the FRONT.
         const auto first_kept =
@@ -529,6 +530,12 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
         // Conservative: rows survived -> older pages may exist; setting true
         // when they don't just costs one empty "load older" round trip.
         has_earlier_ = !page_.empty() ? true : has_earlier_;
+        // The rows an older-page load evicted from the newest end are newer
+        // than the window's front: gone with the cut unless the front is
+        // still below the transcript's new end. Left set, the marker outlived
+        // them -- the newest refresh that clears it only fires for a page
+        // newer than the front, and nothing newer exists.
+        if (page_.empty() || page_.front().seq() >= active_last_seq) trimmed_ = false;
     }
     last_loaded_seq_ = page_.empty() ? -1 : page_.back().seq();
     // The window was rebuilt wholesale: any previously-detected stitching gap
