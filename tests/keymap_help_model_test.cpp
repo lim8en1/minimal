@@ -23,6 +23,9 @@ TEST_CASE("core describes its key actions for plugins: words, group, and the lis
           DescribeKeyAction("chat.scroll_up", /*rank=*/1).order);
     CHECK(DescribeKeyAction("chat.scroll_up", 1).order <
           DescribeKeyAction("chat.scroll_down", 2).order);
+    // Core's own, though not "chat."-prefixed: listed with the chat, not
+    // among the plugin views.
+    CHECK(DescribeKeyAction("notice.dismiss").group == "chat");
     // Unknown to core (a plugin view's toggle): grouped last, named by its id.
     const auto view = DescribeKeyAction("config");
     CHECK(view.group == "views");

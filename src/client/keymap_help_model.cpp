@@ -17,7 +17,9 @@ struct Group {
 };
 constexpr std::array<Group, 7> kGroups = {{
     {"tabs", {"tab.", "group.", "jump.", nullptr}},
-    {"chat", {"chat.", nullptr, nullptr, nullptr}},
+    // The notice line sits on the chat, under the transcript; unlisted,
+    // notice.dismiss fell into the plugins' "views" group.
+    {"chat", {"chat.", "notice.", nullptr, nullptr}},
     {"prompt", {"prompt.", nullptr, nullptr, nullptr}},
     {"turn", {"turn.", "permission.", "session.pause", nullptr}},
     {"open", {"session.picker", "agent.picker", "model.picker", nullptr}},
