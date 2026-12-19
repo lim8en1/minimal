@@ -30,7 +30,11 @@ public:
                         const client::Theme* theme, plugins::HostUi* ui)
         : feed_(std::move(feed)), widgets_(widgets), theme_(theme), ui_(ui) {}
 
-    bool WantsEscape() const override { return mode_ != Mode::kList; }
+    // In the list too while a filter is typed: the menu clears it first,
+    // like every other picker, rather than the host closing the view.
+    bool WantsEscape() const override {
+        return mode_ != Mode::kList || (memory_ && !memory_->filter.empty());
+    }
 
     ftxui::Element OnRender() override {
         RebuildIfStale();
@@ -63,13 +67,16 @@ private:
         const std::string status = feed_->status();
         const Listing data = listing.value_or(Listing{});
         auto build_rows = [data](const std::string& filter) { return BuildRows(data, filter); };
+        // The note (no project, an untrusted one's entries left out) leads
+        // the footer, which wraps: flush right on the filter line it was the
+        // first thing a narrow terminal clipped, and the short list it
+        // explains went unexplained.
         const std::string note = ListNote(data);
         client::FilterableMenuSpec spec{
             .window_title = listing ? ListTitle(data) : "memory",
-            .hint_line = " enter: view  ·  ctrl+d: delete  ·  esc: close",
-            .status_suffix =
-                [note](const std::string&) { return note.empty() ? note : "  ·  " + note; },
-            .empty_message = " (nothing saved)",
+            .hint_line = (note.empty() ? std::string() : " " + note + "  ·  ") +
+                         " enter: view  ·  ctrl+d: delete  ·  esc: close",
+            .empty_message = data.entries.empty() ? " (nothing saved)" : " (no entry matches)",
         };
         spec.status = {status == "loading", status == "loading" ? "" : status, memory_};
         client::FilterableMenuCallbacks callbacks{
