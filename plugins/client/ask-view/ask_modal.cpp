@@ -528,6 +528,9 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             const auto mouse = Event(event).mouse();
             if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed) {
                 state->typing = false;
+                // Like any key but Escape: answering again takes back the
+                // armed dismissal, whose hint otherwise stayed up.
+                state->dismiss_armed = false;
             }
         } else if (event != Event::Escape && event != Event::CtrlC && !TextLineFocused(*state)) {
             if (event.is_character() && DigitOf(event) == 0 && event != Event::Character(" ")) {
