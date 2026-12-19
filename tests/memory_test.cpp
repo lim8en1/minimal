@@ -173,6 +173,33 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
     CHECK_FALSE(fs::exists(file));
 }
 
+TEST_CASE("a name shared by a global and a project entry is picked by scope, never guessed",
+          "[memory]") {
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    auto read = MakeMemoryReadTool(f.rt);
+    auto forget = MakeMemoryForgetTool(f.rt);
+    // The project entry first; the global one saved while the project's
+    // memory is not visible (as from another project) -- both then show.
+    REQUIRE_FALSE(f.Run(*save, Fact("dup", "project line", "Project body.")).is_error);
+    f.trust.trusted = false;
+    REQUIRE_FALSE(f.Run(*save, Fact("dup", "global line", "Global body.", "global")).is_error);
+    f.trust.trusted = true;
+
+    const auto ambiguous = f.Run(*read, {{"name", "dup"}});
+    CHECK(ambiguous.is_error);
+    CHECK_THAT(ambiguous.content_text, ContainsSubstring("fact (project), fact (global)"));
+    CHECK(f.Run(*forget, {{"name", "dup"}}).is_error);
+
+    CHECK(Parse(f.Run(*read, {{"name", "dup"}, {"scope", "global"}}))["body"] == "Global body.\n");
+    const auto gone = f.Run(*forget, {{"name", "dup"}, {"scope", "project"}});
+    REQUIRE_FALSE(gone.is_error);
+    CHECK(Parse(gone)["scope"] == "project");
+    CHECK_FALSE(fs::exists(f.project / ".minimal" / "memory" / "dup.md"));
+    // The survivor is unambiguous again.
+    CHECK(Parse(f.Run(*read, {{"name", "dup"}}))["scope"] == "global");
+}
+
 TEST_CASE("memory_save validates name, description, body and pinned", "[memory]") {
     Fixture f;
     auto save = MakeMemorySaveTool(f.rt);
