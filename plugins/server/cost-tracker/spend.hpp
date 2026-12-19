@@ -1,0 +1,101 @@
+#pragma once
+
+// Spend by period: every stored turn, whichever session recorded it, bucketed
+// by LOCAL calendar hour / day / ISO week (Monday first) / month. The `spend`
+// method and `/cost by` both render a SpendReport.
+//
+// PURE BY INJECTION. The clock and the zone are parameters (SpendClock), so
+// the tests pin "now" and a fixed UTC offset; production passes the system
+// clock and the process's local zone (localtime_r's tm_gmtoff, DST included).
+// The zone is asked per instant rather than once: a window that spans a DST
+// change keeps every bucket on its own local midnight.
+//
+// NO DOUBLE COUNTING. A subagent's turns are stored under its own session id
+// (its parent rides along in the blob), so a flat walk of every blob sees
+// each turn exactly once -- unlike the "totals" roll-up, which sums a subtree
+// on purpose. In-flight rounds are not included: they join when their turn
+// completes and is stored.
+//
+// HONESTY. Each bucket is an Aggregate() over its turns -- the same function
+// /cost uses -- so an unpriced turn (no rate, or unreported usage) is counted
+// and flags the bucket's cost unknown, never priced as zero. An EMPTY bucket
+// is a real zero: no turn happened in it.
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "cost_model.hpp"
+#include "cost_store.hpp"
+
+namespace minimal::cost_tracker {
+
+enum class SpendPeriod { kHour, kDay, kWeek, kMonth };
+
+// "hour", "day", "week", "month"; nullopt for anything else.
+std::optional<SpendPeriod> ParseSpendPeriod(std::string_view name);
+const char* SpendPeriodName(SpendPeriod period);
+// The window when the caller names no count (policy.hpp).
+int DefaultSpendBuckets(SpendPeriod period);
+// "" when `count` is a usable bucket count (1..kMaxSpendBuckets), else why not.
+std::string SpendCountError(std::int64_t count);
+
+// The local zone's UTC offset in effect at an instant (local = utc + offset).
+using UtcOffset = std::function<std::chrono::seconds(std::chrono::sys_seconds at)>;
+UtcOffset FixedUtcOffset(std::chrono::seconds offset);
+// The process's local zone, DST included.
+std::chrono::seconds SystemUtcOffset(std::chrono::sys_seconds at);
+
+struct SpendClock {
+    std::function<std::int64_t()> now_unix_ms;
+    UtcOffset utc_offset;
+    static SpendClock System();
+};
+
+struct SpendBucketBounds {
+    std::int64_t start_unix_ms = 0;  // inclusive
+    std::int64_t end_unix_ms = 0;    // exclusive: the next bucket's start
+    // Local time: "2026-12-18 14:00", "2026-12-18 Fri", "2026-W51", "2026-12".
+    std::string label;
+};
+
+// `count` consecutive buckets, oldest first, the last one holding `now`.
+std::vector<SpendBucketBounds> SpendBuckets(SpendPeriod period, int count,
+                                            std::int64_t now_unix_ms,
+                                            const UtcOffset& utc_offset);
+
+struct SpendBucket {
+    SpendBucketBounds bounds;
+    SessionTotals totals;  // session ids empty: a bucket spans sessions
+};
+
+struct SpendReport {
+    SpendPeriod period = SpendPeriod::kDay;
+    std::vector<SpendBucket> buckets;  // oldest first
+    SessionTotals window;              // every bucket together
+    // The current hour, day, week and month, whatever `period` is: the
+    // "today / this week / this month" line without three more requests.
+    std::vector<std::pair<SpendPeriod, SpendBucket>> current;
+    // Stored sessions whose blob could not be read: their turns are missing.
+    int skipped_sessions = 0;
+};
+
+// Turns outside the window (older, or stamped in the future) are left out.
+SpendReport AggregateSpend(const std::vector<TurnRecord>& turns, SpendPeriod period, int count,
+                           std::int64_t now_unix_ms, const UtcOffset& utc_offset,
+                           const RateResolver& resolve);
+
+// Every stored turn of every session, plus how many blobs were unreadable
+// (skipped and logged -- the "list" and /cost all rule).
+std::vector<TurnRecord> AllStoredTurns(const CostStore& store, int& skipped_sessions);
+
+// AllStoredTurns + AggregateSpend: what `spend` and `/cost by` answer.
+SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
+                             int count, const SpendClock& clock);
+
+}  // namespace minimal::cost_tracker

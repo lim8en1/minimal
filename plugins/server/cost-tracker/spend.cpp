@@ -1,0 +1,268 @@
+#include "spend.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <ctime>
+#include <exception>
+#include <iterator>
+#include <utility>
+
+#include "minimal/common/logger.hpp"
+#include "policy.hpp"
+
+namespace minimal::cost_tracker {
+namespace {
+
+using std::chrono::days;
+using std::chrono::hours;
+using std::chrono::milliseconds;
+using std::chrono::months;
+using std::chrono::seconds;
+using std::chrono::sys_days;
+using std::chrono::sys_seconds;
+using std::chrono::weeks;
+
+// A local civil time is carried as a sys_seconds whose "UTC" reading IS the
+// local wall clock -- the calendar arithmetic (floor to the day, the
+// Monday, the 1st of the month) is then plain sys_days arithmetic. Only
+// ToUtc() turns one back into an instant.
+sys_seconds ToLocal(sys_seconds at, const UtcOffset& utc_offset) { return at + utc_offset(at); }
+
+// The instant whose local wall clock reads `local`. Two passes: the offset in
+// effect at the first guess is the right one unless a DST change lies
+// between the guess and the answer, which the second pass settles. A local
+// time a DST jump skips maps just past the jump.
+sys_seconds ToUtc(sys_seconds local, const UtcOffset& utc_offset) {
+    const sys_seconds guess = local - utc_offset(local);
+    return local - utc_offset(guess);
+}
+
+std::int64_t ToUnixMs(sys_seconds at) {
+    return std::chrono::duration_cast<milliseconds>(at.time_since_epoch()).count();
+}
+
+sys_seconds FromUnixMs(std::int64_t unix_ms) {
+    return std::chrono::floor<seconds>(sys_seconds{} + milliseconds{unix_ms});
+}
+
+// The boundary `steps` periods after the current bucket's start (negative:
+// before it). Hours step in absolute time from the local hour's start, so a
+// DST change neither merges nor drops an hour; days, weeks and months step
+// on the local calendar, so each starts at a local midnight.
+sys_seconds Boundary(SpendPeriod period, sys_seconds now, int steps, const UtcOffset& utc_offset) {
+    const sys_seconds local_now = ToLocal(now, utc_offset);
+    const sys_days today = std::chrono::floor<days>(local_now);
+    switch (period) {
+        case SpendPeriod::kHour: {
+            const sys_seconds hour_start =
+                now - (local_now - std::chrono::floor<hours>(local_now));
+            return hour_start + hours{steps};
+        }
+        case SpendPeriod::kDay:
+            return ToUtc(sys_seconds{today + days{steps}}, utc_offset);
+        case SpendPeriod::kWeek: {
+            // ISO weeks start on Monday; weekday difference is in [0, 6].
+            const sys_days monday = today - (std::chrono::weekday{today} - std::chrono::Monday);
+            return ToUtc(sys_seconds{monday + weeks{steps}}, utc_offset);
+        }
+        case SpendPeriod::kMonth: {
+            const std::chrono::year_month_day date{today};
+            const auto month = date.year() / date.month() + months{steps};
+            return ToUtc(sys_seconds{sys_days{month / 1}}, utc_offset);
+        }
+    }
+    return now;
+}
+
+std::string Label(SpendPeriod period, sys_seconds start, const UtcOffset& utc_offset) {
+    const sys_seconds local = ToLocal(start, utc_offset);
+    const sys_days day = std::chrono::floor<days>(local);
+    const std::chrono::year_month_day date{day};
+    const int year = static_cast<int>(date.year());
+    const unsigned month = static_cast<unsigned>(date.month());
+    const unsigned mday = static_cast<unsigned>(date.day());
+    std::array<char, sizeof("-2147483648-W99 Mon 00:00")> text{};
+    switch (period) {
+        case SpendPeriod::kHour: {
+            const auto hour = std::chrono::floor<hours>(local - day).count();
+            std::snprintf(text.data(), text.size(), "%04d-%02u-%02u %02lld:00", year, month, mday,
+                          static_cast<long long>(hour));
+            break;
+        }
+        case SpendPeriod::kDay: {
+            // weekday::c_encoding() order.
+            static constexpr const char* kNames[] = {"Sun", "Mon", "Tue", "Wed",
+                                                     "Thu", "Fri", "Sat"};
+            std::snprintf(text.data(), text.size(), "%04d-%02u-%02u %s", year, month, mday,
+                          kNames[std::chrono::weekday{day}.c_encoding()]);
+            break;
+        }
+        case SpendPeriod::kWeek: {
+            // The ISO week-numbering year is the one its Thursday falls in;
+            // week 1 is the week holding that year's first Thursday.
+            const sys_days thursday = day + days{3};
+            const auto iso_year = std::chrono::year_month_day{thursday}.year();
+            const auto week =
+                (thursday - sys_days{iso_year / std::chrono::January / 1}) / weeks{1} + 1;
+            std::snprintf(text.data(), text.size(), "%04d-W%02lld", static_cast<int>(iso_year),
+                          static_cast<long long>(week));
+            break;
+        }
+        case SpendPeriod::kMonth:
+            std::snprintf(text.data(), text.size(), "%04d-%02u", year, month);
+            break;
+    }
+    return text.data();
+}
+
+SpendBucket BucketOf(const std::vector<TurnRecord>& turns, SpendBucketBounds bounds,
+                     const RateResolver& resolve) {
+    std::vector<TurnRecord> inside;
+    for (const auto& turn : turns) {
+        if (turn.at_unix_ms >= bounds.start_unix_ms && turn.at_unix_ms < bounds.end_unix_ms) {
+            inside.push_back(turn);
+        }
+    }
+    SpendBucket bucket;
+    bucket.totals = Aggregate("", "", inside, resolve);
+    bucket.bounds = std::move(bounds);
+    return bucket;
+}
+
+}  // namespace
+
+std::optional<SpendPeriod> ParseSpendPeriod(std::string_view name) {
+    if (name == "hour") return SpendPeriod::kHour;
+    if (name == "day") return SpendPeriod::kDay;
+    if (name == "week") return SpendPeriod::kWeek;
+    if (name == "month") return SpendPeriod::kMonth;
+    return std::nullopt;
+}
+
+const char* SpendPeriodName(SpendPeriod period) {
+    switch (period) {
+        case SpendPeriod::kHour: return "hour";
+        case SpendPeriod::kDay: return "day";
+        case SpendPeriod::kWeek: return "week";
+        case SpendPeriod::kMonth: return "month";
+    }
+    return "";
+}
+
+int DefaultSpendBuckets(SpendPeriod period) {
+    switch (period) {
+        case SpendPeriod::kHour: return kDefaultSpendHours;
+        case SpendPeriod::kDay: return kDefaultSpendDays;
+        case SpendPeriod::kWeek: return kDefaultSpendWeeks;
+        case SpendPeriod::kMonth: return kDefaultSpendMonths;
+    }
+    return kDefaultSpendDays;
+}
+
+std::string SpendCountError(std::int64_t count) {
+    if (count >= 1 && count <= kMaxSpendBuckets) return {};
+    return "the bucket count must be 1 to " + std::to_string(kMaxSpendBuckets);
+}
+
+UtcOffset FixedUtcOffset(std::chrono::seconds offset) {
+    return [offset](sys_seconds) { return offset; };
+}
+
+std::chrono::seconds SystemUtcOffset(sys_seconds at) {
+    const std::time_t time = std::chrono::system_clock::to_time_t(at);
+    std::tm local{};
+    // No zone to be had: UTC, rather than no report.
+    if (localtime_r(&time, &local) == nullptr) return seconds{0};
+    return seconds{local.tm_gmtoff};
+}
+
+SpendClock SpendClock::System() {
+    return SpendClock{
+        [] {
+            return std::chrono::duration_cast<milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        },
+        SystemUtcOffset};
+}
+
+std::vector<SpendBucketBounds> SpendBuckets(SpendPeriod period, int count,
+                                            std::int64_t now_unix_ms,
+                                            const UtcOffset& utc_offset) {
+    std::vector<SpendBucketBounds> buckets;
+    if (count <= 0) return buckets;
+    buckets.reserve(static_cast<std::size_t>(count));
+    const sys_seconds now = FromUnixMs(now_unix_ms);
+    sys_seconds start = Boundary(period, now, 1 - count, utc_offset);
+    for (int steps = 2 - count; steps <= 1; ++steps) {
+        const sys_seconds end = Boundary(period, now, steps, utc_offset);
+        buckets.push_back({ToUnixMs(start), ToUnixMs(end), Label(period, start, utc_offset)});
+        start = end;
+    }
+    return buckets;
+}
+
+SpendReport AggregateSpend(const std::vector<TurnRecord>& turns, SpendPeriod period, int count,
+                           std::int64_t now_unix_ms, const UtcOffset& utc_offset,
+                           const RateResolver& resolve) {
+    SpendReport report;
+    report.period = period;
+    const auto bounds = SpendBuckets(period, count, now_unix_ms, utc_offset);
+
+    std::vector<std::vector<TurnRecord>> per_bucket(bounds.size());
+    std::vector<TurnRecord> in_window;
+    for (const auto& turn : turns) {
+        // The first bucket whose end lies past the turn holds it, when its
+        // start does not lie past it too (older than the window).
+        const auto it = std::upper_bound(
+            bounds.begin(), bounds.end(), turn.at_unix_ms,
+            [](std::int64_t at, const SpendBucketBounds& bucket) { return at < bucket.end_unix_ms; });
+        if (it == bounds.end() || turn.at_unix_ms < it->start_unix_ms) continue;
+        per_bucket[static_cast<std::size_t>(std::distance(bounds.begin(), it))].push_back(turn);
+        in_window.push_back(turn);
+    }
+    report.buckets.reserve(bounds.size());
+    for (std::size_t i = 0; i < bounds.size(); ++i) {
+        report.buckets.push_back({bounds[i], Aggregate("", "", per_bucket[i], resolve)});
+    }
+    report.window = Aggregate("", "", in_window, resolve);
+
+    for (const SpendPeriod current :
+         {SpendPeriod::kHour, SpendPeriod::kDay, SpendPeriod::kWeek, SpendPeriod::kMonth}) {
+        auto only = SpendBuckets(current, 1, now_unix_ms, utc_offset);
+        report.current.emplace_back(current, BucketOf(turns, std::move(only.front()), resolve));
+    }
+    return report;
+}
+
+std::vector<TurnRecord> AllStoredTurns(const CostStore& store, int& skipped_sessions) {
+    std::vector<TurnRecord> turns;
+    skipped_sessions = 0;
+    for (const auto& session_id : store.SessionIds()) {
+        try {
+            auto history = store.Load(session_id);
+            turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
+                         std::make_move_iterator(history.turns.end()));
+        } catch (const std::exception& error) {
+            ++skipped_sessions;
+            minimal::common::DefaultLogger().warn(
+                "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
+                error.what());
+        }
+    }
+    return turns;
+}
+
+SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, SpendPeriod period,
+                             int count, const SpendClock& clock) {
+    int skipped = 0;
+    const auto turns = AllStoredTurns(store, skipped);
+    SpendReport report =
+        AggregateSpend(turns, period, count, clock.now_unix_ms(), clock.utc_offset,
+                       [&rates](const std::string& model) { return rates.Resolve(model); });
+    report.skipped_sessions = skipped;
+    return report;
+}
+
+}  // namespace minimal::cost_tracker

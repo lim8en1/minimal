@@ -1,6 +1,7 @@
 #include "cost_command.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
@@ -228,11 +229,117 @@ std::string FormatSessionTotals(const SessionTotals& totals) {
     return report.str();
 }
 
+std::string FormatSpend(const SpendReport& report) {
+    const auto has_cache = [](const SessionTotals& totals) {
+        return std::any_of(totals.models.begin(), totals.models.end(), [](const ModelTotals& m) {
+            return m.cache_read_tokens > 0 || m.cache_write_tokens > 0;
+        });
+    };
+    const bool show_cache = std::any_of(report.buckets.begin(), report.buckets.end(),
+                                        [&](const SpendBucket& b) { return has_cache(b.totals); });
+    const bool show_unpriced = report.window.unpriced_turns > 0;
+
+    Column label{SpendPeriodName(report.period), {}, false};
+    Column turns{"turns", {}, true};
+    Column in{"in", {}, true};
+    Column out{"out", {}, true};
+    Column cache{"cache r/w", {}, true};
+    Column cost{"cost", {}, true};
+    Column unpriced{"unpriced", {}, true};
+    for (const auto& bucket : report.buckets) {
+        const SessionTotals& totals = bucket.totals;
+        label.cells.push_back(bucket.bounds.label);
+        // An empty bucket is a dash, not a column of zeros: the rows with
+        // spend are what the eye should find.
+        const bool empty = totals.total_turns == 0;
+        std::int64_t tokens_in = 0;
+        std::int64_t tokens_out = 0;
+        std::int64_t cache_read = 0;
+        std::int64_t cache_write = 0;
+        for (const auto& model : totals.models) {
+            tokens_in += model.input_tokens;
+            tokens_out += model.output_tokens;
+            cache_read += model.cache_read_tokens;
+            cache_write += model.cache_write_tokens;
+        }
+        turns.cells.push_back(empty ? "-" : std::to_string(totals.total_turns));
+        in.cells.push_back(empty ? "-" : FormatTokens(tokens_in));
+        out.cells.push_back(empty ? "-" : FormatTokens(tokens_out));
+        if (show_cache) {
+            cache.cells.push_back(empty ? "-"
+                                        : FormatTokens(cache_read) + "/" + FormatTokens(cache_write));
+        }
+        cost.cells.push_back(empty ? "-" : CostCell(totals.total_cost, totals.total_cost_known));
+        if (show_unpriced) {
+            unpriced.cells.push_back(totals.unpriced_turns > 0 ? std::to_string(totals.unpriced_turns)
+                                                               : "");
+        }
+    }
+    std::vector<Column> columns;
+    columns.push_back(std::move(label));
+    columns.push_back(std::move(turns));
+    columns.push_back(std::move(in));
+    columns.push_back(std::move(out));
+    if (show_cache) columns.push_back(std::move(cache));
+    columns.push_back(std::move(cost));
+    if (show_unpriced) columns.push_back(std::move(unpriced));
+
+    std::ostringstream report_text;
+    report_text << FormatTable(columns) << '\n';
+    const std::string span = "last " + std::to_string(report.buckets.size()) + " " +
+                             SpendPeriodName(report.period) +
+                             (report.buckets.size() == 1 ? "" : "s");
+    if (report.window.total_turns == 0) {
+        report_text << "  no recorded cost in the " << span << '\n';
+    } else {
+        // The window's per-model split is /cost's own table, total line and
+        // unpriced note included.
+        report_text << "  " << span << " by model:\n" << FormatSessionTotals(report.window);
+    }
+    if (report.skipped_sessions > 0) {
+        report_text << "  (" << report.skipped_sessions
+                    << " session(s) with unreadable cost history not counted)\n";
+    }
+    return report_text.str();
+}
+
+commands::CommandResult CostCommand::ExecuteBy(const commands::CommandArgs& args) {
+    const auto usage = [this](const std::string& problem) {
+        return commands::CommandResult::Error(problem + " -- usage: " + std::string(Usage()));
+    };
+    const auto& positional = args.positional;
+    if (positional.size() < 2 || positional.size() > 3) {
+        return usage("`/cost by` takes a period and an optional count");
+    }
+    const auto period = ParseSpendPeriod(positional[1]);
+    if (!period) return usage("unknown period '" + positional[1] + "'");
+    int count = DefaultSpendBuckets(*period);
+    if (positional.size() == 3) {
+        std::int64_t parsed = 0;
+        const std::string& text = positional[2];
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+        if (error != std::errc() || end != text.data() + text.size()) {
+            return usage("'" + text + "' is not a count");
+        }
+        if (auto problem = SpendCountError(parsed); !problem.empty()) return usage(problem);
+        count = static_cast<int>(parsed);
+    }
+    try {
+        return commands::CommandResult::Ok(
+            FormatSpend(BuildSpendReport(store_, rates_, *period, count, clock_)));
+    } catch (const std::exception& error) {
+        return commands::CommandResult::Error(error.what());
+    }
+}
+
 commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
                                              const commands::CommandArgs& args) {
     if (!store_.available()) {
         return commands::CommandResult::Error(
             "cost history is unavailable: the host does not provide plugin storage");
+    }
+    if (!args.positional.empty() && args.positional.front() == "by") {
+        return ExecuteBy(args);
     }
     const bool want_all =
         std::any_of(args.positional.begin(), args.positional.end(), [](const std::string& arg) {

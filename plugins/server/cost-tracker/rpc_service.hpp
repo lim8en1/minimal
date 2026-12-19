@@ -17,6 +17,13 @@
 //                                   subagent runs included. (see TotalsToJson)
 //   list   {}                    -> {"sessions": [totals...]}   every session
 //                                   (per-session, no roll-up)
+//   spend  {"by": "hour"|"day"|"week"|"month", "last"?: N, "format"?:
+//           "json"|"text"}       -> every session's stored turns (subagents
+//                                   are their own sessions: counted once)
+//                                   in N local-time buckets, oldest first,
+//                                   empty ones included (spend.hpp; see
+//                                   SpendAsJson). "text" answers /cost by's
+//                                   table instead of JSON.
 //   refresh_rates {}             -> fetches every rate source's snapshot now;
 //                                   same path as the startup auto-refresh;
 //                                   `minimal plugin call cost-tracker
@@ -32,27 +39,36 @@
 
 #include <optional>
 #include <string_view>
+#include <utility>
 
 #include "cost_model.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
 #include "in_flight.hpp"
 #include "session_index.hpp"
+#include "spend.hpp"
 #include "minimal/plugins/plugin_rpc.hpp"
 
 namespace minimal::cost_tracker {
 
 nlohmann::json TotalsAsJson(const SessionTotals& totals);
 std::string TotalsToJson(const SessionTotals& totals);
+// The "spend" body: {"by", "currency", "buckets": [{"start", "end" (unix ms),
+// "label", "turns", "unpriced_turns", "cost", "cost_known", the four token
+// sums, "models": [totals' model rows]}...], "total": {the window, same
+// fields minus start/end/label}, "current": {"hour"|"day"|"week"|"month":
+// the bucket holding now}, "skipped_sessions"}.
+nlohmann::json SpendAsJson(const SpendReport& report);
 
 class CostRpcService : public plugins::PluginRpcHandler {
 public:
     // A null RateResolver renders costs as unknown rather than crashing --
     // the same degrade-not-crash rule as the store's null storage.
     CostRpcService(CostStore& store, RateTable& rates, const CostSettings& settings,
-                   InFlightUsage& in_flight, SessionIndex& index)
+                   InFlightUsage& in_flight, SessionIndex& index,
+                   SpendClock clock = SpendClock::System())
         : store_(store), rates_(rates), settings_(settings), in_flight_(in_flight),
-          index_(index) {}
+          index_(index), clock_(std::move(clock)) {}
 
     plugins::PluginRpcHandler::Reply Handle(const std::string& method,
                                             std::string_view json_payload) override;
@@ -69,6 +85,7 @@ private:
     const CostSettings& settings_;
     InFlightUsage& in_flight_;
     SessionIndex& index_;
+    SpendClock clock_;  // "spend"'s now and local zone
 };
 
 }  // namespace minimal::cost_tracker

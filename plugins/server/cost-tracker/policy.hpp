@@ -18,4 +18,15 @@ inline constexpr int kDefaultRatesRefreshDays = 7;
 // burst, and the status segment needs one update for it.
 inline constexpr std::chrono::milliseconds kPushDebounce{200};
 
+// `spend` / `/cost by` windows when the caller names no count: a day of
+// hours, a month of days, a quarter of weeks, a year of months -- each the
+// span the next-coarser period summarizes in one row.
+inline constexpr int kDefaultSpendHours = 24;
+inline constexpr int kDefaultSpendDays = 30;
+inline constexpr int kDefaultSpendWeeks = 12;
+inline constexpr int kDefaultSpendMonths = 12;
+// The most buckets one report holds: a year of days. Past it a table stops
+// being read, and the report would still have to scan the whole store.
+inline constexpr int kMaxSpendBuckets = 366;
+
 }  // namespace minimal::cost_tracker
