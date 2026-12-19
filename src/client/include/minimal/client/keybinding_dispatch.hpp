@@ -40,8 +40,9 @@ namespace minimal::client {
 
 // group.next / group.previous: the next (or previous) ROOT tab to focus,
 // cycling among root tabs only (subagent tabs are not group boundaries).
-// "" if there are no root tabs. `focused` not matching any root tab
-// (including "" or a subagent id) starts the cycle at the first root.
+// "" if there are no root tabs. A focused subagent stands at its own group's
+// root. A `focused` matching no tab (including "") starts the cycle: forward
+// lands on the first root, backward on the last.
 std::string NextRootGroup(const std::vector<AppState::TabSnapshot>& tabs,
                           const std::string& focused, bool forward);
 

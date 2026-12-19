@@ -12,17 +12,27 @@ namespace minimal::client {
 
 std::string NextRootGroup(const std::vector<AppState::TabSnapshot>& tabs,
                           const std::string& focused, bool forward) {
-    std::vector<std::string> roots;
+    std::vector<const AppState::TabSnapshot*> roots;
     for (const auto& tab : tabs) {
-        if (!tab.is_subagent) roots.push_back(tab.tab_id);
+        if (!tab.is_subagent) roots.push_back(&tab);
     }
     if (roots.empty()) return "";
 
-    std::size_t idx = 0;
-    for (std::size_t i = 0; i < roots.size(); ++i) {
-        if (roots[i] == focused) idx = i;
+    // Where the cycle stands: the focused root, or a focused subagent's own
+    // group root. Defaulting to index 0 made an unmatched `focused` behave as
+    // if the FIRST root were focused -- forward skipped it, and from a
+    // subagent the "next group" was the first root's neighbour, wherever
+    // the subagent's own group sat.
+    std::optional<std::size_t> at;
+    for (const auto& tab : tabs) {
+        if (tab.tab_id != focused) continue;
+        for (std::size_t i = 0; i < roots.size(); ++i) {
+            if (roots[i]->root_ordinal == tab.root_ordinal) at = i;
+        }
+        break;
     }
-    return roots[(idx + (forward ? 1 : roots.size() - 1)) % roots.size()];
+    if (!at) return forward ? roots.front()->tab_id : roots.back()->tab_id;
+    return roots[(*at + (forward ? 1 : roots.size() - 1)) % roots.size()]->tab_id;
 }
 
 // --- Tab-bar filter (see the header for the contract) ------------------------
@@ -295,6 +305,9 @@ std::string NextAttentionTab(const std::vector<AppState::TabSnapshot>& tabs,
     }
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         const std::size_t idx = (start + 1 + i) % tabs.size();   // +1: skip current
+        // The focused tab is never the answer: the wrap reached it last, and
+        // "jump" to where you already are is the no-op the header rules out.
+        if (tabs[idx].tab_id == focused) continue;
         if (tabs[idx].attention_glyph == '!') return tabs[idx].tab_id;
     }
     return "";
