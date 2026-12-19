@@ -354,10 +354,14 @@ private:
     std::map<std::string, std::shared_ptr<Pending>> pending_;
     // The last kFinishedRing completions (any delivery path), so
     // python_output can see a task through the completion->injection gap.
+    // Only what python_output reads is kept -- status and stdout -- not the
+    // whole RequestOutcome: stderr, process output and the result repr would
+    // be retained per entry for nothing.
     struct FinishedEntry {
         std::string id;
-        RequestOutcome outcome;
-        double seconds = 0;  // total runtime
+        bool ok = false;
+        std::string stdout_text;  // the capped capture, as delivered
+        double seconds = 0;       // total runtime
     };
     std::deque<FinishedEntry> finished_;
     // Request lines not yet written to the driver's stdin; the reader writes
@@ -378,11 +382,6 @@ private:
     // JOINED in the destructor; holds no reference to the interpreter.
     std::thread reader_;
 };
-
-// The finished-completions ring depth: how far back `python_output` can see a
-// completed task before its entry is forgotten. Completion records are tiny
-// (the capped capture already rode the response line), so this bounds only
-// metadata, not the output text (kFinishedRing).
 
 // Formats one completed request into the text the model sees (shared by the
 // sync result and the async injection, so both audiences read the same shape).
