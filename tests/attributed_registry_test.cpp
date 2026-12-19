@@ -74,3 +74,41 @@ TEST_CASE("MetadataCatalogRegistry: removal strips a plugin's fallbacks too",
     CHECK(registry.fallbacks().size() == 1);
     CHECK_FALSE(registry.Has("openai"));
 }
+
+namespace {
+// Answers on its Nth call only (0 = never), counting every call.
+struct CountingCatalog : minimal::llm::MetadataCatalog {
+    explicit CountingCatalog(int answer_on_call) : answer_on_call(answer_on_call) {}
+    std::optional<minimal::llm::DiscoveredModel> Lookup(
+        const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch) const override {
+        ++calls;
+        if (calls != answer_on_call) return std::nullopt;
+        minimal::llm::DiscoveredModel model;
+        model.id = query.model_id;
+        return model;
+    }
+    int answer_on_call;
+    mutable int calls = 0;
+};
+}  // namespace
+
+TEST_CASE("MetadataCatalogRegistry: each fallback is asked once and its answer is the result",
+          "[attributed_registry][regression]") {
+    // The bug: FindForQuery probed a fallback with a full Lookup, threw the
+    // answer away, and the caller looked up again -- twice the work for the
+    // winner, and a catalog that answered the probe could miss the real call.
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto silent = std::make_shared<CountingCatalog>(0);
+    auto once = std::make_shared<CountingCatalog>(1);  // answers its FIRST call only
+    REQUIRE(registry.RegisterFallback(silent));
+    REQUIRE(registry.RegisterFallback(once));
+
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    const auto answer = registry.LookupForQuery(query);
+    REQUIRE(answer.has_value());
+    CHECK(answer->id == "m");
+    CHECK(silent->calls == 1);
+    CHECK(once->calls == 1);
+}
