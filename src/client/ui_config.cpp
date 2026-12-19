@@ -157,8 +157,20 @@ bool UpdateUiJson(const std::filesystem::path& config_dir, const char* what,
     // original. A crash mid-write leaves ui.json.tmp behind (harmless) rather
     // than a truncated ui.json (which LoadUiConfig would degrade to defaults,
     // dropping the user's other keys).
-    std::filesystem::create_directories(config_dir);
-    if (!WriteConfigFileAtomic(path, doc.dump(2) + "\n")) {
+    // The non-throwing overloads: this is best-effort (ui_config.hpp), and
+    // an unwritable or file-blocked config dir otherwise threw out of the
+    // /theme handler inside the running TUI. dump replaces invalid UTF-8
+    // (a theme name is the user's bytes) rather than throwing type_error.
+    std::error_code ec;
+    std::filesystem::create_directories(config_dir, ec);
+    if (ec) {
+        common::DefaultLogger().warn("could not create {} -- {} not persisted: {}",
+                                     config_dir.string(), what, ec.message());
+        return false;
+    }
+    const std::string serialized =
+        doc.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+    if (!WriteConfigFileAtomic(path, serialized)) {
         common::DefaultLogger().warn("could not write {} -- {} not persisted",
                                      path.string(), what);
         return false;
