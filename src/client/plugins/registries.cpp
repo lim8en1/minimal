@@ -49,6 +49,13 @@ bool RegistryBase::Admit() const {
     return false;
 }
 
+void RegistryBase::WarnEmptyKey() const {
+    common::DefaultLogger().warn(
+        "client plugin '{}': registration ignored -- its id (key) is empty, so nothing could "
+        "address it",
+        attribution_.empty() ? "<core>" : attribution_);
+}
+
 void WarnTaken(const std::string& holder, const std::string& claimant) {
     common::DefaultLogger().warn(
         "client plugin '{}': exclusive slot already claimed by '{}' -- recorded and ignored; "

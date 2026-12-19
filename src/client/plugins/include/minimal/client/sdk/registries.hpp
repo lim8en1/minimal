@@ -99,6 +99,8 @@ public:
 protected:
     // False, with a warning, once sealed.
     bool Admit() const;
+    // A registration dropped for its empty key: logged, never silent.
+    void WarnEmptyKey() const;
 
     std::string attribution_;
     std::vector<Attribution> attributions_;
@@ -119,11 +121,15 @@ protected:
 template <typename T, typename KeyOf>
 class AdditiveRegistry : public RegistryBase {
 public:
-    // Takes ownership. Null, or an empty key, registers nothing.
+    // Takes ownership. Null, or an empty key, registers nothing (the latter
+    // with a warning naming the plugin: nothing could ever address it).
     void Register(std::unique_ptr<T> entry) {
         if (!Admit() || entry == nullptr) return;
         std::string key(KeyOf{}(*entry));
-        if (key.empty()) return;
+        if (key.empty()) {
+            WarnEmptyKey();
+            return;
+        }
         surfaces_.push_back(key);
         owners_.push_back(attribution_);
         attributions_.push_back({attribution_, std::move(key)});
@@ -135,7 +141,10 @@ public:
     void RegisterFallback(std::unique_ptr<T> entry) {
         if (!Admit() || entry == nullptr) return;
         std::string key(KeyOf{}(*entry));
-        if (key.empty()) return;
+        if (key.empty()) {
+            WarnEmptyKey();
+            return;
+        }
         attributions_.push_back({attribution_, std::string(kFallbackPrefix) + key});
         attribution_is_fallback_.push_back(true);
         fallback_keys_.push_back(std::move(key));
