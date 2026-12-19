@@ -2138,3 +2138,28 @@ TEST_CASE("StreamRing::TakeBack un-appends retained bytes across tail, gap, and 
     const auto read = ring.Read(10, 2);
     CHECK(read.text == "xy");
 }
+
+TEST_CASE("StreamRing: byte-at-a-time appends keep the window exact through lazy compaction",
+          "[tools_python][stream]") {
+    // The tail marks dropped bytes and compacts them away only once a whole
+    // window has piled up. Between compactions the dropped prefix is still in
+    // the buffer: neither Read nor TakeBack may see it.
+    const auto feed = [](tools_python::StreamRing& ring, std::string_view bytes) {
+        for (const char c : bytes) ring.Append(std::string_view(&c, 1));
+    };
+
+    tools_python::StreamRing pending(4, 4);
+    feed(pending, "0123456789");  // tail holds "456789", two bytes marked dropped
+    CHECK(pending.Read(0, 10).text == "0123\n[..., 2 bytes lost ...]\n6789");
+    CHECK(pending.TakeBack(5) == "6789");  // four tail bytes + one gap byte
+    CHECK(pending.total() == 5);
+    pending.Append("xy");  // the dropped "45" must not resurface
+    CHECK(pending.Read(0, 7).text == "0123\n[..., 1 bytes lost ...]\nxy");
+
+    tools_python::StreamRing compacted(4, 4);
+    feed(compacted, "0123456789ABCDEFGHIJ");  // several compactions
+    CHECK(compacted.Read(0, 20).text == "0123\n[..., 12 bytes lost ...]\nGHIJ");
+    CHECK(compacted.Read(17, 2).text == "HI");
+    CHECK(compacted.TakeBack(3) == "HIJ");
+    CHECK(compacted.Read(0, 17).text == "0123\n[..., 12 bytes lost ...]\nG");
+}
