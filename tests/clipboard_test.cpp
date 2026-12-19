@@ -4,15 +4,21 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "clipboard.hpp"
+#include "minimal/client/sdk/host.hpp"
 
 using minimal::client::chat_view::ClipboardCommands;
+using minimal::client::chat_view::ClipboardResult;
+using minimal::client::chat_view::CopyToClipboard;
 using minimal::client::chat_view::Osc52Sequence;
 using minimal::client::chat_view::RunClipboardCommand;
 
@@ -25,6 +31,50 @@ auto EnvOf(std::map<std::string, std::string> vars) {
     };
 }
 
+// Records what would have gone to the terminal.
+class TerminalUi final : public minimal::client::plugins::HostUi {
+public:
+    void RequestRedraw() override {}
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<minimal::client::plugins::KeyBindingInfo> KeyBindings() const override {
+        return {};
+    }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    bool WriteToTerminal(std::string_view bytes) override {
+        written.emplace_back(bytes);
+        return true;
+    }
+    std::vector<std::string> written;
+};
+
+// Pretends to be an SSH session, so CopyToClipboard tries no clipboard
+// command (the test must never fill the real clipboard) and goes to OSC 52.
+class OverSsh {
+public:
+    OverSsh() {
+        if (const char* previous = std::getenv("SSH_TTY")) previous_ = previous;
+        ::setenv("SSH_TTY", "/dev/pts/test", 1);
+    }
+    ~OverSsh() {
+        if (previous_) {
+            ::setenv("SSH_TTY", previous_->c_str(), 1);
+        } else {
+            ::unsetenv("SSH_TTY");
+        }
+    }
+    OverSsh(const OverSsh&) = delete;
+    OverSsh& operator=(const OverSsh&) = delete;
+
+private:
+    std::optional<std::string> previous_;
+};
+
 }  // namespace
 
 TEST_CASE("clipboard: OSC 52 carries the text base64'd", "[clipboard]") {
@@ -33,6 +83,22 @@ TEST_CASE("clipboard: OSC 52 carries the text base64'd", "[clipboard]") {
     CHECK(Osc52Sequence("fo") == "\x1b]52;c;Zm8=\x1b\\");
     CHECK(Osc52Sequence("foo") == "\x1b]52;c;Zm9v\x1b\\");
     CHECK(Osc52Sequence("line 1\nl\xc3\xa9") == "\x1b]52;c;bGluZSAxCmzDqQ==\x1b\\");
+}
+
+// The terminal's limit (kOsc52MaxBytes, 100 KiB) is on the sequence it reads:
+// 90 KiB of text is a ~120 KiB sequence the terminal would drop silently.
+TEST_CASE("clipboard: the OSC 52 size limit measures the sequence, not the text",
+          "[clipboard]") {
+    const OverSsh ssh;
+    TerminalUi ui;
+    const auto big = CopyToClipboard(std::string(90 * 1024, 'a'), &ui);
+    CHECK(big.route == ClipboardResult::Route::kFailed);
+    CHECK(ui.written.empty());
+
+    const auto small = CopyToClipboard("hi", &ui);
+    CHECK(small.route == ClipboardResult::Route::kTerminal);
+    REQUIRE(ui.written.size() == 1);
+    CHECK(ui.written[0] == Osc52Sequence("hi"));
 }
 
 TEST_CASE("clipboard: over SSH no command is tried -- the clipboard is the terminal's",

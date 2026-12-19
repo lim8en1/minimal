@@ -170,12 +170,16 @@ ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui) {
             return {ClipboardResult::Route::kCommand, command.front()};
         }
     }
-    if (text.size() > kOsc52MaxBytes) {
+    // The terminal's limit applies to the sequence it reads, base64 ~4/3 the
+    // text: measuring the text would let through a sequence the terminal
+    // drops silently while the copy reports success.
+    const std::string sequence = Osc52Sequence(text);
+    if (sequence.size() > kOsc52MaxBytes) {
         return {ClipboardResult::Route::kFailed,
                 "too large for the terminal's clipboard (" + std::to_string(text.size()) +
                     " bytes) and no clipboard command took it"};
     }
-    if (ui == nullptr || !ui->WriteToTerminal(Osc52Sequence(text))) {
+    if (ui == nullptr || !ui->WriteToTerminal(sequence)) {
         return {ClipboardResult::Route::kFailed,
                 "no clipboard command took it and the terminal could not be written to"};
     }

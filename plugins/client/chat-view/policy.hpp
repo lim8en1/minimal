@@ -40,8 +40,9 @@ inline constexpr std::chrono::milliseconds kClipboardCommandTimeout{1500};
 // How often the wait for that command's exit checks on it.
 inline constexpr std::chrono::milliseconds kClipboardCommandPoll{5};
 // Most terminals drop an OSC 52 sequence past a size limit of their own
-// (xterm 100k, iTerm2 and kitty more), silently. Larger text is not sent that
-// way: the copy reports the size instead of a success nothing confirmed.
+// (xterm 100k, iTerm2 and kitty more), silently. A larger SEQUENCE (the
+// base64'd text, not the text) is not sent: the copy reports the size instead
+// of a success nothing confirmed.
 inline constexpr std::size_t kOsc52MaxBytes = 100 * common::kKiB;
 
 }  // namespace minimal::client::chat_view
