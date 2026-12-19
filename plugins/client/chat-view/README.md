@@ -36,7 +36,9 @@ Copying is this plugin's (`clipboard.cpp`): the system's command (`pbcopy`;
 terminal's OSC 52 -- written through core's `HostUi::WriteToTerminal` -- over
 SSH or when no command takes it. OSC 52
 cannot confirm: Terminal.app ignores it, iTerm2 needs "Applications in
-terminal may access clipboard", and tmux needs `set-clipboard on`.
+terminal may access clipboard", and tmux needs `set-clipboard on`. Terminals
+drop a large sequence silently, so one past 100 KiB (about 75 KiB of text,
+base64'd) is not sent: the notice says the text was too large.
 
 Core keeps the data -- the transcript window, scrollback paging
 (`chat.load_older`), the live turn -- and hands each tab's pane a `ChatFrame`
