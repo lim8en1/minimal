@@ -63,10 +63,12 @@ RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
     // in place. At or below it, the summary over-covers turns that did not
     // happen -- and dropping it wholesale would also lose the still-active
     // turns BELOW the cut that it summarized, so the working set is rebuilt
-    // from the store's active prefix and the checkpoint (the cached view being
-    // discarded) is cleared with it. Best-effort, like every checkpoint write:
-    // a failed clear degrades to a resume restoring a stale summary, never to
-    // a lost transcript.
+    // from the store's active prefix. The over-covering checkpoint already
+    // went inactive with the cut (SetDiscardedAfter, one transaction); the
+    // clear below also retires older ones, so a resume rebuilds the same full
+    // prefix this live loop now holds. Best-effort, like every checkpoint
+    // write: a failed clear leaves only checkpoints that still describe kept
+    // turns, never a stale summary.
     if (rebuild) {
         const std::int64_t first_seq = kept_rows.empty() ? 0 : kept_rows.front().seq;
         std::vector<llm::Message> messages;
