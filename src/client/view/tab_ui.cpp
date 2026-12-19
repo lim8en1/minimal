@@ -342,18 +342,19 @@ bool TabMaintenance::Reveal(std::string& revealed_for, const std::string& reques
 }
 
 void TabMaintenance::Run() {
+    // The loop-thread drain runs on EVERY pass, ahead of the version gate
+    // (tab_ui.hpp): not all of it arrives with a version bump -- a plugin
+    // view closed by a key leaves the picker's pending first message to
+    // WatchPendingView, which a gated drain left uncancelled until some
+    // unrelated change. What it applies may itself bump the version, which
+    // is read after it so this pass sees the result.
+    if (deps_.drain_loop_work) deps_.drain_loop_work();
+
     const uint64_t version = deps_.app.UiVersion();
     if (version == last_ui_version_ && !RefreshRetryDue() && !ModalRevealDue()) return;
     last_ui_version_ = version;
     refresh_retry_at_.store(0, std::memory_order_release);   // Maintain() re-arms it
     modal_reveal_at_.store(0, std::memory_order_release);    // MaintainModals() re-arms it
-
-    // A picker's async fetch completion is exactly what bumped the version
-    // that got this pass past the gate above (PickerController::QueueApply
-    // calls AppState::NotifyExternalUpdate, the same BumpUiVersion every
-    // ordinary mutation goes through) -- draining it here, unconditionally,
-    // is what turns that wake into an actual rebuild of the picker's modal.
-    if (deps_.drain_loop_work) deps_.drain_loop_work();
 
     const auto tabs = deps_.app.GetAllTabs();
     focused_.clear();
