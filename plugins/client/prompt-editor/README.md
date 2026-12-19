@@ -12,6 +12,10 @@ help and rebindable in `keybindings.json`: `prompt.newline` (alt+enter),
 `prompt.undo` (alt+z), `prompt.redo` (ctrl+alt+z), `prompt.clear`
 (ctrl+alt+u).
 
+The editor takes at most half the screen, its suggestion list included. A
+taller draft scrolls only when the caret leaves the visible rows; `↑` and
+`↓` in the gutter say rows are hidden above or below.
+
 Core supplies what it edits against -- the submit paths, the command catalog
 for the focused tab, `@`-mention answers, the shared history -- so a
 replacement editor (a vim mode, say) gets the same. To use one, disable this

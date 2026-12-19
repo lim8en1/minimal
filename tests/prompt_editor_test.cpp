@@ -209,6 +209,39 @@ TEST_CASE("PromptEditor: the soft-wrapped body renders one row per visual line",
     CHECK(x_rows <= 12);
 }
 
+TEST_CASE("PromptEditor: a tall draft's window moves only when the caret leaves it",
+          "[prompt_editor]") {
+    // 30 short lines against the 12-row window (half the 24-line fallback):
+    // moving the caret up inside the window must not scroll it, or the rows
+    // below the caret are never visible.
+    PromptEditorState state;
+    for (int i = 1; i <= 30; ++i) {
+        if (i > 1) state.content += '\n';
+        state.content += (i < 10 ? "line0" : "line") + std::to_string(i);
+    }
+    state.cursor_position = static_cast<int>(state.content.size());
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+
+    std::string rendered = ToText(editor, 80, 20);
+    CHECK(rendered.find("line30") != std::string::npos);
+    CHECK(rendered.find("line18") == std::string::npos);
+    CHECK(rendered.find("\u2191") != std::string::npos);   // rows hidden above
+
+    // Up into the window: it stays, line30 still in view.
+    state.cursor_position = static_cast<int>(state.content.find("line25"));
+    rendered = ToText(editor, 80, 20);
+    CHECK(rendered.find("line30") != std::string::npos);
+    CHECK(rendered.find("line19") != std::string::npos);
+
+    // Above it: the window follows to the caret, and says rows hide below.
+    state.cursor_position = static_cast<int>(state.content.find("line05"));
+    rendered = ToText(editor, 80, 20);
+    // Not from "l": the painted caret's style codes sit after it.
+    CHECK(rendered.find("ine05") != std::string::npos);
+    CHECK(rendered.find("line30") == std::string::npos);
+    CHECK(rendered.find("\u2193") != std::string::npos);
+}
+
 TEST_CASE("PromptEditor: an empty prompt renders the placeholder", "[prompt_editor]") {
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
