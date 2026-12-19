@@ -30,6 +30,16 @@ TEST_CASE("UnixMillisToTimeT drops the sub-second part", "[clock]") {
     CHECK(UnixMillisToTimeT(1'700'000'000'999) == static_cast<std::time_t>(1'700'000'000));
 }
 
+TEST_CASE("UnixMillisToTimeT holds for any int64, however corrupt the record",
+          "[clock][regression]") {
+    // Scaling ms up to system_clock's ticks overflowed (UB) past ~year 2262.
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+    CHECK(UnixMillisToTimeT(kMax) == static_cast<std::time_t>(kMax / 1000));
+    CHECK(UnixMillisToTimeT(kMin) == static_cast<std::time_t>(kMin / 1000));
+    CHECK(UnixMillisToTimeT(-1500) == static_cast<std::time_t>(-1));
+}
+
 TEST_CASE("FormatDuration: ms, tenths of a second, then minutes and seconds", "[clock]") {
     using minimal::client::FormatDuration;
     CHECK(FormatDuration(850) == "850ms");

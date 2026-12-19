@@ -34,11 +34,12 @@ inline constexpr std::chrono::milliseconds kMaxDeadline =
                                                           2);
 
 // A Unix-epoch millisecond timestamp (NowMillis' unit) as a time_t, for
-// gmtime_r/localtime_r.
+// gmtime_r/localtime_r. Divided down to seconds directly, never through
+// system_clock::duration: scaling milliseconds UP to its (micro- or nano-
+// second) ticks overflows for a value past a few centuries, and the
+// timestamps come from persisted records, where a corrupt one is possible.
 inline std::time_t UnixMillisToTimeT(std::int64_t ms) {
-    return std::chrono::system_clock::to_time_t(std::chrono::system_clock::time_point(
-        std::chrono::duration_cast<std::chrono::system_clock::duration>(
-            std::chrono::milliseconds(ms))));
+    return static_cast<std::time_t>(MillisToSeconds(ms));
 }
 
 }  // namespace minimal::common
