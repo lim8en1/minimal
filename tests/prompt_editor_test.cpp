@@ -312,6 +312,45 @@ TEST_CASE("PromptEditor: kill line and paste are one undo step each", "[prompt_e
     CHECK(state.content == "abc");
 }
 
+TEST_CASE("PromptEditor: a large paste stays linear and undoes as one step",
+          "[prompt_editor][undo][paste]") {
+    // A bracketed paste is one event per character. Snapshotting and
+    // comparing the whole buffer on each made a paste quadratic in its size;
+    // now there is one snapshot at its start and one record at its end.
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+    TypeInto(editor, "head ");
+    const std::size_t pasted = 200000;
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    for (std::size_t i = 0; i < pasted; ++i) {
+        editor->OnEvent(ftxui::Event::Character(std::string(1, static_cast<char>('a' + i % 26))));
+    }
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[201~")));
+    REQUIRE(state.content.size() == 5 + pasted);
+    CHECK(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content == "head ");
+}
+
+TEST_CASE("PromptEditor: a paste cut off by a modal is still one undo step",
+          "[prompt_editor][undo][paste]") {
+    // The end marker never reached the editor: OnFocusLost cleared the flag.
+    // The paste so far is recorded at the next event.
+    PromptEditorState state;
+    auto pasting = std::make_shared<bool>(false);
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+                                       pasting);
+    TypeInto(editor, "a");
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    TypeInto(editor, " pasted");
+    *pasting = false;   // what OnFocusLost does
+    TypeInto(editor, "!");
+    REQUIRE(state.content == "a pasted!");
+    CHECK(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content == "a pasted");
+    CHECK(editor->OnEvent(Key("alt+z")));
+    CHECK(state.content == "a");
+}
+
 TEST_CASE("PromptEditor: prompt.clear empties the prompt as one undo step",
           "[prompt_editor][undo]") {
     PromptEditorState state;
