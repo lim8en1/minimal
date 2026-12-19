@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "minimal/client/sdk/wrapped_line.hpp"
 #include "policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
@@ -100,8 +101,14 @@ Element RenderPanel(const plugins::TabActivitySnapshot& snapshot, int output_lin
             while (pos < tail.size()) {
                 const std::size_t newline = tail.find('\n', pos);
                 const std::size_t end = newline == std::string_view::npos ? tail.size() : newline;
-                rows.push_back(text("   " + client::ExpandTabs(tail.substr(pos, end - pos))) |
-                               color(theme.ColorFor("system_message")));
+                // A line wider than the panel folds under a marker instead
+                // of losing its tail at the edge.
+                rows.push_back(
+                    hbox({text("   "),
+                          client::WrappedLine(
+                              {client::TextRun{client::ExpandTabs(tail.substr(pos, end - pos))}},
+                              client::MutedColor(theme))}) |
+                    color(theme.ColorFor("system_message")));
                 if (newline == std::string_view::npos) break;
                 pos = newline + 1;
             }

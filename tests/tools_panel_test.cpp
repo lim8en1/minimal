@@ -72,6 +72,21 @@ TEST_CASE("tools panel: running, finished and failed rows, with the output's tai
     CHECK(frame.find("1.5s") != std::string::npos);  // a finished one's duration
 }
 
+TEST_CASE("tools panel: an output line wider than the panel folds instead of clipping",
+          "[tools_panel]") {
+    plugins::TabActivitySnapshot snapshot;
+    plugins::TabActivity tab;
+    tab.display_name = "build";
+    auto running = Tool("bash", true);
+    running.output = std::make_shared<const std::string>(std::string(50, 'x') + " END\n");
+    tab.tools = {running};
+    snapshot.tabs = {tab};
+    const auto frame = RenderElement(
+        minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 40, 8);
+    CHECK(frame.find("\u21AA") != std::string::npos);
+    CHECK(frame.find("END") != std::string::npos);
+}
+
 TEST_CASE("tools panel: the scrolling frame follows the newest tool", "[tools_panel]") {
     // The host wraps a panel in a yframe, which scrolls only to a focused
     // descendant: without one it stayed on the first tools forever.
