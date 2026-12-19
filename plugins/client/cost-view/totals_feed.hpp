@@ -101,7 +101,8 @@ private:
     void RunLoop();
     bool OnPayload(const std::string& json_payload);
     void PollFallback(std::chrono::milliseconds period);
-    void ApplyLocked(const std::string& session_id, const nlohmann::json& totals);
+    // False (nothing replaced) for a body that is not a totals answer.
+    bool ApplyLocked(const std::string& session_id, const nlohmann::json& totals);
     void RequestRedraw() const {
         if (auto* ui = ui_.load(std::memory_order_acquire)) ui->RequestRedraw();
     }

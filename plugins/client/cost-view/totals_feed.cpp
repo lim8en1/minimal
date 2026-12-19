@@ -109,8 +109,11 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
         focused = focused_session_id_;
         refresh_requested_ = false;
         if (!focused.empty()) {
+            // Stale figures kept through a failed seed wait out its backoff
+            // like an empty entry does, not a call per heartbeat.
             const auto it = cache_.find(focused);
-            seed = it == cache_.end() || it->second.stale ||
+            seed = it == cache_.end() ||
+                   (it->second.stale && it->second.seed_backoff.count() == 0) ||
                    (it->second.seed_backoff.count() > 0 &&
                     std::chrono::steady_clock::now() >= it->second.seed_retry_at);
         }
@@ -120,24 +123,21 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
         const auto totals = Fetch(focused);
         std::lock_guard<std::mutex> lock(mtx_);
         if (stop_) return false;
-        if (totals.has_value()) {
-            ApplyLocked(focused, *totals);
-        } else {
+        if (!totals.has_value() || !ApplyLocked(focused, *totals)) {
             // Nothing recorded yet (the server refuses "totals" for a
             // session with no turns) or the call failed -- the two look
-            // alike. An empty entry, asked again after a growing wait: a
-            // failure heals, an empty session costs a call per backoff
-            // rather than per heartbeat. The stream's pushes fill it once the
-            // session spends anything.
-            const auto previous = cache_.find(focused);
-            const auto backoff =
-                previous == cache_.end() || previous->second.seed_backoff.count() == 0
-                    ? timing_.poll_interval
-                    : std::min(previous->second.seed_backoff * 2, timing_.max_fallback_period);
-            Entry entry;
-            entry.seed_backoff = backoff;
-            entry.seed_retry_at = std::chrono::steady_clock::now() + backoff;
-            cache_[focused] = std::move(entry);
+            // alike. Asked again after a growing wait: a failure heals, an
+            // empty session costs a call per backoff rather than per
+            // heartbeat. The stream's pushes fill it once the session spends
+            // anything. Figures already held stay, marked stale: a failed
+            // call is not "nothing spent".
+            Entry& entry = cache_[focused];
+            entry.seed_backoff = entry.seed_backoff.count() == 0
+                                     ? timing_.poll_interval
+                                     : std::min(entry.seed_backoff * 2,
+                                                timing_.max_fallback_period);
+            entry.seed_retry_at = std::chrono::steady_clock::now() + entry.seed_backoff;
+            if (!entry.cost.empty() || !entry.detail.empty()) entry.stale = true;
         }
     }
     RequestRedraw();   // outside mtx_: the host's seam is host code
@@ -156,9 +156,8 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
             const auto totals = Fetch(session_id);
             lock.lock();
             if (stop_) return;
-            if (totals.has_value()) {
+            if (totals.has_value() && ApplyLocked(session_id, *totals)) {
                 failures = 0;
-                ApplyLocked(session_id, *totals);
                 lock.unlock();
                 RequestRedraw();   // outside mtx_
                 lock.lock();
@@ -181,11 +180,23 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
     }
 }
 
-void TotalsFeed::ApplyLocked(const std::string& session_id, const nlohmann::json& totals) {
+bool TotalsFeed::ApplyLocked(const std::string& session_id, const nlohmann::json& totals) {
+    // Only a readable turn count replaces the figures (turns: 0 clears them:
+    // nothing spent). A body without one -- shape drift, a broken push --
+    // says nothing about the session: the last good figures stay, marked
+    // stale, as a failed call leaves them.
+    const auto turns = totals.is_object() ? totals.find("turns") : totals.end();
+    if (!totals.is_object() || turns == totals.end() || !turns->is_number_integer()) {
+        if (const auto it = cache_.find(session_id); it != cache_.end()) {
+            it->second.stale = true;
+        }
+        return false;
+    }
     Entry entry;
     entry.cost = FormatTotals(totals).value_or("");
     entry.detail = FormatTokenDetail(totals).value_or("");
     cache_[session_id] = std::move(entry);
+    return true;
 }
 
 std::optional<nlohmann::json> TotalsFeed::Fetch(const std::string& session_id) const {
