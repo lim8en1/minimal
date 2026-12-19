@@ -943,6 +943,30 @@ TEST_CASE("LoadMessages returns the complete transcript across internal chunk bo
     }
 }
 
+TEST_CASE("LoadMessagesFrom returns the complete tail across internal chunk boundaries",
+          "[session][resume][invariant]") {
+    // The checkpoint-resume twin of the test above: it chunks the same way,
+    // starting from a seq floor instead of the beginning. A 1100-row tail
+    // past seq 99 crosses two full chunks plus a partial third.
+    TempDir dir;
+    SessionDatabase db(dir.path() / "load_from_chunked.db");
+    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+
+    constexpr int kCount = 1200;
+    constexpr std::int64_t kFloor = 99;
+    for (int i = 0; i < kCount; ++i) {
+        db.AppendMessage(id, UserMsg("m" + std::to_string(i)));
+    }
+
+    const auto tail = db.LoadMessagesFrom(id, kFloor);
+    REQUIRE(tail.size() == static_cast<std::size_t>(kCount - kFloor - 1));
+    for (std::size_t i = 0; i < tail.size(); ++i) {
+        const auto seq = kFloor + 1 + static_cast<std::int64_t>(i);
+        CHECK(tail[i].seq == seq);
+        CHECK(MessagesEqual(tail[i].message, UserMsg("m" + std::to_string(seq))));
+    }
+}
+
 TEST_CASE("LoadMessages on an empty or unknown session is empty, not an error",
           "[session][resume]") {
     TempDir dir;
