@@ -125,6 +125,20 @@ struct FrameFixture {
 
 }  // namespace
 
+TEST_CASE("a focused tab the maintenance pass has not seen still paints the editor and status bar",
+          "[frame_renderer]") {
+    // A frame that races TabMaintenance's first pass over a new tab finds no
+    // TabUi for it. That frame used to be emptyElement(): the whole screen
+    // blanked, the draft being typed with it.
+    FrameFixture fixture(24);
+    fixture.focused = "tab-not-yet-maintained";
+    fixture.details.has_earlier_messages = true;   // not fresh: the chat body path
+
+    const std::string screen = fixture.Draw();
+    CHECK(screen.find("EDITOR-ROW") != std::string::npos);
+    CHECK(screen.find("STATUS-ROW") != std::string::npos);
+}
+
 TEST_CASE("open panels leave the chat body its minimum rows", "[frame_renderer]") {
     // Each panel used to be capped at panel_height on its own: two panels on
     // a 24-row terminal asked for 2 x (12 + 3) rows and the chat body -- the
