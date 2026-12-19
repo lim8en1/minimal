@@ -313,14 +313,12 @@ MentionSuggestor MakeMentionSuggestor(
             const std::string root =
                 session_root_fallback ? session_root_fallback(sid) : std::string();
             if (root.empty()) {
-                // No project context at all (a stray cwd failure): the
-                // historical empty answer. Complete() is deliberately NOT
-                // called: Poll armed the slot, so feeding it an empty answer
-                // would open-then-close the list on the next frame; leaving
-                // it in-flight keeps the armed state honest (nothing is
-                // coming, but nothing was asked either) and the next prefix
-                // change re-arms cleanly.
-                return std::nullopt;
+                // No project context at all (a stray cwd failure): nothing
+                // can be asked, so the answer is empty, NOW. "Still in
+                // flight" (nullopt) was forever: the editor kept its query
+                // pending and the redraw pump posted a frame every tick for
+                // as long as the caret sat in the @-token.
+                return std::vector<std::string>{};
             }
             app->RequestSuggestPathsForRoot(root, prefix, kMentionSuggestionCount, [&slots, tab, prefix](
                                                                   std::vector<std::string> paths) {
