@@ -51,6 +51,11 @@ T LoadJsonConfig(const std::filesystem::path& path, const std::string& label,
     } catch (const nlohmann::json::exception& error) {
         // A stray unguarded get<T>() in a parser: still name the file.
         throw ConfigError(label + ": " + std::string(error.what()));
+    } catch (const std::exception& error) {
+        // Anything else a parser reaches (a plugin-supplied hook or
+        // extension): the contract above still holds, so a caller catching
+        // ConfigError records a config problem instead of letting it escape.
+        throw ConfigError(label + ": " + std::string(error.what()));
     }
 }
 
