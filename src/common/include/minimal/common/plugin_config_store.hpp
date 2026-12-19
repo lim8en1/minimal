@@ -17,8 +17,10 @@ namespace minimal::common {
 
 // The value at `path`, or nullptr.
 const nlohmann::json* ConfigGet(const nlohmann::json& config, std::string_view path);
-// Sets `path`, creating intermediate objects. Throws std::invalid_argument
-// when a prefix of `path` holds a non-object value.
+// Sets `path`, creating intermediate objects; a null along the way (the
+// config itself included) counts as absent and becomes one. Throws
+// std::invalid_argument when the config or a prefix of `path` holds any
+// other non-object value.
 void ConfigSet(nlohmann::json& config, std::string_view path, nlohmann::json value);
 // Removes `path`, pruning parents it leaves empty. False when absent.
 bool ConfigUnset(nlohmann::json& config, std::string_view path);

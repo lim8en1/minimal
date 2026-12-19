@@ -51,6 +51,13 @@ TEST_CASE("dotted paths: set creates, get finds, unset prunes emptied parents",
 
     json scalar = {{"net", 1}};
     CHECK_THROWS_AS(common::ConfigSet(scalar, "net.timeout_ms", 2), std::invalid_argument);
+    // A non-object config is the same refusal, not nlohmann's type_error.
+    json list = json::array();
+    CHECK_THROWS_AS(common::ConfigSet(list, "net", 2), std::invalid_argument);
+    // A null prefix is absent.
+    json cleared = {{"net", nullptr}};
+    common::ConfigSet(cleared, "net.timeout_ms", 3);
+    CHECK(cleared == json{{"net", {{"timeout_ms", 3}}}});
 }
 
 TEST_CASE("command-line text parses by the field's type, with the schema's limits",
