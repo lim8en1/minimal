@@ -11,7 +11,6 @@
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_dirs.hpp"
 #include "minimal/config/project_trust.hpp"
-#include "minimal/config/project_trust.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/policy.hpp"
 

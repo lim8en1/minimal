@@ -133,8 +133,10 @@ TEST_CASE("a subagent keeps only its parent's skills, at the stricter mode", "[s
     h.Build();
     const auto parent = h.registry->Resolve("build");
     const auto child = h.registry->Resolve("child", {}, &parent);
-    // alpha: parent ask beats child preload -> listed as ask, NOT preloaded.
-    CHECK(h.Listing(child).find("- alpha: First skill. (asks before loading)") != std::string::npos);
+    // alpha: child preload under parent ask -> gone. The child's own gate
+    // refuses loading a skill it preloads, and preloading would skip the
+    // parent's prompt: no form of it passes both.
+    CHECK(h.Listing(child).find("alpha") == std::string::npos);
     CHECK(child.system_prompt.find("Alpha body.") == std::string::npos);
     // style: both preload -> stays preloaded.
     CHECK(child.system_prompt.find("ALWAYS USE TABS.") != std::string::npos);

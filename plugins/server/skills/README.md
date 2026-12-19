@@ -16,7 +16,10 @@ preset's system prompt.
 - **Preset extensions** — the tool's description lists the skills the preset
   may load (sorted; the tool is withheld when it may load none), and
   `preload` bodies join the preset's system prompt. A subagent is clamped to
-  its parent's skills (`preload < allow < ask < deny`, most restrictive wins).
+  its parent's skills (`allow < ask < deny`, most restrictive wins). A
+  preload is never tool-loadable, and a child's loads pass its parent's gate
+  too, so a `preload` on either side stays `preload` against `allow` and
+  becomes `deny` against `ask`.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
   `.agents/skills/` are counted in what `/trust-directory` would enable.
 
