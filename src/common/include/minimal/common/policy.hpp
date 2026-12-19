@@ -46,6 +46,23 @@ inline constexpr std::size_t kMaxConfigFileBytes = kMiB;
 // payload), where gRPC's own defaults were asymmetric (4 MB in, unlimited out).
 inline constexpr std::size_t kMaxWireMessageBytes = 64 * kMiB;
 
+// HTTP/2 keepalive on the client's channel. A session stream has no deadline
+// (a turn runs for hours) and sits silent between turns, so a peer that
+// vanished without closing the connection -- a half-open TCP link, a server
+// wedged behind a live socket -- otherwise wedges its reads until the kernel
+// gives up, many minutes on. A ping every interval, failed when its ack is
+// this late, turns that into a stream error within well under a minute; on
+// the default unix socket it is one tiny frame per interval.
+inline constexpr std::chrono::milliseconds kWireKeepaliveInterval = std::chrono::seconds(20);
+inline constexpr std::chrono::milliseconds kWireKeepaliveTimeout = std::chrono::seconds(10);
+// The server's floor on the spacing of pings it accepts with no data
+// flowing: half the client's interval, so timer jitter never registers as a
+// ping flood (which the server answers with GOAWAY, ENHANCE_YOUR_CALM --
+// killing every stream on the connection).
+inline constexpr std::chrono::milliseconds kWireMinPingInterval = kWireKeepaliveInterval / 2;
+static_assert(kWireMinPingInterval <= kWireKeepaliveInterval,
+              "the server must accept pings at least as often as the client sends them");
+
 // TCP connect budget for any HTTP request that does not set its own: a
 // reachable host connects in well under a second; an unreachable one is
 // reported in seconds.

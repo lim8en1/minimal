@@ -25,10 +25,21 @@ std::chrono::system_clock::time_point In(std::chrono::milliseconds d) {
 // GetMessages/attach path failed with an opaque RESOURCE_EXHAUSTED -- while
 // leaving send unlimited. Both directions pinned at 64 MiB, matching the
 // tool-output cap every producer applies.
+//
+// Keepalive (common/policy.hpp): pings only while a call is open -- with no
+// call there is nothing to wedge, and the next call finds out on its own.
+// Unlimited pings without data: the default stops pinging after two, and a
+// session stream idles between turns for as long as the user is away.
 std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
     grpc::ChannelArguments args;
     args.SetMaxReceiveMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
     args.SetMaxSendMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS,
+                static_cast<int>(common::kWireKeepaliveInterval.count()));
+    args.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS,
+                static_cast<int>(common::kWireKeepaliveTimeout.count()));
+    args.SetInt(GRPC_ARG_KEEPALIVE_PERMIT_WITHOUT_CALLS, 0);
+    args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
     return grpc::CreateCustomChannel(target, grpc::InsecureChannelCredentials(), args);
 }
 }  // namespace
