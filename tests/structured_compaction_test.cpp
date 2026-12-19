@@ -6,10 +6,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include <fstream>
 #include <utility>
 #include <vector>
 
 #include "fakes.hpp"
+#include "temp_dir.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "structured_compaction.hpp"
 
@@ -477,4 +479,20 @@ TEST_CASE("the structured strategy end-to-end through its registry entry", "[str
     const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
     CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
     CHECK(result->context_tokens_before == 7);
+}
+
+TEST_CASE("structured: an unparseable instruction file degrades to free text, never throws",
+          "[structured_compaction]") {
+    // A bundled plugin's registration that throws aborts the server's
+    // startup; the instruction file is the operator's to edit.
+    TempDir dir;
+    const auto path = dir.path() / "compression-structured.md";
+
+    std::ofstream(path) << "---\nunterminated: frontmatter\nCall record_summary.\n";
+    CHECK(LoadStructuredInstruction(path).empty());
+
+    std::ofstream(path) << "---\nnote: fine\n---\nCall record_summary.\n";
+    CHECK(LoadStructuredInstruction(path).find("Call record_summary.") != std::string::npos);
+
+    CHECK(LoadStructuredInstruction(dir.path() / "missing.md").empty());
 }

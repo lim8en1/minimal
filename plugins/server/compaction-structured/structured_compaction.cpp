@@ -8,6 +8,8 @@
 #include "minimal/agent/compaction_boundary.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
+#include "minimal/config/frontmatter.hpp"
 #include "minimal/llm/chat.hpp"
 
 namespace minimal::compaction_structured {
@@ -402,6 +404,26 @@ CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction) {
         "record_summary is only used when the harness asks for a context summary; nothing was "
         "recorded. Continue the task.";
     return strategy;
+}
+
+std::string LoadStructuredInstruction(const std::filesystem::path& path) {
+    std::string instruction;
+    try {
+        instruction = config::parse_frontmatter_markdown(common::ReadFileOrEmpty(path)).body;
+    } catch (const std::exception& e) {
+        common::DefaultLogger().warn(
+            "compaction-structured: {} could not be parsed ({}) -- the structured strategy runs "
+            "as free text",
+            path.string(), e.what());
+        return {};
+    }
+    if (IsBlank(instruction)) {
+        common::DefaultLogger().warn(
+            "compaction-structured: {} not found or empty -- the structured strategy runs as "
+            "free text",
+            path.string());
+    }
+    return instruction;
 }
 
 }  // namespace minimal::compaction_structured

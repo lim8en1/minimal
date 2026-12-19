@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
@@ -97,5 +98,12 @@ std::optional<CompactionResult> compact_messages_structured(
 // The "structured" strategy: core's cut selection, this summarizer, and
 // record_summary as its request tool.
 CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction);
+
+// prompts/compression-structured.md's body, read once at load. Missing,
+// blank or unparseable (an unterminated frontmatter block, invalid YAML)
+// returns "" with a warning naming the file, and the strategy runs as core's
+// free-text summarizer: a user-edited file must not fail the registration --
+// for a bundled plugin that aborts the server's startup.
+std::string LoadStructuredInstruction(const std::filesystem::path& path);
 
 }  // namespace minimal::compaction_structured

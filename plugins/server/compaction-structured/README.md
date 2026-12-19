@@ -14,8 +14,8 @@ the main request plus one instruction, so it stays a prompt-cache hit) and
 answers a stray call outside a compaction with a no-op error.
 
 A model that answers in text instead, a custom compression prompt (preset
-`compression_prompt:` or `/compact <name>`), or a missing instruction file all
-degrade to core's free-text summary.
+`compression_prompt:` or `/compact <name>`), or a missing or unparseable
+instruction file (logged) all degrade to core's free-text summary.
 
 ## Configuration
 
