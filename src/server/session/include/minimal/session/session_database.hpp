@@ -382,7 +382,9 @@ public:
     // Marks every ACTIVE message with seq >= target_seq discarded. Returns how
     // many rows changed state (>= 1 for a valid target, which is itself
     // active). message_count is recomputed over the active set in the same
-    // transaction, so the picker never counts a discarded tail.
+    // transaction, so the picker never counts a discarded tail, and every
+    // checkpoint whose summary covers the cut (boundary_seq >= target_seq) is
+    // deactivated with it, so no resume or fork can seed from one.
     std::int64_t SetDiscardedAfter(const std::string& session_id, std::int64_t target_seq);
 
     // Restores every discarded message of this session. Returns how many rows

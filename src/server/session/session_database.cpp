@@ -1567,6 +1567,21 @@ std::int64_t SessionDatabase::SetDiscardedAfter(const std::string& session_id,
         }
         marked = sqlite3_changes(db_);
 
+        // A checkpoint whose summary covers the cut (boundary_seq >= target)
+        // describes turns that are now discarded: it goes inactive with the
+        // cut, atomically. Left to a later transaction, a crash in between
+        // resumed [summary + LoadAfter(boundary)] -- the discarded turns back
+        // in context -- and a fork copied the stale checkpoint verbatim.
+        CachedStmt retire(db_, prepared_,
+                          "UPDATE compactions SET active = 0"
+                          " WHERE session_id = ?1 AND active = 1 AND boundary_seq >= ?2;",
+                          "failed to retire over-covering compaction checkpoints");
+        sqlite3_bind_text(retire.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(retire.stmt, 2, target_seq);
+        if (sqlite3_step(retire.stmt) != SQLITE_DONE) {
+            ThrowSqliteError(db_, "failed to retire over-covering compaction checkpoints");
+        }
+
         // message_count is the ACTIVE count now. Recomputed rather than
         // decremented by `marked`: one exact statement on a path a human
         // invoked beats two decrement rules that can drift, and the touch

@@ -2235,6 +2235,38 @@ TEST_CASE("compactions on a rewound-away branch are reclaimed with it",
     CHECK(db.LoadCompactionRecords(id, 0, 100).empty());
 }
 
+TEST_CASE("a rewind below a checkpoint's boundary retires it in the same transaction",
+          "[session][checkpoint][rewind][regression]") {
+    // The bug: the discard left the over-covering checkpoint active until a
+    // SEPARATE clear ran; a crash between the two resumed from a summary of
+    // discarded turns, and a fork copied it as the child's checkpoint.
+    TempDir dir;
+    SessionDatabase db(dir.path() / "rewind-checkpoint.db");
+    const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+    for (const char* text : {"m0", "m1", "m2", "m3", "m4"}) db.AppendMessage(id, UserMsg(text));
+    const llm::Message older{llm::Role::User, {llm::TextBlock{"covers m0"}}};
+    const llm::Message newer{llm::Role::User, {llm::TextBlock{"covers m0..m3"}}};
+    db.SaveCompactionCheckpoint(id, 0, older);
+    db.SaveCompactionCheckpoint(id, 3, newer);
+
+    // Cut at seq 2: the boundary-3 summary over-covers, the boundary-0 one
+    // still describes only kept turns.
+    db.SetDiscardedAfter(id, 2);
+    auto checkpoint = db.LoadCompactionCheckpoint(id);
+    REQUIRE(checkpoint.has_value());
+    CHECK(checkpoint->boundary_seq == 0);
+    CHECK(MessagesEqual(checkpoint->summary, older));
+
+    const auto fork = db.ForkSession(id, "", std::nullopt);
+    checkpoint = db.LoadCompactionCheckpoint(fork.session_id);
+    REQUIRE(checkpoint.has_value());
+    CHECK(checkpoint->boundary_seq == 0);
+
+    // A cut at or below every boundary leaves no checkpoint at all.
+    db.SetDiscardedAfter(id, 0);
+    CHECK_FALSE(db.LoadCompactionCheckpoint(id).has_value());
+}
+
 TEST_CASE("migration 11 carries a v10 checkpoint over as an active record",
           "[session][migrations][checkpoint]") {
     TempDir dir;
