@@ -482,6 +482,7 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
         // consumed while the list is open -- an idle Escape with the list
         // closed still reaches the global handler (turn.cancel and friends).
         if (state.list_open && event == Event::Escape) {
+            state.list_dismissed_for = state.content;
             state.list_open = false;
             state.suggestions.clear();
             state.completions.clear();
@@ -824,6 +825,15 @@ static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
                 state.query_pending = false;
                 state.query_pending_hint.store(false, std::memory_order_release);
                 state.list_open = !state.suggestions.empty();
+            }
+        }
+
+        // A list Escape dismissed stays down while the text is the same.
+        if (state.list_dismissed_for.has_value()) {
+            if (*state.list_dismissed_for == state.content) {
+                state.list_open = false;
+            } else {
+                state.list_dismissed_for.reset();
             }
         }
 
