@@ -76,6 +76,22 @@ TEST_CASE("NextRootGroup cycles among root tabs only, skipping subagents",
     CHECK(NextRootGroup(tabs, "root1", /*forward=*/false) == "root3");   // wraps back
 }
 
+TEST_CASE("NextRootGroup from a subagent or from nothing starts where the header says",
+         "[keybinding_dispatch]") {
+    // An unmatched `focused` used to count as the FIRST root: forward
+    // skipped root1, and from child2 (root2's group) "next" was root2 itself.
+    const std::vector<AppState::TabSnapshot> tabs = {
+        Tab("root1", /*is_subagent=*/false, /*root_ordinal=*/0),
+        Tab("root2", /*is_subagent=*/false, /*root_ordinal=*/1),
+        Tab("child2", /*is_subagent=*/true, /*root_ordinal=*/1),
+        Tab("root3", /*is_subagent=*/false, /*root_ordinal=*/2),
+    };
+    CHECK(NextRootGroup(tabs, "child2", /*forward=*/true) == "root3");
+    CHECK(NextRootGroup(tabs, "child2", /*forward=*/false) == "root1");
+    CHECK(NextRootGroup(tabs, "", /*forward=*/true) == "root1");
+    CHECK(NextRootGroup(tabs, "", /*forward=*/false) == "root3");
+}
+
 TEST_CASE("NextRootGroup with no root tabs returns empty", "[keybinding_dispatch]") {
     CHECK(NextRootGroup({}, "anything", true).empty());
 }
@@ -97,19 +113,17 @@ TEST_CASE("NextAttentionTab starts scanning AFTER the focused tab, not a fixed i
     CHECK(NextAttentionTab(tabs, "a") == "b");
 }
 
-TEST_CASE("NextAttentionTab wraps to the focused tab itself when it is the only match",
+TEST_CASE("NextAttentionTab answers nothing when the focused tab is the only match",
          "[keybinding_dispatch]") {
-    // Only ONE tab is Waiting, and it is the focused one: the scan covers
-    // every OTHER tab first (none qualify) and wraps back to it last -- a
-    // harmless no-op (SetFocusedTab on the already-focused tab), not a
-    // failure to find a candidate. What T5 fixed is DIFFERENT: the OLD bug
-    // started the scan at a fixed index instead of the focused tab's own, so
-    // it could land here (or skip past a real candidate) essentially at
-    // random rather than only in this single-candidate case.
+    // Only ONE tab is Waiting, and it is the focused one: there is nowhere to
+    // jump. The scan used to wrap back to the focused tab itself, against
+    // the header's promise of "".
     const std::vector<AppState::TabSnapshot> tabs = {
         Tab("a"), Tab("b", false, 0, '!'), Tab("c"),
     };
-    CHECK(NextAttentionTab(tabs, "b") == "b");
+    CHECK(NextAttentionTab(tabs, "b").empty());
+    // With nothing focused the first '!' is still found, wherever it sits.
+    CHECK(NextAttentionTab({Tab("a", false, 0, '!'), Tab("b")}, "") == "a");
 }
 
 TEST_CASE("NextAttentionTab with no Waiting tabs returns empty", "[keybinding_dispatch]") {
