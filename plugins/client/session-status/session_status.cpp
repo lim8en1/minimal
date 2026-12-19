@@ -175,6 +175,11 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
             value = {"waiting", "attention"};
         } else if (tab.state == "error") {
             value = {"error", "error"};
+        } else if (tab.state == "done") {
+            // The session itself ended. With one tab the bar (and its ✓) is
+            // hidden, and an empty segment would read as idle -- a session
+            // that will never answer again. Tinted like the bar's ✓.
+            value = {"ended", "system_message"};
         }
         // The interrupt press is never silent: until the turn actually ends.
         if (tab.cancel_requested) value = {"cancelling…", "attention"};
