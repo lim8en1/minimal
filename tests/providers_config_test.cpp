@@ -1721,6 +1721,23 @@ TEST_CASE("a static Anthropic model declares its thinking; its variants get that
     CHECK_THROWS(ParseProvidersConfig(bad, hook, &extensions));
 }
 
+TEST_CASE("a hook reporting a clamp against an unknown cap is warned about, not dereferenced",
+          "[providers][variants][regression]") {
+    // The bug: the clamp warning printed *base.max_tokens whatever its state,
+    // and nothing in the hook contract ties `clamped` to a known cap.
+    const VariantParamsHook hook = [](const std::string&, const std::string&,
+                                      std::optional<int> max_tokens, const nlohmann::json&) {
+        CHECK_FALSE(max_tokens.has_value());
+        return std::optional<std::pair<nlohmann::json, bool>>(
+            std::pair{nlohmann::json{{"budget", 1}}, true});
+    };
+    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                          "models": {"m": {"variants": ["high"]}}}}
+    })"), hook);
+    CHECK(Require(config, "p/m@high").parameters.at("budget") == 1);
+}
+
 TEST_CASE("an Anthropic capabilities tree is the ladder, and the variant hook sees the metadata",
           "[providers][variants][discover]") {
     // Anthropic's /v1/models shape: capabilities.effort holds one
@@ -1825,6 +1842,29 @@ TEST_CASE(
 
     CHECK(config.VariantsOf(ModelRef{"local", "m"}).empty());
     CHECK(config.Resolve(ModelRef{"local", "m@high"}) == nullptr);
+}
+
+TEST_CASE("an explicit empty entry-level variants list opts discovered models out",
+          "[providers][variants][discover][regression]") {
+    // The bug: ProviderEntry kept only the vector, so a provider-level
+    // `variants: []` looked like "none declared" and discovery autodetected
+    // the advertised ladder anyway -- unlike the same line on a static model.
+    CountingHook hook;
+    hook.models = {{"m1", 8192,
+                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts":
+                                             ["max", "high", "low"]}})"),
+                    std::nullopt}};
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
+                              "discover": true, "variants": []}}
+    })"));
+    config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
+        return hook.AsHook(kind, c);
+    });
+
+    REQUIRE(config.Resolve(ModelRef{"local", "m1"}) != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"local", "m1"}).empty());
+    CHECK(config.Resolve(ModelRef{"local", "m1@high"}) == nullptr);
 }
 
 TEST_CASE("an entry-level variants recipe replaces the discovery default",

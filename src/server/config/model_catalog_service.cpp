@@ -655,9 +655,11 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     // derives them at sibling-build time, where the model's resolved
     // max_tokens is available for the anthropic budget clamp. Map-form
     // entries were validated at parse and pass through verbatim.
+    // An entry that DECLARED variants -- an explicit empty list included, the
+    // operator's opt-out -- is never autodetected over.
     for (const auto& [id, discovered] : cache.models) {
         std::vector<ModelVariant> declared = entry.variants;
-        if (declared.empty()) {
+        if (!entry.variants_declared) {
             const auto efforts = EffortsFor(entry.backend, discovered.metadata, runtime_.efforts_hook_);
             if (efforts.empty()) continue;  // no ladder advertised: no variants
             // The model's OWN ladder, in the catalog's order -- the rungs the
@@ -682,6 +684,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
                 declared.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt});
             }
         }
+        if (declared.empty()) continue;
         // List-form entries carry no parameters of their own: MakeVariantResolved
         // derives them at sibling-build time, where the model's resolved
         // max_tokens is available for the anthropic budget clamp. Map-form

@@ -266,11 +266,14 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
         const auto [derived, clamped] = VariantParametersFor(
             base.backend, variant.name, base.max_tokens, variant_params_hook, metadata);
         parameters = derived;
+        // The cap is printed only when there is one: the hook contract lets
+        // a backend report a clamp against an unknown (nullopt) cap.
         if (clamped) {
             common::DefaultLogger().warn(
                 "providers.json: variant '@{}' of model '{}' had a wire parameter clamped to fit "
                 "max_tokens {}",
-                variant.name, base.ref.model, *base.max_tokens);
+                variant.name, base.ref.model,
+                base.max_tokens ? std::to_string(*base.max_tokens) : std::string("(unknown)"));
         }
     }
     for (const auto& [key, value] : parameters.items()) {
@@ -464,7 +467,10 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         // The entry-level variants recipe, applied to every model under the
         // entry -- static and discovered alike.
         const auto provider_variants = MaybeVariants(provider);
-        if (provider_variants) entry.variants = *provider_variants;
+        if (provider_variants) {
+            entry.variants = *provider_variants;
+            entry.variants_declared = true;
+        }
         // The output-cap key spelling for the OpenAI-shaped request body;
         // newer OpenAI models reject the legacy key.
         if (const auto field =

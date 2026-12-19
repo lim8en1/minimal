@@ -70,7 +70,8 @@ struct ModelVariant {
 // `"variants": [...]` list form derives its wire parameters DURING
 // ParseProvidersConfig itself (MakeVariantResolved, called while the config
 // is still being built), before any ProvidersConfig object exists to call a
-// setter on. `effort_word` arrives normalized (see VariantParametersFor).
+// setter on. `effort_word` arrives verbatim -- every rung, "xhigh"/"max"
+// included (see llm::VariantParamsProvider::DeriveParameters).
 // nullopt return means "no plugin-registered mapping for this kind" -- the
 // generic reasoning_effort fallback applies, same as any backend that never
 // had one.
@@ -106,13 +107,13 @@ std::vector<std::string> EffortsFor(const std::string& backend_kind, const nlohm
 //
 // A THIN DISPATCHER, not the backend-specific knowledge itself (relocated to
 // plugins/server/provider-anthropic -- see ARCHITECTURE.md, "Core vs. plugin
-// surface", and llm/variant_params.hpp): "xhigh"/"max" fold to "high" once,
-// here, so the fold cannot drift between a plugin's mapping and the fallback
-// below; `hook` is then consulted for `backend` (see VariantParamsHook) and,
-// on a hit, owns the rest of the derivation entirely, including how "none"
-// spells "off" on that backend's wire. On a miss -- no hook, or the kind has
-// no registered provider -- every backend gets the same generic
-// `reasoning_effort: "<name>"` shape ("none" spells "minimal"): the
+// surface", and llm/variant_params.hpp): `hook` is consulted for `backend`
+// (see VariantParamsHook) with the effort VERBATIM, so a backend with a longer
+// ladder keeps every rung, and on a hit owns the derivation entirely,
+// including how "none" spells "off" on that backend's wire. On a miss -- no
+// hook, or the kind has no registered provider -- every backend gets the same
+// generic `reasoning_effort: "<name>"` shape, with "xhigh"/"max" folded to
+// "high" and "none" spelled "minimal": the
 // OpenAI-compatible-proxy vocabulary is the closest thing to a lingua franca,
 // and a backend that rejects it fails the turn with the API's own message
 // rather than silently doing nothing.
@@ -170,6 +171,11 @@ struct ProviderEntry {
     // efforts). A model's own `variants` replaces the provider's wholesale, the
     // same per-model-beats-per-provider precedence InheritParameters applies.
     std::vector<ModelVariant> variants;
+    // True when the entry had a `variants` key at all: an explicit empty
+    // list/object opts every discovered model out of the autodetected ladder,
+    // which `variants` alone (empty either way) cannot say. ResolvedModel::
+    // variants_declared is the same distinction for static models.
+    bool variants_declared = false;
     // Model-picker filters (opencode compat). whitelist keeps ONLY the listed
     // model ids; blacklist removes the listed ones from whatever remains.
     // Resolution is unaffected: a blacklisted model is still addressable by
