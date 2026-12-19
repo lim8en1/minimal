@@ -6,11 +6,13 @@
 // MINIMAL_LLM_BASE_URL points at a running OpenAI-shaped server.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <memory>
 
 #include "loopback_http_server.hpp"
 #include "minimal/llm/model_catalog.hpp"
+#include "minimal/llm/policy.hpp"
 #include "openai_model_catalog.hpp"
 #include "openai_variant_params.hpp"
 
@@ -89,6 +91,17 @@ TEST_CASE(
 }
 
 // --- ParseModelList: OpenRouter shape ----------------------------------------
+
+TEST_CASE("ParseModelList and ParseModelInfo refuse nesting past the JSON depth limit",
+          "[model_catalog]") {
+    // A remote's catalog body: nesting deep enough to overflow the parser is
+    // refused before parsing, the chat path's guard.
+    const std::size_t depth = minimal::llm::kMaxJsonDepth + 1;
+    const std::string deep = R"({"data":[)" + std::string(depth, '[') + std::string(depth, ']') +
+                             "]}";
+    CHECK_THROWS_WITH(ParseModelList(deep), "model list: response exceeds the JSON nesting limit");
+    CHECK_THROWS_WITH(ParseModelInfo(deep), "model info: response exceeds the JSON nesting limit");
+}
 
 TEST_CASE("ParseModelList reads OpenRouter's context_length and keeps metadata",
           "[model_catalog]") {

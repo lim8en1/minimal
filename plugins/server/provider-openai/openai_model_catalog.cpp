@@ -8,6 +8,7 @@
 
 #include "openai_error_mapping.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/policy.hpp"
 
 namespace minimal::provider_openai {
@@ -116,6 +117,11 @@ std::optional<int> MaxCompletionTokens(const json& entry) {
 }  // namespace
 
 std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body) {
+    // The chat path's guard, for the same reason: the body is a remote's (up
+    // to the 8 MiB catalog cap), and nesting that deep overflows the stack.
+    if (!llm::JsonDepthWithinLimit(body)) {
+        throw std::runtime_error("model list: response exceeds the JSON nesting limit");
+    }
     json doc;
     try {
         doc = json::parse(body);
@@ -156,6 +162,9 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body) {
 }
 
 std::map<std::string, json> ParseModelInfo(const std::string& body) {
+    if (!llm::JsonDepthWithinLimit(body)) {
+        throw std::runtime_error("model info: response exceeds the JSON nesting limit");
+    }
     json doc;
     try {
         doc = json::parse(body);
