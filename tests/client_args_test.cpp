@@ -176,6 +176,8 @@ TEST_CASE("help and version win over everything else", "[client_args]") {
     // Even alongside a broken invocation: asking what the flags are is exactly
     // what someone does after getting the arguments wrong.
     CHECK(Parse({"-p", "hi", "--version"}).action == ParsedArgs::Action::Version);
+    // And the usage text says how to get back to it.
+    CHECK(UsageText().find("-h, --help") != std::string::npos);
 }
 
 TEST_CASE("an unknown --output-format is refused", "[client_args]") {
