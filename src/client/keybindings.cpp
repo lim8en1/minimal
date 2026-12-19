@@ -7,7 +7,6 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
-#include "minimal/common/logger.hpp"
 
 namespace minimal::client {
 
@@ -120,11 +119,11 @@ Keybindings Keybindings::Parse(std::string_view json) {
             // key. Which one actually fires is decided by
             // keybinding_dispatch.cpp's HandleGlobalKey -- a fixed if-chain
             // checked in source order, unrelated to JSON iteration order.
-            common::DefaultLogger().warn(
-                "keybindings.json: '{}' ({}) is bound to both '{}' and '{}' -- only one can "
-                "fire at runtime, decided by keybinding_dispatch.cpp's dispatch order, not by "
-                "this file",
-                key, identity, collision->second, it.key());
+            out.warnings_.push_back(
+                "keybindings.json: '" + key + "' (" + identity + ") is bound to both '" +
+                collision->second + "' and '" + it.key() +
+                "' -- only one can fire at runtime, decided by keybinding_dispatch.cpp's "
+                "dispatch order, not by this file");
         } else {
             key_to_action.emplace(identity, it.key());
         }
@@ -140,18 +139,17 @@ Keybindings Keybindings::Load(const std::filesystem::path& config_dir) {
     const auto path = config_dir / "keybindings.json";
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
+        // A fresh config dir is the normal first-run state: the defaults stand.
+        Keybindings out;
+        out.bindings_ = DefaultBindings();
         if (ec) {
             // NOT the same as "no file": a stat error (permission denied on
             // the config dir, a dangling symlink loop) silently falling into
             // the fresh-dir path hid the real problem behind a working-
             // looking default setup.
-            common::DefaultLogger().warn(
-                "could not stat keybindings.json ({}); using default keybindings",
-                ec.message());
+            out.warnings_.push_back("could not stat keybindings.json (" + ec.message() +
+                                    "); using default keybindings");
         }
-        // A fresh config dir is the normal first-run state: the defaults stand.
-        Keybindings out;
-        out.bindings_ = DefaultBindings();
         return out;
     }
     std::ifstream in(path);
@@ -187,11 +185,11 @@ void Keybindings::ApplyDefaults() {
                 // overwrites `existing_action`'s entry). Which one actually
                 // fires is decided by keybinding_dispatch.cpp's fixed dispatch
                 // order, not by which table this loop happened to insert from.
-                common::DefaultLogger().warn(
-                    "keybindings.json: default '{}' for '{}' collides with user binding for "
-                    "'{}' on the same key -- only one can fire at runtime, decided by "
-                    "keybinding_dispatch.cpp's dispatch order, not by this file",
-                    key, action, existing_action);
+                warnings_.push_back(
+                    "keybindings.json: default '" + key + "' for '" + action +
+                    "' collides with user binding for '" + existing_action +
+                    "' on the same key -- only one can fire at runtime, decided by "
+                    "keybinding_dispatch.cpp's dispatch order, not by this file");
             }
         }
         bindings_.emplace(action, key);
@@ -205,10 +203,10 @@ void Keybindings::ApplyDefaults() {
         const std::string identity = NormalizeKeySpec(reserved_key);
         for (const auto& [existing_action, existing_key] : bindings_) {
             if (NormalizeKeySpec(existing_key) == identity) {
-                common::DefaultLogger().warn(
-                    "keybindings.json: '{}' bound to '{}' can never fire -- {} is reserved for "
-                    "{}, consumed before any action dispatch",
-                    existing_key, existing_action, reserved_key, reserved_name);
+                warnings_.push_back("keybindings.json: '" + existing_key + "' bound to '" +
+                                    existing_action + "' can never fire -- " +
+                                    reserved_key + " is reserved for " + reserved_name +
+                                    ", consumed before any action dispatch");
             }
         }
     }

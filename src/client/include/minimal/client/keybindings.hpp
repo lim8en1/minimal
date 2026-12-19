@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace minimal::client {
 
@@ -60,8 +61,15 @@ public:
     // Whether `action` is one of core's own (every one has a default).
     static bool IsCoreAction(std::string_view action);
 
+    // What loading noticed but did not refuse (two actions on one key, a
+    // binding on a reserved key, an unreadable config dir): the caller says
+    // them where the rest of startup's warnings go -- stderr, before the
+    // TUI takes the screen -- not into a log file nobody is reading.
+    const std::vector<std::string>& warnings() const { return warnings_; }
+
 private:
     std::unordered_map<std::string, std::string> bindings_;
+    std::vector<std::string> warnings_;
 };
 
 }  // namespace minimal::client
