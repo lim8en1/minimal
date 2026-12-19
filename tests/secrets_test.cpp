@@ -110,6 +110,9 @@ TEST_CASE("Bind: empty, literal and env references", "[secrets]") {
     CHECK_FALSE(resolver.Bind("secret:a", "http://x") == resolver.Bind("secret:b", "http://x"));
     CHECK(minimal::common::SecretHandle{} == minimal::common::SecretHandle{});
     CHECK_FALSE(minimal::common::SecretHandle{} == resolver.Bind("secret:a", "http://x"));
+    // An empty getter is no credential, not one whose Get() throws
+    // std::bad_function_call.
+    CHECK_FALSE(minimal::common::SecretHandle("id", "desc", {}).configured());
 }
 
 TEST_CASE("Bind: a stored secret is read per Get, and its binding is enforced", "[secrets]") {
