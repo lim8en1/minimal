@@ -109,8 +109,10 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
     add("session", Left(kSessionOrder), kSessionPriority, client::kStatusSessionColumnCap, [](const TabStatus& tab) {
         if (!tab.focused) return StatusValue{};
         std::string name = tab.display_name.empty() ? "new session" : tab.display_name;
-        // A read-only transcript says so where the user looks before typing.
-        if (tab.read_only) name += "  (read-only)";
+        // A read-only transcript says so where the user looks before typing
+        // -- first: the bar cuts this segment from its tail, which took the
+        // warning with it on a long name or a narrow bar.
+        if (tab.read_only) name = "(read-only) " + name;
         return StatusValue{std::move(name), ""};
     });
 

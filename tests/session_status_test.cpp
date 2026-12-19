@@ -121,7 +121,7 @@ TEST_CASE("the segments render the focused tab, staged choices pending, tinted b
     tab.paused = true;
     CHECK(Render(tab).at("paused").text == "paused");
     tab.read_only = true;
-    CHECK(Render(tab).at("session").text == "fix the bug  (read-only)");
+    CHECK(Render(tab).at("session").text == "(read-only) fix the bug");
 }
 
 TEST_CASE("only the session name may be cut; the live state outranks the reference detail",
