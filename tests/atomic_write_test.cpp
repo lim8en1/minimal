@@ -136,16 +136,25 @@ TEST_CASE("editing an existing file preserves its mode", "[atomic_write][invaria
     CHECK((st.st_mode & 07777) == 0700);
 }
 
-TEST_CASE("a new file lands with ordinary 0644 permissions, not mkstemp's 0600",
+TEST_CASE("a new file lands with an ordinary create's mode, not mkstemp's 0600",
           "[atomic_write]") {
     TempDir dir;
     const auto path = dir.path() / "new.txt";
 
     REQUIRE(common::write_file(path, "content").ok);
 
+    // What open(O_CREAT, 0666) gives under this process's umask: 0644 only
+    // where the umask is 022, so the expectation is measured, not assumed.
+    const auto reference = dir.path() / "reference.txt";
+    const int fd = ::open(reference.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    REQUIRE(fd >= 0);
+    ::close(fd);
+    struct stat expected {};
+    REQUIRE(::stat(reference.c_str(), &expected) == 0);
+
     struct stat st {};
     REQUIRE(::stat(path.c_str(), &st) == 0);
-    CHECK((st.st_mode & 07777) == 0644);
+    CHECK((st.st_mode & 07777) == (expected.st_mode & 07777));
 }
 
 TEST_CASE("a target filename near NAME_MAX still writes", "[atomic_write]") {
