@@ -623,6 +623,9 @@ public:
             const auto control = control_;
             if (!control) return;
             std::lock_guard<std::mutex> lock(control->mu);
+            // Half-closed: the run is done sending (its turn ended, or
+            // Terminate ran), and a Write after WritesDone is invalid.
+            if (control->half_closed) return;
             if (control->stream != nullptr) {
                 // A failed Write means the interrupt never left -- gRPC sync
                 // Write returns false when the stream is dead/cancelled. The

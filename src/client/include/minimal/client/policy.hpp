@@ -69,6 +69,10 @@ inline constexpr int kStatusBarSampleWidth = 120;
 // Messages per scrollback page, and the pages one refresh job may walk before
 // yielding: a bounded job cannot wedge the worker behind a huge delta.
 inline constexpr std::int32_t kScrollbackPageSize = 100;
+// The largest session-list page ListAllSessions asks for: the server's own
+// clamp (session::kMaxHistoryPageSize, which a client cannot include), so a
+// short page is always the last one.
+inline constexpr std::int32_t kSessionListMaxPageSize = 1000;
 inline constexpr int kMaxScrollbackPagesPerRefresh = 50;
 // Failed-refresh backoff (from the second consecutive failure): doubling from
 // the base to the ceiling, so a slow server is retried soon and a dead one

@@ -30,6 +30,7 @@
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
+#include "minimal/client/policy.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/client/view/prompt_host.hpp"
@@ -1618,6 +1619,25 @@ TEST_CASE("a failed create drops the actions queued behind it", "[app_state]") {
     }));
     CHECK_FALSE(app.GetAllTabs()[0].has_session);
     CHECK_FALSE(app.HasQueuedWork());
+}
+
+TEST_CASE("ListAllSessions walks past the server's page clamp", "[app_state][list]") {
+    // The walk ended at the first page shorter than the REQUESTED limit, but
+    // the server clamps a page to its maximum: asked for more, a full page
+    // came back "short" and the listing was silently truncated, status OK.
+    ClientFixture fixture;
+    fixture.Start();
+    const int rows = minimal::client::kSessionListMaxPageSize + 1;
+    for (int i = 0; i < rows; ++i) {
+        fixture.db->CreateSession("s" + std::to_string(i), std::nullopt,
+                                  (fixture.dir / "work").string(), "main");
+    }
+    SessionClient::ListSessionsOptions options;
+    options.include_all_dirs = true;
+    options.limit = 2 * minimal::client::kSessionListMaxPageSize;
+    const auto listed = fixture.client->ListAllSessions(options);
+    REQUIRE(listed.status.ok());
+    CHECK(static_cast<int>(listed.sessions.size()) == rows);
 }
 
 // ---------------------------------------------------------------------------

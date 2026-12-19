@@ -1,5 +1,6 @@
 #include "minimal/client/session_client.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
 
@@ -125,6 +126,10 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
     options.before_updated_at.reset();
     options.before_id.reset();
     if (options.limit <= 0) options.limit = kSessionListPageSize;
+    // The server clamps a page to its own maximum without saying so: asked
+    // for more, a full clamped page read as "short", ended the walk, and the
+    // listing came back truncated with an OK status.
+    options.limit = std::min(options.limit, kSessionListMaxPageSize);
     for (;;) {
         const auto page = ListSessions(options);
         if (!page.status.ok()) {
@@ -460,8 +465,11 @@ grpc::Status SessionClient::RunTurn(
             auto* response = answer.mutable_permission_response();
             response->set_request_id(event.permission_request().request_id());
             response->set_decision(v1::PERMISSION_DECISION_DENY);
+            // Re-checked under the lock, as RunCommand does: a Terminate()
+            // from another thread may have half-closed the stream since the
+            // snapshot above, and a Write after WritesDone is invalid.
             std::lock_guard<std::mutex> lock(control->mu);
-            stream->Write(answer);
+            if (!control->half_closed) stream->Write(answer);
         }
         if (!half_closed && event.has_plugin_prompt()) {
             // A plugin prompt has no headless answer. Unlike the permission
@@ -478,7 +486,7 @@ grpc::Status SessionClient::RunTurn(
             response->set_request_id(event.plugin_prompt().request_id());
             response->set_outcome(v1::PROMPT_OUTCOME_UNAVAILABLE);
             std::lock_guard<std::mutex> lock(control->mu);
-            stream->Write(answer);
+            if (!control->half_closed) stream->Write(answer);
         }
         bool done = false;
         if (!half_closed) {
