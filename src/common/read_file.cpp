@@ -61,7 +61,11 @@ ReadFileResult ReadFile(const std::filesystem::path& path, std::size_t max_bytes
     result.contents.reserve(std::min<std::size_t>(static_cast<std::size_t>(st.st_size), max_bytes) + 1);
     char chunk[kReadChunkBytes];
     while (result.contents.size() <= max_bytes) {
-        const auto want = std::min(sizeof(chunk), max_bytes + 1 - result.contents.size());
+        // The one byte past the cap is added only once it is below a chunk:
+        // `max_bytes + 1` would wrap to 0 for a SIZE_MAX ("no cap") caller,
+        // and a 0-byte read reads as end of file.
+        const std::size_t left = max_bytes - result.contents.size();
+        const std::size_t want = left < sizeof(chunk) ? left + 1 : sizeof(chunk);
         const ssize_t got = ::read(file.fd, chunk, want);
         if (got < 0) {
             if (errno == EINTR) continue;
