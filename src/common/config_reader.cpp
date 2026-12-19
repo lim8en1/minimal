@@ -225,8 +225,10 @@ std::optional<std::int64_t> Reader::MaybeInt(std::string_view key, std::int64_t 
     const auto* value = Find(key);
     if (value == nullptr) return std::nullopt;
     if (!value->is_number_integer()) Fail(key, "must be an integer, got " + Quoted(*value));
+    // A negative max must not be cast: it would wrap to a huge bound and let
+    // a value past INT64_MAX through to a negative get<int64_t>().
     if (value->is_number_unsigned() &&
-        value->get<std::uint64_t>() > static_cast<std::uint64_t>(max)) {
+        (max < 0 || value->get<std::uint64_t>() > static_cast<std::uint64_t>(max))) {
         Fail(key, "must be at most " + std::to_string(max) + ", got " + Quoted(*value));
     }
     const auto number = value->get<std::int64_t>();

@@ -56,6 +56,9 @@ TEST_CASE("Reader: ranges are enforced, including huge unsigned values", "[confi
     Reader reader(doc, "f.json");
     CHECK_THAT(ErrorOf([&] { reader.Int("a", 1, 1, 10); }), ContainsSubstring("at least 1"));
     CHECK_THAT(ErrorOf([&] { reader.Int("b", 1, 1, 10); }), ContainsSubstring("at most 10"));
+    // A negative max used to wrap in the unsigned guard, letting 2^64-1
+    // through as -1.
+    CHECK_THAT(ErrorOf([&] { reader.Int("b", -5, -10, -1); }), ContainsSubstring("at most -1"));
 }
 
 TEST_CASE("Reader: an enum lists its choices", "[config_reader]") {
