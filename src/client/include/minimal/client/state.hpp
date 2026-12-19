@@ -1195,6 +1195,18 @@ public:
     // helper reaches through rather than reaching into SessionState directly.
     void TickTabNotice(const std::string& tab_id);
 
+    // The tab-less screen's notice line: what a refusal or confirmation says
+    // when no tab is open to carry it (a trust answer that failed to save, a
+    // mistyped /theme on the welcome screen) -- with only per-tab notices,
+    // those were dropped and the prompt just vanished. Expires like a tab's
+    // notice (TickAppNotice, from TabMaintenance::Run while no tab is
+    // focused); a focused tab's own line takes over, and the pass clears it.
+    void AppNotice(const std::string& message);
+    // Returns whether there was one to clear.
+    bool ClearAppNotice();
+    void TickAppNotice(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    std::optional<CommandNotice> CurrentAppNotice() const;
+
     // --- Rendering ---
     // in render order. `include_tool_output`: see TakeLightSnapshot -- pass
     // true only when about to render the running-tools panel.
@@ -1417,6 +1429,7 @@ private:
     uint32_t next_spawn_seq_ = 0;
     std::string focused_id_;
     SelectionHooks selection_hooks_;     // active tab ("" => none)
+    std::optional<CommandNotice> app_notice_;   // AppNotice; under mtx_
 
     // The tab-bar filter (TabFilter / ActiveTabFilter). Under mtx_ with
     // focused_id_: written by the loop thread's dispatch, read by the frame

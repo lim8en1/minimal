@@ -1972,6 +1972,33 @@ TEST_CASE("HandleGlobalKey: an idle Escape clears a lingering notice, but only "
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
 }
 
+TEST_CASE("HandleGlobalKey: with no tab open, Escape clears the welcome screen's notice",
+          "[app_state][keybinding_dispatch][notice]") {
+    AppState app(nullptr);
+    app.AppNotice("theme: no theme named 'drakula'");
+    const std::string no_tab;
+
+    const auto keys = minimal::client::Keybindings::Parse(R"({"turn.cancel": "escape"})");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    minimal::client::KeyContext ctx{
+        app, keymap, no_tab,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](std::vector<std::string>) {},
+        {}, nullptr, nullptr,
+        [](const ftxui::Event&) { return false; }};
+
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+    CHECK_FALSE(app.CurrentAppNotice().has_value());
+    // Nothing left: the key falls through to the editor.
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+}
+
 TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persistent notice",
           "[app_state][keybinding_dispatch][notice]") {
     ClientFixture fixture;

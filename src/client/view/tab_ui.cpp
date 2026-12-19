@@ -362,6 +362,7 @@ void TabMaintenance::Run() {
         if (tab.is_focused) focused_ = tab.tab_id;
     }
     if (focused_.empty()) {
+        deps_.app.TickAppNotice();   // the welcome screen's line, same expiry
         focused_details_ = SessionState::Snapshot{};
         focused_frame_ = plugins::ChatFrame{};
         deps_.show_permission = false;
@@ -376,6 +377,9 @@ void TabMaintenance::Run() {
     // snapshot HandleNotice/the renderer see, instead of lingering one extra
     // frame.
     deps_.app.TickTabNotice(focused_);
+    // The tab-less screen's notice is about the screen that is gone: left in
+    // place it would come back, stale, once the last tab closes.
+    deps_.app.ClearAppNotice();
     // ONE deep snapshot per pass: GetDetails copies the live segments, the
     // tools and the pending prompts (the scrollback page itself is shared,
     // copy-on-apply), and this used to be paid up to three times per frame. Maintain() may

@@ -542,7 +542,7 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
             ctx.request_quit();
             return true;
         }
-        if (!sid.empty() && ctx.app.ClearTabNotice(sid)) return true;
+        if (sid.empty() ? ctx.app.ClearAppNotice() : ctx.app.ClearTabNotice(sid)) return true;
     }
     if (ctx.keymap.Matches("session.picker", event)) {
         // Always OPENS, never toggles closed -- see the KeyContext field

@@ -33,6 +33,15 @@ std::string PermissionModeName(v1::PermissionRunMode mode) {
         default: return "normal";
     }
 }
+
+// One tick toward a temporary notice's self-expiry: true once it has used up
+// its ticks AND been up for kNoticeMinVisible. A tab's notice and the
+// tab-less screen's expire by the same rule.
+bool NoticeExpiresOnTick(CommandNotice& notice, std::chrono::steady_clock::time_point now) {
+    if (notice.ticks_remaining > 0) --notice.ticks_remaining;
+    if (notice.ticks_remaining > 0) return false;
+    return now - notice.shown_at >= kNoticeMinVisible;
+}
 }  // namespace
 
 // ===========================================================================
@@ -503,10 +512,7 @@ bool SessionState::ClearNotice() {
 
 void SessionState::TickNotice(std::chrono::steady_clock::time_point now) {
     std::lock_guard lk(mtx_);
-    if (!latest_notice_.has_value()) return;
-    if (latest_notice_->ticks_remaining > 0) --latest_notice_->ticks_remaining;
-    if (latest_notice_->ticks_remaining > 0) return;
-    if (now - latest_notice_->shown_at < kNoticeMinVisible) return;
+    if (!latest_notice_.has_value() || !NoticeExpiresOnTick(*latest_notice_, now)) return;
     latest_notice_.reset();
     ++notice_seq_;
 }
@@ -2177,6 +2183,37 @@ bool AppState::DismissTabPersistentNotice(const std::string& tab_id) {
 
 void AppState::TickTabNotice(const std::string& tab_id) {
     if (auto state = GetStateByTab(tab_id)) state->TickNotice();
+}
+
+void AppState::AppNotice(const std::string& message) {
+    v1::CommandResult result;
+    result.set_status(v1::COMMAND_STATUS_OK);
+    result.set_message(message);
+    {
+        std::lock_guard lk(mtx_);
+        app_notice_ = NoticeFromCommandResult(result);
+    }
+    BumpUiVersion();
+}
+
+bool AppState::ClearAppNotice() {
+    {
+        std::lock_guard lk(mtx_);
+        if (!app_notice_.has_value()) return false;
+        app_notice_.reset();
+    }
+    BumpUiVersion();
+    return true;
+}
+
+void AppState::TickAppNotice(std::chrono::steady_clock::time_point now) {
+    std::lock_guard lk(mtx_);
+    if (app_notice_.has_value() && NoticeExpiresOnTick(*app_notice_, now)) app_notice_.reset();
+}
+
+std::optional<CommandNotice> AppState::CurrentAppNotice() const {
+    std::lock_guard lk(mtx_);
+    return app_notice_;
 }
 
 void AppState::RequestSuggestPaths(const std::string& session_id, const std::string& prefix,

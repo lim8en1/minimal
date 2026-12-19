@@ -51,6 +51,18 @@ private:
     int rows_;
 };
 
+// A notice line that draws its messages as plain text.
+class TextNoticeLine final : public plugins::NoticeLine {
+public:
+    ftxui::Element Render(const plugins::NoticeLineModel& model, const Theme&,
+                          plugins::NoticeLineHits&) const override {
+        ftxui::Elements lines;
+        if (model.persistent) lines.push_back(ftxui::text(model.persistent->message));
+        if (model.temporary) lines.push_back(ftxui::text(model.temporary->message));
+        return ftxui::vbox(std::move(lines));
+    }
+};
+
 // The status bar's one segment.
 class FixedSegment final : public plugins::StatusSegment {
 public:
@@ -124,6 +136,35 @@ struct FrameFixture {
 };
 
 }  // namespace
+
+TEST_CASE("a notice raised with no tab open shows on the welcome screen until a tab takes over",
+          "[frame_renderer][notice]") {
+    // A trust answer that failed to save, a mistyped /theme: with only
+    // per-tab notices, a tab-less screen dropped them and the prompt just
+    // vanished.
+    FrameFixture fixture(24);
+    fixture.notice_line.Register(std::make_unique<TextNoticeLine>());
+    fixture.app.AppNotice("theme: no theme named 'drakula'");
+    CHECK(fixture.Draw().find("no theme named 'drakula'") != std::string::npos);
+
+    // Esc (or a newer outcome) clears it; nothing left to clear says so.
+    CHECK(fixture.app.ClearAppNotice());
+    CHECK_FALSE(fixture.app.ClearAppNotice());
+    CHECK(fixture.Draw().find("drakula") == std::string::npos);
+}
+
+TEST_CASE("the tab-less screen's notice expires like a tab's", "[frame_renderer][notice]") {
+    AppState app(nullptr);
+    app.AppNotice("saved");
+    const auto shown = app.CurrentAppNotice();
+    REQUIRE(shown.has_value());
+    // Ticks alone do not end it before kNoticeMinVisible...
+    for (int i = 0; i < kNoticeTicksDefault; ++i) app.TickAppNotice(shown->shown_at);
+    CHECK(app.CurrentAppNotice().has_value());
+    // ...and once both are spent, it goes.
+    app.TickAppNotice(shown->shown_at + kNoticeMinVisible);
+    CHECK_FALSE(app.CurrentAppNotice().has_value());
+}
 
 TEST_CASE("a focused tab the maintenance pass has not seen still paints the editor and status bar",
           "[frame_renderer]") {

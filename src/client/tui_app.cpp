@@ -1072,11 +1072,22 @@ std::vector<std::string> TuiApp::ListThemeNames() const {
 }
 
 void TuiApp::ClearFocusedNotice() {
-    if (const std::string tab = app_->FocusedTabId(); !tab.empty()) app_->ClearTabNotice(tab);
+    if (const std::string tab = app_->FocusedTabId(); !tab.empty()) {
+        app_->ClearTabNotice(tab);
+    } else {
+        app_->ClearAppNotice();
+    }
 }
 
+// No tab open (the welcome screen, a trust question at startup): the
+// tab-less screen's own line says it -- dropped, a refusal or a failed save
+// left no trace on screen at all.
 void TuiApp::FocusedNotice(const std::string& text) {
-    if (const std::string tab = app_->FocusedTabId(); !tab.empty()) app_->TabNotice(tab, text);
+    if (const std::string tab = app_->FocusedTabId(); !tab.empty()) {
+        app_->TabNotice(tab, text);
+    } else {
+        app_->AppNotice(text);
+    }
 }
 
 // The picker's "+ new session" row: the same action as typing on an empty
