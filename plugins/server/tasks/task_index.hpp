@@ -38,11 +38,16 @@ using State = tools::BackgroundTaskEvent::State;
 // One task as consumers see it. `elapsed_ms` is computed at read time: the
 // running time so far, or the whole run once finished. Elapsed rather than a
 // wall-clock start, so a consumer on another machine never meets clock skew.
+// The last two are the in-process view only (wait_tasks), never on the wire:
+// when the index saw the task end, and whether wait_tasks already handed its
+// result to the model.
 struct TaskView {
     std::string id, tool_use_id, tool, label;
     int pid = 0;
     State state = State::kStarted;
     std::int64_t elapsed_ms = 0;
+    std::optional<std::chrono::steady_clock::time_point> ended_at;
+    bool result_claimed = false;
 };
 
 // The wire spelling of a state ("running", "completed", "failed",
@@ -74,6 +79,12 @@ public:
     // True when the session held records.
     bool EraseSession(const std::string& session_id);
 
+    // wait_tasks took the task's result out of the injection queue and gave
+    // it to the model: a later wait reports it delivered without looking for
+    // it again. False for a task the index does not hold.
+    bool MarkResultClaimed(const std::string& session_id, const std::string& tool,
+                           const std::string& task_id);
+
 private:
     struct Record {
         std::string id, tool_use_id, tool, label;
@@ -81,6 +92,7 @@ private:
         State state = State::kStarted;
         std::chrono::steady_clock::time_point started_at;
         std::optional<std::chrono::steady_clock::time_point> ended_at;
+        bool result_claimed = false;
     };
 
     void PruneLocked(std::vector<Record>& records) const;

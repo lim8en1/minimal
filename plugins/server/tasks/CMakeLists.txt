@@ -4,4 +4,5 @@ minimal_add_plugin(tasks
     tasks_hub.cpp
     tasks_rpc_service.cpp
     tasks_endpoint.cpp
-    tasks_command.cpp)
+    tasks_command.cpp
+    wait_tasks_tool.cpp)

@@ -1,7 +1,7 @@
 ---
 name: review
 description: Investigates and QAs code.
-tools: [ask_user, checklist, memory_read]
+tools: [ask_user, checklist, memory_read, wait_tasks]
 plugins:
   - tools-fs:
       # Writes only under .minimal/code-reviews/, never a dotenv file.

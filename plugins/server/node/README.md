@@ -73,6 +73,17 @@ for it. See `examples/agents/node-extract.md`.
   provider sends a forcing request without `thinking`: under `required` that
   is every request, under `final` only the reminder.
 
+A node that starts background work (`bash` with `detach: true`, an async
+`python_exec`, a non-blocking subagent) cannot end its turn to wait for the
+result: the result arrives at the next turn boundary, and the node's turn
+ends only through `submit_result`. Grant the `tasks` plugin's `wait_tasks`
+too, and have the prompt say to call it before `submit_result`: it waits
+inside the turn and returns the results inline.
+
+```yaml
+tools: [bash, wait_tasks, submit_result, report_failure]
+```
+
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
 field to carry failure: the contract would then pass a "failed" value as a
 result. Grant `report_failure` instead; `submit_result` tells the model never

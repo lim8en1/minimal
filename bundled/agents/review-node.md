@@ -7,7 +7,7 @@ steps: 30
 # Every round must call a tool, so the turn ends only through a valid
 # submit_result, a report_failure, or the round ceiling.
 tool_choice: required
-tools: [read, grep, glob, submit_result, report_failure]
+tools: [read, grep, glob, wait_tasks, submit_result, report_failure]
 plugins:
   - skills:
       # In the system prompt: a change to a prompt is reviewed by its checklist.

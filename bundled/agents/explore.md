@@ -2,7 +2,7 @@
 name: explore
 description: Fast, read-only child for finding files, searching code and answering questions about the codebase.
 mode: subagent
-tools: [read, grep, glob, bash, checklist, memory_read, skill]
+tools: [read, grep, glob, bash, wait_tasks, checklist, memory_read, skill]
 steps: 20
 ---
 

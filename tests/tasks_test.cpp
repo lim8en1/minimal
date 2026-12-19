@@ -1,9 +1,10 @@
 // Tests for the tasks server plugin's logic: the index folded from
-// OnBackgroundTask events, the RPC/endpoint, the push hub, the observer, and
-// /tasks. plugin.cpp (the extern "C" entry points) stays out, like every
+// OnBackgroundTask events, the RPC/endpoint, the push hub, the observer,
+// /tasks, and the wait_tasks tool. plugin.cpp (the extern "C" entry points) stays out, like every
 // other bundled plugin.
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -20,6 +21,10 @@
 #include "tasks_hub.hpp"
 #include "tasks_observer.hpp"
 #include "tasks_rpc_service.hpp"
+#include "task_waiters.hpp"
+#include "wait_tasks_tool.hpp"
+#include "minimal/agent/injection_queue.hpp"
+#include "minimal/llm/message.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -224,7 +229,8 @@ TEST_CASE("the observer feeds the index and pushes each change to subscribers", 
     REQUIRE(endpoint.Subscribe("changes", "{}", sink));
 
     {
-        tasks::TasksObserver observer(index, hub);
+        tasks::TaskWaiters waiters;
+        tasks::TasksObserver observer(index, hub, waiters);
         observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kStarted));
         REQUIRE(WaitFor([&] { return sink->TaskPushes().size() == 1; }));
         auto push = sink->TaskPushes().back();
@@ -280,4 +286,284 @@ TEST_CASE("/tasks opens the panel and lists the session's tasks", "[tasks]") {
 
     // Read-only: it answers while a turn is in flight.
     CHECK(fixture.Run("tasks", {}, /*busy=*/true).status == commands::CommandResult::Status::kOk);
+}
+
+// --- wait_tasks ------------------------------------------------------------------
+
+namespace {
+
+// The plugin's half wired the way the host wires it: events through the
+// observer (index + waiter wakeups), results staged in a real InjectionQueue
+// and claimed through ToolContext::claim_task_result -- the session's queue
+// and the core seam, without a session around them.
+struct WaitFixture {
+    explicit WaitFixture(TaskIndex::Clock clock = [] { return std::chrono::steady_clock::now(); })
+        : index(std::move(clock)), hub(index, 10ms, 1ms), observer(index, hub, waiters) {}
+
+    tools::ToolContext Context() {
+        tools::ToolContext ctx(common::DefaultLogger());
+        ctx.session_id = "s1";
+        ctx.cancel_token = token;
+        ctx.claim_task_result = [queue = queue](const std::string& tool_use_id)
+            -> std::optional<std::string> {
+            auto claimed = queue->ClaimTaskResult(tool_use_id);
+            if (!claimed) return std::nullopt;
+            return llm::TextOf(*claimed);
+        };
+        return ctx;
+    }
+
+    void Start(const std::string& id, const std::string& command = "make") {
+        observer.OnBackgroundTask(Info("s1"), Event(id, State::kStarted, "bash", command));
+    }
+    // The producer's order (sidecar::TaskRegistry::Finish): the terminal
+    // event, then the staged result.
+    void Finish(const std::string& id, const std::string& output, State state = State::kCompleted) {
+        observer.OnBackgroundTask(Info("s1"), Event(id, state));
+        Stage(id, output);
+    }
+    void Stage(const std::string& id, const std::string& output) {
+        REQUIRE(queue->Push(llm::MakeTaskResultMessage("call-" + id, false, output)));
+    }
+
+    tools::ToolResult Wait(nlohmann::json input) {
+        auto ctx = Context();
+        return tool->execute(input, ctx);
+    }
+
+    // What is still staged, in order (drains the queue).
+    std::vector<std::string> Staged() {
+        std::vector<std::string> out;
+        queue->DrainAll([&](llm::Message message) { out.push_back(llm::TextOf(message)); });
+        return out;
+    }
+
+    TaskIndex index;
+    tasks::TasksHub hub;
+    tasks::TaskWaiters waiters;
+    tasks::TasksObserver observer;
+    std::shared_ptr<agent::InjectionQueue> queue = std::make_shared<agent::InjectionQueue>();
+    tools::CancelTokenPtr token = std::make_shared<tools::CancelToken>();
+    std::unique_ptr<tools::Tool> tool = tasks::MakeWaitTasksTool(index, waiters);
+};
+
+// Runs `work` on another thread after `delay`, joined at scope exit.
+struct Later {
+    Later(std::chrono::milliseconds delay, std::function<void()> work)
+        : thread([delay, work = std::move(work)] {
+              std::this_thread::sleep_for(delay);
+              work();
+          }) {}
+    ~Later() { thread.join(); }
+    std::thread thread;
+};
+
+}  // namespace
+
+TEST_CASE("wait_tasks all returns every result once none is left running", "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1", "sleep 1; echo one");
+    fixture.Start("bg-2");
+    tools::ToolResult result;
+    {
+        Later finish(50ms, [&] {
+            fixture.Finish("bg-1", "one");
+            std::this_thread::sleep_for(30ms);
+            fixture.Finish("bg-2", "two", State::kFailed);
+        });
+        result = fixture.Wait({{"mode", "all"}});
+    }
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("2 tasks finished") != std::string::npos);
+    CHECK(result.content_text.find("bg-1 (bash, completed): sleep 1; echo one") !=
+          std::string::npos);
+    CHECK(result.content_text.find("<task-result tool_use_id=\"call-bg-1\" status=\"ok\">\none") !=
+          std::string::npos);
+    CHECK(result.content_text.find("bg-2 (bash, failed)") != std::string::npos);
+    CHECK(result.content_text.find("None left running.") != std::string::npos);
+    // Taken out of the queue: delivered here, never again (and no wake).
+    CHECK(fixture.Staged().empty());
+}
+
+TEST_CASE("wait_tasks any returns at the first finish and names what still runs",
+          "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.Start("bg-2", "npm run dev");
+    tools::ToolResult result;
+    {
+        Later finish(50ms, [&] { fixture.Finish("bg-1", "one"); });
+        result = fixture.Wait({{"mode", "any"}});
+    }
+    CHECK(result.content_text.find("1 task finished") != std::string::npos);
+    CHECK(result.content_text.find("one") != std::string::npos);
+    CHECK(result.content_text.find("Still running:\n- bg-2 (bash): npm run dev") !=
+          std::string::npos);
+    CHECK(fixture.Staged().empty());
+}
+
+TEST_CASE("wait_tasks task:<id> waits for that task and leaves the others' results staged",
+          "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.Start("bg-2");
+    tools::ToolResult result;
+    {
+        Later finish(30ms, [&] {
+            fixture.Finish("bg-1", "first");
+            std::this_thread::sleep_for(60ms);
+            fixture.Finish("bg-2", "second");
+        });
+        result = fixture.Wait({{"mode", "task:bg-2"}});
+    }
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("second") != std::string::npos);
+    CHECK(result.content_text.find("first") == std::string::npos);
+    const auto staged = fixture.Staged();
+    REQUIRE(staged.size() == 1);
+    CHECK(staged[0].find("call-bg-1") != std::string::npos);
+}
+
+TEST_CASE("wait_tasks returns an already finished task's staged result at once",
+          "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.Finish("bg-1", "done before the call");
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = fixture.Wait({{"mode", "task:bg-1"}});
+    CHECK(std::chrono::steady_clock::now() - started < 200ms);
+    CHECK(result.content_text.find("done before the call") != std::string::npos);
+
+    // A second wait for it: the result is gone, and the call says why.
+    const auto again = fixture.Wait({{"mode", "task:bg-1"}});
+    CHECK_FALSE(again.is_error);
+    CHECK(again.content_text.find("already delivered by a previous wait_tasks call") !=
+          std::string::npos);
+}
+
+TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tasks][wait]") {
+    // The index saw the end long ago (a hand-cranked clock at its epoch), and
+    // nothing is staged: the flush took it -- no retry, no wait.
+    ManualClock clock;
+    WaitFixture fixture(clock.fn());
+    fixture.Start("bg-1");
+    fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = fixture.Wait({{"mode", "task:bg-1"}});
+    CHECK(std::chrono::steady_clock::now() - started < 200ms);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("already delivered (the <task-result tool_use_id=\"call-bg-1\">") !=
+          std::string::npos);
+    // Under all/any such a task is simply not pending.
+    CHECK(fixture.Wait({{"mode", "all"}}).content_text.starts_with("Nothing pending"));
+}
+
+TEST_CASE("wait_tasks claims a result staged just after the task was seen ending",
+          "[tasks][wait]") {
+    // The staging race: the producer reports the end first, stages after.
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    tools::ToolResult result;
+    {
+        Later finish(30ms, [&] {
+            fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
+            std::this_thread::sleep_for(80ms);
+            fixture.Stage("bg-1", "late staging");
+        });
+        result = fixture.Wait(nlohmann::json::object());
+    }
+    CHECK(result.content_text.find("late staging") != std::string::npos);
+    CHECK(fixture.Staged().empty());
+}
+
+TEST_CASE("wait_tasks names the running ids for an unknown task", "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1", "sleep 100");
+    const auto result = fixture.Wait({{"mode", "task:bg-9"}});
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("no background task \"bg-9\"") != std::string::npos);
+    CHECK(result.content_text.find("- bg-1 (bash): sleep 100") != std::string::npos);
+}
+
+TEST_CASE("wait_tasks returns at once with nothing pending", "[tasks][wait]") {
+    WaitFixture fixture;
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = fixture.Wait(nlohmann::json::object());
+    // Only the index-settle window: no timeout is waited out.
+    CHECK(std::chrono::steady_clock::now() - started < tasks::kIndexSettle + 500ms);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.starts_with("Nothing pending"));
+}
+
+TEST_CASE("wait_tasks sees a task the index learns of during its settle window",
+          "[tasks][wait]") {
+    // The index is fed asynchronously: a task started a moment before the
+    // call may land a little after it.
+    WaitFixture fixture;
+    tools::ToolResult result;
+    {
+        Later late(50ms, [&] {
+            fixture.Start("bg-1");
+            fixture.Finish("bg-1", "it ran");
+        });
+        result = fixture.Wait(nlohmann::json::object());
+    }
+    CHECK(result.content_text.find("it ran") != std::string::npos);
+}
+
+TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.Start("bg-2", "tail -f log");
+    tools::ToolResult result;
+    const auto started = std::chrono::steady_clock::now();
+    {
+        Later finish(30ms, [&] { fixture.Finish("bg-1", "one"); });
+        result = fixture.Wait({{"mode", "all"}, {"timeout_s", 0.3}});
+    }
+    const auto waited = std::chrono::steady_clock::now() - started;
+    CHECK(waited >= 300ms);
+    CHECK(waited < 2s);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("1 task finished") != std::string::npos);
+    CHECK(result.content_text.find("one") != std::string::npos);
+    CHECK(result.content_text.find("Timed out after") != std::string::npos);
+    CHECK(result.content_text.find("- bg-2 (bash): tail -f log") != std::string::npos);
+    CHECK(fixture.Staged().empty());
+}
+
+TEST_CASE("wait_tasks ends promptly on turn cancel", "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    tools::ToolResult result;
+    const auto started = std::chrono::steady_clock::now();
+    {
+        Later cancel(50ms, [&] { fixture.token->Cancel(); });
+        result = fixture.Wait({{"timeout_s", 60}});
+    }
+    CHECK(std::chrono::steady_clock::now() - started < 1s);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("Wait cancelled. Still running:\n- bg-1") !=
+          std::string::npos);
+}
+
+TEST_CASE("wait_tasks validates its input", "[tasks][wait]") {
+    WaitFixture fixture;
+    CHECK(fixture.Wait({{"mode", "some"}}).is_error);
+    CHECK(fixture.Wait({{"mode", "task:"}}).is_error);
+    CHECK(fixture.Wait({{"mode", 3}}).is_error);
+    CHECK(fixture.Wait({{"timeout_s", -1}}).is_error);
+    CHECK(fixture.Wait({{"timeout_s", "soon"}}).is_error);
+}
+
+TEST_CASE("wait_tasks without a claim seam leaves results to arrive on their own",
+          "[tasks][wait]") {
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.Finish("bg-1", "one");
+    auto ctx = fixture.Context();
+    ctx.claim_task_result = nullptr;
+    const auto result = fixture.tool->execute({{"mode", "task:bg-1"}}, ctx);
+    CHECK(result.content_text.find("arrives as a <task-result> message") != std::string::npos);
+    CHECK(fixture.Staged().size() == 1);
 }

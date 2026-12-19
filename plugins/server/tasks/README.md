@@ -1,9 +1,9 @@
 # tasks
 
-The operator's view of background tasks: work a tool started that outlives
-the call (a detached or alt+b-moved `bash` command, an async or demoted
-`python_exec` request, a non-blocking `spawn_subagent` child). The client
-half is
+Background tasks -- work started by a tool call that outlives the call (a
+detached or alt+b-moved `bash` command, an async or demoted `python_exec`
+request, a non-blocking `spawn_subagent` child): the operator's view of them,
+and the model's way to wait for them inside its turn. The client half is
 [tasks-view](../../client/tasks-view/).
 
 ## What it provides
@@ -25,6 +25,30 @@ half is
   is as of the answer (a running task's keeps growing; consumers advance it
   themselves between pushes).
 - **`tasks.rpc`** — the same `list` for other plugins.
+- **`wait_tasks`** — the tool: the model waits, inside its turn, for the
+  calling session's background tasks and gets their results in the call's
+  result instead of as a `<task-result>` message at a later turn.
+  `{"mode": "all" | "any" | "task:<id>", "timeout_s": N}`:
+  - `all` (the default) returns when none is left running; `any` when the
+    first one finishes; `task:bg-1` waits for that task (an unknown id is an
+    error naming the running ones; one that already finished returns its
+    result, or says it was already delivered).
+  - Each finished task's result is the `<task-result>` text the injection
+    would have carried, under a line naming the task. It is taken out of the
+    session's injection queue (`ToolContext::claim_task_result`), so it is
+    delivered once and, with `background_wake` on, wakes no turn afterwards.
+  - `timeout_s` defaults to 10 minutes, at most 1 hour (policy.hpp); `0`
+    returns what has finished without waiting. On timeout the call returns
+    what finished and names what still runs; the tasks keep running and
+    report on their own. With nothing pending it returns at once.
+  - A turn cancel or the session's end ends the wait at once (it waits on
+    the turn's cancel token), so it never holds up a shutdown.
+
+  This is how a preset whose turn may only end through a tool call -- a
+  node's `tool_choice: final`/`required` -- waits for work it detached,
+  instead of polling or submitting early. The tool's description tells the
+  model to use `any`, `task:<id>` or a short timeout when something that
+  never ends (a server, a watcher) runs in the background.
 
 ## How it works
 
@@ -39,8 +63,36 @@ no event for them follows.
 Nothing is persisted. A background task cannot survive its session or the
 server, so there is nothing for a restart or resume to show.
 
-Disabled, `/tasks` and the endpoint are gone; tasks still run and report to
-the model and the transcript as before.
+`wait_tasks` reads the same index: it waits on the turn's cancel token, which
+the observer also notifies after every change. Two timing gaps are covered
+(policy.hpp): the index is fed asynchronously, so an answer of "nothing
+pending" or "no such task" first waits `kIndexSettle` (250 ms) for it to catch
+up; and a producer reports a task's end before it stages the result, so a
+finished task whose result is not staged yet is retried for
+`kResultStagingGrace` (500 ms) after the index saw it end -- past that, a
+result that is not staged was already delivered at a turn boundary. A
+notification the observer dispatch dropped under load leaves a task out of
+the index; its result then simply arrives as a `<task-result>` message.
+
+Disabled, `/tasks`, the endpoint and `wait_tasks` are gone; tasks still run
+and report to the model and the transcript as before.
+
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` / `wait_tasks` | `allow` |
+
+Waiting changes nothing outside the turn: the tasks it waits on were started
+-- and gated -- by their own tools. No patterns. Set by the operator in
+`plugins.d/tasks.json` `"permissions"`, or per preset (`plugins: - tasks:
+ask`, or `tools: - wait_tasks: ask`). Defaults:
+[permission.hpp](permission.hpp); layering and the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
+## Configuration
+
+None.
 
 ## Not here (yet)
 

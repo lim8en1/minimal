@@ -1,7 +1,7 @@
 ---
 name: build
 description: Reads, writes and runs things. The default preset.
-tools: [ask_user, checklist]
+tools: [ask_user, checklist, wait_tasks]
 plugins:
   - tools-fs
   - tools-search

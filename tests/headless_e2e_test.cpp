@@ -56,6 +56,13 @@
 
 #include "titler.hpp"
 
+#include "task_index.hpp"
+#include "task_waiters.hpp"
+#include "tasks_hub.hpp"
+#include "tasks_observer.hpp"
+#include "wait_tasks_tool.hpp"
+#include "../plugins/server/tasks/permission.hpp"
+
 using namespace minimal;
 using namespace std::chrono_literals;
 
@@ -1611,4 +1618,85 @@ TEST_CASE("minimal --resume <id> -p /sessionless-command runs in the resumed ses
     CHECK(run.exit_code == 0);
     CHECK(run.out.find("pong") != std::string::npos);
     CHECK(SessionIdFrom(run) == row.session_id);
+}
+
+TEST_CASE("a node that detaches work waits for it inside its one turn", "[headless][background][wait]") {
+    // The bug wait_tasks exists for: a preset whose turn ends only through a
+    // tool call cannot end it to wait for a detached result, so it polled or
+    // submitted early. Here it detaches a command, waits for it in-turn,
+    // gets the output inline and submits -- ONE turn, three provider calls,
+    // and no wake turn afterwards (background_wake is on: a result left
+    // staged would have run a fourth call).
+    //
+    // The tasks plugin, declared before the fixture so it outlives the
+    // observer registry holding its observer.
+    tasks::TaskIndex index;
+    tasks::TasksHub hub(index, 10ms, 1ms);
+    tasks::TaskWaiters waiters;
+    HeadlessFixture fixture;
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/test-model\ntool_choice: final\n"
+                  "tools: [bash, wait_tasks, submit_result]\n---\nYou are a node.\n");
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    fixture.tools.Register(tasks::MakeWaitTasksTool(index, waiters));
+    auto submit = std::make_unique<testing::FakeTool>("submit_result", "submitted");
+    submit->set_turn_result({{"ok", true}});
+    fixture.tools.Register(std::move(submit));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand},
+                  {"submit_result", tools::PermissionMode::AlwaysAllow}}});
+    fixture.permission_models.SetAttribution("tasks");
+    fixture.permission_models.RegisterSpec(tasks::MakePermissionSpec());
+    fixture.permission_models.ClearAttribution();
+
+    const std::vector<llm::StreamEvent> tool_round = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+        llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+    fixture.Script(testing::ToolUseResponse(
+                       "call-1", "bash",
+                       {{"command", "sleep 1; echo detached-output"}, {"detach", true}}),
+                   tool_round);
+    fixture.Script(testing::ToolUseResponse("call-2", "wait_tasks", {{"mode", "all"}}),
+                   tool_round);
+    fixture.Script(testing::ToolUseResponse("call-3", "submit_result", {{"ok", true}}),
+                   tool_round);
+    fixture.attach_guard = 1s;
+    fixture.Start();
+    fixture.observers->Register(std::make_shared<tasks::TasksObserver>(index, hub, waiters));
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 0);
+    CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
+    // The run is over: nothing was left staged to wake the session.
+    std::this_thread::sleep_for(300ms);
+    CHECK(fixture.provider_attempts->load() == 3);
+
+    const std::string session_id = SessionIdFrom(run);
+    REQUIRE_FALSE(session_id.empty());
+    CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
+    int turns = 0;
+    bool inline_output = false, notification = false;
+    const auto page = fixture.db->GetMessagesPage(session_id, std::nullopt, 100);
+    for (const auto& stored : page.messages) {
+        if (stored.message.role == llm::Role::Assistant) continue;
+        for (const auto& content : stored.message.content) {
+            if (const auto* result = std::get_if<llm::ToolResultBlock>(&content)) {
+                for (const auto& part : result->content) {
+                    const auto* text = std::get_if<llm::TextBlock>(&part);
+                    if (result->tool_use_id == "call-2" && text != nullptr &&
+                        text->text.find("detached-output") != std::string::npos) {
+                        inline_output = true;
+                    }
+                }
+            }
+            if (const auto* text = std::get_if<llm::TextBlock>(&content)) {
+                if (text->text == "go") ++turns;
+                if (text->text.starts_with(llm::kTaskResultTag)) notification = true;
+            }
+        }
+    }
+    CHECK(turns == 1);
+    CHECK(inline_output);
+    CHECK_FALSE(notification);
 }

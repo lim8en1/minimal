@@ -1,7 +1,7 @@
 ---
 name: plan
 description: Investigates and proposes, without changing anything.
-tools: [ask_user, checklist, memory_read]
+tools: [ask_user, checklist, memory_read, wait_tasks]
 plugins:
   - tools-fs:
       # Writes only under .minimal/plans/, never a dotenv file.

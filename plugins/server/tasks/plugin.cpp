@@ -3,11 +3,13 @@
 // Owns no tasks. bash, python and any later producer run their own and report
 // lifecycle events through ToolContext::emit_task_event; core forwards those
 // to session observers (SessionObserver::OnBackgroundTask), and this plugin
-// folds them into an in-memory index. Three seams read it:
+// folds them into an in-memory index. Four seams read it:
 //   - the "tasks.endpoint" (PluginCall `list` + the PluginSubscribe "changes"
 //     push stream) -- the data path for tasks-view and any other frontend;
 //   - the ".rpc" service, the same unary method for other consumers;
-//   - /tasks, which opens the client's panel (or lists, without one).
+//   - /tasks, which opens the client's panel (or lists, without one);
+//   - the `wait_tasks` tool: the model waits inside its turn for the
+//     session's tasks and gets their results inline (wait_tasks_tool.hpp).
 //
 // VIEW SURFACE: not server-rendered (checklist's rule): structured tasks over
 // the endpoint; presentation is the client's.
@@ -19,11 +21,15 @@
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/permission_model.hpp"
+#include "permission.hpp"
 #include "tasks_rpc_service.hpp"
 #include "task_index.hpp"
 #include "tasks_command.hpp"
 #include "tasks_hub.hpp"
 #include "tasks_observer.hpp"
+#include "task_waiters.hpp"
+#include "wait_tasks_tool.hpp"
 
 namespace {
 
@@ -42,6 +48,11 @@ minimal::tasks::TasksHub& Hub() {
     return hub;
 }
 
+minimal::tasks::TaskWaiters& Waiters() {
+    static minimal::tasks::TaskWaiters waiters;
+    return waiters;
+}
+
 minimal::tasks::TasksRpcService& Rpc() {
     static minimal::tasks::TasksRpcService rpc(Index());
     return rpc;
@@ -56,7 +67,19 @@ MINIMAL_PLUGIN_ABI_SYMBOLS(kPluginName)
 void minimal_plugin_register_session_observer(
     minimal::agent::SessionObserverRegistry& registry,
     const minimal::plugins::PluginRegistrationContext&) {
-    registry.Register(std::make_shared<minimal::tasks::TasksObserver>(Index(), Hub()));
+    registry.Register(std::make_shared<minimal::tasks::TasksObserver>(Index(), Hub(), Waiters()));
+}
+
+void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
+                                   const minimal::plugins::PluginRegistrationContext&) {
+    registry.Register(minimal::tasks::MakeWaitTasksTool(Index(), Waiters()));
+}
+
+// The permissions of this plugin's tool (permission.hpp).
+void minimal_plugin_register_permission_models(
+    minimal::tools::PermissionModelRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext&) {
+    registry.RegisterSpec(minimal::tasks::MakePermissionSpec());
 }
 
 void minimal_plugin_register_commands(minimal::commands::CommandRegistry& registry,
