@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cctype>
 #include <optional>
+#include <string>
+#include <string_view>
 
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/dom/elements.hpp>
@@ -27,6 +29,19 @@ std::optional<ftxui::Color> RowColor(const std::string& value, ColorDepth depth)
     // ColorDepth::None: no tint, so the window's own color still applies.
     if (c == ftxui::Color::Default) return std::nullopt;
     return c;
+}
+
+// The caller's hint line as it holds right now: while a filter is typed,
+// Escape clears it rather than doing what the hint's "esc: ..." part says
+// (close, back), so that part says so instead.
+std::string HintFor(const std::string& hint, const std::string& filter) {
+    constexpr std::string_view kEsc = "esc: ";
+    constexpr std::string_view kSeparator = "  \u00B7  ";
+    const std::size_t at = hint.find(kEsc);
+    if (filter.empty() || at == std::string::npos) return hint;
+    const std::size_t end = hint.find(kSeparator, at);
+    return hint.substr(0, at) + "esc: clear filter" +
+           (end == std::string::npos ? std::string() : hint.substr(end));
 }
 
 }  // namespace
@@ -74,6 +89,7 @@ ftxui::Component MakeFilterableMenuModal(
         int selected = 0;
         int direction = 1;   // last travel direction: +1 down, -1 up (see ResolveSelectableRow)
         std::string filter;
+        std::optional<std::string> built_for;   // the filter `rows` were built for
     };
     auto state = std::make_shared<MenuState>();
     const std::shared_ptr<MenuMemory> memory = spec.status.memory;
@@ -86,6 +102,8 @@ ftxui::Component MakeFilterableMenuModal(
         // the cursor pointing at a DIFFERENT row after such a rebuild --
         // e.g. session_picker.cpp's ctrl+d then deletes the row now sitting
         // at that index, not the one the user actually had highlighted.
+        const bool new_filter = state->built_for && *state->built_for != state->filter;
+        state->built_for = state->filter;
         std::optional<std::string> selected_id;
         if (!state->rows.empty() && state->selected >= 0 &&
             state->selected < static_cast<int>(state->rows.size()) &&
@@ -110,7 +128,13 @@ ftxui::Component MakeFilterableMenuModal(
                 reanchored = true;
             }
         }
-        if (!reanchored) {
+        if (!reanchored && new_filter) {
+            // The highlighted row no longer matches: the new filter's first
+            // match. Clamping the old index into a shorter list landed on its
+            // LAST row, the top result out of reach without scrolling up.
+            state->selected = 0;
+            state->direction = 1;
+        } else if (!reanchored) {
             state->selected = std::clamp(state->selected, 0, std::max(last, 0));
         }
         state->selected =
@@ -337,10 +361,11 @@ ftxui::Component MakeFilterableMenuModal(
         // A column of padding each side, not a leading space in the text:
         // that indented only the first line, and the last word touched the
         // border.
-        const auto hint_at = spec.hint_line.find_first_not_of(' ');
+        const std::string hint = HintFor(spec.hint_line, state->filter);
+        const auto hint_at = hint.find_first_not_of(' ');
         rows.push_back(hbox({text(" "),
                              paragraph(hint_at == std::string::npos ? std::string()
-                                                                    : spec.hint_line.substr(hint_at)) |
+                                                                    : hint.substr(hint_at)) |
                                  flex,
                              text(" ")}) |
                        Muted(theme));

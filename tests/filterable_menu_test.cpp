@@ -173,6 +173,37 @@ TEST_CASE("filterable menu: MenuMemory carries filter and cursor into a rebuilt 
     CHECK(fx.selected.front() == "apricot");            // so did the cursor
 }
 
+TEST_CASE("filterable menu: a filter that drops the highlighted row lands on its first match",
+          "[filterable_menu][regression]") {
+    // The old index used to be clamped into the shorter list: its LAST row.
+    MenuFixture fx;
+    auto menu = fx.Make({Item("apple"), Item("berry"), Item("blue"), Item("bolt"), Item("zest")});
+    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(menu, ftxui::Event::ArrowDown);
+    (void)minimal_test::RenderFrame(menu);
+    minimal_test::SendEvent(menu, ftxui::Event::Character("b"));
+    (void)minimal_test::RenderFrame(menu);
+    minimal_test::SendEvent(menu, ftxui::Event::Return);
+    REQUIRE(fx.selected.size() == 1);
+    CHECK(fx.selected.front() == "berry");
+}
+
+TEST_CASE("filterable menu: while a filter is typed the hint says esc clears it",
+          "[filterable_menu]") {
+    MenuFixture fx;
+    FilterableMenuSpec spec{.window_title = "t",
+                            .hint_line = " enter: pick  \u00B7  esc: close",
+                            .empty_message = " (nothing)"};
+    auto menu = MakeFilterableMenuModal(
+        [](const std::string&) { return std::vector<MenuRow>{Item("alpha")}; }, spec,
+        {.on_select = nullptr, .on_close = nullptr, .on_extra_key = nullptr}, fx.theme);
+    CHECK(minimal_test::RenderFrame(menu).find("esc: close") != std::string::npos);
+    minimal_test::SendEvent(menu, ftxui::Event::Character("a"));
+    const auto frame = minimal_test::RenderFrame(menu);
+    CHECK(frame.find("esc: clear filter") != std::string::npos);
+    CHECK(frame.find("esc: close") == std::string::npos);
+    CHECK(frame.find("enter: pick") != std::string::npos);
+}
+
 TEST_CASE("filterable menu: an empty list says loading, or why the fetch failed",
           "[filterable_menu]") {
     MenuFixture fx;
