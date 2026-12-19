@@ -1272,6 +1272,7 @@ void Session::WorkerMain() {
             // below) once it actually starts. Commands and rewinds stay
             // kRunningOther for their whole span.
             worker_activity_ = WorkerActivity::kRunningOther;
+            ++busy_generation_;
         }
 
         // The turn-boundary guarantee, and it is structural rather than checked:
@@ -1689,6 +1690,11 @@ bool Session::settled() const {
     // instant between a turn's end and the worker's next wait.
     if (params_.wake_on_injection && !channels_->injections.empty()) return false;
     return !channels_->injections.HasUserText() && !pause_.continuation_pending();
+}
+
+std::uint64_t Session::busy_generation() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return busy_generation_;
 }
 
 bool Session::WaitForIdleForTesting(std::chrono::milliseconds timeout) {

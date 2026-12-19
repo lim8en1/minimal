@@ -322,8 +322,15 @@ private:
     // one sweep, kReported once SessionIdleEvent went out. Two sweeps, because
     // a finished task drops its live count a moment before its result is
     // staged; a session caught in that gap is not idle. Erased as soon as a
-    // sweep finds the session busy again, which re-arms the event.
-    enum class IdleMark { kSeen, kReported };
+    // sweep finds the session busy again, which re-arms the event -- and
+    // re-armed as well when the session's busy_generation() moved since the
+    // mark was taken: a turn shorter than a sweep interval is never seen
+    // busy, and without the generation its settle went unannounced.
+    enum class IdleState { kSeen, kReported };
+    struct IdleMark {
+        IdleState state;
+        std::uint64_t busy_generation;
+    };
     std::unordered_map<std::string, IdleMark> idle_marks_;
     // Settled, with no live background task or subagent child: what
     // SessionIdleEvent announces.

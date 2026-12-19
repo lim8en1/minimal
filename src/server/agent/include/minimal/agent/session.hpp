@@ -631,6 +631,11 @@ public:
     // a SessionIdleEvent means, minus the live tasks and children the registry
     // checks (it owns the child map).
     bool settled() const;
+    // Counts the worker's busy spans: bumped each time it leaves idle for a
+    // work item or a wake turn. The registry's idle announcement compares it
+    // across sweeps, so a busy span no sweep happened to observe still re-arms
+    // the next SessionIdleEvent.
+    std::uint64_t busy_generation() const;
 
     // Testing seam: blocks until the turn queue is empty and the worker is idle.
     // Production code never waits on a session -- the client is driven by the
@@ -873,6 +878,8 @@ private:
                         // windows before/after its in-turn span)
     };
     WorkerActivity worker_activity_ = WorkerActivity::kIdle;
+    // See busy_generation(). Guarded by mutex_ with worker_activity_.
+    std::uint64_t busy_generation_ = 0;
     // Per-session monotonic id handed to each queued user turn (QueuedTurn),
     // announced by TurnQueuedEvent at submit time and addressed by
     // CancelQueuedTurn / TurnCanceledEvent. Guarded by mutex_ with the queue.
