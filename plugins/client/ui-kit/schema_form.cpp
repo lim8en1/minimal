@@ -92,7 +92,10 @@ std::string HintsFor(const FormRow* row, bool can_pick, bool can_back, const Fra
         hints += "  ·  ";
     }
     if (node) hints += "a: add  ·  ";
-    if (frame != nullptr) return hints + "←/esc: back (keeps it)  ·  x: discard";
+    // Both leave the level: "back (keeps it)" read as leaving with the
+    // original kept, when Escape keeps the EDITS (into the level above, sent
+    // when the first level is left) and only x throws them away.
+    if (frame != nullptr) return hints + "←/esc: keep edits & back  ·  x: discard & back";
     hints += can_back ? "←/esc: back" : "esc: close";
     return hints + "  ·  * = set";
 }

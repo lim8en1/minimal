@@ -1,6 +1,7 @@
 #include "modal_chrome.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 #include <ftxui/screen/terminal.hpp>
@@ -35,7 +36,12 @@ ftxui::Element Body(const Theme& theme, ftxui::Element content) {
 int ModalInnerHeight(int preferred) {
     const int dimy = ftxui::Terminal::Size().dimy;
     const int fits = dimy - kModalBorderRows - kModalOverlaySlackRows;
-    return std::max(std::min(preferred, fits), kMinModalBodyRows + kModalFrameRows);
+    // The floor gives up the overlay's slack, never the window's border: a
+    // terminal shorter than it used to get a window taller than the screen,
+    // whose last rows (the hints, the bottom border) were clipped.
+    const int floor =
+        std::min(kMinModalBodyRows + kModalFrameRows, std::max(dimy - kModalBorderRows, 1));
+    return std::max(std::min(preferred, fits), floor);
 }
 
 ftxui::Element ModalRule(const Theme& theme) {
@@ -48,20 +54,32 @@ ftxui::Element ModalFrame(const Theme& theme, const std::string& title, ftxui::E
                           int max_width) {
     using namespace ftxui;
     // The pinned rows (and their rule) come out of the scrolling budget, so
-    // the frame as a whole still fits and the hints stay on screen.
-    const int pinned_rows = pinned.empty() ? 0 : kModalPinnedMaxRows + 1;
+    // the frame as a whole still fits and the hints stay on screen -- as
+    // many as they take, not the cap: a few pinned rows cost the body the
+    // cap's worth.
+    Element pinned_block = vbox(std::move(pinned));
+    pinned_block->ComputeRequirement();
+    const int pinned_rows =
+        pinned_block->requirement().min_y == 0
+            ? 0
+            : std::min(pinned_block->requirement().min_y, kModalPinnedMaxRows) + 1;
+    // flex_shrink: the budget counts one footer row, and a footer that wraps
+    // onto more takes them from here (the cap on the whole inside, below).
     Elements body{vbox(std::move(rows)) | yframe | vscroll_indicator |
-                  size(HEIGHT, LESS_THAN, std::max(BodyHeightBudget() - pinned_rows, 1))};
-    if (!pinned.empty()) {
+                  size(HEIGHT, LESS_THAN, std::max(BodyHeightBudget() - pinned_rows, 1)) |
+                  flex_shrink};
+    if (pinned_rows > 0) {
         body.push_back(ModalRule(theme));
-        body.push_back(vbox(std::move(pinned)) | yframe |
+        body.push_back(std::move(pinned_block) | yframe |
                        size(HEIGHT, LESS_THAN, kModalPinnedMaxRows));
     }
     if (!footer.empty()) {
         body.push_back(ModalRule(theme));
         body.push_back(paragraph(footer) | Muted(theme));
     }
-    return window(text(" " + title + " "), Body(theme, vbox(std::move(body)))) |
+    return window(text(" " + title + " "),
+                  Body(theme, vbox(std::move(body))) |
+                      size(HEIGHT, LESS_THAN, ModalInnerHeight(std::numeric_limits<int>::max()))) |
            size(WIDTH, LESS_THAN, max_width) |
            color(theme.ColorFor(accent == ModalAccent::Attention ? "attention" : "border_focused"));
 }
