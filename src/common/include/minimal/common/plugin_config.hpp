@@ -75,11 +75,19 @@ struct PluginConfigFile {
     // disabled must not come back because its entry had a typo. The server
     // treats any as fatal; the client warns.
     std::vector<std::string> problems;
-    // The entries that had a problem but still named their file: basename ->
-    // their "enabled" when that much read as a boolean. Discovery gives such
-    // a file this value -- or DISABLED -- rather than the default: a plugin
-    // the user turned off must not come back because its entry has a typo.
-    std::map<std::string, std::optional<bool>> broken;
+    // The entries that had a problem but still named their file: the file,
+    // its provenance and its "enabled", each when that much read cleanly.
+    // Discovery gives the matching file this value -- or DISABLED -- rather
+    // than the default: a plugin the user turned off must not come back
+    // because its entry has a typo. Matched by (provenance, file) like a
+    // good entry, so a broken user-side entry never enables the bundled
+    // plugin of the same name, nor the reverse.
+    struct BrokenEntry {
+        std::string file;
+        std::optional<PluginProvenance> provenance;
+        std::optional<bool> enabled;
+    };
+    std::vector<BrokenEntry> broken;
 };
 
 // What differs between hosts.
