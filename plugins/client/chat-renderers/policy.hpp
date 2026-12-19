@@ -24,4 +24,10 @@ inline constexpr std::size_t kAttachmentExpandedRenderCapChars = 200'000;
 // an archive -- the persisted result is the record.
 inline constexpr std::size_t kToolResultBodyPreviewBytes = 4000;
 
+// An expanded tool row's input summary (a whole heredoc, say) shows at most
+// this many lines and bytes: it says what was run, the result under it is
+// what the row is for.
+inline constexpr std::size_t kToolSummaryExpandedLines = 12;
+inline constexpr std::size_t kToolSummaryExpandedBytes = 2 * common::kKiB;
+
 }  // namespace minimal::client::chat_renderers
