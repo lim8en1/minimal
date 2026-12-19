@@ -1,7 +1,9 @@
 #include "minimal/client/view/frame_renderer.hpp"
 #include "minimal/client/view/tab_activity.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <string_view>
 
 #include "minimal/client/keybinding_dispatch.hpp"
@@ -63,6 +65,16 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     return status;
 }
 
+// What every panel adds to its content height: the chrome built in Render.
+constexpr int kPanelChromeRows = 3;   // NOLINT(readability-magic-numbers): border top + bottom, title strip
+
+// The rows `element` asks for. Measured before the frame's own layout pass so
+// the panel budget can count the rows that are not the tab body.
+int RowsOf(const ftxui::Element& element) {
+    element->ComputeRequirement();
+    return element->requirement().min_y;
+}
+
 }  // namespace
 
 FrameRenderer::FrameRenderer(Dependencies deps) : deps_(std::move(deps)) {}
@@ -120,10 +132,14 @@ ftxui::Element FrameRenderer::Render() {
     // always keep their rows instead of the vbox shrink pass squeezing a
     // fixed-size row to 0/negative height and drawing the next row on top of
     // it.
-    const int term_height = ftxui::Terminal::Size().dimy;
+    const ftxui::Dimensions terminal = deps_.terminal_size();
+    const int term_height = terminal.dimy;
     const bool space_critical = term_height > 0 && term_height < kCriticalTerminalHeight;
 
     Elements rows;
+    // Rows that are not the tab body (tab bar, notices, editor, status bar):
+    // what the panels' height budget is taken from.
+    int fixed_rows = 0;
     // The bar decides when it has something to say (the bundled one hides
     // for a lone tab unless a filter is on); core only takes the row away
     // when the terminal is too short. A throwing bar draws no row.
@@ -140,6 +156,7 @@ ftxui::Element FrameRenderer::Render() {
         if (GuardPluginCall(bar, "the tab bar", {},
                             [&] { row = bar->Render(model, deps_.theme, tab_hits_); }) &&
             row != nullptr) {
+            fixed_rows += RowsOf(row);
             rows.push_back(std::move(row));
         }
     }
@@ -233,6 +250,7 @@ ftxui::Element FrameRenderer::Render() {
                         notices = line->Render(model, deps_.theme, notice_hits_);
                     }) &&
                     notices != nullptr) {
+                    fixed_rows += RowsOf(notices);
                     rows.push_back(std::move(notices));
                 }
             }
@@ -250,14 +268,15 @@ ftxui::Element FrameRenderer::Render() {
         }
     }
 
-    // Plugin PANEL views (the tools panel is one), above the editor. Events
-    // reach the FOCUSED one
-    // through the frame's CatchEvent (see with_keys and
-    // keybinding_dispatch.cpp); here focus is presentation only: every panel
-    // is framed and titled, the focused one's border in the focus color, the
-    // unfocused ones' content muted.
-    // A throwing view is hidden for the frame that threw (never fatal), like
-    // the status segments below.
+    // The visible plugin panels' contents; framed below, once the editor and
+    // status bar say how many rows are left for them. A throwing view is
+    // hidden for the frame that threw (never fatal), like the status
+    // segments below.
+    struct Panel {
+        plugins::PluginViewEntry* entry;
+        Element body;
+    };
+    std::vector<Panel> panels;
     for (auto& entry : deps_.plugin_views) {
         if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible) {
             // A view whose component() factory returned null without
@@ -271,34 +290,11 @@ ftxui::Element FrameRenderer::Render() {
                                  [&] { body = entry.component->Render(); })) {
                 continue;
             }
-
-            // vscroll_indicator: every scrollable yframe region shows where
-            // it is (the built-in tools panel had one; panels moved to plugins
-            // lost it).
-            Element framed = std::move(body) | yframe | vscroll_indicator |
-                             size(HEIGHT, LESS_THAN, deps_.panel_height);
-            // EVERY panel gets the same chrome -- a title strip inside a
-            // border -- so focusing one never shifts the layout (the border
-            // used to appear only on focus: two rows and two columns of jump)
-            // and an unfocused panel still says which plugin it is. Focus is
-            // the border's color and the title's weight; unfocused content is
-            // muted. The title rides INSIDE the border, so the cap above
-            // bounds content only and the chrome is a constant 3 rows.
-            Element title = text(" " + entry.view->spec().title + " ") |
-                            bgcolor(deps_.theme.ColorFor("status_bar_bg"));
-            if (entry.focused) {
-                title = std::move(title) | bold;
-            } else {
-                framed = std::move(framed) | Muted(deps_.theme);
-            }
-            framed = vbox({std::move(title), std::move(framed)}) |
-                     borderStyled(deps_.theme.ColorFor(entry.focused ? "border_focused"
-                                                                     : "border_unfocused"));
-            rows.push_back(std::move(framed));
+            panels.push_back({&entry, std::move(body)});
         }
     }
 
-    rows.push_back(deps_.editor->Render());
+    Element editor = deps_.editor->Render();
 
     // Status bar: every value is a registered segment's (session-status ships
     // the usual ones), each handed the focused tab's state, computed once.
@@ -324,9 +320,66 @@ ftxui::Element FrameRenderer::Render() {
             if (const std::size_t cap = segment->max_columns(); cap > 0) layout.caps[id] = cap;
         });
     }
-    rows.push_back(RenderStatusBar(deps_.status_format, values, deps_.theme,
-                                   ftxui::Terminal::Size().dimx, emphasis, layout));
+    Element status_bar = RenderStatusBar(deps_.status_format, values, deps_.theme,
+                                         terminal.dimx, emphasis, layout);
+    fixed_rows += RowsOf(editor) + RowsOf(status_bar);
 
+    // The panels' height comes out of what the terminal has left, not out of
+    // panel_height alone: each panel capped independently let two open
+    // panels on a 24-row terminal take 30 rows and squeeze the chat body --
+    // the only flex row -- to nothing. The tab body keeps kMinChatBodyRows;
+    // the rest is split evenly, and a panel that would not get one row of
+    // content is not drawn this frame (unfocused ones go first: the focused
+    // one is where the keys land).
+    int content_cap = deps_.panel_height;
+    if (term_height > 0 && !panels.empty()) {
+        const int room = term_height - fixed_rows - kMinChatBodyRows;
+        const auto share = [&] {
+            return room / static_cast<int>(panels.size()) - kPanelChromeRows;
+        };
+        while (!panels.empty() && share() < 1) {
+            auto drop = std::find_if(panels.rbegin(), panels.rend(),
+                                     [](const Panel& panel) { return !panel.entry->focused; });
+            panels.erase(drop != panels.rend() ? std::next(drop).base() : std::prev(panels.end()));
+        }
+        if (!panels.empty()) content_cap = std::min(content_cap, share());
+    }
+
+    // Plugin PANEL views (the tools panel is one), above the editor. Events
+    // reach the FOCUSED one
+    // through the frame's CatchEvent (see with_keys and
+    // keybinding_dispatch.cpp); here focus is presentation only: every panel
+    // is framed and titled, the focused one's border in the focus color, the
+    // unfocused ones' content muted.
+    for (auto& [entry, body] : panels) {
+        // vscroll_indicator: every scrollable yframe region shows where
+        // it is (the built-in tools panel had one; panels moved to plugins
+        // lost it).
+        Element framed = std::move(body) | yframe | vscroll_indicator |
+                         size(HEIGHT, LESS_THAN, content_cap);
+        // EVERY panel gets the same chrome -- a title strip inside a
+        // border -- so focusing one never shifts the layout (the border
+        // used to appear only on focus: two rows and two columns of jump)
+        // and an unfocused panel still says which plugin it is. Focus is
+        // the border's color and the title's weight; unfocused content is
+        // muted. The title rides INSIDE the border, so the cap above
+        // bounds content only and the chrome is a constant
+        // kPanelChromeRows.
+        Element title = text(" " + entry->view->spec().title + " ") |
+                        bgcolor(deps_.theme.ColorFor("status_bar_bg"));
+        if (entry->focused) {
+            title = std::move(title) | bold;
+        } else {
+            framed = std::move(framed) | Muted(deps_.theme);
+        }
+        framed = vbox({std::move(title), std::move(framed)}) |
+                 borderStyled(deps_.theme.ColorFor(entry->focused ? "border_focused"
+                                                                  : "border_unfocused"));
+        rows.push_back(std::move(framed));
+    }
+
+    rows.push_back(std::move(editor));
+    rows.push_back(std::move(status_bar));
     return vbox(std::move(rows));
 }
 

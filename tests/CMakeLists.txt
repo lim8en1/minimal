@@ -202,6 +202,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     tab_bar_test.cpp
     notice_line_test.cpp
     status_bar_test.cpp
+    frame_renderer_test.cpp
     utf8_test.cpp
     prompt_wrap_test.cpp
     prompt_editor_test.cpp
