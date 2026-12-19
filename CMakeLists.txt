@@ -109,14 +109,15 @@ if(NOT MINIMAL_TRIPLET_MIGRATED)
 endif()
 
 project(minimal
-    VERSION 1.0.1
+    VERSION 1.1.0
     DESCRIPTION "Extensible, plugin-based agent harness"
     LANGUAGES C CXX)  # C for the vendored tree-sitter grammar sources
 
-# Beta marker appended to the user-visible version string (MINIMAL_VERSION).
-# project(VERSION) only accepts numeric components, so the suffix lives here --
-# library VERSION/SOVERSION stay numeric (1.0.1/1); set to "" for a final release.
-set(MINIMAL_VERSION_SUFFIX "b")
+# Pre-release marker appended to the user-visible version string
+# (MINIMAL_VERSION), e.g. "b" for a beta. project(VERSION) only accepts numeric
+# components, so the suffix lives here -- library VERSION/SOVERSION stay
+# numeric. Empty for a release.
+set(MINIMAL_VERSION_SUFFIX "")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
