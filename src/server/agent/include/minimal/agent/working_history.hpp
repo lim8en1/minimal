@@ -26,6 +26,8 @@
 
 namespace minimal::agent {
 
+enum class UnansweredTail { kNone, kUserText, kNotice };
+
 class WorkingHistory {
 public:
     // `history` / `first_persisted_seq` / `head_is_summary` are a resume seed
@@ -80,11 +82,13 @@ public:
         return std::nullopt;
     }
 
-    // True when the last message is a human prompt nobody has answered. TEXT, not
-    // tool results: an injected subagent completion also ends the history in a
-    // User message, but its blocks are ToolResultBlocks -- the model's own answers
-    // arriving late, which wait for the next real turn.
-    bool EndsWithUnansweredUserText() const;
+    // What follows the model's last word, read over the trailing User messages
+    // that are not a tool round's results (those answer the model's own calls).
+    // kUserText: a human prompt among them (steering); kNotice: only
+    // machine-written ones (a background task's or non-blocking subagent's
+    // <task-result>, an external signal). A turn's final flush appends both
+    // after the model's last reply, where nothing answers them.
+    UnansweredTail Unanswered() const;
 
     // Strips ThinkingBlocks from messages [first, last).
     void DropThinking(std::size_t first, std::size_t last);

@@ -1342,15 +1342,17 @@ WakeInputs Session::WakeSnapshot() const {
     in.worker_idle = worker_activity_ == WorkerActivity::kIdle;
     in.injections_pending = !channels_->injections.empty();
     in.injections_have_user_text = channels_->injections.HasUserText();
-    in.unanswered_after_natural_turn = last_turn_natural_ && HistoryEndsWithUnansweredUserText();
+    const UnansweredTail tail = last_turn_natural_ ? HistoryUnanswered() : UnansweredTail::kNone;
+    in.unanswered_after_natural_turn = tail == UnansweredTail::kUserText;
+    in.notice_unanswered_after_natural_turn = tail == UnansweredTail::kNotice;
     in.continuation_pending = pause_.continuation_pending();
     return in;
 }
 
-bool Session::HistoryEndsWithUnansweredUserText() const {
+UnansweredTail Session::HistoryUnanswered() const {
     // Worker-only: the working history mutates on the worker, and both
     // callers (the wait predicate, the wake branch) run there.
-    return loop_->HistoryEndsWithUnansweredUserText();
+    return loop_->HistoryUnanswered();
 }
 
 void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* overrides) {

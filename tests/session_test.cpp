@@ -1771,6 +1771,61 @@ TEST_CASE("an injection on an idle session does NOT wake the worker by default",
     CHECK(std::get<llm::TextBlock>(request.messages[1].content.front()).text == "what happened?");
 }
 
+TEST_CASE("a background result landing during the turn's last reply wakes a turn for it",
+          "[session][background]") {
+    // The model started background work, then ended its turn to wait. A task
+    // that finished while that last reply was streaming missed every flush
+    // the model would see: the turn's final flush appended it after the
+    // reply, and with the queue now empty only the history says it is owed
+    // an answer. It must get one -- a headless run otherwise hears "idle"
+    // and exits without the result it stopped to wait for.
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    fixture.Start();
+    // Catch2 assertions are not for the worker thread: record, check below.
+    std::atomic<bool> queued{false};
+    fixture.provider->PushResponseDuring(testing::TextResponse("waiting for the tasks"), [&] {
+        queued = fixture.session->QueueInjectedMessage(
+            llm::MakeTaskResultMessage("tu-bg", /*is_error=*/true, "boom\n[exit status: 3]"));
+    });
+    fixture.provider->PushResponse(testing::TextResponse("the task failed with status 3"));
+
+    fixture.session->SubmitTurn("start the tasks, then wait");
+    REQUIRE(WaitForCallCount(*fixture.provider, 2));
+    CHECK(queued.load());
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    const auto& request = fixture.provider->requests()[1];
+    REQUIRE_FALSE(request.messages.empty());
+    const auto* text = std::get_if<llm::TextBlock>(&request.messages.back().content.front());
+    REQUIRE(text != nullptr);
+    CHECK(text->text.starts_with(llm::kTaskResultTag));
+    const auto stored = fixture.store->Snapshot();
+    REQUIRE(stored.size() == 4);  // seed, reply, the result, its answer
+    CHECK(stored.back().role == llm::Role::Assistant);
+}
+
+TEST_CASE("a background result landing during the last reply waits when the setting is off",
+          "[session][background]") {
+    // background_wake=false holds a result for the next user turn, wherever
+    // it landed.
+    SessionFixture fixture;
+    fixture.Start();
+    std::atomic<bool> queued{false};
+    fixture.provider->PushResponseDuring(testing::TextResponse("waiting for the tasks"), [&] {
+        queued = fixture.session->QueueInjectedMessage(
+            llm::MakeTaskResultMessage("tu-bg", /*is_error=*/false, "ok"));
+    });
+
+    fixture.session->SubmitTurn("start the tasks, then wait");
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(queued.load());
+    std::this_thread::sleep_for(100ms);
+    CHECK(fixture.provider->call_count() == 1);
+    CHECK(fixture.session->WaitForIdleForTesting(100ms));
+}
+
 TEST_CASE("the injection queue is bounded; over the limit is a refusal, not a queue",
           "[session][background][invariant]") {
     // The work queue (32) and the outbound event queue are documented bounded;

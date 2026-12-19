@@ -26,6 +26,10 @@ struct WakeInputs {
     // The history ends in unanswered user text AND the last turn ended with a
     // natural model stop (the steering sweep's gate).
     bool unanswered_after_natural_turn = false;
+    // The history ends in out-of-band messages (background results, subagent
+    // completions) after a natural model stop: they landed during the turn's
+    // last provider call, and its final flush appended them unanswered.
+    bool notice_unanswered_after_natural_turn = false;
     bool continuation_pending = false;
 };
 
@@ -46,6 +50,14 @@ inline bool WorkerShouldProceed(const WakeInputs& in) {
     // An out-of-band message wakes an idle worker only when the setting says so
     // -- a wake is a real provider call the user did not ask for.
     if (in.wake_on_injection && in.worker_idle && in.injections_pending) return true;
+    // The same message, a moment earlier: it landed while the turn's last
+    // reply was streaming, so the final flush took it out of the queue and
+    // appended it after that reply. Without this it waits, unanswered, for a
+    // user turn -- and a headless run, told the session is idle, exits
+    // without the result it was waiting for.
+    if (in.wake_on_injection && in.worker_idle && in.notice_unanswered_after_natural_turn) {
+        return true;
+    }
     // Real-time steering sweep: a steering message that missed its turn's flush
     // is a human prompt sitting unanswered. It wakes the worker REGARDLESS of
     // wake_on_injection -- a user message is explicit intent, which a
