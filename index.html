@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>minimal — extensible, plugin-based agent harness</title>
+  <meta name="description" content="An extensible, plugin-based agent harness: the turn loop, sessions, tools and provider calls, with everything else a plugin.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="alternate icon" href="favicon.ico">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta property="og:title" content="minimal">
+  <meta property="og:description" content="Extensible, plugin-based agent harness.">
+  <meta property="og:image" content="https://lim8en1.github.io/minimal/social.png">
+  <meta property="og:url" content="https://lim8en1.github.io/minimal/">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+           background: #09090b; color: #e5e7eb;
+           font: 16px/1.6 Menlo, "SF Mono", ui-monospace, monospace; }
+    main { max-width: 44rem; padding: 3rem 1.5rem; }
+    header { display: flex; align-items: center; gap: 1.25rem; }
+    header img { width: 72px; height: 72px; }
+    h1 { margin: 0; font-size: 2.5rem; }
+    .tag { color: #7dd3fc; margin: .25rem 0 0; }
+    p { color: #a1a1aa; }
+    a { color: #7dd3fc; }
+    code { color: #e5e7eb; background: #18181b; padding: .1rem .35rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="favicon.svg" alt="">
+      <div>
+        <h1>minimal</h1>
+        <p class="tag">extensible, plugin-based agent harness</p>
+      </div>
+    </header>
+    <p>The program around a model: the turn loop, sessions, tools and provider
+    calls. The core is deliberately small and owns only the mechanisms; the
+    tools, providers, <code>/</code>-commands, memory, cost tracking and even
+    the chat surface are plugins built against the same ABI a third-party
+    plugin uses.</p>
+    <p>Run it as a terminal UI, or headless with <code>minimal -p</code> for
+    scripts and pipeline nodes with JSON contracts.</p>
+    <p><a href="https://github.com/lim8en1/minimal">github.com/lim8en1/minimal</a></p>
+  </main>
+</body>
+</html>
