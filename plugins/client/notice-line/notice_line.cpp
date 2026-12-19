@@ -18,7 +18,9 @@ ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
     Elements lines;
     std::string_view remaining(notice.message);
     std::size_t pos = 0;
-    while (pos < remaining.size()) {
+    // At least one row, even for an empty message: a persistent notice must
+    // stay visible with its [x] until core drops it (render.hpp).
+    do {
         const std::size_t newline = remaining.find('\n', pos);
         const std::size_t end = newline == std::string_view::npos ? remaining.size() : newline;
         // One row per line, not one text() over the whole message: text()
@@ -35,7 +37,7 @@ ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
         lines.push_back(std::move(line));
         if (newline == std::string_view::npos) break;
         pos = newline + 1;
-    }
+    } while (pos < remaining.size());
     // size AFTER yframe (not the reverse): with size first the frame believes
     // there is nothing to scroll and content below the cap is clipped;
     // yframe-first keeps the whole height inside the frame, so the cap is a
