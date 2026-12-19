@@ -887,12 +887,13 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
     // would lose it). writer_exited_ -- latched under qmtx_ just before the
     // writer's final WritesDone -- is the timed wait's predicate; the
     // join() below only reaps an already-finishing thread.
+    bool cancelled = false;
     if (writer_.joinable()) {
         // After the cancel (inside WaitForExit, past the bound) a blocked
         // Write() returns false, the writer breaks out, and the flag lands;
         // no further timeout is needed (a second one could only paper over
         // a genuine gRPC bug worth surfacing as a hang).
-        WaitForExit(writer_cv_, writer_exited_);
+        cancelled = !WaitForExit(writer_cv_, writer_exited_);
         writer_.join();
     }
     if (reader_.joinable()) {
@@ -906,19 +907,58 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         // writer's own bound already firing. reader_exited_ -- latched
         // under qmtx_ right after the reader's own Finish() -- is the timed
         // wait's predicate.
-        WaitForExit(reader_cv_, reader_exited_);
+        cancelled = !WaitForExit(reader_cv_, reader_exited_) || cancelled;
         JoinReaderOrDetachSelf();
     } else if (bidi_) {
         SetStatus(bidi_->Finish());
     }
+
+    // A cancel can drop the queued EndSession unsent, and a transport failure
+    // ends the call before it arrives -- and the server reads a bare drop as
+    // DETACH. For TERMINATE that silently downgrades "close anyway" into a
+    // session left running headless. Only an OK finish proves the server
+    // acted on the mode; anything else says it again on a fresh call.
+    if (mode == EndSessionMode::kTerminate && (cancelled || !status().ok())) {
+        TerminateOnFreshCall();
+    }
 }
 
-void SessionClient::Stream::WaitForExit(std::condition_variable& cv, bool& exited_flag) {
+bool SessionClient::Stream::WaitForExit(std::condition_variable& cv, bool& exited_flag) {
     const auto deadline = std::chrono::steady_clock::now() + kDetachJoinTimeout;
     std::unique_lock lk(qmtx_);
     if (!cv.wait_until(lk, deadline, [&exited_flag] { return exited_flag; })) {
         context_.TryCancel();
         cv.wait(lk, [&exited_flag] { return exited_flag; });
+        return false;
+    }
+    return true;
+}
+
+void SessionClient::Stream::TerminateOnFreshCall() {
+    // The server honours EndSession as a stream's FIRST event (OpenSession
+    // checks it before dispatching anything), so a one-message stream is a
+    // complete "terminate this session" request in the existing protocol.
+    // Bounded: this runs on the closing path, and a server that wedged the
+    // first call may well wedge this one.
+    grpc::ClientContext context;
+    context.set_deadline(In(kTerminateRetryDeadline));
+    auto call = stub_->OpenSession(&context);
+    v1::ClientEvent end_session;
+    end_session.set_session_id(session_id_);
+    end_session.mutable_end_session()->set_mode(v1::EndSession::TERMINATE);
+    if (call->Write(end_session)) call->WritesDone();
+    // Read to end before Finish (see the reader thread): the server sends
+    // this stream the session's SessionEnded on its way out.
+    v1::ServerEvent discarded;
+    while (call->Read(&discarded)) {
+    }
+    const grpc::Status status = call->Finish();
+    // NOT_FOUND: the first EndSession did land after all, or the session was
+    // already gone -- either way nothing is left running.
+    if (!status.ok() && status.error_code() != grpc::StatusCode::NOT_FOUND) {
+        common::DefaultLogger().warn("session {}: terminate could not be delivered ({}); the "
+                                     "session may still be running on the server",
+                                     session_id_, status.error_message());
     }
 }
 

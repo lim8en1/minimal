@@ -48,6 +48,10 @@ inline constexpr std::chrono::milliseconds kSuggestPathsDeadline{250};
 // Detach waits this long for its writer to flush before cancelling: any
 // healthy round trip, far short of hanging quit.
 inline constexpr std::chrono::seconds kDetachJoinTimeout{2};
+// A TERMINATE whose stream did not finish cleanly is resent on a fresh call
+// bounded by this: as long as any healthy round trip, and it runs on the
+// closing path after Detach's own bound already elapsed.
+inline constexpr std::chrono::seconds kTerminateRetryDeadline{2};
 
 // Outbound events queued on one stream: a whole turn's control traffic
 // several times over; past it the stream is stalled and Send() refuses.

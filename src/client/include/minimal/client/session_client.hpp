@@ -160,7 +160,12 @@ public:
     // only from DetachAllTabs at teardown and the close-confirmation
     // paths), so losing the unsent tail and ending the RPC with a
     // CANCELLED status is acceptable there. With DETACH the SESSION keeps
-    // running; only this stream ends. Safe from any thread, idempotent
+    // running; only this stream ends. With TERMINATE, a stream that did not
+    // finish OK (cancelled past the bound, transport failure) may have lost
+    // the EndSession, which the server would read as a detach: the
+    // terminate is resent on a fresh, bounded call (TerminateOnFreshCall),
+    // so the user's "close anyway" is never silently downgraded. Safe from
+    // any thread, idempotent
     // (shares Close()'s launch_state_ kClosed latch -- whichever of the two
     // runs first wins). A stream whose Resume() never ran before this fires
     // is reaped directly (cancel + Finish()), not via the graceful path
@@ -207,8 +212,11 @@ public:
     // qmtx_; past the bound, cancels the call and waits again, unbounded --
     // the cancel guarantees the blocked Write()/Read() unblocks promptly.
     // Shared by Detach()'s writer_/reader_ joins (identical logic, different
-    // thread/cv/flag).
-    void WaitForExit(std::condition_variable& cv, bool& exited_flag);
+    // thread/cv/flag). False when it had to cancel.
+    bool WaitForExit(std::condition_variable& cv, bool& exited_flag);
+    // Detach(kTerminate)'s fallback when the stream did not end cleanly: a
+    // bounded one-message OpenSession whose first event is EndSession{TERMINATE}.
+    void TerminateOnFreshCall();
 
         std::shared_ptr<grpc::Channel> channel_;
         std::unique_ptr<v1::SessionService::Stub> stub_;
