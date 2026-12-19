@@ -42,15 +42,31 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 
 ## Bundled client plugins (`plugins/client/`)
 
-Installed to `<libdir>/minimal/plugins/client/`.
+Installed to `<libdir>/minimal/plugins/client/`. Four provide what the TUI
+cannot start without (**required**): replace one by disabling it in
+`client-plugins.json` and enabling a plugin that provides the same.
 
 | Plugin | Provides |
 |---|---|
+| `chat-view` | **Required.** The chat surface (exclusive `chat_surface` slot): the transcript and the turn in flight, row folding, timestamps, line-granular scrolling, the row cursor, `chat.copy`/`chat.copy_code`. Draws rows through the message and display renderers |
+| `prompt-editor` | **Required.** The prompt editor (exclusive `prompt_editor` slot): multi-line editing with soft wrap, undo/redo, history recall, bracketed paste, `@`-mention and `/`-command suggestions |
+| `ui-kit` | **Required.** The widget kit (exclusive `widget_kit` slot) every view draws with: the filterable menu, the schema form, the model selector, the modal chrome |
+| `consent-prompts` | **Required.** The prompt renderers for core's `permission` and `confirmation` kinds: the permission modal (answers, session grants, deny with a message) and the confirmation modal |
+| `chat-renderers` | Fallback renderers for every chat row kind (messages through the markdown engine, thinking, tool activity, attachments, system notes, switches, compactions) and the core display kinds (`diff`, `file`, `process`, `markdown`). A plugin claiming one kind replaces just that one. Disabled: rows read as plain text |
+| `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
+| `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
+| `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per visible tab with its state, attention mark and filter badge; click to focus. Disabled: no bar |
+| `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{session}`, `{version}` |
+| `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's) and the `subagents` modal |
+| `selection-view` | The `agents`, `models` and `subagent-models` modals: choose the focused tab's agent preset, model, or its subagents' model |
+| `help-view` | The `help.overlay` keymap (`alt+h`, `/keymap`) and the `help.commands` list (bare `/help`) |
+| `theme-view` | The `theme` picker and `/theme [name]` |
+| `tools-panel` | The `tools.panel` view (`ctrl+t`): every open tab's tool calls with status, timing and the tail of their output |
 | `logo` | The ASCII-banner start view (random banner per session) |
 | `notice-line` | The notice rows above the prompt, in the optional `notice_line` slot: a persistent failure with a clickable `[x]` (or `notice.dismiss`), and the temporary notice below it. Disabled: no notice rows |
 | `cost-view` | The `{cost}` and `{token_detail}` status-bar segments (subscribe to `cost-tracker.endpoint`'s totals stream, polling only as a fallback; render cumulative $ and the token breakdown) + the `cost.panel` view (default binding `alt+u`): today / this week / this month, and spend per hour, day, week or month with proportional bars (`Tab` cycles), fetched from the endpoint's `spend` method while the panel shows |
 | `ask-view` | The client half of `tool-ask`: the `ask` prompt renderer (the question modal) and the `ask` display renderer (the transcript row, expanded by default). Disabled, every ask is answered "unavailable" |
-| `config-view` | `/config [plugin]`: the `config` modal view over core's `plugins` endpoint — the configurable plugins, then a plugin's schema form (values, defaults, live/restart, restart pending), edited in place and validated by the plugin. The form is client core's reusable `client::MakeSchemaForm` |
+| `config-view` | `/config [plugin]`: the `config` modal view over core's `plugins` endpoint — the configurable plugins, then a plugin's schema form (values, defaults, live/restart, restart pending), edited in place and validated by the plugin. The form is the widget kit's (`WidgetKit::SchemaForm`) |
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
 | `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
@@ -405,16 +421,21 @@ The pattern ("per-preset tool config"):
    merges per-key, preset wins). Bundled example: `tools-python` keys the
    declared package contract under `python`.
 
-**Optional client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`):
-views, start views, client-side /-commands (run in the TUI, no server round
-trip; the client's own commands win a name collision), shell methods
-(`PluginMethod`, `plugin_method.hpp`: what `minimal plugin call <plugin>
-<method>` runs when no server plugin has the name; it throws the shared
-`PluginRefusal` for a request it cannot serve), per-tool renderers,
-display renderers, prompt renderers
-(the modal for a server plugin's `prompt_user` kind), message renderers, status-bar
-segments, syntax grammars, chat surface (exclusive), markdown engine
-(exclusive).
+**Client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`),
+every one optional for a plugin to define. Additive: views, start views,
+client-side /-commands (run in the TUI, no server round trip; the client's
+own commands win a name collision), shell methods (`PluginMethod`,
+`plugin_method.hpp`: what `minimal plugin call <plugin> <method>` runs when
+no server plugin has the name; it throws the shared `PluginRefusal` for a
+request it cannot serve), per-tool renderers, display renderers, prompt
+renderers (the modal for a server plugin's `prompt_user` kind; the
+`permission` and `confirmation` kinds must be rendered or the TUI refuses to
+start), message renderers, status-bar segments, syntax grammars, and
+observers (`ObserverRegistry`: tab opened/closed, focus, turn start/end and
+session metadata, on the UI thread). Exclusive, one holder each: the chat
+surface, the widget kit and the prompt editor -- **required**, the TUI
+refuses to start without them -- and the markdown engine, the tab bar and
+the notice line, optional (none: plain text, no bar, no notice rows).
 
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
