@@ -1597,6 +1597,29 @@ TEST_CASE("sends on a stream that died with the session are refused visibly",
     CHECK(app.GetDetails(tab).state == SessionStateKind::Error);
 }
 
+TEST_CASE("a failed create drops the actions queued behind it", "[app_state]") {
+    // The failed-create branch kept tab->pending: HasQueuedWork stayed true
+    // for the tab forever (a spurious quit confirmation), and the next create
+    // re-sent a message the user had been told failed.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    auto options = fixture.Options("refused");
+    options.agent_preset = "no-such-preset";
+    const auto tab = app.OpenTab(options);
+    REQUIRE_FALSE(tab.empty());
+
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.latest_notice.has_value() && s.latest_notice->is_error &&
+               s.latest_notice->message.find("could not start a session") != std::string::npos;
+    }));
+    CHECK_FALSE(app.GetAllTabs()[0].has_session);
+    CHECK_FALSE(app.HasQueuedWork());
+}
+
 // ---------------------------------------------------------------------------
 // Sessionless-tab behavior beyond the basics: a sessionless /-command, the
 // /agent //model staging, and the single-flight create under stacked sends.

@@ -814,6 +814,22 @@ TEST_CASE("OnSessionEnded is the real Done signal, not turn completion", "[sessi
     REQUIRE_FALSE(snap.pending_permission.has_value());
 }
 
+TEST_CASE("IsEnded latches: nothing after OnSessionEnded un-ends the session",
+          "[session_state]") {
+    // IsEnded was state_ == Done, and Done is not sticky: the refusal
+    // RefuseIfEnded reports goes through OnError (state_ = Error), so the
+    // SECOND send into an ended session passed the check and was queued
+    // onto a dead stream. A stray late event did the same.
+    SessionState state("s-1");
+    CHECK_FALSE(state.IsEnded());
+    state.OnSessionEnded();
+    CHECK(state.IsEnded());
+    state.OnError("cannot send: this session has ended");
+    CHECK(state.IsEnded());
+    state.AppendStreamingText("a late delta");
+    CHECK(state.IsEnded());
+}
+
 // --- Scrollback paging -------------------------------------------------------
 
 namespace {
