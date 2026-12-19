@@ -315,3 +315,39 @@ TEST_CASE("the sessions view: a bare 'd' filters, tab sorts, ctrl+a asks for eve
     std::this_thread::sleep_for(50ms);
     CHECK(host.queries.size() == 2);
 }
+
+TEST_CASE("the sessions view: ctrl+d on a live session says why instead of asking",
+          "[session_view]") {
+    // The server refuses to delete a live session -- after the confirmation.
+    FakeHost host;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("session 1") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);   // session 0
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);   // session 1, live
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    const std::string shown = frame();
+    CHECK(shown.find("delete session?") == std::string::npos);
+    CHECK(shown.find("cannot be deleted") != std::string::npos);
+}
+
+TEST_CASE("the sessions view: under a filter the load-more hint says to clear it",
+          "[session_view]") {
+    // Arrow-down loads the next page only unfiltered.
+    FakeHost host;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 160, 40); };
+    REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::Character("session"));
+    const std::string shown = frame();
+    CHECK(shown.find("more below") == std::string::npos);
+    CHECK(shown.find("clear the filter to load") != std::string::npos);
+}
