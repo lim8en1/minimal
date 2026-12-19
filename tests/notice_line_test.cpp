@@ -75,3 +75,16 @@ TEST_CASE("notice line: a temporary notice alone has no close target", "[notice_
     CHECK(frame.find("[x]") == std::string::npos);
     CHECK_FALSE(hits.close_drawn);
 }
+
+// render.hpp: a persistent notice stays visible with a click target until
+// core drops it -- an empty message too.
+TEST_CASE("notice line: an empty persistent notice still draws its [x]", "[notice_line]") {
+    minimal::client::notice_line::Line line;
+    plugins::NoticeLineModel model;
+    model.persistent = Notice("", /*is_error=*/true);
+    plugins::NoticeLineHits hits;
+    const std::string frame =
+        minimal_test::RenderElement(line.Render(model, TestTheme(), hits), 60, 10);
+    CHECK(frame.find("[x]") != std::string::npos);
+    CHECK(hits.close_drawn);
+}
