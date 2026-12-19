@@ -15,4 +15,8 @@ inline constexpr std::size_t kCacheCap = 200;
 // Blank columns between letters.
 inline constexpr int kLetterGap = 1;
 
+// Columns the art leaves clear of the terminal width (a column each side):
+// art that would touch the edges degrades to the plain-text banner instead.
+inline constexpr int kArtMargin = 2;
+
 }  // namespace minimal::logo

@@ -228,6 +228,9 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # like the server plugins' logic (logo_plugin.cpp itself stays out).
     "${CMAKE_SOURCE_DIR}/plugins/client/logo/logo_generator.cpp"
     logo_generator_test.cpp
+    # ... and its start view, driven at a chosen terminal width.
+    "${CMAKE_SOURCE_DIR}/plugins/client/logo/logo_view.cpp"
+    logo_view_test.cpp
     # The cost-view segments: the pure formatters (header-only) and the
     # totals feed over stub ClientApi/FocusProvider seams (the plugin TU
     # itself, the extern "C" entry points, stays out).
