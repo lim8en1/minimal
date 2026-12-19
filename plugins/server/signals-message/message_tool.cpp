@@ -6,7 +6,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/signal_service.hpp"
+#include "minimal/common/utf8.hpp"
 #include "session_directory.hpp"
 
 namespace minimal::signals_message {
@@ -53,6 +55,33 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+
+    // The prompt is the operator's only view of the call (the input itself is
+    // not sent), and approving it lands text in another session's context:
+    // the base disclosure -- the tool name alone -- asked for approval of a
+    // blank. Recipient and content, the content folded onto one line (a
+    // newline could forge lines in the dialog) and capped.
+    tools::PermissionDisclosure Disclose(const nlohmann::json& input,
+                                         const tools::ToolContext& ctx) const override {
+        (void)ctx;
+        const auto field = [&input](const char* key) {
+            const auto it = input.is_object() ? input.find(key) : input.end();
+            return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+        };
+        const std::string target = field("target_session");
+        std::string content = field("content");
+        for (char& c : content) {
+            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        }
+        if (common::CountCodePoints(content) > agent::kPermissionPreviewChars) {
+            content = common::TruncateCodePoints(content, agent::kPermissionPreviewChars) + "...";
+        }
+        tools::PermissionDisclosure disclosure;
+        disclosure.summary = "message " + (target.empty() ? std::string("<no target>") : target) +
+                             ": " + content;
+        disclosure.complete = true;
+        return disclosure;
+    }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const auto& object = input.is_object() ? input : nlohmann::json::object();
