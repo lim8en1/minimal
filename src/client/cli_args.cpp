@@ -202,6 +202,9 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             // (BuildRequestBody's replace-on-dump), just earlier.
             const std::string sanitized = common::ScrubUtf8(*value);
             parsed.headless.prompt = sanitized;
+            // Last -p wins whole: an earlier `-p /cmd` left its command
+            // behind, and headless ran it instead of this prompt.
+            parsed.headless.command.reset();
             // A prompt beginning with '/' IS a command -- that is how a user
             // types one, and the alternative was a second flag saying the same
             // thing. `--print=/some/path` stays a prompt, because the '=' form
@@ -274,6 +277,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else if (name == "--output-format") {
             const auto value = take_value(name);
             if (!value) return parsed;
+            // The last --output-format wins, as for every other flag: each
+            // format is its own bool, so an earlier one must not survive.
+            parsed.headless.jsonl = false;
+            parsed.headless.result_only = false;
+            parsed.headless.list_json = false;
             if (*value == "jsonl") {
                 parsed.headless.jsonl = true;
             } else if (*value == "result") {
@@ -386,6 +394,12 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                            "(--agent/--model/--signals)";
             return parsed;
         }
+        if (parsed.headless.bypass) {
+            parsed.action = ParsedArgs::Action::Error;
+            parsed.error = "--list-sessions cannot be combined with --dangerously-bypass: "
+                           "a listing runs nothing to bypass";
+            return parsed;
+        }
         if (parsed.headless.jsonl || parsed.headless.result_only) {
             parsed.action = ParsedArgs::Action::Error;
             parsed.error = "--output-format jsonl/result are turn formats; use json for a "
@@ -393,6 +407,13 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
         parsed.action = ParsedArgs::Action::ListSessions;
+        return parsed;
+    }
+    // Same rule the other way: --all-dirs shapes only a listing, and would
+    // otherwise be ignored without a word.
+    if (parsed.headless.all_dirs) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--all-dirs is only available for --list-sessions";
         return parsed;
     }
     if (parsed.headless.list_json) {
