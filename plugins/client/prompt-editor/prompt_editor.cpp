@@ -140,9 +140,22 @@ public:
     }
 
     bool OnEvent(Event event) override {
+        // A paste that ended without its end marker reaching here (a modal
+        // swallowed it; OnFocusLost cleared the flag) is recorded now.
+        if (!*pasting_ && paste_before_) FinishPaste();
+        // Mid-paste: ONE undo step for the whole paste, snapshotted when it
+        // started. Copying and comparing the buffer on every pasted
+        // character -- a bracketed paste is one event per character -- made
+        // a paste quadratic: half a megabyte froze the UI for seconds.
+        if (*pasting_) {
+            const bool handled = ComponentBase::OnEvent(event);
+            if (!*pasting_) FinishPaste();
+            return handled;
+        }
+
         // Not mid-paste: a pasted byte that happens to equal the undo key
         // (a macOS Option glyph) is content.
-        if (!*pasting_ && !event.is_mouse()) {
+        if (!event.is_mouse()) {
             const bool undo = key_matches_("prompt.undo", event);
             if (undo || key_matches_("prompt.redo", event)) {
                 PromptUndo::Snapshot current{state_.content, state_.cursor_position};
@@ -155,12 +168,16 @@ public:
 
         PromptUndo::Snapshot before{state_.content, state_.cursor_position};
         const std::uint64_t generation = state_.undo.generation();
-        const bool was_pasting = *pasting_;
         const bool handled = ComponentBase::OnEvent(event);
         // Submitted: the stacks were cleared, and the line is gone for good.
         if (state_.undo.generation() != generation) return handled;
-        // A new paste never merges into the previous one.
-        if (!was_pasting && *pasting_) state_.undo.BreakRun();
+        // A new paste never merges into the previous one, and is recorded
+        // whole when it ends (above).
+        if (*pasting_) {
+            state_.undo.BreakRun();
+            paste_before_ = std::move(before);
+            return handled;
+        }
         if (state_.content == before.content) {
             if (state_.cursor_position != before.cursor) state_.undo.BreakRun();
             return handled;
@@ -188,6 +205,15 @@ private:
         return PromptUndo::Kind::Other;
     }
 
+    void FinishPaste() {
+        PromptUndo::Snapshot before = std::move(*paste_before_);
+        paste_before_.reset();
+        if (state_.content == before.content) return;
+        state_.undo.Record(std::move(before), PromptUndo::Kind::Paste, state_.cursor_position,
+                           /*breaks_run=*/false, std::chrono::steady_clock::now());
+        state_.undo.BreakRun();   // typing after a paste is its own step
+    }
+
     void Restore(PromptUndo::Snapshot snapshot) {
         state_.content = std::move(snapshot.content);
         state_.cursor_position =
@@ -198,6 +224,8 @@ private:
 
     PromptEditorState& state_;
     std::shared_ptr<bool> pasting_;
+    // The text as the current paste found it (set at its start marker).
+    std::optional<PromptUndo::Snapshot> paste_before_;
     std::function<bool(std::string_view, const Event&)> key_matches_;
 };
 
