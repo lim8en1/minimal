@@ -1073,6 +1073,39 @@ TEST_CASE("schema form: a schema-less value opens as forms, level by level, and 
     CHECK(minimal_test::RenderFrame(form, 110, 30).find("enter: save") != std::string::npos);
 }
 
+// "" is a valid JSON member name: leaving its level must write it back as a
+// member, not as the whole field's value.
+TEST_CASE("schema form: a member named \"\" is written back as a member",
+          "[schema_form][inferred]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/blank.json", json::parse(R"({
+      "name": "blank", "file": "plugins.d/blank.json",
+      "schema": {"file": "plugins.d/blank.json", "fields": [{"path": "q", "type": "json"}]},
+      "config": {"q": {"": {"a": 1}}}
+    })"));
+    std::vector<std::pair<std::string, json>> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        {.on_set = [&](const std::string& path, const std::string& text) {
+             sets.emplace_back(path, json::parse(text));
+             state.busy = true;
+         }},
+        theme);
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    minimal_test::SendEvent(form, ftxui::Event::Return);   // q: { "" }
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    minimal_test::SendEvent(form, ftxui::Event::Return);   // "": { a }
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    minimal_test::SendEvent(form, ftxui::Event::Return);   // a: edit
+    minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    Type(form, "2");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    for (int i = 0; i < 2; ++i) minimal_test::SendEvent(form, ftxui::Event::Escape);   // up, out
+    REQUIRE(sets.size() == 1);
+    CHECK(sets[0].first == "q");
+    CHECK(sets[0].second == json{{"", {{"a", 2}}}});
+}
+
 TEST_CASE("form rows carry the plugin's check findings; an entry the worst of its fields'",
           "[schema_form][config_check]") {
     json describe = kListDescribe;
@@ -1090,8 +1123,7 @@ TEST_CASE("form rows carry the plugin's check findings; an entry the worst of it
     CHECK(client::CheckSummary(describe) == "checks: 1 error, 1 warning");
     describe["checks"]["state"] = "running";
     CHECK(client::CheckSummary(describe) == "checking...");
-    const json under = client::ChecksUnder(kListDescribe.contains("checks") ? json() : describe["checks"],
-                                           "sources[1].");
+    const json under = client::ChecksUnder(describe["checks"], "sources[1].");
     REQUIRE(under.at("results").size() == 2);
     CHECK(under.at("results")[0].at("path") == "url");
 }
