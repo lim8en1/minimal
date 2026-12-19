@@ -184,7 +184,8 @@ TEST_CASE("a turns:0 push clears the session's figures", "[cost_view]") {
 TEST_CASE("an uncached focused session is seeded with exactly one call", "[cost_view]") {
     StreamApi api;
     api.SetTotals("s3", TotalsPush("s3", 3.0));
-    TotalsFeed feed(&api, kFastTiming);
+    // A failed seed's first retry is a poll interval away: past this test.
+    TotalsFeed feed(&api, TotalsFeed::Timing{1s, 100ms});
 
     REQUIRE(WaitFor([&] { return !feed.Render("s3", TotalsField::kCost).empty(); }));
     CHECK(feed.Render("s3", TotalsField::kCost) == "$3.00");
@@ -197,6 +198,31 @@ TEST_CASE("an uncached focused session is seeded with exactly one call", "[cost_
     REQUIRE(WaitFor([&] { return api.Calls("empty") == 1; }));
     std::this_thread::sleep_for(100ms);
     CHECK(api.Calls("empty") == 1);
+}
+
+// The server's refusal ("nothing recorded") and a failed call look alike: a
+// seed that got no answer is asked again, so a transient failure heals.
+TEST_CASE("a failed seed is retried, not kept as \"nothing recorded\"", "[cost_view]") {
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming);
+    CHECK(feed.Render("s4", TotalsField::kCost).empty());
+    REQUIRE(WaitFor([&] { return api.Calls("s4") >= 1; }));
+    api.SetTotals("s4", TotalsPush("s4", 4.0));
+    CHECK(WaitFor([&] { return feed.Render("s4", TotalsField::kCost) == "$4.00"; }));
+}
+
+// SDK feed policy: consecutive stream failures double the fallback period
+// and failed polls the poll wait. Without it, this second would hold ~10
+// subscribes and ~50 calls.
+TEST_CASE("a server without cost-tracker is not hammered", "[cost_view]") {
+    StreamApi api;
+    api.SetRefuse(true);
+    TotalsFeed feed(&api, TotalsFeed::Timing{20ms, 100ms, 400ms});
+    feed.SetFocus("s1");   // nothing recorded: every poll fails
+    std::this_thread::sleep_for(1s);
+    CHECK(api.Subscribes() <= 5);
+    CHECK(api.Calls("s1") <= 25);
+    CHECK(api.Calls("s1") >= 1);
 }
 
 TEST_CASE("a dead stream marks figures stale, polls, and resubscribes", "[cost_view]") {

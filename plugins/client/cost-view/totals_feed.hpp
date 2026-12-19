@@ -16,11 +16,20 @@
 // payload callback, the next time any payload arrives while it is focused
 // -- at most one heartbeat interval after the switch.
 //
+// A failed seed cannot be told from "nothing recorded" (the server refuses
+// "totals" for a session with no turns; both arrive as nullopt): the entry
+// stays empty and the seed is retried after `poll_interval`, doubling per
+// failure up to `max_fallback_period` -- a transient failure heals, a session
+// with nothing recorded is not asked on every heartbeat.
+//
 // FALLBACK: a failed or ended stream (a server without the endpoint, a
 // restart, transport loss) marks every cached entry stale -- rendered with
 // kStaleSuffix, never passed off as current -- then polls the focused
 // session with PluginCall every `poll_interval` for `fallback_period`
-// before trying to subscribe again. A server that only offers the older
+// before trying to subscribe again. Consecutive stream failures double the
+// period, and consecutive failed polls the poll wait, up to
+// `max_fallback_period` (the SDK feed policy, as SessionFeed), so a server
+// without cost-tracker is not hammered. A server that only offers the older
 // ".rpc" path keeps working through the polls.
 //
 // TEARDOWN: the subscription can only end from its payload callback, so
@@ -52,6 +61,7 @@ public:
     struct Timing {
         std::chrono::milliseconds poll_interval = client::kPluginFeedPollInterval;
         std::chrono::milliseconds fallback_period = client::kPluginFeedFallbackPeriod;
+        std::chrono::milliseconds max_fallback_period = client::kPluginFeedMaxFallbackPeriod;
     };
 
     // Borrowed; may be null: nothing ever fills.
@@ -82,11 +92,15 @@ private:
         std::string cost;
         std::string detail;
         bool stale = false;
+        // A failed seed: asked again no sooner than `seed_retry_at`, after a
+        // wait that doubles per failure (zero: the seed did not fail).
+        std::chrono::milliseconds seed_backoff{0};
+        std::chrono::steady_clock::time_point seed_retry_at{};
     };
 
     void RunLoop();
     bool OnPayload(const std::string& json_payload);
-    void PollFallback();
+    void PollFallback(std::chrono::milliseconds period);
     void ApplyLocked(const std::string& session_id, const nlohmann::json& totals);
     void RequestRedraw() const {
         if (auto* ui = ui_.load(std::memory_order_acquire)) ui->RequestRedraw();

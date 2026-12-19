@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "cost_view_format.hpp"
+#include "minimal/common/logger.hpp"
 
 namespace minimal::client::cost_view {
 
@@ -52,13 +53,18 @@ std::string TotalsFeed::Render(const std::string& focused_session_id, TotalsFiel
 
 void TotalsFeed::RunLoop() {
     if (api_ == nullptr) return;   // nothing can ever fill; Stop() just joins
+    int stream_failures = 0;
     for (;;) {
         {
             std::lock_guard<std::mutex> lock(mtx_);
             if (stop_) return;
         }
+        bool delivered = false;
         api_->PluginSubscribe(kPluginName, kMethod, "{}",
-                              [this](const std::string& payload) { return OnPayload(payload); });
+                              [this, &delivered](const std::string& payload) {
+                                  delivered = true;
+                                  return OnPayload(payload);
+                              });
         {
             std::lock_guard<std::mutex> lock(mtx_);
             if (stop_) return;
@@ -66,7 +72,18 @@ void TotalsFeed::RunLoop() {
             // current any more.
             for (auto& [id, entry] : cache_) entry.stale = true;
         }
-        PollFallback();
+        // A stream that delivered anything was a live one: its loss starts a
+        // fresh outage. One that never delivered is the same outage going
+        // on (a server without cost-tracker), and backs off.
+        stream_failures = delivered ? 1 : stream_failures + 1;
+        if (stream_failures == 1) {
+            common::DefaultLogger().warn("cost-view: totals stream unavailable; polling instead");
+        }
+        auto period = timing_.fallback_period;
+        for (int i = 1; i < stream_failures && period < timing_.max_fallback_period; ++i) {
+            period *= 2;
+        }
+        PollFallback(std::min(period, timing_.max_fallback_period));
     }
 }
 
@@ -93,7 +110,9 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
         refresh_requested_ = false;
         if (!focused.empty()) {
             const auto it = cache_.find(focused);
-            seed = it == cache_.end() || it->second.stale;
+            seed = it == cache_.end() || it->second.stale ||
+                   (it->second.seed_backoff.count() > 0 &&
+                    std::chrono::steady_clock::now() >= it->second.seed_retry_at);
         }
     }
 
@@ -105,18 +124,29 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
             ApplyLocked(focused, *totals);
         } else {
             // Nothing recorded yet (the server refuses "totals" for a
-            // session with no turns) or the call failed: an empty, CURRENT
-            // entry, so the next heartbeat does not re-seed. The stream's
-            // pushes fill it once the session spends anything.
-            cache_[focused] = Entry{};
+            // session with no turns) or the call failed -- the two look
+            // alike. An empty entry, asked again after a growing wait: a
+            // failure heals, an empty session costs a call per backoff
+            // rather than per heartbeat. The stream's pushes fill it once the
+            // session spends anything.
+            const auto previous = cache_.find(focused);
+            const auto backoff =
+                previous == cache_.end() || previous->second.seed_backoff.count() == 0
+                    ? timing_.poll_interval
+                    : std::min(previous->second.seed_backoff * 2, timing_.max_fallback_period);
+            Entry entry;
+            entry.seed_backoff = backoff;
+            entry.seed_retry_at = std::chrono::steady_clock::now() + backoff;
+            cache_[focused] = std::move(entry);
         }
     }
     RequestRedraw();   // outside mtx_: the host's seam is host code
     return true;
 }
 
-void TotalsFeed::PollFallback() {
-    const auto deadline = std::chrono::steady_clock::now() + timing_.fallback_period;
+void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
+    const auto deadline = std::chrono::steady_clock::now() + period;
+    int failures = 0;
     std::unique_lock<std::mutex> lock(mtx_);
     while (!stop_ && std::chrono::steady_clock::now() < deadline) {
         const std::string session_id = focused_session_id_;
@@ -127,16 +157,26 @@ void TotalsFeed::PollFallback() {
             lock.lock();
             if (stop_) return;
             if (totals.has_value()) {
+                failures = 0;
                 ApplyLocked(session_id, *totals);
                 lock.unlock();
                 RequestRedraw();   // outside mtx_
                 lock.lock();
                 if (stop_) return;
-            } else if (const auto it = cache_.find(session_id); it != cache_.end()) {
-                it->second.stale = true;
+            } else {
+                if (const auto it = cache_.find(session_id); it != cache_.end()) {
+                    it->second.stale = true;
+                }
+                if (++failures == 1 || failures % kPluginFeedLogEveryNthFailure == 0) {
+                    common::DefaultLogger().warn("cost-view: totals poll failed {} time(s)",
+                                                 failures);
+                }
             }
         }
-        const auto wake = std::min(deadline, std::chrono::steady_clock::now() + timing_.poll_interval);
+        auto wait = timing_.poll_interval;
+        for (int i = 1; i < failures && wait < timing_.max_fallback_period; ++i) wait *= 2;
+        wait = std::min(wait, timing_.max_fallback_period);
+        const auto wake = std::min(deadline, std::chrono::steady_clock::now() + wait);
         cv_.wait_until(lock, wake, [this] { return stop_ || refresh_requested_; });
     }
 }
