@@ -16,10 +16,10 @@ aliased `ask_user` keeps them):
 
 | Key | While editing |
 | --- | --- |
-| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list or text line: next question. After the last question it opens the review list, except a lone single-pick question, which submits at once |
+| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list or text line: next question. After the last question it opens the review list, except a lone single-pick question, which submits its pick at once |
 | 1-9 | Pick (single) or toggle (checkbox) that row |
 | Space | Pick or toggle the highlighted row |
-| Tab | Skip to the next question, leaving this one as it is |
+| Tab | Skip to the next question, leaving this one as it is; past the last (even a lone question's) the review list, which shows what goes unanswered |
 | Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
 
 In the review list, Enter submits and Esc returns to editing. Ctrl+C always
