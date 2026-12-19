@@ -186,6 +186,7 @@ TEST_CASE("permission modal: names the tool once, wraps grants, previews the cha
     request.preview = "+ int main() {\n+     return 0;\n";
     auto modal = MakePermissionModal(request, toggles, Kit(), theme, [](PermissionVerdict) {});
     const auto frame = RenderFrame(modal, 60, 40);
+    INFO(frame);
     CHECK(frame.find("permission required") == std::string::npos);   // the title says it
     CHECK(frame.find("this session") != std::string::npos);           // wrapped, not cut
     CHECK(frame.find("+ int main() {") != std::string::npos);
@@ -563,11 +564,58 @@ TEST_CASE("confirmation modal: with no cancel option, the first Enter only arms 
     auto modal = MakeConfirmationModal(
         request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
 
+    // The keys are named from the start, and the held Enter says so: the
+    // footer used to be empty, and the dialog looked frozen.
+    CHECK(RenderFrame(modal).find("enter: confirm") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::Return));   // arms
     CHECK(answers.empty());
+    CHECK(RenderFrame(modal).find("enter again: confirm") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::Return));
     REQUIRE(answers.size() == 1);
     CHECK(answers[0] == "Yes");
+}
+
+TEST_CASE("confirmation modal: with a cancel option the footer names every answering key",
+          "[consent_prompts]") {
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.title = "delete the session?";
+    request.options = {"delete", "cancel"};
+    auto modal = MakeConfirmationModal(request, Kit(), theme, [](const std::string&) {});
+    const auto frame = RenderFrame(modal);
+    CHECK(frame.find("\u2190/\u2192: choose") != std::string::npos);
+    CHECK(frame.find("enter: confirm") != std::string::npos);
+    CHECK(frame.find("esc: cancel") != std::string::npos);
+}
+
+TEST_CASE("permission modal: a preview taller than the screen leaves the answers in view",
+          "[consent_prompts][preview]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    auto request = MakePermissionRequest();
+    request.grants.clear();
+    for (int i = 0; i < 60; ++i) request.preview += "+ line " + std::to_string(i) + "\n";
+    auto modal = MakePermissionModal(request, toggles, Kit(), theme, [](PermissionVerdict) {});
+    const auto frame = RenderFrame(modal, 80, 24);
+    CHECK(frame.find("1. ") != std::string::npos);
+    CHECK(frame.find("4. ") != std::string::npos);
+    CHECK(frame.find("run make") != std::string::npos);   // the summary still leads
+}
+
+TEST_CASE("permission modal: a rebuild keeps the caller's ticked grants",
+          "[consent_prompts][regression]") {
+    // The factory used to reassign the caller's toggles on every build.
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    auto modal = MakePermissionModal(request, toggles, Kit(), theme, [](PermissionVerdict) {});
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));   // arms; onto the last grant
+    REQUIRE(SendEvent(modal, ftx::Event::Character(" ")));
+    REQUIRE(toggles.selected.size() == 2);
+    REQUIRE(toggles.selected[1]);
+    auto rebuilt = MakePermissionModal(request, toggles, Kit(), theme, [](PermissionVerdict) {});
+    CHECK(toggles.selected[1]);
+    CHECK(RenderFrame(rebuilt).find("[x] ") != std::string::npos);
 }
 
 

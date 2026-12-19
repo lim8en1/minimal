@@ -154,7 +154,12 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     const auto input =
         Input(&state->message, "what should the assistant do instead?", input_option);
 
-    toggles.selected.assign(request.grants.size(), false);
+    // Sized for this request only when it is not already: the caller owns
+    // the toggles so that ticked grants survive a rebuild of the modal, and
+    // an unconditional assign wiped them on every one.
+    if (toggles.selected.size() != request.grants.size()) {
+        toggles.selected.assign(request.grants.size(), false);
+    }
 
     // By value for EVERYTHING the closure outlives the factory -- including
     // the on_answer parameter: a `[&]` capture of it dangles the moment the
@@ -199,9 +204,9 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         }
         if (!request.preview.empty()) rows.push_back(PreviewBlock(request.preview, theme));
 
-        // cursor_row tracks whichever row the unified cursor currently
-        // points at, grant or answer alike -- there is exactly one, so
-        // there is exactly one candidate for the `|= focus` applied below.
+        // cursor_row is the grant row the unified cursor points at, if it
+        // points at one (the answers are pinned, always in view) -- the
+        // one candidate for the `|= focus` applied below.
         int cursor_row = -1;
         if (grant_count > 0) {
             rows.push_back(text("session grants (sent only with allow):") | Muted(theme));
@@ -225,8 +230,11 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
 
         // The answer list. Highlighting is shown regardless of `interacted`
         // (Allow reads as the default from the first frame); only the
-        // FOCUS/scroll target is conditioned on it, below.
-        rows.push_back(text(""));
+        // FOCUS/scroll target is conditioned on it, below. Pinned under the
+        // scrolling content: a preview taller than the screen pushed the
+        // four answers off it, and the user had to scroll before even
+        // seeing what 1-4 mean.
+        Elements answers;
         for (int i = 0; i < kPermissionChoiceCount; ++i) {
             const auto& choice = kPermissionChoices[i];
             const bool is_selected = grant_count + i == state->cursor;
@@ -239,26 +247,22 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             auto label = hbox({text(is_selected ? "❯ " : "  "),
                                text(std::to_string(i + 1) + ". " + choice.label)});
             if (is_selected) label |= bold;
-            auto row = hbox({std::move(label), text("  " + hint) | Muted(theme)});
+            // The hint gives way first on a narrow screen, never the label.
+            auto row = hbox({std::move(label), text("  " + hint) | Muted(theme) | flex_shrink});
             row |= reflect(state->answer_boxes[static_cast<std::size_t>(i)]);
-            rows.push_back(std::move(row));
-            if (is_selected) cursor_row = static_cast<int>(rows.size()) - 1;
+            answers.push_back(std::move(row));
         }
-        int message_row = -1;
         if (state->composing) {
-            message_row = static_cast<int>(rows.size());
-            rows.push_back(hbox({text("   message: "), input->Render() | flex}));
+            answers.push_back(hbox({text("   message: "), input->Render() | flex}));
         }
 
         // The scroll anchor: the summary until the user touches a key, then
-        // whatever the cursor points at -- a grant or an answer, or the
-        // message line while composing. One anchor at a time: two `focus`
+        // the grant the cursor points at. The answers and the message line
+        // are pinned, always in view. One anchor at a time: two `focus`
         // markers would fight over the frame's viewport.
-        if (!state->interacted) {
+        if (!state->interacted || cursor_row < 0) {
             rows[summary_row] |= focus;
-        } else if (message_row >= 0) {
-            rows[message_row] |= focus;
-        } else if (cursor_row >= 0) {
+        } else {
             rows[cursor_row] |= focus;
         }
 
@@ -287,8 +291,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // can run past the modal's own width (interior padding narrows it
         // further) -- text() would silently clip the tail (the exact "toggle
         // grants" the user needs), paragraph() wraps onto a second line.
-        return widgets.ModalFrame(theme, "permission", std::move(rows), {}, footer_text,
-                                  client::ModalAccent::Attention);
+        return widgets.ModalFrame(theme, "permission", std::move(rows), std::move(answers),
+                                  footer_text, client::ModalAccent::Attention);
     });
     // RunTui's on_answer reads toggles.GrantedKeys(request) -- the filtered
     // keys ride along from state it owns, so the modal never mints a key.
@@ -497,8 +501,11 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     }
     const auto interacted = std::make_shared<bool>(false);
     const auto typing = std::make_shared<bool>(false);   // the permission modal's rule
+    // An Enter the arming rule held back (below): the footer says one more
+    // confirms, or the dialog looked frozen.
+    const auto enter_held = std::make_shared<bool>(false);
     auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, &widgets, &theme,
-                                   interacted, typing] {
+                                   interacted, typing, enter_held] {
         const PendingConfirmation& request = *request_state;
         Elements rows;
         rows.push_back(text(request.title) | bold | color(theme.ColorFor("attention")));
@@ -506,14 +513,15 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         auto button_row = buttons_val->Render() | hcenter;
         if (*interacted) button_row |= focus;   // frame follows the buttons once touched
         rows.push_back(std::move(button_row));
-        // Content scrolls; the esc hint stays pinned below it. (No esc hint
-        // at all when the wire request offers no cancel option -- see the
-        // CatchEvent below.)
-        std::string footer = has_cancel ? "esc: cancel" : "";
-        if (*typing) {
-            footer = "typing went here, not to the prompt  ·  ←/→: answer" +
-                     (has_cancel ? "  ·  " + footer : std::string());
-        }
+        // Content scrolls; the key hints stay pinned below it. Every key
+        // that answers is named: with only "esc: cancel" (or, with no cancel
+        // option, nothing) nobody learned ←/→ and Enter. No esc hint when
+        // the wire request offers no cancel option -- see the CatchEvent
+        // below.
+        const std::string esc = has_cancel ? "  ·  esc: cancel" : "";
+        std::string footer = *enter_held ? "enter again: confirm  ·  ←/→: choose" + esc
+                                         : "←/→: choose  ·  enter: confirm" + esc;
+        if (*typing) footer = "typing went here, not to the prompt  ·  ←/→: answer" + esc;
         return widgets.ModalFrame(theme, "confirm", std::move(rows), {}, footer,
                                   client::ModalAccent::Attention) |
                size(WIDTH, LESS_THAN, kConfirmModalMaxWidth);
@@ -531,8 +539,8 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // modal, Enter only arms it (and the focus frame appears).
     // Printable keys are typing meant for somewhere else (the permission
     // modal's rule): from then on only a navigation key resumes answering.
-    return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted,
-                             typing](const Event& event) {
+    return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted, typing,
+                             enter_held](const Event& event) {
         if (event == Event::Custom || event.is_mouse()) return false;   // not keys
         if (event.is_character()) {
             *typing = true;
@@ -546,7 +554,8 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         }
         const bool armed = *interacted;
         *interacted = true;
-        if (!has_cancel && !armed && event == Event::Return) return true;
+        *enter_held = !has_cancel && !armed && event == Event::Return;
+        if (*enter_held) return true;
         if (event == Event::Escape) {
             if (has_cancel) {
                 on_answer(cancel_option);
