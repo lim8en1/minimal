@@ -53,8 +53,8 @@ tools::ToolResult McpResultToToolResult(const nlohmann::json& call_result) {
 
     // Capped here, at the source, like mcp_connection.cpp's own error-message
     // cap: a misbehaving or malicious MCP server can return success content
-    // bounded only by the transport's 64 MiB HTTP body cap (or effectively
-    // unbounded over stdio) -- an unbounded log/context line from a remote
+    // bounded only by the connection's per-message cap (kMaxStdioLineBytes /
+    // kMaxHttpResponseBytes) -- an unbounded log/context line from a remote
     // we do not control, same reasoning as the error path. The agent loop's
     // configurable max_tool_result_bytes ceiling (CapToolResult) still runs
     // afterward and is the real model-facing bound; this just keeps a
