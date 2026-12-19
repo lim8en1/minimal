@@ -103,6 +103,45 @@ TEST_CASE("an entry without provenance is ambiguous when both sides ship the nam
     CHECK(config.problems[0].find("names no provenance") != std::string::npos);
 }
 
+TEST_CASE("a broken entry governs only the plugin of its own provenance",
+          "[plugin_discovery][regression]") {
+    // A typo'd USER entry saying enabled:true once enabled the bundled plugin
+    // of that name, which its build shipped disabled-by-default.
+    const Layout layout({"alpha.so"});
+    { std::ofstream(layout.bundled / "alpha.disabled-by-default") << ""; }
+    auto config = ParsePluginConfig(
+        R"({"plugins": [{"file": "alpha.so", "provenance": "user", "enabled": true,
+                         "typo": 1}]})");
+    REQUIRE(config.problems.size() == 1);
+    auto candidates = plugins::DiscoverPlugins(layout.bundled, {}, config);
+    REQUIRE(candidates.size() == 1);
+    CHECK(candidates[0].provenance == Provenance::Bundled);
+    CHECK_FALSE(candidates[0].enabled);
+
+    // Its own provenance: what it said, even against the default.
+    config = ParsePluginConfig(
+        R"({"plugins": [{"file": "alpha.so", "provenance": "bundled", "enabled": true,
+                         "typo": 1}]})");
+    candidates = plugins::DiscoverPlugins(layout.bundled, {}, config);
+    REQUIRE(candidates.size() == 1);
+    CHECK(candidates[0].enabled);
+}
+
+TEST_CASE("a broken entry naming no provenance enables neither side of a shared name",
+          "[plugin_discovery][regression]") {
+    const Layout layout({"alpha.so"});
+    const auto user = layout.root.path() / "user";
+    std::filesystem::create_directories(user);
+    { std::ofstream(user / "alpha.so") << "x"; }
+
+    auto config =
+        ParsePluginConfig(R"({"plugins": [{"file": "alpha.so", "enabled": true, "typo": 1}]})");
+    const auto candidates = plugins::DiscoverPlugins(layout.bundled, user, config);
+    REQUIRE(candidates.size() == 2);
+    CHECK_FALSE(candidates[0].enabled);
+    CHECK_FALSE(candidates[1].enabled);
+}
+
 TEST_CASE("serialization round-trips entries, aliases and unmodelled keys", "[plugin_config]") {
     // main.cpp rewrites plugins.json on every startup.
     PluginConfig config;

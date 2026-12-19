@@ -87,11 +87,17 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
                 } catch (const config::ConfigError& error) {
                     problem(error);
                     if (item.is_object() && item.contains("file") && item.at("file").is_string()) {
-                        std::optional<bool> enabled;
-                        if (item.contains("enabled") && item.at("enabled").is_boolean()) {
-                            enabled = item.at("enabled").get<bool>();
+                        PluginConfigFile::BrokenEntry broken{item.at("file").get<std::string>(),
+                                                             std::nullopt, std::nullopt};
+                        if (const auto p = item.find("provenance");
+                            p != item.end() && p->is_string()) {
+                            if (*p == kBundled) broken.provenance = PluginProvenance::Bundled;
+                            if (*p == kUser) broken.provenance = PluginProvenance::User;
                         }
-                        config.broken[item.at("file").get<std::string>()] = enabled;
+                        if (item.contains("enabled") && item.at("enabled").is_boolean()) {
+                            broken.enabled = item.at("enabled").get<bool>();
+                        }
+                        config.broken.push_back(std::move(broken));
                     }
                 }
             }
@@ -188,6 +194,12 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
     candidates.reserve(found.size());
 
     for (const auto& item : found) {
+        // Both directories ship this basename. Scanned over `found`, not
+        // config.plugins: the persisted list keeps entries for files that
+        // have since been deleted.
+        const bool in_both = std::any_of(found.begin(), found.end(), [&](const Found& e) {
+            return e.file == item.file && e.provenance != item.provenance;
+        });
         // Keyed by (provenance, file), NOT file alone: a user-dir plugin that
         // happens to share a basename with a bundled one must never match the
         // bundled entry and inherit its enabled:true -- that dlopened and ran a
@@ -208,10 +220,7 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
                                         return e.file == item.file && !e.provenance;
                                     });
             if (existing != config.plugins.end()) {
-                const bool ambiguous = std::any_of(found.begin(), found.end(), [&](const Found& e) {
-                    return e.file == item.file && e.provenance != item.provenance;
-                });
-                if (ambiguous) {
+                if (in_both) {
                     // Reported once, from the bundled side (sorted first).
                     if (item.provenance == PluginProvenance::Bundled) config.problems.push_back(
                         format.file_label + ": the entry for '" + item.file +
@@ -240,8 +249,22 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
             entry.provenance = item.provenance;
             // Its entry is there but broken: what it said, else off -- never
             // the default, which would re-enable a plugin the user disabled.
-            if (const auto broken = config.broken.find(item.file); broken != config.broken.end()) {
-                entry.enabled = broken->second.value_or(false);
+            // Matched like a good entry: by (provenance, file), else by file
+            // when it named no provenance -- and then, if both directories
+            // ship the name, off for both rather than a guess that could
+            // enable a plugin nobody opted into.
+            const auto broken_for = [&](bool by_provenance) {
+                return std::find_if(config.broken.begin(), config.broken.end(),
+                                    [&](const PluginConfigFile::BrokenEntry& e) {
+                                        return e.file == item.file &&
+                                               (by_provenance ? e.provenance == item.provenance
+                                                              : !e.provenance);
+                                    });
+            };
+            if (const auto exact = broken_for(true); exact != config.broken.end()) {
+                entry.enabled = exact->enabled.value_or(false);
+            } else if (const auto loose = broken_for(false); loose != config.broken.end()) {
+                entry.enabled = in_both ? false : loose->enabled.value_or(false);
             }
             config.plugins.push_back(entry);
             existing = std::prev(config.plugins.end());
@@ -250,16 +273,10 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
 
         // The same basename discovered from BOTH directories: both files still load
         // (each under its own independent entry), which is a guaranteed name
-        // collision the user cannot see coming from the config file alone. Scanned
-        // over `found`, not config.plugins: the persisted list keeps entries for
-        // files that have since been deleted, so a stale entry would warn forever
-        // about a collision that no longer exists. `found` is sorted with both
-        // provenances present, so each side of a real collision sees the other.
-        const bool also_from_other_provenance =
-            std::any_of(found.begin(), found.end(), [&](const Found& e) {
-                return e.file == item.file && e.provenance != item.provenance;
-            });
-        if (also_from_other_provenance) {
+        // collision the user cannot see coming from the config file alone.
+        // `in_both` scans `found`, so a stale entry for a deleted file never
+        // warns, and each side of a real collision sees the other.
+        if (in_both) {
             common::DefaultLogger().warn(
                 "{} '{}' exists both bundled and in the user plugin dir; both will load and the "
                 "names will collide -- disable one of the two in {}",
