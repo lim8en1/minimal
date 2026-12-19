@@ -2,11 +2,13 @@
 // paginating transport against a real loopback server.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "anthropic_model_catalog.hpp"
 #include "anthropic_variant_params.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/llm/model_catalog.hpp"
+#include "minimal/llm/policy.hpp"
 
 using namespace minimal;
 using namespace minimal::provider_anthropic;
@@ -50,6 +52,14 @@ llm::ProviderConfig ConfigFor(const LoopbackHttpServer& server) {
 }
 
 }  // namespace
+
+TEST_CASE("ParseModelListPage refuses nesting past the JSON depth limit", "[model_catalog]") {
+    const std::size_t depth = llm::kMaxJsonDepth + 1;
+    const std::string deep = R"({"data":[)" + std::string(depth, '[') + std::string(depth, ']') +
+                             "]}";
+    CHECK_THROWS_WITH(ParseModelListPage(deep),
+                      "model list: response exceeds the JSON nesting limit");
+}
 
 TEST_CASE("ParseModelListPage: limits and capabilities map onto DiscoveredModel",
           "[anthropic_catalog]") {

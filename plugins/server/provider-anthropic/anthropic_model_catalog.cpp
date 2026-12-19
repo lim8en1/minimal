@@ -7,6 +7,7 @@
 #include "api_limits.hpp"
 #include "policy.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/policy.hpp"
 
 namespace minimal::provider_anthropic {
@@ -39,6 +40,11 @@ std::optional<T> PositiveField(const json& entry, const char* field) {
 }  // namespace
 
 ModelListPage ParseModelListPage(const std::string& body) {
+    // The chat path's guard, for the same reason: the body is a remote's, and
+    // nesting that deep overflows the stack in the parser.
+    if (!llm::JsonDepthWithinLimit(body)) {
+        throw std::runtime_error("model list: response exceeds the JSON nesting limit");
+    }
     json doc;
     try {
         doc = json::parse(body);
