@@ -291,7 +291,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
             } else if constexpr (std::is_same_v<T, agent::ToolOutputDelta>) {
                 auto* delta = out.mutable_tool_output_delta();
                 delta->set_tool_use_id(value.tool_use_id);
-                delta->set_chunk(value.chunk);
+                delta->set_chunk(Clean(value.chunk));
             } else if constexpr (std::is_same_v<T, agent::SubagentStarted>) {
                 auto* started = out.mutable_subagent_started();
                 started->set_child_session_id(value.child_session_id);
@@ -310,9 +310,9 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 // metadata event is wire-authoritative for it.
                 metadata->set_paused(value.paused);
                 if (!value.partial) {
-                    metadata->set_agent_preset(value.agent_preset);
-                    metadata->set_model(value.model);
-                    metadata->set_permission_mode(value.permission_mode);
+                    metadata->set_agent_preset(Clean(value.agent_preset));
+                    metadata->set_model(Clean(value.model));
+                    metadata->set_permission_mode(Clean(value.permission_mode));
                     metadata->set_context_window_tokens(value.context_window_tokens);
                 }
             } else if constexpr (std::is_same_v<T, agent::SessionEnded>) {
@@ -329,8 +329,10 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 *completed->mutable_usage() = ToProto(value.usage);
                 completed->set_hit_max_turns(value.hit_max_turns);
                 completed->set_usage_estimated(value.usage_estimated);
-                completed->set_result_json(value.result_json);
-                completed->set_result_failure(value.result_failure);
+                // Tool-supplied text: an invalid byte would drop the turn's
+                // terminator itself, the one event a client must not lose.
+                completed->set_result_json(Clean(value.result_json));
+                completed->set_result_failure(Clean(value.result_failure));
             } else if constexpr (std::is_same_v<T, agent::SessionNotice>) {
                 out.mutable_notice()->set_message(Clean(value.message));
             } else if constexpr (std::is_same_v<T, agent::SessionError>) {
@@ -375,7 +377,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
 
 v1::PermissionRequest ToProto(const tools::PermissionRequest& request) {
     v1::PermissionRequest out;
-    out.set_tool_name(request.tool_name);
+    out.set_tool_name(Clean(request.tool_name));
     out.set_plugin(Clean(request.plugin));
     // The disclosure's summary is the prompt line when there is one; the bare
     // tool name is the default Disclose() produces for a tool that has not opted
@@ -384,7 +386,10 @@ v1::PermissionRequest ToProto(const tools::PermissionRequest& request) {
                                                              : request.disclosure.summary));
     for (const auto& offer : request.disclosure.grants) {
         auto* grant = out.add_grants();
-        grant->set_key(offer.key);
+        // Keys embed resolved paths, which need not be UTF-8. The checker
+        // matches the scrubbed spelling a client echoes back (see
+        // WirePermissionChecker::check).
+        grant->set_key(Clean(offer.key));
         grant->set_label(Clean(offer.label));
     }
     out.set_complete(request.disclosure.complete);
@@ -414,8 +419,8 @@ v1::StoredMessage ToProto(const session::StoredMessage& stored) {
     *out.mutable_message() = ToProto(stored.message);
     out.set_token_count(stored.token_count);
     out.set_created_at_unix_ms(stored.created_at_unix_ms);
-    out.set_agent_preset(stored.attribution.agent_preset);
-    out.set_model(stored.attribution.model);
+    out.set_agent_preset(Clean(stored.attribution.agent_preset));
+    out.set_model(Clean(stored.attribution.model));
     return out;
 }
 
@@ -425,14 +430,16 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     // Absent rather than empty in the domain type; the proto has no optional
     // here because "" is already the unambiguous "top-level session".
     out.set_parent_session_id(summary.parent_session_id.value_or(""));
-    out.set_name(summary.name);
-    out.set_project_root(summary.project_root);
-    out.set_agent_preset(summary.agent_preset);
+    // A project root need not be UTF-8; one such row must not make the whole
+    // ListSessions response unparsable.
+    out.set_name(Clean(summary.name));
+    out.set_project_root(Clean(summary.project_root));
+    out.set_agent_preset(Clean(summary.agent_preset));
     out.set_created_at_unix_ms(summary.created_at_unix_ms);
     out.set_updated_at_unix_ms(summary.updated_at_unix_ms);
     out.set_message_count(summary.message_count);
     out.set_forked_from_session_id(summary.forked_from_session_id);
-    out.set_model(summary.model.value_or(""));
+    out.set_model(Clean(summary.model.value_or("")));
     return out;
 }
 
