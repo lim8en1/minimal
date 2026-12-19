@@ -35,6 +35,10 @@ inline constexpr std::chrono::milliseconds kVerifiedTtl = std::chrono::seconds(2
 // One stdio line (a JSON-RPC message): far past any conforming message;
 // an unterminated stream is a misbehaving child and the connection drops.
 inline constexpr std::size_t kMaxStdioLineBytes = 16 * common::kMiB;
+// One plain-JSON HTTP response: the same message as a stdio line, so the same
+// bound. The SSE-capable streaming POST buffers nothing itself, so the HTTP
+// transport's own body cap does not reach it.
+inline constexpr std::size_t kMaxHttpResponseBytes = kMaxStdioLineBytes;
 // Text content of one tool result before the agent's own result cap applies:
 // keeps a hostile response from forcing a huge transient copy.
 inline constexpr std::size_t kMaxToolResultText = common::kMiB;

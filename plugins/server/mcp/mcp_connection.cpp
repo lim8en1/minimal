@@ -16,6 +16,7 @@
 #include <exception>
 #include <filesystem>
 #include <map>
+#include <stdexcept>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -710,7 +711,17 @@ private:
                         }
                         return true;
                     }
-                    // Plain JSON: read to completion.
+                    // Plain JSON: read to completion, bounded like one stdio
+                    // message. StreamPost hands every chunk here unbuffered,
+                    // so the transport's own body cap never applies: a server
+                    // streaming an endless application/json body would grow
+                    // this until request_timeout.
+                    if (buffer->size() + chunk.size() > kMaxHttpResponseBytes) {
+                        *pending_error = std::make_exception_ptr(std::runtime_error(
+                            "response body exceeds " + std::to_string(kMaxHttpResponseBytes) +
+                            " bytes"));
+                        return false;
+                    }
                     buffer->append(chunk);
                     return true;
                 });
@@ -719,8 +730,10 @@ private:
             // response was found, not that anything failed. Read under the
             // slot mutex: Complete() may have run on this thread, but the
             // protocol must not depend on that timing.
+            // A sink that stashed its own error aborted the transfer too; that
+            // error (below) says what went wrong, "aborted by sink" does not.
             std::lock_guard<std::mutex> lock(slot->mu);
-            if (!slot->done) {
+            if (!slot->done && !*pending_error) {
                 *error = std::string("MCP transport error: ") + e.what();
                 return false;
             }

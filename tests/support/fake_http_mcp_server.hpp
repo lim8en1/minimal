@@ -7,6 +7,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <chrono>
+#include <cstddef>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -28,6 +29,9 @@ public:
         // counters commonly start at 1. Models a real MCP server sending a
         // sampling/createMessage request on the same stream as our answer.
         bool colliding_request_frame = false;
+        // >0: tools/call answers a plain application/json body this many
+        // bytes long (not valid JSON -- only its size matters).
+        std::size_t oversized_call_bytes = 0;
     };
 
     FakeHttpMcpServer() : FakeHttpMcpServer(Options{}) {}
@@ -88,6 +92,11 @@ public:
                 if (options_.call_delay_ms > 0) {
                     std::this_thread::sleep_for(
                         std::chrono::milliseconds(options_.call_delay_ms));
+                }
+                if (options_.oversized_call_bytes > 0) {
+                    res.set_content(std::string(options_.oversized_call_bytes, 'x'),
+                                    "application/json");
+                    return;
                 }
                 if (body.at("params").value("name", "") == "boom") {
                     ReplyError(res, body, nlohmann::json{{"code", -32000},

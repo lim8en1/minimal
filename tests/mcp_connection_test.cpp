@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "minimal/mcp/mcp_connection.hpp"
+#include "../plugins/server/mcp/policy.hpp"
 #include "support/deadline.hpp"
 #include "support/fake_http_mcp_server.hpp"
 
@@ -556,6 +557,25 @@ TEST_CASE("McpConnection http: a stream with no matching frame is a named error"
     const auto tools = connection->ListTools(nullptr, error);
     CHECK_FALSE(tools.has_value());
     CHECK(error.message.find("closed the stream without a response") != std::string::npos);
+}
+
+TEST_CASE("McpConnection http: a plain JSON body past the message cap is refused, not buffered",
+          "[mcp_connection]") {
+    // The streaming POST hands every chunk to the sink unbuffered, so the
+    // transport's own body cap never applies: the sink is the bound.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{
+        .reply_sse = false, .oversized_call_bytes = minimal::mcp::kMaxHttpResponseBytes + 1});
+    McpEndpoint endpoint;
+    endpoint.transport = McpTransport::Http;
+    endpoint.url = server.url();
+
+    McpConnection::Failure error;
+    auto connection = McpConnection::Open(endpoint, {std::chrono::seconds(5), std::chrono::seconds(10)},
+                                          "test", "0.0.1", error);
+    REQUIRE(connection != nullptr);
+    const McpCallOutcome outcome = connection->CallTool("echo", nlohmann::json::object(), nullptr);
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.find("exceeds") != std::string::npos);
 }
 
 TEST_CASE("McpConnection http: a silent server is bounded by the request timeout", "[mcp_connection]") {
