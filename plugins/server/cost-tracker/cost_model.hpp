@@ -214,8 +214,13 @@ public:
     // Costs are priced when reported, so it reprices past usage too.
     void SetConfigRates(const nlohmann::json& config_rates);
 
+    // Bumped by every swap above: an unchanged generation prices every model
+    // the same as before.
+    std::uint64_t generation() const;
+
 private:
     mutable std::mutex mu_;
+    std::uint64_t generation_ = 0;  // guarded by mu_
     std::map<std::string, Rate> bundled_;
     std::map<std::string, Rate> config_;
     const std::vector<std::string> fetched_sources_;

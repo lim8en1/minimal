@@ -284,6 +284,40 @@ TEST_CASE("the endpoint's spend method answers JSON, text, and refuses bad reque
     CHECK(service.Handle("spend", R"({"by": "day", "last": 366})").ok);
 }
 
+TEST_CASE("the spend cache rebuilds on a stored turn, a rates change, a new hour or a new "
+          "request -- not per poll",
+          "[cost_tracker][spend]") {
+    Harness harness;
+    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 9), "m1", 1'000'000, 0));
+    std::int64_t now = kNow;
+    const SpendClock clock{[&now] { return now; }, FixedUtcOffset(seconds{0})};
+    SpendReportCache cache;
+    const auto window = [&](int count = 3) {
+        return cache.Get(harness.store, harness.rates, SpendPeriod::kDay, count, clock).window;
+    };
+    CHECK(window().total_turns == 1);
+
+    // A write this store did not make (a second CostStore over the same
+    // storage) bumps no generation, so it is unseen: the poll was served
+    // from the cache, not from a fresh read.
+    CostStore behind_its_back{&harness.storage};
+    behind_its_back.AppendTurn("s2", "", TurnAt(Utc(2026, 12, 18, 10), "m1", 1'000'000, 0));
+    CHECK(window().total_turns == 1);
+
+    now = Utc(2026, 12, 18, 15);  // the local hour turned
+    CHECK(window().total_turns == 2);
+
+    harness.store.AppendTurn("s1", "", TurnAt(Utc(2026, 12, 18, 14), "m1", 1'000'000, 0));
+    CHECK(window().total_turns == 3);
+    CHECK(window().total_cost == 6.0);
+
+    harness.rates.SetConfigRates(nlohmann::json::parse(R"({"m1": {"input": 4.0, "output": 8.0}})"));
+    CHECK(window().total_cost == 12.0);
+
+    behind_its_back.AppendTurn("s2", "", TurnAt(Utc(2026, 12, 18, 11), "m1", 1'000'000, 0));
+    CHECK(window(2).total_turns == 4);  // a different window is a fresh build
+}
+
 TEST_CASE("/cost by renders the period table, the window by model, and refuses bad forms",
           "[cost_tracker][spend][commands]") {
     Harness harness;

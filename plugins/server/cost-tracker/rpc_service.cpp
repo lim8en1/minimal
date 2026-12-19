@@ -251,7 +251,7 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
             text = *format == "text";
         }
         try {
-            const auto report = BuildSpendReport(store_, rates_, *period, count, clock_);
+            const auto report = spend_cache_.Get(store_, rates_, *period, count, clock_);
             reply.payload = text ? FormatSpend(report) : SpendAsJson(report).dump();
         } catch (const std::exception& error) {
             reply.ok = false;

@@ -129,6 +129,7 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
     document[kTurnsKey] = std::move(turns);
     storage_->Set(kStorageNamespace, kSessionKeyPrefix + session_id, document.dump());
+    history_generation_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 SessionHistory CostStore::Load(const std::string& session_id) const {

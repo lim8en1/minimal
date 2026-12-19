@@ -86,6 +86,7 @@ private:
     InFlightUsage& in_flight_;
     SessionIndex& index_;
     SpendClock clock_;  // "spend"'s now and local zone
+    SpendReportCache spend_cache_;  // the panel polls "spend"
 };
 
 }  // namespace minimal::cost_tracker
