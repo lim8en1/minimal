@@ -2520,3 +2520,36 @@ TEST_CASE("chat view: the row cursor walks into the running turn; a live tool op
     CHECK(line_with(out, "thinking").find("┃") != std::string::npos);
     CHECK(line_with(out, "bash").find("┃") == std::string::npos);
 }
+
+TEST_CASE("chat view: a live tool's output line wider than the row folds instead of clipping",
+          "[chat_view][live_focus]") {
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    plugins::ChatFrame frame;
+    frame.session_id = "s";
+    frame.transcript_version = 1;
+    frame.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>();
+    frame.turn_busy = true;
+    plugins::ChatLiveSegment tool;
+    tool.kind = plugins::ChatLiveSegment::Kind::Tool;
+    tool.segment_id = 1;
+    plugins::ToolActivity activity;
+    activity.name = "bash";
+    activity.running = true;
+    activity.output = std::make_shared<const std::string>(std::string(70, 'x') + " TAIL\n");
+    tool.tool = activity;
+    frame.live_segments = {tool};
+
+    RenderElement(view.Render(frame, {}), 50, 20);   // records the live rows
+    view.MoveRowFocus(0);
+    view.ToggleCollapseFocused();
+    const auto out = RenderElement(view.Render(frame, {}), 50, 20);
+    CHECK(out.find("↪") != std::string::npos);
+    CHECK(out.find("TAIL") != std::string::npos);
+}

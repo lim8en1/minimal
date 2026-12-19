@@ -12,6 +12,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/client/sdk/policy.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
 #include "policy.hpp"
 
 namespace minimal::client::chat_view {
@@ -465,7 +466,11 @@ ftxui::Element ChatView::LiveOutputTail(const std::string& output) const {
     Elements out;
     if (!rest.empty()) out.push_back(text("    …") | Muted(theme_));
     for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-        out.push_back(text("    " + ExpandTabs(*it)) | Muted(theme_));
+        // A line wider than the row folds under a marker: its tail (the
+        // error at the end of a compiler line) used to clip at the edge.
+        out.push_back(hbox({text("    "),
+                            WrappedLine({TextRun{ExpandTabs(*it)}}, MutedColor(theme_))}) |
+                      Muted(theme_));
     }
     return vbox(std::move(out));
 }
