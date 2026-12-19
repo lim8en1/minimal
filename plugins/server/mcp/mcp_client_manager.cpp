@@ -367,12 +367,21 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
         }
     }
 
-    McpConnection::Failure tools_error;
-    const auto listings = connection->ListTools(nullptr, tools_error);
-    if (!listings) {
-        error = "MCP server '" + entry.name + "' tool discovery failed: " + tools_error.message;
-        retire_failed_connection(std::move(connection));
-        return false;
+    // A channel is a signal source, not a tool server: no preset can list it
+    // (ToolServerNames), so its tools would be unreachable registry entries,
+    // and a channel server need not offer tools at all -- one without the
+    // tools capability answers tools/list with -32601, which must not fail
+    // its connect and silence its signals.
+    std::vector<McpConnection::ToolListing> listings;
+    if (!handle.is_channel) {
+        McpConnection::Failure tools_error;
+        auto listed = connection->ListTools(nullptr, tools_error);
+        if (!listed) {
+            error = "MCP server '" + entry.name + "' tool discovery failed: " + tools_error.message;
+            retire_failed_connection(std::move(connection));
+            return false;
+        }
+        listings = std::move(*listed);
     }
 
     // Validate the namespace BEFORE registering: a server (or config) name
@@ -389,7 +398,7 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
     auto invoker = handle.invoker;
     std::vector<std::unique_ptr<tools::Tool>> tools;
     std::size_t registered = 0;
-    for (const auto& listing : *listings) {
+    for (const auto& listing : listings) {
         if (!IsValidMcpToolName(listing.name)) {
             logger_.warn("MCP server '{}' tool '{}' skipped: name contains '__', ends with '_', "
                          "or contains whitespace or control characters",
@@ -407,7 +416,7 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
             std::make_unique<McpTool>(entry.name, std::move(definition), invoker));
         ++registered;
     }
-    registry_.ReplaceGroupTools(McpGroup(entry.name), std::move(tools));
+    if (!handle.is_channel) registry_.ReplaceGroupTools(McpGroup(entry.name), std::move(tools));
 
     // Captured BEFORE the connection is moved into the handle: the
     // instructions live on it, and the move nulls the local unique_ptr.

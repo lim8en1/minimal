@@ -5,17 +5,22 @@
 // written from the request loop itself, so nothing ever interleaves with a
 // response:
 //
-//   initialize -> respond with the experimental "minimal/signal" capability,
-//                 instructions, and an empty tools capability
+//   initialize -> respond with the experimental "minimal/signal" capability
+//                 and instructions
+//   notifications/initialized
+//              -> emit one build.completed signal notification
+//                 (params.signal/content/meta per argv mode)
 //   ping       -> respond {}
-//   tools/list -> respond {tools: []}, THEN emit one build.completed signal
-//                 notification (params.signal/content/meta per argv mode)
+//   tools/list -> respond {tools: []}
 //
-// The harness marks a connection alive after tools/list, so the signal lands
-// on an idle client -- exactly the state a real channel produces.
+// The client's initialized notification ends the handshake, so the signal
+// lands on an idle client -- exactly the state a real channel produces.
 //
 // Modes (argv[1]):
-//   channel         -- declares the capability; emits after tools/list
+//   channel         -- declares the capability; emits after the handshake
+//   toolless        -- as channel, but has no tools capability: tools/list
+//                      answers -32601 (method not found), as a real
+//                      tools-less server does
 //   plain           -- declares NO capability (the refusal test)
 //
 // Optional argv[2]: content for the emitted signal (default "build 123
@@ -72,6 +77,7 @@ int main(int argc, char** argv) {
     const std::string signal = argc > 3 ? argv[3] : "build.completed";
 
     const bool declares = mode != "plain";
+    const bool toolless = mode == "toolless";
     // Static, hand-written: a fixture does not need a JSON library to echo
     // three known shapes.
     const std::string initialize_result =
@@ -97,12 +103,15 @@ int main(int argc, char** argv) {
             Emit(ReplaceId(initialize_result, id));
         } else if (line.find("\"ping\"") != std::string::npos) {
             Emit(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{}})");
-        } else if (line.find("\"tools/list\"") != std::string::npos) {
-            Emit(R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"tools":[]}})");
+        } else if (line.find("\"notifications/initialized\"") != std::string::npos) {
             if (declares && !emitted) {
                 emitted = true;
                 Emit(signal_notification);
             }
+        } else if (line.find("\"tools/list\"") != std::string::npos) {
+            Emit(toolless ? R"({"jsonrpc":"2.0","id":)" + id +
+                                R"(,"error":{"code":-32601,"message":"Method not found"}})"
+                          : R"({"jsonrpc":"2.0","id":)" + id + R"(,"result":{"tools":[]}})");
         } else if (line.find("\"tools/call\"") != std::string::npos) {
             // A channel offers no tools; refuse loudly rather than pretending.
             Emit(R"({"jsonrpc":"2.0","id":)" + id +
