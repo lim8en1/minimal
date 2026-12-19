@@ -262,3 +262,22 @@ TEST_CASE("tab bar: attention is a '!', a subagent a '↳'", "[tab_bar]") {
     CHECK(row.find('!', waiter) < row.find("child"));   // the mark rides the waiting tab
     CHECK(row.find("↳") != std::string::npos);
 }
+
+// A session name is the user's or a titler's text: a newline in it must not
+// turn the one-row bar into two.
+TEST_CASE("a tab name's control characters are dropped: the bar stays one row",
+          "[tab_bar]") {
+    minimal::client::plugins::TabBarModel model;
+    model.tabs.push_back({.tab_id = "t1", .display_name = "first\nline", .focused = true});
+    model.tabs.push_back({.tab_id = "t2", .display_name = "other"});
+    const auto theme = minimal::client::Theme::Parse(R"({"name":"test","colors":{}})",
+                                                     minimal::client::ColorDepth::Truecolor);
+    minimal::client::plugins::TabBarHits hits;
+    auto bar = minimal::client::tab_bar::Bar().Render(model, theme, hits);
+    REQUIRE(bar != nullptr);
+    bar->ComputeRequirement();
+    CHECK(bar->requirement().min_y == 1);
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(80), ftxui::Dimension::Fixed(2));
+    ftxui::Render(screen, bar);
+    CHECK(screen.ToString().find("firstline") != std::string::npos);
+}
