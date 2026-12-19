@@ -52,8 +52,10 @@ struct GenerateOptions {
 std::vector<std::string> GenerateLogo(const GenerateOptions& options,
                                       const std::string& style_name, std::uint32_t seed);
 
-// The widest row -- the width a caller degrades on (a terminal narrower than
-// this plus margins gets a plain-text fallback instead of wrapped art).
+// The widest row in cells (code points, not bytes: a configured fill
+// character may be multi-byte) -- the width a caller degrades on (a terminal
+// narrower than this plus margins gets a plain-text fallback instead of
+// wrapped art).
 std::size_t ArtWidth(const std::vector<std::string>& art);
 
 // True when every character of `text` has a glyph (a registration-time config

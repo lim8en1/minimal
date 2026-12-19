@@ -6,10 +6,13 @@
 #include <cctype>
 #include <map>
 #include <set>
+#include <string>
+#include <string_view>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "logo_generator.hpp"
+#include "minimal/common/utf8.hpp"
 
 using namespace minimal::logo;
 
@@ -186,5 +189,33 @@ TEST_CASE("logo generator: the built-in style table is sound", "[logo]") {
         for (const char marker : style.marker_pool) {
             CHECK(style.noise_charset.find(marker) == std::string::npos);
         }
+    }
+}
+
+// A configured charset may be multi-byte (the plugin's config check accepts
+// it): each cell takes a whole character, never a byte of one.
+TEST_CASE("logo generator: a multi-byte charset fills whole characters per cell", "[logo]") {
+    GenerateOptions options;
+    options.charset = "\xe2\x96\x91\xe2\x96\x92\xe2\x96\x93";   // ░▒▓
+    const std::set<std::string> allowed{"\xe2\x96\x91", "\xe2\x96\x92", "\xe2\x96\x93", " "};
+    for (const char* style : {"blocks", "noise"}) {
+        INFO("style: " << style);
+        const auto art = GenerateLogo(options, style, 5);
+        REQUIRE(art.size() == 5);
+        const auto width = ArtWidth(art);
+        bool any_fill = false;
+        for (const auto& line : art) {
+            CHECK(minimal::common::ScrubUtf8(line) == line);   // well-formed
+            CHECK(minimal::common::CountCodePoints(line) == width);
+            for (std::size_t i = 0; i < line.size();) {
+                const auto length = minimal::common::Utf8LeadLength(line[i]);
+                REQUIRE(length > 0);
+                const std::string cell = line.substr(i, length);
+                if (std::string_view(style) == "blocks") CHECK(allowed.contains(cell));
+                any_fill = any_fill || (allowed.contains(cell) && cell != " ");
+                i += length;
+            }
+        }
+        CHECK(any_fill);
     }
 }
