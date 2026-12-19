@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <optional>
 #include <system_error>
+#include <tuple>
 
 #include <yaml-cpp/yaml.h>
 
@@ -151,8 +152,11 @@ void ScanSkills(const std::filesystem::path& dir, Scope scope, std::vector<Entry
     });
 }
 
+// Total over what can coexist on disk (a global and a project entry may share
+// a name): an order with ties left them in whatever order std::sort chose, in
+// the Memory section's cached prefix and in every by-name lookup.
 bool ByName(const Entry& a, const Entry& b) {
-    return a.name != b.name ? a.name < b.name : a.type < b.type;
+    return std::tie(a.name, a.type, a.scope) < std::tie(b.name, b.type, b.scope);
 }
 
 }  // namespace

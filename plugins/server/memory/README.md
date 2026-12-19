@@ -77,8 +77,8 @@ so; the next save there fails until something is forgotten.
 | Tool | Purpose |
 |---|---|
 | `memory_save` | `type`, `scope`, `name`, `description`, `body`, `pinned` (facts). Replaces an entry with the same name. Fails over budget, listing entries by cost. |
-| `memory_read` | An entry's full text by name. |
-| `memory_forget` | Deletes an entry by name. |
+| `memory_read` | An entry's full text by name; optional `scope`/`type` pick one of several entries sharing the name (a global and a project entry can), which is otherwise refused. |
+| `memory_forget` | Deletes an entry by name; the same optional `scope`/`type`. |
 
 `memory_save` and `memory_forget` are `FileWrite` by default, so they follow
 the operator's write-permission policy; `writes_prompt: false` makes them

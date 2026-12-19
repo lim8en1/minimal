@@ -59,17 +59,66 @@ nlohmann::json Budget(const std::vector<Entry>& visible, int total) {
     return {{"used", TotalTokens(visible)}, {"total", total}};
 }
 
-const Entry* FindNamed(const std::vector<Entry>& entries, const std::string& name) {
-    const auto it = std::find_if(entries.begin(), entries.end(),
-                                 [&](const Entry& e) { return e.name == name; });
-    return it == entries.end() ? nullptr : &*it;
-}
-
 std::string NamesOf(const std::vector<Entry>& entries) {
     if (entries.empty()) return "nothing is saved";
     std::string out = "saved entries: ";
     for (std::size_t i = 0; i < entries.size(); ++i) out += (i ? ", " : "") + entries[i].name;
     return out;
+}
+
+// The one entry `input` names, or the error saying why there is none. A name
+// is unique within what memory_save writes, yet a global and a project entry
+// can still share one (the global saved while another project was bound, or
+// a hand edit): matching by name alone read -- or DELETED -- whichever the
+// scan listed first. The optional `scope` and `type` narrow the match, and a
+// name still ambiguous is refused, naming the candidates.
+struct Picked {
+    std::size_t index = 0;
+    std::string error;  // empty: `index` is the entry
+};
+
+Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input) {
+    const std::string name = StringField(input, "name");
+    const std::string scope = StringField(input, "scope");
+    const std::string type = StringField(input, "type");
+    std::vector<std::size_t> found;
+    for (std::size_t i = 0; i < visible.size(); ++i) {
+        const Entry& e = visible[i];
+        if (e.name != name) continue;
+        if (!scope.empty() && scope != ScopeName(e.scope)) continue;
+        if (!type.empty() && type != TypeName(e.type)) continue;
+        found.push_back(i);
+    }
+    if (found.size() == 1) return {found.front(), {}};
+    if (found.empty()) {
+        return {0, "no saved entry named \"" + name + "\"" +
+                       (scope.empty() ? "" : " in scope " + scope) +
+                       (type.empty() ? "" : " of type " + type) + "; " + NamesOf(visible)};
+    }
+    std::string candidates;
+    for (const std::size_t i : found) {
+        candidates += std::string(candidates.empty() ? "" : ", ") + TypeName(visible[i].type) +
+                      " (" + ScopeName(visible[i].scope) + ")";
+    }
+    return {0, "\"" + name + "\" names " + std::to_string(found.size()) + " entries: " +
+                   candidates + " -- pass scope (and type) to choose one"};
+}
+
+// memory_read / memory_forget's input: the name, and the two optional
+// narrowers PickNamed applies.
+nlohmann::json NamedEntrySchema() {
+    return {{"type", "object"},
+            {"properties",
+             {{"name", {{"type", "string"}}},
+              {"scope",
+               {{"type", "string"},
+                {"enum", {"project", "global"}},
+                {"description", "Only when the name is saved in both scopes: which one."}}},
+              {"type",
+               {{"type", "string"},
+                {"enum", {"fact", "skill"}},
+                {"description", "Only when the name is still ambiguous: which one."}}}}},
+            {"required", {"name"}}};
 }
 
 // --- memory_save -----------------------------------------------------------------
@@ -262,10 +311,7 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "The full text of a saved entry, by the name the Memory section lists it under.";
-        spec_.definition.input_schema = {
-            {"type", "object"},
-            {"properties", {{"name", {{"type", "string"}}}}},
-            {"required", {"name"}}};
+        spec_.definition.input_schema = NamedEntrySchema();
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -273,8 +319,9 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const std::string name = StringField(input, "name");
         const auto visible = ScanVisible(runtime_->LocationsFor(ctx.project_root));
-        const Entry* entry = FindNamed(visible, name);
-        if (entry == nullptr) return Error("no saved entry named \"" + name + "\"; " + NamesOf(visible));
+        const Picked picked = PickNamed(visible, input);
+        if (!picked.error.empty()) return Error(picked.error);
+        const Entry* entry = &visible[picked.index];
         if (!entry->error.empty()) {
             return Error("the entry " + name + " cannot be read: " + entry->error);
         }
@@ -303,10 +350,7 @@ public:
         spec_.definition.description =
             "Delete a saved entry -- fact or skill -- by name: when it is wrong or outdated, or "
             "to make room in the budget. No future session will see it.";
-        spec_.definition.input_schema = {
-            {"type", "object"},
-            {"properties", {{"name", {{"type", "string"}}}}},
-            {"required", {"name"}}};
+        spec_.definition.input_schema = NamedEntrySchema();
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -315,7 +359,9 @@ public:
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         tools::PermissionDisclosure disclosure;
-        disclosure.summary = "forget " + StringField(input, "name");
+        const std::string scope = StringField(input, "scope");
+        disclosure.summary =
+            "forget " + StringField(input, "name") + (scope.empty() ? "" : " (" + scope + ")");
         disclosure.complete = true;
         return disclosure;
     }
@@ -326,11 +372,9 @@ public:
         const Locations where = rt.LocationsFor(ctx.project_root);
         std::lock_guard<std::mutex> lock(rt.write_mu);
         std::vector<Entry> visible = ScanVisible(where);
-        const auto it = std::find_if(visible.begin(), visible.end(),
-                                     [&](const Entry& e) { return e.name == name; });
-        if (it == visible.end()) {
-            return Error("no saved entry named \"" + name + "\"; " + NamesOf(visible));
-        }
+        const Picked picked = PickNamed(visible, input);
+        if (!picked.error.empty()) return Error(picked.error);
+        const auto it = visible.begin() + static_cast<std::ptrdiff_t>(picked.index);
         std::string error;
         if (!DeleteEntry(*it, error)) return Error("memory_forget: " + error);
         const std::string type = TypeName(it->type);
