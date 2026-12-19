@@ -136,22 +136,24 @@ EditOutcome FileEditor::StrReplace(const std::filesystem::path& path, std::strin
     }
 
     std::size_t occurrences = CountOccurrences(loaded.content, old_str);
-    // The model writes LF; a CRLF file never contains a multi-line LF
-    // old_str, and "not found" there is a dead end the model cannot see
-    // past (the \r is invisible in every view it has). When -- and only
-    // when -- the exact bytes miss in a consistently-CRLF file, retry with
-    // both strings translated to the file's own terminator.
+    // The model writes LF and never sees the \r (every view strips it). In a
+    // consistently-CRLF file new_str is therefore always translated to the
+    // file's own terminator -- however old_str matched -- for the same reason
+    // insert does: a bare LF line there is a mixed-terminator file nobody
+    // asked for. old_str is translated only when its exact bytes miss: a
+    // CRLF file never contains a multi-line LF old_str, and "not found" there
+    // is a dead end the model cannot see past.
+    const bool crlf = UsesCrlf(loaded.content);
     std::string crlf_old;
     std::string crlf_new;
-    if (occurrences == 0 && old_str.find('\n') != std::string_view::npos &&
-        UsesCrlf(loaded.content)) {
-        crlf_old = LfToCrlf(old_str);
+    if (crlf) {
         crlf_new = LfToCrlf(new_str);
+        new_str = crlf_new;
+    }
+    if (occurrences == 0 && old_str.find('\n') != std::string_view::npos && crlf) {
+        crlf_old = LfToCrlf(old_str);
         occurrences = CountOccurrences(loaded.content, crlf_old);
-        if (occurrences > 0) {
-            old_str = crlf_old;
-            new_str = crlf_new;
-        }
+        if (occurrences > 0) old_str = crlf_old;
     }
     if (occurrences == 0) {
         outcome.error = "old_str not found in " + path.string();
@@ -221,7 +223,9 @@ EditOutcome FileEditor::Insert(const std::filesystem::path& path, int insert_lin
         std::istringstream in(loaded.content);
         std::string line;
         while (std::getline(in, line)) {
-            if (crlf && !line.empty() && line.back() == '\r') line.pop_back();
+            // Only a '\n'-terminated line's \r is its terminator; a \r ending
+            // an unterminated last line is content (eof is set exactly then).
+            if (crlf && !in.eof() && !line.empty() && line.back() == '\r') line.pop_back();
             lines.push_back(line);
         }
     }

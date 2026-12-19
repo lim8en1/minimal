@@ -15,9 +15,10 @@ third-party plugin uses; the tools are not structurally privileged.
   is already inside the project root, so this cannot escape it).
 - `edit view` takes `view_range: [start, end]`; `end: -1` means "to the end of
   the file" (still under the read ceiling).
-- In a file whose every line ends in CRLF, `insert` writes CRLF, and an LF
-  `old_str` that only matches once translated to CRLF is replaced as such.
-  LF and mixed files are edited byte-exact.
+- In a file whose every line ends in CRLF, `insert` and `str_replace` write
+  CRLF (the model writes LF and never sees the `\r`), and an LF `old_str`
+  that only matches once translated to CRLF is replaced as such. LF and mixed
+  files are edited byte-exact.
 - A file that grows past `edit.max_editable_file_bytes` while being read is
   refused whole, never edited as a truncated prefix.
 
@@ -51,8 +52,9 @@ or partial config object is normal rather than an error.
 | `read.max_bytes` | `65536` (64 KiB) | Bytes one read returns at most, whatever the line limits allow (2000 lines of 2000 characters is ~4 MB). Stops at a whole line — at least one — and the footer gives the offset to continue. |
 | `edit.max_editable_file_bytes` | `5242880` (5 MiB) | Worst-case memory bound for `write`/`edit`, which must hold the whole file to rewrite it. Past this the model is told to use a different approach. |
 
-Non-positive values fall back to the defaults rather than silently producing
-empty windows.
+A non-positive value, or a `read.default_limit_lines` above `read.max_lines`,
+is a config error that fails the plugin's load rather than silently
+producing empty or always-clipped windows.
 
 ## Permissions
 
