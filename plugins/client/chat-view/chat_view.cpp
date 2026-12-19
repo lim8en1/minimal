@@ -392,6 +392,15 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
             ++it;
         }
     }
+    // The box-slot pool too: the full assembly prunes it, but the steady
+    // state is windowed, which never does -- a slot per row ever seen.
+    for (auto it = row_box_slots_.begin(); it != row_box_slots_.end();) {
+        if (live_row_keys.find(it->first) == live_row_keys.end()) {
+            it = row_box_slots_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     rendered_version_ = snapshot.transcript_version;
     rendered_session_id_ = snapshot.session_id;
     rendered_collapse_epoch_ = collapse_epoch_;
@@ -1117,7 +1126,10 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                     break;
                 }
             }
-            if (slot == nullptr) continue;
+            // No stream (the engine's MakeStream threw; retried next pass):
+            // the raw text stands in -- the running reply must never be
+            // invisible, nor missing from the row cursor and /copy.
+            if (slot == nullptr && segment.text->empty()) continue;
             Elements block;
             if (!live_labeled) {
                 // The same label the settled row will carry. The EFFECTIVE
@@ -1140,7 +1152,8 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             // for the same plugin-owned stream object.
             try {
                 // Base body color, as on the settled row (core_registrations.cpp).
-                block.push_back(slot->view->Render(theme_) |
+                block.push_back((slot != nullptr ? slot->view->Render(theme_)
+                                                 : paragraph(*segment.text)) |
                                 color(theme_.ColorFor("assistant_message")));
             } catch (const std::exception& error) {
                 common::DefaultLogger().warn("markdown stream Render threw: {}", error.what());
@@ -1198,6 +1211,16 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                 column.push_back(spy_live(segment.segment_id,
                                           live_gutter(segment, std::move(tool_row))));
                 // Consecutive calls stack as a list, like the settled rows.
+                const bool next_is_tool = i + 1 < snapshot.live_segments.size() &&
+                                          snapshot.live_segments[i + 1].kind ==
+                                              plugins::ChatLiveSegment::Kind::Tool;
+                if (!next_is_tool) column.push_back(text(" "));
+            } else {
+                // Core holds no state for the call (neither a live row nor
+                // a captured final one): its place in the turn still shows,
+                // so a call in flight is never silently absent.
+                column.push_back(spy_live(segment.segment_id,
+                                          live_gutter(segment, text("tool call") | Muted(theme_))));
                 const bool next_is_tool = i + 1 < snapshot.live_segments.size() &&
                                           snapshot.live_segments[i + 1].kind ==
                                               plugins::ChatLiveSegment::Kind::Tool;

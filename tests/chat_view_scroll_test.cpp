@@ -522,3 +522,55 @@ TEST_CASE("chat view: a throwing message renderer degrades to the plain row, twi
     // The second frame is served from the row cache.
     CHECK(RenderElement(view.Render(snap), 80, 24).find("line-00") != std::string::npos);
 }
+
+TEST_CASE("chat view: a live reply with no markdown stream shows its raw text") {
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    auto snap = SnapshotWithNumberedLines("s", 1, 1);
+    LiveTurnSegment reply;
+    reply.kind = LiveTurnSegment::Kind::Text;
+    reply.segment_id = 1;
+    reply.text_view = std::make_shared<const std::string>("raw reply text");
+    snap.live_segments.push_back(reply);
+    // No LiveTextStreamSlot: the engine could not make a stream for it.
+    CHECK(RenderElement(view.Render(snap), 80, 24).find("raw reply text") != std::string::npos);
+}
+
+TEST_CASE("chat view: a live tool call core cannot resolve still shows its place") {
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    auto snap = SnapshotWithNumberedLines("s", 1, 1);
+    LiveTurnSegment call;
+    call.kind = LiveTurnSegment::Kind::Tool;
+    call.segment_id = 1;
+    call.tool_use_id = "t-unknown";   // in neither snapshot.tools nor final_tool
+    snap.live_segments.push_back(call);
+    CHECK(RenderElement(view.Render(snap), 80, 24).find("tool call") != std::string::npos);
+}
+
+TEST_CASE("chat view: rows that leave the transcript release their box slots, windowed too") {
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    const auto snapshot_of = [](uint64_t version, int first_seq, int last_seq) {
+        SessionState::Snapshot snap;
+        snap.session_id = "s";
+        snap.transcript_version = version;
+        std::vector<v1::StoredMessage> page;   // newest first
+        for (int seq = last_seq; seq >= first_seq; --seq) {
+            page.push_back(StoredUserText(seq, "row " + std::to_string(seq)));
+        }
+        snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(page);
+        return snap;
+    };
+    const auto full = snapshot_of(1, 1, 40);
+    // A few frames: the first assembles everything and measures it; later
+    // ones run windowed.
+    for (int i = 0; i < 3; ++i) (void)RenderElement(view.Render(full), 80, 24);
+    const std::size_t before = view.row_box_slot_count_for_test();
+    REQUIRE(before >= 40);
+
+    // The oldest ten rows leave (a window trim); every survivor is measured,
+    // so this frame is windowed.
+    (void)RenderElement(view.Render(snapshot_of(2, 11, 40)), 80, 24);
+    CHECK(view.row_box_slot_count_for_test() == before - 10);
+}
