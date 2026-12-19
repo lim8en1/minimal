@@ -7,7 +7,10 @@
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -54,11 +57,16 @@ std::string ConfigureLogging(const LoggingOptions& options) {
         try {
             // spdlog's own rotation, per ARCHITECTURE.md: "no custom rotation
             // code". Sizes are clamped to something sane rather than trusted --
-            // max_size_mb: 0 would make every message rotate.
-            const std::size_t max_bytes =
-                static_cast<std::size_t>(options.max_size_mb > 0 ? options.max_size_mb
-                                                                : kDefaultLogMaxSizeMb) *
-                common::kMiB;
+            // max_size_mb: 0 would make every message rotate. The high side
+            // too: settings.json bounds it, but a direct caller's huge value
+            // wrapped in the multiply -- to 0, which spdlog refuses (reported
+            // as a bogus "cannot open logging.path"), or to a tiny size.
+            constexpr auto kMaxSizeMb =
+                static_cast<std::int64_t>(std::numeric_limits<std::size_t>::max() / common::kMiB);
+            const std::int64_t size_mb =
+                options.max_size_mb > 0 ? std::min(options.max_size_mb, kMaxSizeMb)
+                                        : kDefaultLogMaxSizeMb;
+            const std::size_t max_bytes = static_cast<std::size_t>(size_mb) * common::kMiB;
             const std::size_t max_files =
                 static_cast<std::size_t>(options.max_files > 0 ? options.max_files : kDefaultLogMaxFiles);
             sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(

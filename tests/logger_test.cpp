@@ -91,3 +91,17 @@ TEST_CASE("console_stderr keeps log lines off stdout", "[logging]") {
     CHECK(err.find("console-stderr-probe") != std::string::npos);
     REQUIRE(minimal::common::ConfigureLogging({}).empty());   // back to the default
 }
+
+TEST_CASE("a huge max_size_mb is clamped, not wrapped to zero", "[logging][regression]") {
+    // 2^44 MiB is 2^64 bytes: the multiply wrapped to 0 and spdlog refused
+    // the sink, reported as "cannot open logging.path".
+    fs::path log = fs::temp_directory_path() /
+                   ("minimal-logger-size-" + std::to_string(::getpid()) + ".log");
+    std::error_code ec;
+    fs::remove(log, ec);
+    const std::string problem = minimal::common::ConfigureLogging(
+        {.path = log.string(), .max_size_mb = std::int64_t{1} << 44, .max_files = 1});
+    REQUIRE(minimal::common::ConfigureLogging({}).empty());  // back to the default
+    CHECK(problem.empty());
+    fs::remove(log, ec);
+}
