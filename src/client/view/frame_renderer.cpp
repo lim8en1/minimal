@@ -172,9 +172,13 @@ ftxui::Element FrameRenderer::Render() {
         // operator[] would default-create a TabUi for any focused id Maintain
         // has not seen yet -- a silent mutation of shared state from the
         // render path.
+        //
+        // No entry yet (a frame that raced TabMaintenance's first pass over
+        // this tab): the body is blank for that frame, but the panels, the
+        // editor and the status bar still paint -- returning early blanked
+        // the whole screen, the user's draft included.
         const auto ui_it = deps_.tab_ui.find(focused);
-        if (ui_it == deps_.tab_ui.end()) return emptyElement();
-        TabUi& ui = ui_it->second;
+        TabUi* ui = ui_it == deps_.tab_ui.end() ? nullptr : &ui_it->second;
 
         {
             // A FRESH session -- nothing persisted, nothing streaming, no
@@ -205,17 +209,19 @@ ftxui::Element FrameRenderer::Render() {
                 fresh_session ? RenderStartViews(focused_details.session_id) : Elements{};
             if (!start.empty()) {
                 for (auto& element : start) rows.push_back(std::move(element) | flex);
+            } else if (ui == nullptr) {
+                rows.push_back(filler());
             } else {
                 // ui.chat is normally built by TabMaintenance::Maintain, but a
                 // frame can reach a tab that pass skipped (it raced a closing
                 // tab, or the tab is sessionless): built here too.
-                if (!ui.chat && deps_.ensure_chat_pane) deps_.ensure_chat_pane(focused, ui);
+                if (!ui->chat && deps_.ensure_chat_pane) deps_.ensure_chat_pane(focused, *ui);
                 // Plugin code on the frame: a throw shows an error line for
                 // this tab, never ends the TUI.
                 Element body;
-                if (ui.chat != nullptr &&
-                    GuardPluginCall(ui.chat.get(), "the chat view", {},
-                                    [&] { body = ui.chat->Render(deps_.focused_frame); }) &&
+                if (ui->chat != nullptr &&
+                    GuardPluginCall(ui->chat.get(), "the chat view", {},
+                                    [&] { body = ui->chat->Render(deps_.focused_frame); }) &&
                     body != nullptr) {
                     rows.push_back(std::move(body) | flex);
                 } else {
