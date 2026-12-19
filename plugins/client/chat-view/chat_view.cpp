@@ -271,6 +271,24 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
             continue;
         }
 
+        // The last resort when no renderer claims the row or every one that
+        // did threw: the row's own text, plainly -- never a blank. The render
+        // is cached under the row's key, so an empty result would erase the
+        // message for the rest of the session. A row whose data is not text
+        // (a tool call, a switch) reads as its kind and tool, muted, rather
+        // than vanishing.
+        const auto plain = [&] {
+            std::string text = row.text;
+            if (text.empty()) {
+                text = "[" + std::string(ToString(row.kind)) + "]";
+                if (!row.tool_name.empty()) {
+                    text += " " + row.tool_name + " " + ToolRowSummary(row);
+                }
+            }
+            return ftxui::Elements{ftxui::paragraph(text) |
+                                   color(theme_.ColorFor("system_message"))};
+        };
+
         // A tool RESULT row, most specific renderer first: one for the tool's
         // NAME (a tool and renderer shipped as a pair), then one for the
         // result's display-payload KIND (any tool emitting it), then the
@@ -316,23 +334,14 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
                             [&] { return fallback->Render(row, theme_, ctx); });
                 }
             }
+            if (!rendered) parts = plain();
         } else {
             const auto* renderer = message_renderers_.Find(row.kind);
             // No renderer for the kind (chat-renderers disabled, nothing else
-            // claims it): the row's own text, plainly -- never a blank. A
-            // row whose data is not text (a tool call, a switch) reads as
-            // its kind and tool, muted, rather than vanishing.
+            // claims it) or the renderer threw: the plain row.
             if (renderer == nullptr) {
-                std::string text = row.text;
-                if (text.empty()) {
-                    text = "[" + std::string(ToString(row.kind)) + "]";
-                    if (!row.tool_name.empty()) {
-                        text += " " + row.tool_name + " " + ToolRowSummary(row);
-                    }
-                }
-                parts = {ftxui::paragraph(text) | color(theme_.ColorFor("system_message"))};
-            }
-            if (renderer != nullptr) {
+                parts = plain();
+            } else {
                 try {
                     // RenderBlocks, not Render: a long row comes back as
                     // several chunk Elements, each its own scroll anchor (the
@@ -343,10 +352,12 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
                 } catch (const std::exception& error) {
                     common::DefaultLogger().warn("message renderer for {} threw: {}",
                                                  ToString(row.kind), error.what());
+                    parts = plain();
                 } catch (...) {
                     common::DefaultLogger().warn(
                         "message renderer for {} threw a non-standard exception",
                         ToString(row.kind));
+                    parts = plain();
                 }
             }
         }

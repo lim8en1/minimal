@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cctype>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -493,4 +494,31 @@ TEST_CASE("chat view: a plugin-claimed kind draws the live streaming row too") {
     snap.live_segments.push_back(thinking);
     const auto frame = RenderElement(view.Render(snap), 80, 24);
     CHECK(frame.find("LIVE:pondering") != std::string::npos);
+}
+
+namespace {
+class ThrowingUserText final : public plugins::MessageRenderer {
+public:
+    ftxui::Element Render(const ChatRow&, const Theme&,
+                          const plugins::RowRenderContext&) const override {
+        throw std::runtime_error("renderer bug");
+    }
+};
+}  // namespace
+
+// The settled row's render is cached under its key: a throw that left it
+// empty would erase the message for the rest of the session.
+TEST_CASE("chat view: a throwing message renderer degrades to the plain row, twice") {
+    ChatViewFixture fx;
+    plugins::MessageRendererRegistry messages;
+    messages.SetAttribution("probe-plugin");
+    messages.Register(ChatRowKind::UserText, std::make_unique<ThrowingUserText>());
+    messages.ClearAttribution();
+    minimal_test::RegisterPlainChatRenderers(messages);
+    minimal_test::ChatViewHarness view(fx.theme, messages, fx.tool_renderers, fx.display_renderers);
+
+    const auto snap = SnapshotWithNumberedLines("s", 1, 1);
+    CHECK(RenderElement(view.Render(snap), 80, 24).find("line-00") != std::string::npos);
+    // The second frame is served from the row cache.
+    CHECK(RenderElement(view.Render(snap), 80, 24).find("line-00") != std::string::npos);
 }
