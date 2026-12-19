@@ -34,10 +34,12 @@ public:
     // `identity` decides equality (two handles bound from the same reference
     // name the same credential); `description` is what logs and errors show.
     // For a literal key the identity is the key itself, so it is never exposed.
+    // An empty `get` leaves the handle unconfigured: configured() must never
+    // promise a Get() that would throw std::bad_function_call.
     SecretHandle(std::string identity, std::string description, Getter get)
         : identity_(std::move(identity)),
           description_(std::move(description)),
-          get_(std::make_shared<const Getter>(std::move(get))) {}
+          get_(get ? std::make_shared<const Getter>(std::move(get)) : nullptr) {}
 
     static SecretHandle Literal(std::string value) {
         std::string identity = value;
