@@ -182,7 +182,7 @@ private:
 };
 
 // The HostActions handed to plugins: queues each verb (any thread) for the
-// TUI to apply on the UI thread (Take, in the pump), and asks for the frame
+// TUI to apply on the UI thread (ApplyTo, in the pump), and asks for the frame
 // that will. `ui` (optional) is that redraw.
 class HostActionQueue final : public HostActions {
 public:
@@ -200,9 +200,9 @@ public:
     void SetClientPluginEnabled(const std::string& id, bool enabled,
                                 std::function<void(const std::string&)> done) override;
 
-    // The UI thread's half: every verb queued since the last call, oldest
-    // first, each to be applied to the TUI's own HostActions.
-    std::vector<std::function<void(HostActions&)>> Take();
+    // The UI thread's half: applies every verb queued since the last call,
+    // oldest first, to the TUI's own HostActions -- each contained.
+    void ApplyTo(HostActions& host);
 
 private:
     void Enqueue(std::function<void(HostActions&)> action);

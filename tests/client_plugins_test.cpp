@@ -8,6 +8,7 @@
 #include <fstream>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -585,10 +586,24 @@ TEST_CASE("host actions: queued from any thread, applied to the TUI in order, wi
     CHECK(ui.redraws == 3);  // one frame asked for per verb
 
     RecordingActions tui;
-    for (auto& action : queue.Take()) action(tui);
+    queue.ApplyTo(tui);
     CHECK(tui.inserted == std::vector<std::string>{"/first ", "/second "});
     CHECK(tui.themes == std::vector<std::string>{"light"});
-    CHECK(queue.Take().empty());  // drained
+    queue.ApplyTo(tui);  // drained: nothing applies twice
+    CHECK(tui.inserted.size() == 2);
+}
+
+TEST_CASE("host actions: a throwing plugin callback drops that action, not the rest",
+          "[client_plugins][host_actions]") {
+    HostActionQueue queue(nullptr);
+    queue.SetClientPluginEnabled("p", false, [](const std::string&) {
+        throw std::runtime_error("plugin's done threw");
+    });
+    queue.InsertPrompt("/after ");
+    RecordingActions tui;
+    CHECK_NOTHROW(queue.ApplyTo(tui));
+    CHECK(tui.toggles.size() == 1);
+    CHECK(tui.inserted == std::vector<std::string>{"/after "});
 }
 
 TEST_CASE("host reads answer empty until the TUI attaches them, then through every plugin's ui",
