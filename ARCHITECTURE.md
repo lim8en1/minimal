@@ -270,7 +270,12 @@ the transcript in SQLite; events are ephemeral notifications.** A subscriber
 that misses events (drop-oldest overflow, or attaching after another
 subscriber already has) gets a `ResyncRequiredEvent` and refetches through
 `GetMessages`, rather than the session's progress ever being gated on any one
-subscriber's queue draining.
+subscriber's queue draining. The one thing the transcript cannot say -- whether
+a turn is running right now -- rides on the notice itself (`turn_in_flight`):
+every turn is bracketed by `TurnStartedEvent`/`TurnCompletedEvent`, server-started
+wake turns included, and the broadcaster tracks those edges in publish order.
+A notice is never lost: one evicted by further overflow is re-queued, and a
+drop after the client took it gets a fresh one.
 
 What this bought back, and what it cost: the v1 argument below no longer
 holds unconditionally, but each piece it protected has a narrow, explicit
