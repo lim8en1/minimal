@@ -24,6 +24,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <grpcpp/create_channel.h>
+#include <grpcpp/server_builder.h>
 
 #include "deadline.hpp"
 #include "fakes.hpp"
@@ -1370,6 +1371,72 @@ TEST_CASE("Send refuses on a stream detached before it was resumed", "[session_s
     stream->Detach();
     CHECK_FALSE(stream->Send(ChatTurn(session_id, "too late")));
 }
+
+namespace {
+
+// A server whose first OpenSession stream reads its naming event and then
+// never reads or finishes again -- the wedge that pushes Detach past its bound
+// into a cancel. Every later stream's first event is recorded and answered.
+class WedgingSessionService final : public v1::SessionService::Service {
+public:
+    grpc::Status OpenSession(
+        grpc::ServerContext* context,
+        grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) override {
+        v1::ClientEvent first;
+        if (!stream->Read(&first)) return grpc::Status::OK;
+        if (streams_.fetch_add(1) == 0) {
+            while (!context->IsCancelled()) std::this_thread::sleep_for(10ms);
+            return grpc::Status::CANCELLED;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        later_first_events_.push_back(std::move(first));
+        return grpc::Status::OK;
+    }
+
+    std::vector<v1::ClientEvent> later_first_events() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return later_first_events_;
+    }
+
+private:
+    std::atomic<int> streams_{0};
+    mutable std::mutex mutex_;
+    std::vector<v1::ClientEvent> later_first_events_;
+};
+
+}  // namespace
+
+TEST_CASE("a TERMINATE cancelled past Detach's bound is resent, not downgraded to a detach",
+          "[session_service][S5]") {
+    // Past the bound Detach cancels the call, which can drop the queued
+    // EndSession{TERMINATE} -- and the server reads a bare drop as DETACH, so
+    // the session the user chose to close kept running headless. The client
+    // now says TERMINATE again on a fresh call.
+    testing::TempDir dir;
+    const auto socket = dir.path() / "wedge.sock";
+    WedgingSessionService service;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort(rpc::SocketTarget(socket), grpc::InsecureServerCredentials());
+    builder.RegisterService(&service);
+    auto server = builder.BuildAndStart();
+    REQUIRE(server != nullptr);
+
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        REQUIRE(stream->Attach("wedged-session").has_value());
+        stream->Resume();
+        stream->Detach(minimal::client::EndSessionMode::kTerminate);
+    }
+
+    const auto resent = service.later_first_events();
+    REQUIRE(resent.size() == 1);
+    CHECK(resent.front().session_id() == "wedged-session");
+    REQUIRE(resent.front().has_end_session());
+    CHECK(resent.front().end_session().mode() == v1::EndSession::TERMINATE);
+    server->Shutdown();
+}
+
 TEST_CASE("the last client detaching signals shutdown", "[session_service]") {
     // No daemon: the server is refcounted by attached clients and goes away when
     // the last one leaves.
