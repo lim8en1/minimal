@@ -639,11 +639,15 @@ void SessionState::OnSessionEnded() {
     prompts_.ClearAll();
     window_.ClearEchoes();   // same rule as OnError: nothing will retire it
     state_ = SessionStateKind::Done;
+    ended_ = true;
 }
 
 bool SessionState::IsEnded() const {
     std::lock_guard lk(mtx_);
-    return state_ == SessionStateKind::Done;
+    // The latch, not state_: Done is not sticky (a stray late event, and the
+    // very refusal RefuseIfEnded reports through OnError, move state_ off
+    // it), so the second send into an ended session went out into the void.
+    return ended_;
 }
 
 void SessionState::OnResyncRequired(const std::string& reason) {
@@ -1998,6 +2002,12 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
                 tab->info.state->OnError("could not start a session: " +
                                          stream->status().error_message());
                 create_failed = true;
+                // Dropped, as the header promises: left queued, the next
+                // create re-sent what the user was just told had failed, and
+                // HasQueuedWork stayed true for the tab forever. Swapped out
+                // to die below, outside the lock (a closure's captures may
+                // take locks of their own on destruction).
+                drained.swap(tab->pending);
             } else {
                 tab->stream = stream;
                 tab->info.session_id = *sid;

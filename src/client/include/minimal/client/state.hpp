@@ -674,6 +674,9 @@ private:
     std::string session_id_;
     std::string display_name_;   // tab/picker label; refreshed from server metadata
     SessionStateKind state_ = SessionStateKind::Idle;
+    // Set by OnSessionEnded and never cleared (IsEnded): terminal, unlike
+    // state_, which later events still move.
+    bool ended_ = false;
 
     // The transcript window and its refresh bookkeeping.
     ScrollbackWindow window_;
