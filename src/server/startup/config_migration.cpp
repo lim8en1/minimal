@@ -717,6 +717,9 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         const auto baseline = tools::ResolveSpec(spec, owner, nullptr, nullptr);
         Json slice = Json::object();
         for (const auto& tool : spec.tools) {
+            // A refining rule (bash_redirect) had no category: unset, it
+            // answers as its sibling does, which is what the old engine did.
+            if (!tool.mode_of.empty()) continue;
             std::string note;
             const Desired desired =
                 ResolveOld(tool.tool, CategoryOf(tool.tool, tool),
@@ -882,6 +885,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                     "plugins.d/" + owner + ".json: permissions");
                 const auto baseline = tools::ResolveSpec(spec, owner, &from_operator, nullptr);
                 for (const auto& tool : spec.tools) {
+                    if (!tool.mode_of.empty()) continue;  // as above: its sibling's answer
                     if (!exposed(tool.tool, owner)) continue;
                     // Core's own tool (spawn_subagent) is allowed by default
                     // now: a category rule that happened to cover it is not

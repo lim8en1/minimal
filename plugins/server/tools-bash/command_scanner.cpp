@@ -84,7 +84,43 @@ std::string_view Trim(std::string_view text) {
 // Everything else -- `> f`, `>> f`, `&> f`, `2> f` -- is treated as a write.
 // An expansion target or unknown shape is a write too: this is best-effort
 // classification feeding the safe direction.
-bool RedirectWrites(TSNode redirect, std::string_view src) {
+// One redirect's write, if it writes a file: its target when the target is a
+// literal path (nullopt when it is computed, expanded or unreadable).
+struct RedirectWrite {
+    std::optional<std::string> target;
+};
+
+// The literal text of a redirect destination, quotes removed, or nullopt when
+// the shell would compute it: an expansion or substitution, a glob, a tilde,
+// a backslash escape -- anything whose final path this scan cannot know.
+std::optional<std::string> LiteralTarget(TSNode node, std::string_view src) {
+    const std::string type = ts_node_type(node);
+    const std::string_view text = NodeText(node, src);
+    if (type == "word") {
+        if (text.empty() || text.front() == '~' ||
+            text.find_first_of("$`*?[\\") != std::string_view::npos) {
+            return std::nullopt;
+        }
+        return std::string(text);
+    }
+    if (type == "raw_string" && text.size() >= 2) {
+        return std::string(text.substr(1, text.size() - 2));
+    }
+    if (type == "string" && text.size() >= 2) {
+        // Double quotes: literal only when nothing inside expands or escapes.
+        for (std::uint32_t i = 0; i < ts_node_named_child_count(node); ++i) {
+            if (std::string_view(ts_node_type(ts_node_named_child(node, i))) != "string_content") {
+                return std::nullopt;
+            }
+        }
+        const std::string_view inner = text.substr(1, text.size() - 2);
+        if (inner.find_first_of("$`\\") != std::string_view::npos) return std::nullopt;
+        return std::string(inner);
+    }
+    return std::nullopt;
+}
+
+std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view src) {
     const std::uint32_t all = ts_node_child_count(redirect);
     // First pass over ALL children (the operator is anonymous): find the
     // operator and, for output ops, the destination word next to it.
@@ -94,7 +130,7 @@ bool RedirectWrites(TSNode redirect, std::string_view src) {
         if (ts_node_is_named(child)) continue;
         const std::string_view op = NodeText(child, src);
         if (op == "<") {
-            return false;  // input redirect: opens for reading, writes nothing
+            return std::nullopt;  // input redirect: opens for reading, writes nothing
         }
         if (op == ">&-") continue;  // fd-close: inert, no destination to inspect
         if (op == ">" || op == ">>" || op == "&>" || op == "&>>" || op == ">|" || op == ">&") {
@@ -102,7 +138,7 @@ bool RedirectWrites(TSNode redirect, std::string_view src) {
             break;
         }
     }
-    if (!output_op) return false;  // no redirect operator at all (or fd-only)
+    if (!output_op) return std::nullopt;  // no redirect operator at all (or fd-only)
     // Output operator: inert when the destination is /dev/null, OR the
     // operator is the ambiguous `>&` AND the destination is pure digits --
     // bash reads `>&1` as a duplication (the same target `2>&1` names), never
@@ -117,12 +153,12 @@ bool RedirectWrites(TSNode redirect, std::string_view src) {
         const std::string_view text = NodeText(child, src);
         if (*output_op == ">&" && !text.empty() &&
             text.find_first_not_of("0123456789") == std::string_view::npos) {
-            return false;  // >&N: fd duplication, not a write
+            return std::nullopt;  // >&N: fd duplication, not a write
         }
-        if (type == "word" && text == "/dev/null") return false;
-        return true;  // destination exists and is a real file (or unreadable shape)
+        if (type == "word" && text == "/dev/null") return std::nullopt;
+        return RedirectWrite{LiteralTarget(child, src)};  // a real file, or unreadable
     }
-    return true;  // operator with no recognizable destination: assume a write
+    return RedirectWrite{};  // operator with no recognizable destination: assume a write
 }
 
 // The node kinds a command_name (or one of its children) may be built from
@@ -217,7 +253,17 @@ public:
             const std::string type = ts_node_type(node);
             const std::uint32_t n = ts_node_named_child_count(node);
             if (type == "command") RecordStage(node);
-            if (type == "file_redirect" && RedirectWrites(node, src_)) out_.allow_eligible = false;
+            if (type == "file_redirect") {
+                if (const auto write = RedirectWrites(node, src_)) {
+                    out_.allow_eligible = false;
+                    out_.writes_files = true;
+                    if (write->target) {
+                        out_.write_targets.push_back(*write->target);
+                    } else {
+                        out_.write_targets_known = false;
+                    }
+                }
+            }
             if (type == "command_name") {
                 if (HandleCommandName(node)) continue;
                 // The program is computed, not named ($X args, foo$(nproc)
@@ -409,6 +455,12 @@ ScanResult ScanCommand(std::string_view command) {
     // for ask/deny and to the category default for allow -- never to a wider
     // allow than the operator wrote.
     if (!result.complete || result.stages.empty()) result.allow_eligible = false;
+    // A target is relative to the shell's cwd as the command STARTS: one that
+    // moves first (`cd d && x > f`, a subshell's cd) puts it elsewhere.
+    for (const auto& word : result.command_words) {
+        if (word == "cd" || word == "pushd" || word == "popd") result.write_targets_known = false;
+    }
+    if (!result.writes_files) result.write_targets_known = true;
     return result;
 }
 

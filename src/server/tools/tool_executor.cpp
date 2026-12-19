@@ -199,6 +199,53 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         }
     }
 
+    // 3b. Files the call writes beyond its own subject (bash's output
+    //     redirects): each target is a write judged by the tool's sibling
+    //     path rule, outside-the-project fold and subagent ceiling included,
+    //     folded like everything above. A write that is not allowed outright
+    //     is not a binary's to wave through either: a grant on `jq` vouches
+    //     for running jq, never for where its output lands.
+    bool write_restricts = false;
+    if (mode != PermissionMode::AlwaysDeny && claimant == nullptr) {
+        const auto writes = tool.write_rule().empty()
+                                ? std::vector<std::filesystem::path>{}
+                                : tool.WritesFiles(input, ctx);
+        if (!writes.empty()) {
+            const std::string write_key = registry_.SiblingKey(permission_key, tool.write_rule());
+            const auto judge = [&](const PermissionPolicy& policy, std::string_view who) {
+                for (const auto& target : writes) {
+                    const ConfineResult where =
+                        confine(ctx.project_root, target.string(), /*must_exist=*/false);
+                    PatternSubjects path_subject;
+                    path_subject.whole =
+                        where.ok ? where.absolute_path.string() : target.string();
+                    std::string write_why;
+                    PermissionMode target_mode =
+                        policy.mode_for(write_key, path_subject, /*subject_is_path=*/true,
+                                        &write_why);
+                    if (!where.ok || where.outside_project_root) {
+                        std::string outside_why;
+                        const PermissionMode folded = policy.outside_mode_for(
+                            write_key,
+                            where.ok ? std::optional(where.absolute_path) : std::nullopt,
+                            &outside_why);
+                        if (folded < target_mode) {
+                            target_mode = folded;
+                            write_why = "outside the project: " + outside_why;
+                        }
+                    }
+                    if (target_mode != PermissionMode::AlwaysAllow) write_restricts = true;
+                    tighten(target_mode, [&] {
+                        return std::string(who) + "writes `" + target.string() + "`: " +
+                               write_why;
+                    });
+                }
+            };
+            judge(policy_, "");
+            if (policy_ceiling_) judge(*policy_ceiling_, "parent session: ");
+        }
+    }
+
     // 4. The tool's own per-invocation narrowing (the skill tool marks ask-mode
     //    skills): the same most_restrictive fold, and deliberately BEFORE the
     //    run mode -- Bypass washes the narrowed Ask back to allow and
@@ -219,7 +266,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     Verdict verdict;
     verdict.ask_grantable =
         claimant != nullptr ||
-        (!policy_.ask_pattern_matches(rule_key, subjects, subject_is_path) &&
+        (!write_restricts && !policy_.ask_pattern_matches(rule_key, subjects, subject_is_path) &&
          !(policy_ceiling_ &&
            policy_ceiling_->ask_pattern_matches(rule_key, subjects, subject_is_path)));
     verdict.confinement_checked = checked;

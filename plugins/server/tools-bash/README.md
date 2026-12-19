@@ -91,14 +91,44 @@ silently shorten every command that did not ask for a timeout.
 `bash`'s rule takes command patterns, matched against the command line and
 each of its stages (pipeline members, `;`/`&&`/`||` list members, `$(...)`
 bodies): an `allow` must cover every stage, and a `deny` on any stage wins.
-Among matching patterns a deny wins, else the most specific one. There is no
-`out_of_workdir`: which paths a command touches cannot be known without
+Among matching patterns a deny wins, else the most specific one. `bash` has
+no `out_of_workdir`: which paths a command touches cannot be known without
 running it.
+
+Output redirects are the exception: a file a command writes with `>`, `>>`,
+`&>` or `>|` is judged as a write by **`bash_redirect`**, a path rule that
+refines `bash`'s. Its patterns match the target's canonical absolute path
+(resolved against the shell's cwd, as for the write tool), and a target
+outside the project folds in its `out_of_workdir`. A command passes only when
+its stages pass `bash` AND every target passes `bash_redirect`. A target no
+pattern matches gets `bash`'s own answer, so a config that never names
+`bash_redirect` decides redirects exactly as before. `/dev/null` and fd duplications (`2>&1`)
+are not writes. A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`)
+or a redirect after a `cd` in the same command cannot be resolved, so no allow
+acts on that command at all. A redirect that is not allowed outright always
+asks (or is denied): a session grant on a program never covers where its
+output goes.
 
 | Key | Default |
 |---|---|
 | `default` / `bash` | `ask` |
 | `allow` / `ask` / `deny` | none -- glob lists over command lines (`"git status"`, `"rm *"`) |
+| `bash_redirect` | `bash`'s mode, deny `**/.env`, `**/.env.*` -- path globs (`"**/out/**"`) |
+| `out_of_workdir` | `bash`'s mode -- redirect targets outside the project |
+
+Plugin-level `default`/`allow`/`ask`/`deny` are `bash`'s; `bash_redirect`
+takes only its own keys (and `out_of_workdir` from either level). So under a
+preset's `tools-bash: {default: deny, allow: [...]}` a redirect no
+`bash_redirect` pattern allows is denied, and one it allows passes. To let a
+pipeline save its output:
+
+```yaml
+plugins:
+  - tools-bash:
+      default: deny
+      allow: ["jq *", "sort *"]
+      bash_redirect: {allow: ["**/out/**"]}   # jq -r '.[].name' in.json > out/names.txt
+```
 
 An `ask` pattern is never satisfied by a session grant: a grant on
 `/usr/bin/git` does not carry `git push --force` past `ask: ["git push *"]`.

@@ -17,8 +17,9 @@ them:
   allow and deny patterns, and its rule outside the project for path tools;
 - one line per permission model (tools-web, mcp, skills), its own summary;
 - where a shell tool is offered, how commands are matched: every part of a
-  pipeline or list and every substitution must match an allow, and a
-  redirect into a file or a command that cannot be read in full is denied.
+  pipeline or list and every substitution must match an allow, a redirect
+  into a file must also pass the shell's redirect rule (`bash_redirect`, its
+  own line), and a command that cannot be read in full is denied.
 
 In any other run mode an ask reaches the user (or `bypass` approves it), so
 only what no prompt can approve:

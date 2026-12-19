@@ -60,6 +60,13 @@ struct ToolPermissionSpec {
     bool path_confined = false;
     // Default deny globs (the dotenv rules); replaced by a layer that sets `deny`.
     std::vector<std::string> deny;
+    // A rule that refines a sibling's rather than standing alone (bash_redirect
+    // refines bash): only its OWN tool-level keys apply to it -- plugin-level
+    // keys are the sibling's -- and while no layer sets its `default` (or
+    // `out_of_workdir`), its mode (and its outside-the-project mode) is the
+    // sibling's resolved mode. So a config that never names it answers exactly
+    // as the sibling would, and its patterns only ever add to that.
+    std::string mode_of;
 };
 
 struct PermissionSpec {

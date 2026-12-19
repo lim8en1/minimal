@@ -234,6 +234,27 @@ public:
         return true;
     }
 
+    // The sibling PATH rule in this tool's spec that judges the files a call
+    // writes beyond its own subject (bash: `bash_redirect`, for its output
+    // redirects), resolved like rule_key_for's. Declarative, so the
+    // permissions brief can describe it wherever the tool is offered. Empty:
+    // the tool writes nothing its subject does not name. A wrapper must
+    // forward this like PatternStages.
+    virtual std::string_view write_rule() const { return {}; }
+
+    // Those files, for one call (`jq ... > out.json`): each judged by
+    // write_rule() and folded most-restrictively over the call's mode,
+    // outside-the-project rule included. Absolute, or relative to the project
+    // root. Only targets the tool could resolve are reported: one it cannot
+    // (`> $OUT`) must keep PatternAllowEligible false instead, so no allow
+    // rule acts on the call. Empty: nothing else is written this time.
+    virtual std::vector<std::filesystem::path> WritesFiles(const nlohmann::json& input,
+                                                           const ToolContext& ctx) const {
+        (void)input;
+        (void)ctx;
+        return {};
+    }
+
     // Declarative opt-in for per-preset plugin config: the namespace this tool
     // reads from the active preset's `tool_config` frontmatter map
     // (agents/*.md: `tool_config: {<namespace>: {...}}`). Delivered
