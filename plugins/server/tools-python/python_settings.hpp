@@ -65,9 +65,9 @@ struct PythonSettings {
     // exists only while a request is running and is discarded on completion.
     std::int64_t stream_head_bytes = kDefaultStreamHeadBytes;
     std::int64_t stream_tail_bytes = kDefaultStreamTailBytes;
-    // Default deadline for background requests (seconds; 0 = unlimited, the
-    // stance "timeouts demote, never destroy"). A per-call python_exec
-    // max_runtime overrides it; on expiry the reader soft-interrupts and --
+    // Default max_runtime deadline for a request that passes none, sync or
+    // async (seconds; 0 = unlimited, the stance "timeouts demote, never
+    // destroy"). A per-call python_exec max_runtime overrides it; on expiry the reader soft-interrupts and --
     // if the request ignores SIGINT for grace_seconds -- hard-kills the
     // interpreter (state loss, the caller's explicit deadline). This is the
     // ONE destructive timer in the plugin, and it is opt-in.

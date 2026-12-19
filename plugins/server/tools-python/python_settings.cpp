@@ -19,7 +19,8 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
     reader.Describe("install_timeout_s", {"Bound on venv creation / package installation."});
     reader.Describe("grace_s", {"How long an interrupt waits before escalating to a kill."});
     reader.Describe("background_max_runtime_s",
-                    {"Default deadline for background requests. 0 = off.",
+                    {"Default max_runtime kill deadline for a request that passes none, sync "
+                     "or async. 0 = off.",
                      config::ApplyPolicy::kLive});
     reader.Describe("rlimit_cpu_s", {"RLIMIT_CPU backstop for the interpreter. 0 = off."});
     reader.Describe("max_output_bytes", {"Bounds the persisted result text per request."});
