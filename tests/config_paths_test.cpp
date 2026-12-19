@@ -135,3 +135,18 @@ TEST_CASE("HOME unset still throws when nothing else answers", "[config_paths][i
     ScopedEnv home("HOME", nullptr);
     CHECK_THROWS_AS(ConfigDir(), std::runtime_error);
 }
+
+TEST_CASE("HOME unset names the directory that could not be resolved",
+          "[config_paths][regression]") {
+    // DataDir() reported "cannot resolve config directory".
+    ScopedEnv override_dir("MINIMAL_DATA_DIR", nullptr);
+    ScopedEnv xdg("XDG_DATA_HOME", nullptr);
+    ScopedEnv home("HOME", nullptr);
+    std::string message;
+    try {
+        (void)DataDir();
+    } catch (const std::runtime_error& error) {
+        message = error.what();
+    }
+    CHECK(message == "cannot resolve data directory: $HOME is unset");
+}

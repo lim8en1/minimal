@@ -4,13 +4,15 @@
 #include "minimal/common/logger.hpp"
 
 #include <stdexcept>
+#include <string>
 
 namespace minimal::common {
 namespace {
 
-std::filesystem::path HomeOrThrow() {
+// `what` names the directory being resolved: DataDir() lands here too.
+std::filesystem::path HomeOrThrow(const char* what) {
     if (auto home = LookupEnv("HOME")) return *home;
-    throw std::runtime_error("cannot resolve config directory: $HOME is unset");
+    throw std::runtime_error(std::string("cannot resolve ") + what + " directory: $HOME is unset");
 }
 
 // A directory named by an env var must be ABSOLUTE, whichever var it is: a
@@ -36,9 +38,10 @@ std::optional<std::filesystem::path> AbsoluteOrWarn(const char* env_name, const 
 // XDG_CONFIG_HOME with $HOME unset (a systemd unit with no User=, a scratch
 // container, a test that clears HOME) threw "$HOME is unset" even though XDG had
 // fully answered the question -- and main() calls ConfigDir() outside any try.
-std::filesystem::path XdgDirOr(const char* env_name, const std::filesystem::path& home_suffix) {
+std::filesystem::path XdgDirOr(const char* env_name, const std::filesystem::path& home_suffix,
+                               const char* what) {
     if (auto dir = AbsoluteOrWarn(env_name, "the XDG spec requires an absolute path")) return *dir;
-    return HomeOrThrow() / home_suffix;
+    return HomeOrThrow(what) / home_suffix;
 }
 
 // The MINIMAL_* escape hatches get the same absolute-path rule as XDG, for the
@@ -57,7 +60,7 @@ std::filesystem::path ConfigDir() {
     if (auto override_dir = AbsoluteOrWarn("MINIMAL_CONFIG_DIR", kOverrideMustBeAbsolute)) {
         return *override_dir;
     }
-    return XdgDirOr("XDG_CONFIG_HOME", ".config") / "minimal";
+    return XdgDirOr("XDG_CONFIG_HOME", ".config", "config") / "minimal";
 }
 
 std::filesystem::path DataDir() {
@@ -67,7 +70,7 @@ std::filesystem::path DataDir() {
     if (auto override_dir = AbsoluteOrWarn("MINIMAL_DATA_DIR", kOverrideMustBeAbsolute)) {
         return *override_dir;
     }
-    return XdgDirOr("XDG_DATA_HOME", std::filesystem::path(".local") / "share") / "minimal";
+    return XdgDirOr("XDG_DATA_HOME", std::filesystem::path(".local") / "share", "data") / "minimal";
 }
 
 }  // namespace minimal::common
