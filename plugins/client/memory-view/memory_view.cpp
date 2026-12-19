@@ -270,6 +270,9 @@ void MemoryFeed::Refresh() {
     const std::string session = focus_ != nullptr ? focus_->FocusedSessionId() : std::string();
     {
         std::lock_guard<std::mutex> lock(mu_);
+        // Another session's entries are not this one's, even for the moment
+        // its answer takes.
+        if (session != session_id_) listing_.reset();
         session_id_ = session;
         if (!listing_) status_ = "loading";
         ++generation_;
@@ -334,7 +337,9 @@ void MemoryFeed::FetchList(const std::string& session_id) {
             status_.clear();
         } else {
             // No answer: the server-side memory plugin is disabled or absent.
-            // Say so rather than showing an empty, healthy list.
+            // Say so rather than showing an empty, healthy list -- or the
+            // last one, which may be another session's.
+            listing_.reset();
             status_ = "memory plugin unavailable";
         }
         ++generation_;
