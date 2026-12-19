@@ -106,7 +106,7 @@ public:
     // report a wheel event per scroll tick and macOS trackpad momentum
     // floods that to dozens per frame; ungated, a single flick burned
     // through the transcript faster than it could be read. Events arriving
-    // within kWheelGateMs of the last APPLIED step are dropped (not
+    // within kWheelGate (policy.hpp) of the last APPLIED step are dropped (not
     // queued): the gate bounds the top scroll speed, and a fast flick still
     // lands because FTXUI delivers one event per frame-loop iteration, most
     // of which pass the gate at rendering pace. A tick also retires the row
@@ -135,10 +135,6 @@ public:
         return scroll_from_bottom_lines_ > 0 || focused_row_.has_value();
     }
 
-    // Content arrived below the viewport since the reader last was at the
-    // bottom -- the "new output below" hint's signal once the turn that
-    // produced it has ended (a post-turn refresh landing rows, say).
-    // Cleared by returning to the bottom.
     // Whether screen row `y` is inside the viewport as last laid out. Click
     // hit-tests and wheel routing gate on it: rows scrolled out of view keep
     // their last boxes, which can overlap the panels and editor below.
@@ -147,6 +143,10 @@ public:
                y < scroll_state_->viewport_top_screen + scroll_state_->viewport_height;
     }
 
+    // Content arrived below the viewport since the reader last was at the
+    // bottom -- the "new output below" hint's signal once the turn that
+    // produced it has ended (a post-turn refresh landing rows, say).
+    // Cleared by returning to the bottom.
     bool HasUnseenBelow() const { return unseen_below_ && IsScrolledAway(); }
 
     // chat.toggle_timestamps: per-row clock display, layout-level (drawn by

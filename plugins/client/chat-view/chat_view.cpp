@@ -118,7 +118,7 @@ bool IsCompact(ChatRowKind kind) {
 }
 
 // Wheel gate and step, and the keyboard step before the first layout pass:
-// kWheelGate, kWheelLinesPerTick, kFallbackViewportLines (client/policy.hpp).
+// kWheelGate, kWheelLinesPerTick, kFallbackViewportLines (chat-view/policy.hpp).
 // The gate bounds the RATE; the step bounds the DISTANCE per accepted event.
 
 }  // namespace
