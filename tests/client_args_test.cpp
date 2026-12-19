@@ -460,3 +460,45 @@ TEST_CASE("output-format result is a turn format", "[client_args][result]") {
     }
 }
 
+
+TEST_CASE("the last -p wins whole, command included", "[client_args]") {
+    // `-p /help -p hello` kept the /help command beside the new prompt, and
+    // headless ran the command first: the prompt was dropped.
+    const auto parsed = Parse({"-p", "/help", "-p", "hello"});
+    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+    CHECK(parsed.headless.prompt == "hello");
+    CHECK_FALSE(parsed.headless.command.has_value());
+
+    const auto command = Parse({"-p", "hello", "-p", "/help"});
+    REQUIRE(command.action == ParsedArgs::Action::Headless);
+    REQUIRE(command.headless.command.has_value());
+    CHECK(command.headless.command->name == "help");
+}
+
+TEST_CASE("the last --output-format wins", "[client_args]") {
+    // Each format set its own flag and cleared none, so an earlier choice
+    // survived a later one: jsonl stayed on under a later text.
+    const auto text = Parse({"-p", "hi", "--output-format", "jsonl", "--output-format", "text"});
+    REQUIRE(text.action == ParsedArgs::Action::Headless);
+    CHECK_FALSE(text.headless.jsonl);
+    CHECK_FALSE(text.headless.result_only);
+
+    const auto result =
+        Parse({"-p", "hi", "--output-format", "jsonl", "--output-format", "result"});
+    REQUIRE(result.action == ParsedArgs::Action::Headless);
+    CHECK(result.headless.result_only);
+    CHECK_FALSE(result.headless.jsonl);
+
+    const auto listing = Parse(
+        {"--list-sessions", "--output-format", "json", "--output-format", "text"});
+    REQUIRE(listing.action == ParsedArgs::Action::ListSessions);
+    CHECK_FALSE(listing.headless.list_json);
+}
+
+TEST_CASE("listing-only and run-only flags are refused on the other action",
+          "[client_args][list]") {
+    CHECK(Parse({"-p", "hi", "--all-dirs"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"--all-dirs"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"--list-sessions", "--dangerously-bypass"}).action ==
+          ParsedArgs::Action::Error);
+}
