@@ -2171,6 +2171,27 @@ TEST_CASE("MakeMentionSuggestor: a bare @ queries the root listing, and tabs "
     CHECK((*a_answer)[0] == "src/");
 }
 
+TEST_CASE("MakeMentionSuggestor: no project root answers empty instead of waiting forever",
+          "[app_state][mention]") {
+    // A sessionless tab with no project root returned "still in flight"
+    // without ever asking anything: the editor's query never completed and
+    // the redraw pump posted a frame every tick while the caret sat in the
+    // @-token.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("rootless"));
+    app.SetFocusedTab(tab);
+
+    minimal::client::MentionQuerySlots slots;
+    auto suggest = minimal::client::MakeMentionSuggestor(
+        &app, slots, [](const std::string&) { return std::string(); });
+    const auto answer = suggest("src");
+    REQUIRE(answer.has_value());
+    CHECK(answer->empty());
+}
+
 TEST_CASE("TabActivityFeed: a new snapshot only when something in it changed",
           "[app_state][tab_activity]") {
     ClientFixture fixture;
