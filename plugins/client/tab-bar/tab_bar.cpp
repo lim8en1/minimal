@@ -198,8 +198,11 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     // The name cap follows the room there is: a flat 16 columns cut names
     // short on a wide terminal with two tabs. An even share of the width
     // (less the label's own chrome), clamped -- the overflow window below
-    // still handles "too many tabs" either way.
-    const int per_tab = Terminal::Size().dimx / static_cast<int>(tabs.size()) - 10;
+    // still handles "too many tabs" either way. A filter that matches no tab
+    // still draws the bar (the badge): at least one share, never a divide
+    // by zero.
+    const int shares = std::max(static_cast<int>(tabs.size()), 1);
+    const int per_tab = Terminal::Size().dimx / shares - 10;
     const auto name_cap = static_cast<std::size_t>(std::clamp(per_tab, 12, 32));
     std::size_t focused_index = 0;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
