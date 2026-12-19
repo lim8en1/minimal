@@ -133,8 +133,8 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     }
     // Each subject gets ONE winner. Combination: any deny -> deny; any ask ->
     // ask; allow only when the allow path is open (the whole subject for
-    // unstaged tools, every stage for staged ones). The whole line of a
-    // compound command still counts for ask/deny -- rules like `* | sh` are
+    // unstaged tools, every stage for staged ones). The whole command line
+    // still counts for ask/deny -- rules like `* | sh` are
     // written against it -- but never vouches for allow.
     std::optional<PermissionMode> restrictive;
     std::string restrictive_why;
@@ -173,7 +173,11 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
         }
     } else {
         for (const auto& stage : subjects.stages) judge(stage, /*can_allow=*/true);
-        if (subjects.whole && subjects.stages.size() > 1) judge(*subjects.whole, false);
+        // The whole line is judged even for ONE stage: a stage drops the
+        // command's env prefix and leading reserved word (`FOO=1 ls /` stages
+        // as `ls /`), so `deny: ["FOO=1 *"]` or `["time *"]` can only ever
+        // match the line.
+        if (subjects.whole) judge(*subjects.whole, false);
         if (subjects.stages.size() > 1) allow_why = "every command matches an allow pattern";
     }
     // Restrictive-only spellings: ask/deny rules match them, allow rules
