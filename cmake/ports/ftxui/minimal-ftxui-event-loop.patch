@@ -1,5 +1,5 @@
 diff --git a/src/ftxui/component/app.cpp b/src/ftxui/component/app.cpp
-index 238e123..a1e768e 100644
+index 238e123..4401a98 100644
 --- a/src/ftxui/component/app.cpp
 +++ b/src/ftxui/component/app.cpp
 @@ -262,6 +262,15 @@ struct App::Internal {
@@ -55,7 +55,7 @@ index 238e123..a1e768e 100644
    // During shutdown, wait for all of the replies.
    if (is_stdin_a_tty_ && is_stdout_a_tty_) {
      auto closing_receiver =
-@@ -920,6 +952,48 @@ void App::Internal::RunOnce(const Component& component) {
+@@ -920,6 +952,57 @@ void App::Internal::RunOnce(const Component& component) {
  }
  
  void App::Internal::RunOnceBlocking(Component component) {
@@ -73,9 +73,15 @@ index 238e123..a1e768e 100644
 +  //   - a partial escape sequence caps the wait, so multi-key input (alt,
 +  //     arrows, bracketed paste) resolves promptly via the parser's Timeout;
 +  //   - EOF on the terminal fd caps the wait -- poll would otherwise return
-+  //     immediately forever and spin.
++  //     immediately forever and spin;
++  //   - a missing wakeup pipe (pipe() failed in Install, e.g. fd exhaustion)
++  //     caps the wait too -- nothing would interrupt the poll for a task
++  //     posted from another thread, so repaints would stall until a key.
 +  // Upstream's contract ("wait for at least one task to execute") is
 +  // preserved: return as soon as RunOnce has executed at least one task.
++
++  // Upper bound on a wait whose end no fd signals (see the caps above).
++  constexpr int kCappedWaitMs = 50;
 +  while (!HasQuitted()) {
 +    const size_t executed_task = task_runner.ExecutedTasks();
 +    auto wait = task_runner.NextWait();
@@ -87,8 +93,11 @@ index 238e123..a1e768e 100644
 +        timeout_ms = 0;
 +      }
 +    }
-+    if (input_eof_ || terminal_input_parser.has_pending()) {
-+      timeout_ms = (timeout_ms < 0 || timeout_ms > 50) ? 50 : timeout_ms;
++    if (input_eof_ || terminal_input_parser.has_pending() ||
++        wakeup_pipe_[0] == -1) {
++      timeout_ms = (timeout_ms < 0 || timeout_ms > kCappedWaitMs)
++                       ? kCappedWaitMs
++                       : timeout_ms;
 +    }
 +    struct pollfd fds[2] = {
 +        {tty_fd_, POLLIN, 0},
@@ -104,7 +113,7 @@ index 238e123..a1e768e 100644
    // Set FPS to 60 at most.
    const auto time_per_frame = std::chrono::microseconds(16666);  // 1s / 60fps
  
-@@ -939,6 +1013,7 @@ void App::Internal::RunOnceBlocking(Component component) {
+@@ -939,6 +1022,7 @@ void App::Internal::RunOnceBlocking(Component component) {
        std::this_thread::sleep_for(sleep_duration);
      }
    }
@@ -112,7 +121,7 @@ index 238e123..a1e768e 100644
  }
  
  void App::Internal::HandleTask(Component component, Task& task) {
-@@ -1011,6 +1086,11 @@ void App::Internal::HandleTask(Component component, Task& task) {
+@@ -1011,6 +1095,11 @@ void App::Internal::HandleTask(Component component, Task& task) {
  
      // Handle Animation
      if constexpr (std::is_same_v<T, AnimationTask>) {
@@ -124,7 +133,7 @@ index 238e123..a1e768e 100644
        if (!animation_requested_) {
          return;
        }
-@@ -1503,6 +1583,15 @@ size_t App::Internal::FetchTerminalEvents() {
+@@ -1503,6 +1592,15 @@ size_t App::Internal::FetchTerminalEvents() {
    }
    return (size_t)l;
  #else  // POSIX (Linux & Mac)
@@ -140,7 +149,7 @@ index 238e123..a1e768e 100644
    struct pollfd pfd = {tty_fd_, POLLIN, 0};
    const int poll_result = poll(&pfd, 1, 0);
    if (poll_result <= 0) {
-@@ -1518,6 +1607,11 @@ size_t App::Internal::FetchTerminalEvents() {
+@@ -1518,6 +1616,11 @@ size_t App::Internal::FetchTerminalEvents() {
    std::array<char, 128> out{};
    const ssize_t l = read(tty_fd_, out.data(), out.size());
    if (l <= 0) {
@@ -152,7 +161,7 @@ index 238e123..a1e768e 100644
      return 0;
    }
  
-@@ -1530,12 +1624,18 @@ size_t App::Internal::FetchTerminalEvents() {
+@@ -1530,12 +1633,18 @@ size_t App::Internal::FetchTerminalEvents() {
  }
  
  void App::Internal::PostAnimationTask() {
@@ -176,7 +185,7 @@ index 238e123..a1e768e 100644
  }
  
  App::App(std::unique_ptr<Internal> internal, int dimx, int dimy)
-@@ -1643,6 +1743,15 @@ void App::Post(Task task) {
+@@ -1643,6 +1752,15 @@ void App::Post(Task task) {
        std::get<Closure>(task)();
      }
    });
@@ -192,7 +201,7 @@ index 238e123..a1e768e 100644
  }
  
  void App::PostEvent(Event event) {
-@@ -1673,6 +1782,10 @@ void App::RequestAnimationFrame() {
+@@ -1673,6 +1791,10 @@ void App::RequestAnimationFrame() {
    if (now - internal_->previous_animation_time_ >= time_histeresis) {
      internal_->previous_animation_time_ = now;
    }
