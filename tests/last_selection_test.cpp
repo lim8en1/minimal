@@ -1,6 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
+
+#include <unistd.h>
 
 #include "minimal/client/last_selection.hpp"
 #include "temp_dir.hpp"
@@ -52,4 +57,35 @@ TEST_CASE("last selection: a broken file reads as empty and is replaced", "[last
     CHECK(store.For("/repo").agent.empty());
     store.Record("/repo", std::string("plan"), std::nullopt);
     CHECK(store.For("/repo").agent == "plan");
+}
+
+TEST_CASE("last selection: a file that cannot be read is never rewritten",
+          "[last_selection]") {
+    // ReadDoc treated an unreadable file as empty, so the next Record wrote a
+    // document holding only the new pick: every other project's was gone.
+    // root bypasses POSIX read permissions, which would make this pass
+    // whatever the code does.
+    if (::geteuid() == 0) {
+        WARN("skipped: running as root, which bypasses POSIX read permissions");
+        return;
+    }
+    minimal::testing::TempDir dir;
+    const auto file = dir.path() / "last_selection.json";
+    const LastSelectionStore store(file);
+    store.Record("/repo/a", std::string("plan"), std::string("local/qwen4"));
+    std::string before;
+    {
+        std::ifstream in(file);
+        before.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+
+    std::filesystem::permissions(file, std::filesystem::perms::none);
+    store.Record("/repo/b", std::string("build"), std::nullopt);
+    store.Forget("/repo/a", /*agent=*/true, /*model=*/true);
+    std::filesystem::permissions(
+        file, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+
+    std::ifstream in(file);
+    const std::string after{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK(after == before);
 }
