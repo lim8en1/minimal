@@ -1169,6 +1169,32 @@ private:
 
 }  // namespace
 
+TEST_CASE("a stream attaching to a terminating session is refused, not left silent",
+          "[session_service][S5]") {
+    // The session is still findable but already torn down -- the state a
+    // Terminate racing the attach leaves. Its broadcaster is closed, so the
+    // subscription comes back closed: the stream must end NOT_FOUND rather
+    // than sit open delivering nothing. (The race itself has no seam to hold
+    // open; this pins what the attach-time check answers.)
+    ServiceFixture fixture;
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    session->Terminate();
+    REQUIRE(fixture.sessions->Find(session_id) == session);
+
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + 5s);
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "hi")));
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+    }
+    CHECK(stream->Finish().error_code() == grpc::StatusCode::NOT_FOUND);
+}
+
 TEST_CASE("a stream whose attach fails leaves the session alone", "[session_service][S5]") {
     // The failure handler terminates only a stream's SOLE subscription, and a
     // failed attach used to count as one: the session -- its other clients,
