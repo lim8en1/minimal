@@ -54,6 +54,9 @@ struct Frame {
     FormRow owner;           // the row it was opened from: its schema and path
     int index = -1;          // a list item's index; -1: a new one
     std::string key;         // a map entry's name ("" new) / a node's member
+    // The first level of a JSON field: its draft IS the field's value. Not
+    // told by an empty `key` -- "" is a valid member name.
+    bool whole_value = false;
     json draft;
     std::string crumb;       // this level's part of the title
 };
@@ -198,6 +201,7 @@ private:
             frame.crumb = row.add_item ? "(new)" : row.item_key;
         } else {
             frame.kind = FrameKind::kNode;
+            frame.whole_value = true;
         }
         frame.owner = top_row_;
         frame.draft = frame.kind == FrameKind::kNode ? row.value : ItemDraft(row);
@@ -253,7 +257,7 @@ private:
             case FrameKind::kMapEntry:
                 return MapWithEntry(parent, frame.key, frame.draft, error);
             case FrameKind::kNode:
-                if (frame.key.empty()) {   // the field's own value
+                if (frame.whole_value) {
                     parent = frame.draft;
                     return true;
                 }
