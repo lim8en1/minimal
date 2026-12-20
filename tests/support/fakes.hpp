@@ -45,11 +45,19 @@ public:
         std::optional<llm::LlmError> error;
         std::vector<llm::StreamEvent> events;  // emitted through the sink first
         std::function<void()> during;          // run on the calling thread, before events
+        // On a sink abort, return `response`'s content (stop reason
+        // Cancelled), as a real provider returns what streamed so far;
+        // otherwise an empty response.
+        bool partial_on_abort = false;
     };
 
     void PushResponse(llm::ChatResponse response, std::vector<llm::StreamEvent> events = {}) {
         std::lock_guard<std::mutex> lock(mu_);
         steps_.push_back(Step{std::move(response), std::nullopt, std::move(events)});
+    }
+    void PushPartialOnAbort(llm::ChatResponse response, std::vector<llm::StreamEvent> events) {
+        std::lock_guard<std::mutex> lock(mu_);
+        steps_.push_back(Step{std::move(response), std::nullopt, std::move(events), {}, true});
     }
     void PushResponseDuring(llm::ChatResponse response, std::function<void()> during) {
         std::lock_guard<std::mutex> lock(mu_);
@@ -104,6 +112,7 @@ public:
                 // Sink asked to abort: mirror a real provider, which returns a
                 // partial response rather than throwing.
                 llm::ChatResponse cancelled;
+                if (step.partial_on_abort && step.response) cancelled = *step.response;
                 cancelled.stop_reason = llm::StopReason::Cancelled;
                 return cancelled;
             }

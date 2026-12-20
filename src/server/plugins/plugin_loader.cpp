@@ -276,6 +276,11 @@ void PluginLoader::BuildTargets() {
               [](const agent::TurnGateRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.CountOwnedBy(plugin), "prompt gate");
               });
+    AddTarget(targets_, "minimal_plugin_register_stream_guards", "stream guard",
+              registries_.stream_guards,
+              [](const agent::StreamGuardRegistry& registry, const std::string& plugin) {
+                  return Repeat(registry.CountOwnedBy(plugin), "response guard");
+              });
     AddTarget(targets_, "minimal_plugin_register_mention_resolver", "mention", registries_.mention_resolvers,
               [](const agent::MentionResolverRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.OwnedBy(plugin) ? 1 : 0, "@-mention resolver");

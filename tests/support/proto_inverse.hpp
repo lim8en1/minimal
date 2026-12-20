@@ -23,6 +23,7 @@ inline llm::StopReason FromProto(v1::StopReason value) {
         case v1::STOP_REASON_CANCELLED:      return llm::StopReason::Cancelled;
         case v1::STOP_REASON_PAUSED:         return llm::StopReason::Paused;
         case v1::STOP_REASON_REJECTED:       return llm::StopReason::Rejected;
+        case v1::STOP_REASON_GUARDED:        return llm::StopReason::Guarded;
         default:                             return llm::StopReason::Unknown;
     }
 }

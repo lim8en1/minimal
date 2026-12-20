@@ -19,6 +19,7 @@
 #include "minimal/agent/agent_loop.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
+#include "minimal/agent/stream_guard.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -897,6 +898,107 @@ TEST_CASE("max_tokens is surfaced, not collapsed into end_turn", "[agent_loop][i
     CHECK(result.stop_reason == llm::StopReason::MaxTokens);
     CHECK(result.stop_reason != llm::StopReason::EndTurn);
     CHECK(h.provider.call_count() == 1);  // does not loop on a truncated turn
+}
+
+namespace {
+
+// A response streamed as `cycles` repeats of one looping block, in small
+// deltas the way a provider sends them.
+std::vector<llm::StreamEvent> LoopingStream(int cycles) {
+    const std::string block = "Let me issue the call.\n\nLet me run.\n\nLet me do it.\n\n";
+    std::vector<llm::StreamEvent> events{llm::StreamEvent{llm::MessageStartEvent{"m-1", "m"}}};
+    for (int i = 0; i < cycles; ++i) {
+        for (std::size_t at = 0; at < block.size(); at += 8) {
+            events.emplace_back(llm::TextDeltaEvent{0, block.substr(at, 8)});
+        }
+    }
+    return events;
+}
+
+std::size_t TextDeltasSeen(const std::vector<llm::StreamEvent>& events) {
+    return static_cast<std::size_t>(std::count_if(events.begin(), events.end(), [](const auto& e) {
+        return std::holds_alternative<llm::TextDeltaEvent>(e);
+    }));
+}
+
+}  // namespace
+
+// Stops once it has seen `after` text deltas; trims the cut block to "kept".
+class CountingGuard final : public agent::StreamGuardFactory {
+public:
+    explicit CountingGuard(int after, bool throws = false) : after_(after), throws_(throws) {}
+    std::unique_ptr<agent::StreamGuard> Begin(const agent::StreamGuardRequest&) override {
+        ++begun;
+        struct Guard final : agent::StreamGuard {
+            int left;
+            bool throws;
+            std::optional<agent::StreamStop> OnDelta(agent::StreamChannel channel,
+                                                     std::string_view) override {
+                if (throws) throw std::runtime_error("broken guard");
+                if (channel != agent::StreamChannel::kText || --left > 0) return std::nullopt;
+                return agent::StreamStop{"looping", [](std::string& text) { text = "kept"; }};
+            }
+        };
+        auto guard = std::make_unique<Guard>();
+        guard->left = after_;
+        guard->throws = throws_;
+        return guard;
+    }
+    int begun = 0;
+
+private:
+    int after_;
+    bool throws_;
+};
+
+TEST_CASE("a stream guard's stop cuts the response off and ends the turn Guarded",
+          "[agent_loop][stream_guard]") {
+    Harness h;
+    const auto stream = LoopingStream(50);
+    llm::ChatResponse partial = TextResponse("thinking it over");
+    partial.content.front() = llm::ThinkingBlock{"thinking it over", std::string("sig")};
+    partial.content.push_back(llm::TextBlock{"the loop so far"});
+    h.provider.PushPartialOnAbort(std::move(partial), stream);
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.SetAttribution("looper");
+    auto factory = std::make_shared<CountingGuard>(10);
+    guards.Register(factory);
+    guards.ClearAttribution();
+    agent::LoopConfig config;
+    config.stream_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("do it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK(result.guard_stop == std::optional<std::string>("'looper': looping"));
+    CHECK(h.provider.call_count() == 1);   // not retried: it would go wrong again
+    CHECK(factory->begun == 1);
+    // The tripping delta and everything after it never reached the client.
+    CHECK(TextDeltasSeen(h.seen_events) == 9);
+    // Stored with the guard's trim on the text block only; the thinking
+    // block it did not touch keeps its signature.
+    const auto& stored = h.store.messages.back();
+    REQUIRE(stored.content.size() == 2);
+    const auto& thinking = std::get<llm::ThinkingBlock>(stored.content[0]);
+    CHECK(thinking.signature == std::optional<std::string>("sig"));
+    CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "kept");
+}
+
+TEST_CASE("a throwing stream guard fails open", "[agent_loop][stream_guard]") {
+    Harness h;
+    const auto stream = LoopingStream(5);
+    h.provider.PushResponse(TextResponse("the whole loop"), stream);
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.Register(std::make_shared<CountingGuard>(1, /*throws=*/true));
+    agent::LoopConfig config;
+    config.stream_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("do it"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(TextDeltasSeen(h.seen_events) == TextDeltasSeen(stream));
 }
 
 TEST_CASE("cancellation stops the loop and keeps what completed", "[agent_loop][cancel]") {

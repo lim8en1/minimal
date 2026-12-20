@@ -1563,6 +1563,18 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     // which wedges the client's Finish() (the drain-before-Finish deadlock § A
     // records, from the server side). Bookkeeping events ride BEFORE the
     // terminator, never after.
+    // The stop reason alone reads as a failure with no reason: say what
+    // happened, ahead of the terminator like every other bookkeeping event.
+    try {
+        if (result.stop_reason == llm::StopReason::Guarded) {
+            EmitOrWarn(SessionEvent{SessionError{
+                           "the response was cut off and the turn stopped by stream guard " +
+                           result.guard_stop.value_or(std::string("(no reason given)"))}},
+                       "stream guard notice");
+        }
+    } catch (...) {
+        logger_.warn("session {}: emitting the stream guard notice failed", params_.session_id);
+    }
     try {
         if (!vetoed) EmitDefaultNameIfComputed(default_name_candidate);
     } catch (...) {

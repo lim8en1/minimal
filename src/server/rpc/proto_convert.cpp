@@ -44,6 +44,7 @@ v1::StopReason ToProto(llm::StopReason value) {
         case llm::StopReason::Cancelled:     return v1::STOP_REASON_CANCELLED;
         case llm::StopReason::Paused:        return v1::STOP_REASON_PAUSED;
         case llm::StopReason::Rejected:      return v1::STOP_REASON_REJECTED;
+        case llm::StopReason::Guarded:       return v1::STOP_REASON_GUARDED;
         case llm::StopReason::Unknown:       return v1::STOP_REASON_UNSPECIFIED;
     }
     return v1::STOP_REASON_UNSPECIFIED;

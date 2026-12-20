@@ -112,6 +112,7 @@ inline const char* StopReasonName(llm::StopReason reason) {
         case llm::StopReason::Cancelled: return "cancelled";
         case llm::StopReason::Paused: return "paused";
         case llm::StopReason::Rejected: return "rejected";
+        case llm::StopReason::Guarded: return "guarded";
         case llm::StopReason::Unknown: return "unknown";
     }
     return "unknown";

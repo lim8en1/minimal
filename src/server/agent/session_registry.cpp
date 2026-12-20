@@ -275,6 +275,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // SessionParams.
     if (loop_config.hooks == nullptr) loop_config.hooks = registries_.hooks;
     if (loop_config.turn_gates == nullptr) loop_config.turn_gates = registries_.turn_gates;
+    if (loop_config.stream_guards == nullptr) loop_config.stream_guards = registries_.stream_guards;
 
     auto provider = resolver_.Acquire(preset);
 

@@ -54,6 +54,11 @@ ChildResult ResultOf(const TurnResult& result) {
         return {true, "subagent reported that the task failed: " + *result.turn_failure};
     }
     if (result.turn_result) return {false, result.turn_result->dump()};
+    // Whatever text it left was cut off, not an answer.
+    if (result.stop_reason == llm::StopReason::Guarded) {
+        return {true, "subagent's response was cut off by stream guard " +
+                          result.guard_stop.value_or(std::string("(no reason given)"))};
+    }
     // A child that used its whole budget answered on a final round with tools
     // off (agent_loop.cpp); the loop clears narration that rode a call it
     // refused to run, so text here is that wrap-up report. It is delivered,

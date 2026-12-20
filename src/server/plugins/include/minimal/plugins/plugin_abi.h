@@ -41,6 +41,7 @@
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/context_contributor.hpp"
 #include "minimal/agent/turn_gate.hpp"
+#include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
@@ -370,6 +371,14 @@ void minimal_plugin_register_context_contributors(
 // See turn_gate.hpp for the full contract.
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,
                                         const minimal::plugins::PluginRegistrationContext&);
+
+// Additive: watchers fed every streamed text and thinking delta of every
+// provider request, which may cut the response off. A cut aborts the request
+// (no retry), keeps what the guard's trim leaves, and completes the turn with
+// StopReason::Guarded; a throwing guard fails open. See stream_guard.hpp for
+// the full contract.
+void minimal_plugin_register_stream_guards(minimal::agent::StreamGuardRegistry&,
+                                           const minimal::plugins::PluginRegistrationContext&);
 
 
 // Exclusive: one global choice. First registration wins; a second logs a
