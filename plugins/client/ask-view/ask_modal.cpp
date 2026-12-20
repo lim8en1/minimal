@@ -163,6 +163,23 @@ void Focus(const std::weak_ptr<ftxui::ComponentBase>& target) {
     if (const auto component = target.lock()) component->TakeFocus();
 }
 
+// Passes its child every event except a mouse event that is not a left press:
+// FTXUI's Radiobox takes focus when a pointer merely passes over a row, which
+// moved the keys (and the cursor) to whichever question the mouse rested on.
+// A CatchEvent cannot do this -- a handler returning false still forwards.
+class ClicksOnly final : public ftxui::ComponentBase {
+public:
+    explicit ClicksOnly(ftxui::Component child) { Add(std::move(child)); }
+
+    bool OnEvent(ftxui::Event event) override {
+        if (event.is_mouse() && (event.mouse().button != ftxui::Mouse::Left ||
+                                 event.mouse().motion != ftxui::Mouse::Pressed)) {
+            return false;
+        }
+        return ComponentBase::OnEvent(std::move(event));
+    }
+};
+
 // The digit a key event names, 1-9, or 0 for none.
 int DigitOf(const ftxui::Event& event) {
     if (!event.is_character()) return 0;
@@ -206,18 +223,15 @@ std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload) {
     return questions;
 }
 
-bool RadioRowSelected(bool touched, bool active, bool focused) {
-    return touched && (active || focused);
-}
-
-ftxui::Element WrappedOptionEntry(const ftxui::EntryState& s, const char* marker_on,
-                                  const char* marker_off, const std::string& description,
+ftxui::Element WrappedOptionEntry(const std::string& text_label, bool picked, bool cursor,
+                                  const char* marker_on, const char* marker_off,
+                                  const std::string& description,
                                   const ftxui::Decorator& selection,
-                                  const ftxui::Decorator& muted, bool touched) {
+                                  const ftxui::Decorator& muted) {
     using namespace ftxui;
-    Element marker = text(s.state ? marker_on : marker_off);
-    Element label = paragraph(s.label);
-    if (RadioRowSelected(touched, s.active, s.focused)) {
+    Element marker = text(picked ? marker_on : marker_off);
+    Element label = paragraph(text_label);
+    if (cursor) {
         label |= bold;
         label |= selection;
     }
@@ -313,10 +327,19 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             for (std::size_t j = 0; j < qs.entries.size(); ++j) qs.boxes.push_back(false);
             // One on_change per entry, callable from the digit keys too.
             auto toggled = std::make_shared<std::vector<std::function<void()>>>();
+            // Each row's own component: the cursor is the row that has focus,
+            // asked of the component itself. FTXUI's EntryState conflates it
+            // with Active() (the container's remembered child, true in every
+            // question, focused or not) and a stale mouse hover. Weak: the
+            // rows' closures would otherwise own their own components.
+            auto rows = std::make_shared<std::vector<std::weak_ptr<ftxui::ComponentBase>>>();
             Components boxes;
             for (std::size_t j = 0; j < qs.entries.size(); ++j) {
                 const bool is_other = other_allowed && static_cast<int>(j) == other_index;
-                toggled->push_back([state, i, j, is_other, other_allowed, sync_other] {
+                toggled->push_back([state, i, j, is_other, other_allowed, sync_other, rows] {
+                    // A toggle by digit or click moves the cursor to its row,
+                    // as space and Enter already do.
+                    Focus((*rows)[j]);
                     auto& q = state->qs[i];
                     if (!other_allowed) return;
                     // "Other" and real picks are mutually exclusive: the wire
@@ -333,13 +356,15 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 option_state.checked = Ref<bool>(&qs.boxes[j]);
                 const std::string description =
                     is_other ? "" : question.options[j].description;
-                option_state.transform = [description, selection, muted](const EntryState& s) {
-                    // A checkbox's picked-ness lives in its own marker.
-                    return WrappedOptionEntry(s, "▣ ", "☐ ", description, selection, muted,
-                                              /*touched=*/true);
+                option_state.transform = [description, selection, muted, rows,
+                                          j](const EntryState& s) {
+                    const auto row = (*rows)[j].lock();
+                    return WrappedOptionEntry(s.label, s.state, row && row->Focused(), "▣ ",
+                                              "☐ ", description, selection, muted);
                 };
                 option_state.on_change = (*toggled)[j];
                 boxes.push_back(Checkbox(std::move(option_state)));
+                rows->push_back(boxes.back());
             }
             list = CatchEvent(Container::Vertical(std::move(boxes)),
                               [state, i, toggled, advance](const Event& event) {
@@ -378,8 +403,17 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     s.index == other_index
                         ? ""
                         : state->questions[i].options[s.index].description;
-                return WrappedOptionEntry(s, "◉ ", "○ ", description, selection, muted,
-                                          state->qs[i].radio_touched);
+                // The pick needs a touch: FTXUI clamps the selected index
+                // from -1 to 0 at first render, which is not an answer.
+                const bool picked = s.state && state->qs[i].radio_touched;
+                // `active` is the row the keys act on, but FTXUI sets it in
+                // every list, focused or not: only the focused question has
+                // a cursor. (`focused` is not used: a click moves it apart
+                // from `active` -- see the mouse handling below.)
+                const auto list = state->qs[i].list.lock();
+                const bool cursor = s.active && list && list->Focused();
+                return WrappedOptionEntry(s.label, picked, cursor, "◉ ", "○ ", description,
+                                          selection, muted);
             };
             auto radio = Radiobox(std::move(radio_state));
             // Commit the highlighted row. FTXUI fires on_change only when the
@@ -402,17 +436,18 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             const int rows = static_cast<int>(qs.entries.size());
             list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move, advance,
                                       sync_other](Event event) {
-                if (event.is_mouse()) {
+                if (event.is_mouse()) {   // a left press: ClicksOnly drops the rest
+                    if (!radio->OnEvent(event)) return false;
                     // A left press on a row picks it -- even the row FTXUI's
                     // clamp already "selected", which fires no on_change.
-                    const bool press = event.mouse().button == Mouse::Left &&
-                                       event.mouse().motion == Mouse::Pressed;
-                    const bool handled = radio->OnEvent(event);
-                    if (handled && press) {
-                        state->qs[i].radio_touched = true;
-                        sync_other();
-                    }
-                    return handled;
+                    state->qs[i].radio_touched = true;
+                    // FTXUI's click moves the pick but not the row the keys
+                    // act on: walk that row to the click, or the next Enter
+                    // re-picks the old row.
+                    for (int k = 0; k < rows; ++k) radio->OnEvent(Event::ArrowUp);
+                    for (int k = 0; k < state->qs[i].radio; ++k) radio->OnEvent(Event::ArrowDown);
+                    sync_other();
+                    return true;
                 }
                 if (event == Event::Tab) {   // skip ahead without picking
                     advance(i);
@@ -459,7 +494,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
 
     const std::string title =
         state->asker.empty() ? std::string("the assistant asks") : state->asker + " asks";
-    auto body = Renderer(all, [all, state, &theme, &widgets, title, count] {
+    auto body = Renderer(Make<ClicksOnly>(all), [all, state, &theme, &widgets, title, count] {
         Elements rows;
         rows.push_back(text(title) | bold | color(theme.ColorFor("attention")));
         const auto name_of = [count](int i, const AskQuestion& question) {
