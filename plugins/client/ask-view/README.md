@@ -22,6 +22,11 @@ aliased `ask_user` keeps them):
 | Tab | Skip to the next question, leaving this one as it is; past the last (even a lone question's) the review list, which shows what goes unanswered |
 | Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
 
+The highlighted row is the cursor: exactly one, in the question that has the
+keys. A pick is its marker (◉, ▣), not the highlight. A left click picks or
+toggles a row and moves the cursor there; a pointer passing over the modal,
+or the wheel, changes nothing.
+
 In the review list, Enter submits and Esc returns to editing. Ctrl+C always
 reaches the host's turn-cancel.
 

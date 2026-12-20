@@ -437,12 +437,120 @@ TEST_CASE("ask prompt renderer: a payload that is not an ask request throws", "[
           nullptr);
 }
 
-TEST_CASE("RadioRowSelected: only a touched question styles its current row", "[ask_view]") {
-    using minimal::ask_view::RadioRowSelected;
-    CHECK_FALSE(RadioRowSelected(/*touched=*/false, /*active=*/true, /*focused=*/true));
-    CHECK(RadioRowSelected(true, true, false));
-    CHECK(RadioRowSelected(true, false, true));
-    CHECK_FALSE(RadioRowSelected(true, false, false));
+// --- the cursor ------------------------------------------------------------------
+
+namespace {
+
+// The frame's line carrying `needle`, escape codes and all.
+std::string LineOf(const std::string& frame, const std::string& needle) {
+    const auto at = frame.find(needle);
+    if (at == std::string::npos) return {};
+    const auto begin = frame.rfind('\n', at);
+    const auto end = frame.find('\n', at);
+    return frame.substr(begin == std::string::npos ? 0 : begin + 1,
+                        end == std::string::npos ? std::string::npos
+                                                 : end - (begin == std::string::npos ? 0 : begin + 1));
+}
+
+// The cursor row is the one option label drawn bold.
+bool Cursor(const std::string& frame, const std::string& label) {
+    return LineOf(frame, label).find("\x1B[1m") != std::string::npos;
+}
+
+int CursorCount(const std::string& frame, const std::vector<std::string>& labels) {
+    int n = 0;
+    for (const auto& label : labels) n += Cursor(frame, label) ? 1 : 0;
+    return n;
+}
+
+ftx::Event Pointer(ftx::Mouse::Button button, ftx::Mouse::Motion motion, int x, int y) {
+    ftx::Mouse mouse;
+    mouse.button = button;
+    mouse.motion = motion;
+    mouse.x = x;
+    mouse.y = y;
+    return ftx::Event::Mouse("", mouse);
+}
+
+}  // namespace
+
+TEST_CASE("ask modal: exactly one cursor, in the focused question -- untouched or not",
+          "[ask_view]") {
+    // Regression: a list kept its highlighted row after focus left it (two
+    // bars on screen), and an untouched single-pick question drew no cursor
+    // at all, so the keys acted on a row nobody could see.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "colour?", {"red", "green", "blue"}),
+                               Q("B", "size?", {"small", "large"}),
+                               Q("C", "zones?", {"zA", "zB"}, /*multiple=*/true)},
+                              "", theme, minimal_test::CoreWidgetKit(), replies.sink());
+    const std::vector<std::string> labels = {"1. red", "2. green", "3. blue", "1. small",
+                                             "2. large", "1. zA", "2. zB"};
+    auto frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "1. red"));
+    CHECK(CursorCount(frame, labels) == 1);
+    // The clamp's row 0 is the cursor, not a pick.
+    CHECK(frame.find("◉") == std::string::npos);
+
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // pick green, on to B
+    frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "1. small"));
+    CHECK(CursorCount(frame, labels) == 1);
+    CHECK(LineOf(frame, "2. green").find("◉") != std::string::npos);
+
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));   // on to the checkboxes
+    frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "1. zA"));
+    CHECK(CursorCount(frame, labels) == 1);
+
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // toggle zB: the cursor follows
+    frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "2. zB"));
+    CHECK(CursorCount(frame, labels) == 1);
+}
+
+TEST_CASE("ask modal: a passing pointer neither lights a row nor takes the keys",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "colour?", {"red", "green"}),
+                               Q("B", "size?", {"small", "large"})},
+                              "", theme, minimal_test::CoreWidgetKit(), replies.sink());
+    auto frame = RenderFrame(modal, 80, 40);
+    const int y = ScreenLineOf(frame, "2. large");
+    REQUIRE(y >= 0);
+    SendEvent(modal, Pointer(ftx::Mouse::None, ftx::Mouse::Moved, 10, y));
+    frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "1. red"));
+    CHECK(CursorCount(frame, {"1. red", "2. green", "1. small", "2. large"}) == 1);
+    // The keys are still question A's.
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    CHECK(Cursor(RenderFrame(modal, 80, 40), "1. small"));
+}
+
+TEST_CASE("ask modal: a click moves the cursor with the pick, so Enter keeps it",
+          "[ask_view]") {
+    // Regression: FTXUI's click moved the pick but not the row the keys act
+    // on -- two bars, and the next Enter re-picked the row the cursor had
+    // been on before the click.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "colour?", {"red", "green", "blue"}),
+                               Q("B", "size?", {"small", "large"})},
+                              "", theme, minimal_test::CoreWidgetKit(), replies.sink());
+    auto frame = RenderFrame(modal, 80, 40);
+    const int y = ScreenLineOf(frame, "3. blue");
+    REQUIRE(y >= 0);
+    REQUIRE(SendEvent(modal, Pointer(ftx::Mouse::Left, ftx::Mouse::Pressed, 10, y)));
+    frame = RenderFrame(modal, 80, 40);
+    CHECK(Cursor(frame, "3. blue"));
+    CHECK(CursorCount(frame, {"1. red", "2. green", "3. blue", "1. small", "2. large"}) == 1);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // keeps blue, on to B
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));      // B skipped -> review
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // submit
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"blue"}));
 }
 
 // --- the transcript row --------------------------------------------------------
