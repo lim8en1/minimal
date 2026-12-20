@@ -17,12 +17,34 @@
 #include "minimal/agent/tool_round.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/retry_policy.hpp"
+#include "minimal/agent/stream_guard.hpp"
 #include "tool_result_caps.hpp"
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::agent {
 namespace {
 
+// A response a stream guard cut off: it ends the turn as Guarded, and the
+// guard's trim rewrites the block it tripped in -- the newest block of that
+// channel, since the request was aborted the moment it tripped.
+void ApplyStreamStop(llm::ChatResponse& response, const StreamGuardSet::Stop& stop) {
+    response.stop_reason = llm::StopReason::Guarded;
+    if (!stop.stop.trim) return;
+    for (auto it = response.content.rbegin(); it != response.content.rend(); ++it) {
+        if (stop.channel == StreamChannel::kText) {
+            if (auto* text = std::get_if<llm::TextBlock>(&*it)) {
+                stop.stop.trim(text->text);
+                return;
+            }
+        } else if (auto* thinking = std::get_if<llm::ThinkingBlock>(&*it)) {
+            stop.stop.trim(thinking->text);
+            // The signature covered the text as streamed: an edited block
+            // replayed with it would be refused, so it is not replayed.
+            thinking->signature.reset();
+            return;
+        }
+    }
+}
 
 }  // namespace
 
@@ -312,8 +334,36 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
     bool overflow_recovered = false;
     for (int attempt = 0; attempt <= config_.max_retries; ++attempt) {
         try {
-            response = provider_.get().StreamComplete(chat_request, event_sink_);
+            // A fresh set per attempt: a retry is a fresh response.
+            StreamGuardSet guards =
+                config_.stream_guards != nullptr
+                    ? config_.stream_guards->Begin({session_.session_id, chat_request.model})
+                    : StreamGuardSet{};
+            std::optional<StreamGuardSet::Stop> stopped;
+            const auto guarded = [&](const llm::StreamEvent& event) {
+                const auto* text = std::get_if<llm::TextDeltaEvent>(&event);
+                const auto* thinking = std::get_if<llm::ThinkingDeltaEvent>(&event);
+                // Cut off: the provider still closes the open blocks so the
+                // client's view stays consistent, but no more text.
+                if (stopped) return text == nullptr && thinking == nullptr && event_sink_(event);
+                if (text != nullptr) {
+                    stopped = guards.OnDelta(StreamChannel::kText, text->text);
+                } else if (thinking != nullptr) {
+                    stopped = guards.OnDelta(StreamChannel::kThinking, thinking->text);
+                }
+                if (stopped) return false;   // abort the request
+                return event_sink_(event);
+            };
+            response = guards.empty() ? provider_.get().StreamComplete(chat_request, event_sink_)
+                                      : provider_.get().StreamComplete(chat_request, guarded);
             got_response = true;
+            if (stopped) {
+                // Not a retry: the same request goes wrong the same way.
+                ApplyStreamStop(response, *stopped);
+                result.guard_stop = "'" + stopped->plugin + "': " + stopped->stop.reason;
+                session_.logger.warn("session {}: response cut off by stream guard {}",
+                                     session_.session_id, *result.guard_stop);
+            }
             break;
         } catch (const llm::LlmError& error) {
             // The request did not fit the window (the estimate undercounted,

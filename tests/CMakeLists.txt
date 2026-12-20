@@ -56,6 +56,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     tool_executor_test.cpp
     permission_model_test.cpp
     agent_loop_test.cpp
+    repetition_guard_test.cpp
     http_client_test.cpp
     openai_request_test.cpp
     openai_response_test.cpp
@@ -85,6 +86,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/node/submit_result_tool.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/report_failure_tool.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/node/input_gate.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/repetition-guard/repetition_guard.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context/project_context.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief/permissions_brief.cpp"
     skills_plugin_test.cpp
@@ -517,6 +519,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search"
     "${CMAKE_SOURCE_DIR}/plugins/server/tool-ask"
     "${CMAKE_SOURCE_DIR}/plugins/server/session-titler"
+    "${CMAKE_SOURCE_DIR}/plugins/server/repetition-guard"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker"
     "${CMAKE_SOURCE_DIR}/plugins/server/memory"
     "${CMAKE_SOURCE_DIR}/plugins/client/cost-view"

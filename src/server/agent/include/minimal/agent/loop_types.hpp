@@ -46,6 +46,7 @@
 namespace minimal::agent {
 
 class TurnGateRegistry;
+class StreamGuardRegistry;
 
 // True on a thread while it runs a tool's execute(): a permission check
 // marshalled onto the session worker from there would deadlock (the worker
@@ -123,6 +124,9 @@ struct LoopConfig {
     // Plugin prompt vetoes (turn_gate.hpp). Borrowed, process-wide, wired by
     // the SessionRegistry funnel exactly like `hooks`; null = no gates.
     const TurnGateRegistry* turn_gates = nullptr;
+    // Plugin stream guards (stream_guard.hpp), wired like `turn_gates`; null =
+    // none.
+    const StreamGuardRegistry* stream_guards = nullptr;
 
     // S4: the compaction strategy, resolved ONCE in main.cpp by name
     // (memory.compaction_strategy) via CompactionStrategyRegistry and copied
@@ -383,6 +387,10 @@ struct TurnResult {
     // turn_failure), with the reason; EndTurn as well. Wire:
     // TurnCompletedEvent.result_failure.
     std::optional<std::string> turn_failure;
+    // Set when a stream guard cut the response off (StopReason::Guarded):
+    // "'<plugin>': <reason>", for the error the client sees and a subagent's
+    // parent.
+    std::optional<std::string> guard_stop;
 };
 
 // RESUME: the stored transcript, loaded without being re-appended -- the

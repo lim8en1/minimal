@@ -202,8 +202,9 @@ TEST_CASE("every bundled plugin's schema agrees with its own parser", "[config_s
         CHECK(error.find("no_such_field: unknown field") != std::string::npos);
     }
     // tools-fs, tools-search, tools-bash, tools-python, tools-web, memory,
-    // mcp, cost-tracker, session-titler, project-context, decision-advisor.
-    CHECK(described == 11);
+    // mcp, cost-tracker, session-titler, project-context, decision-advisor,
+    // repetition-guard.
+    CHECK(described == 12);
 }
 
 TEST_CASE("an object list records its item fields and a template; items read and fail by index",

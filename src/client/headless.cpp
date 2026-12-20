@@ -78,6 +78,7 @@ int ExitCodeFor(minimal::v1::StopReason stop_reason) {
             return kRejected;
         case minimal::v1::STOP_REASON_CONTENT_FILTER:
         case minimal::v1::STOP_REASON_REFUSAL:
+        case minimal::v1::STOP_REASON_GUARDED:
             return kModelError;
         default:
             return kOk;
