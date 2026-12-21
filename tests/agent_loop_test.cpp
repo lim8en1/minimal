@@ -1675,6 +1675,29 @@ TEST_CASE("estimate_zero_usage = false keeps the old zeroing behavior",
     CHECK_FALSE(result.usage_estimated);
     CHECK(result.last_usage.input_tokens == 0);
     CHECK(compactions == 0);   // occupancy stayed 0, below the trigger of 2
+    // No estimate, but the rounds still went unreported: not a whole bill.
+    CHECK_FALSE(result.turn_usage_fully_reported);
+}
+
+TEST_CASE("an all-zero round makes the turn's sum a lower bound with estimation off",
+          "[agent_loop][usage][invariant]") {
+    // The flag keys on what the backend reported, not on whether an estimate
+    // replaced it: otherwise one reported round plus one all-zero round
+    // priced as an exact figure whenever estimate_zero_usage was off.
+    Harness h;
+    h.AddTool("read");
+    llm::ChatResponse reported = ToolUseResponse("tu1", "read");
+    reported.usage = llm::Usage{1000, 10, 0, 0};
+    llm::ChatResponse zero = TextResponse("done");
+    zero.usage = llm::Usage{};
+    h.Build({}, agent::LoopConfig{.estimate_zero_usage = false});
+    h.provider.PushResponse(reported);
+    h.provider.PushResponse(zero);
+
+    const agent::TurnResult result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.turn_usage.input_tokens == 1000);
+    CHECK_FALSE(result.turn_usage_fully_reported);
 }
 
 TEST_CASE("every provider round reports its usage before the turn ends",
@@ -1815,7 +1838,10 @@ TEST_CASE("a turn that succeeds leaves nothing to take", "[agent_loop][usage]") 
     (void)h.loop->RunTurn(UserText("one"));
     CHECK_THROWS_AS(h.loop->RunTurn(UserText("two")), llm::LlmError);  // never taken
     (void)h.loop->RunTurn(UserText("three"));
-    CHECK(h.loop->TakeFailedTurn().provider_calls == 0);
+    const agent::TurnResult empty = h.loop->TakeFailedTurn();
+    CHECK(empty.provider_calls == 0);
+    // An empty take is still a failed turn's result: never "fully reported".
+    CHECK_FALSE(empty.turn_usage_fully_reported);
 }
 
 TEST_CASE("compaction re-seeds the occupancy estimate", "[agent_loop][compaction][invariant]") {    // The fold halves the working set, but the accumulator still described the

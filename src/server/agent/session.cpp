@@ -1635,8 +1635,10 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
         summary.turn_usage_fully_reported = result.turn_usage_fully_reported;
         // Specified by ARCHITECTURE.md since track I and shipped permanently
         // empty, because the loop collected it nowhere and this never set it.
-        summary.tool_names_invoked = std::move(result.tool_names_invoked);
-        summary.model = std::move(result.model);
+        // COPIES: `result` still goes to on_turn_finished below, and a failed
+        // turn's waiter is promised these billing fields too.
+        summary.tool_names_invoked = result.tool_names_invoked;
+        summary.model = result.model;
         summary.turn_result = result.turn_result;
         summary.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started);

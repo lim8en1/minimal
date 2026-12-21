@@ -32,10 +32,12 @@ namespace minimal::cost_tracker {
 class InFlightUsage {
 public:
     // Adds one provider round to the session's provisional total. An
-    // estimated round (the zero-usage proxy gap) contributes NO tokens but
-    // marks the session's provisional sum partial -- the same rule the turn
-    // record applies, so a live total with an unreported round in it renders
-    // as a floor (">= $X"), never a partial figure dressed up as whole.
+    // unreported round (estimated, or all zeros) contributes NO tokens but
+    // marks the session's provisional sum partial, so a live total mixing
+    // reported and unreported rounds renders as a floor (">= $X"), never a
+    // partial figure dressed up as whole; with only unreported rounds there
+    // is nothing to price, and it renders "?". (A turn record is partial
+    // also when the turn FAILED -- a state these live rounds never see.)
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
     // Drops the session's provisional total. Called on turn completion (the

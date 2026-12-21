@@ -606,6 +606,7 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
         GENERATE(Failure::kLlmError, Failure::kStdException, Failure::kNonStandard);
 
     SessionFixture fixture;
+    fixture.preset.provider.model_name = "priced-model";
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read", "ok"));
     llm::ChatResponse round1 = testing::ToolUseResponse("call-1", "read");
     round1.usage = llm::Usage{1000, 10, 0, 0};
@@ -643,13 +644,18 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     fixture.observers.WaitForIdleForTesting();
 
+    std::string waiter_model;
     {
         const std::lock_guard<std::mutex> lock(finished_mu);
         REQUIRE(finished.has_value());
+        waiter_model = finished->model;
         CHECK(finished->turn_usage.input_tokens == 3000);
         CHECK_FALSE(finished->turn_usage_fully_reported);
         CHECK(finished->stop_reason == llm::StopReason::Unknown);
         CHECK(finished->final_text.empty());
+        // The waiter gets the billing fields too, not moved-from husks.
+        CHECK(finished->model == "priced-model");
+        CHECK(finished->tool_names_invoked == std::vector<std::string>{"read", "read"});
     }
     const std::lock_guard<std::mutex> lock(recorder->mu);
     REQUIRE(recorder->summaries.size() == 1);
@@ -660,15 +666,33 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
     CHECK(summary.tool_names_invoked == std::vector<std::string>{"read", "read"});
     CHECK(summary.stop_reason == llm::StopReason::Unknown);
 
-    // The wire terminator still reports the failure, not a natural stop.
+    CHECK(summary.model == "priced-model");
+    CHECK(waiter_model == "priced-model");
+
+    // The failure reaches the client exactly once, and the wire terminator
+    // still reports it as a failure, not a natural stop.
     bool saw_completed = false;
+    std::vector<std::string> errors;
     for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_error()) errors.push_back(event.error().message());
         if (event.has_turn_completed()) {
             saw_completed = true;
             CHECK(event.turn_completed().stop_reason() == v1::STOP_REASON_UNSPECIFIED);
         }
     }
     CHECK(saw_completed);
+    REQUIRE(errors.size() == 1);
+    switch (failure) {
+        case Failure::kLlmError:
+            CHECK(errors[0].find("Monthly cost quota exceeded") != std::string::npos);
+            break;
+        case Failure::kStdException:
+            CHECK(errors[0].find("transport blew up") != std::string::npos);
+            break;
+        case Failure::kNonStandard:
+            CHECK(errors[0].find("unrecognized exception") != std::string::npos);
+            break;
+    }
 }
 
 TEST_CASE("tool output reaches the queue as its own event", "[session]") {

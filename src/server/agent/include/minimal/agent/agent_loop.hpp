@@ -91,7 +91,9 @@ public:
     // stays default, so a failed turn still reads as a failure
     // (StopReason::Unknown, no steering sweep). turn_usage_fully_reported is
     // false: the request that failed may have billed as well, so the sum is
-    // a lower bound.
+    // a lower bound. An empty take (nothing captured, or taken already) is
+    // zero usage, still flagged not fully reported. RunTurn clears an
+    // untaken hand-over at entry: a caller must take it before the next turn.
     TurnResult TakeFailedTurn();
 
     // A bare push onto the injection queue, flushed at a turn boundary rather

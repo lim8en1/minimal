@@ -161,8 +161,9 @@ A turn whose count is real but incomplete is priced as a **lower bound**: a
 turn that failed (rate limit, quota, any provider error) after billing rounds,
 or one where some rounds reported usage and others came back all zeros. Its
 reported rounds are priced, the turn is counted in `partial_turns`, and the
-total renders `>= $X` (`cost_known: false`) — real dollars, never claimed
-exact.
+total is a floor (`cost_known: false`) — real dollars, never claimed exact. It
+renders `>= $X` once any dollar is priced; a floor of $0 (a free-rate model)
+renders `?`.
 
 ## Configuration
 
