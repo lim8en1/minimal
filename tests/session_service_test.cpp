@@ -23,6 +23,8 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <future>
 #include <grpcpp/create_channel.h>
 #include <grpcpp/server_builder.h>
 
@@ -1311,6 +1313,8 @@ TEST_CASE("a stream attaching to a terminating session is refused, not left sile
     while (stream->Read(&event)) {
     }
     CHECK(stream->Finish().error_code() == grpc::StatusCode::NOT_FOUND);
+    // Refused, and nothing left behind: no subscriber counts it as attached.
+    CHECK_FALSE(session->has_subscribers());
 }
 
 TEST_CASE("a turn shorter than a reaper sweep still re-announces idle",
@@ -1359,6 +1363,7 @@ TEST_CASE("a stream whose attach fails leaves the session alone", "[session_serv
         rpc::FinishSessionWiring(params);
         params.transport = std::make_shared<ForeignTransport>(std::move(params.transport));
     };
+    fixture.Script(testing::TextResponse("still here"));
     fixture.Start();
 
     const std::string session_id = fixture.CreateSession();
@@ -1371,7 +1376,15 @@ TEST_CASE("a stream whose attach fails leaves the session alone", "[session_serv
     const auto status = DrainAndFinish(stream);
     CHECK(status.error_code() == grpc::StatusCode::INTERNAL);
     CHECK_FALSE(session->terminated());
+    CHECK_FALSE(session->has_subscribers());
     CHECK(fixture.sessions->Find(session_id) == session);
+    // Not just alive: still working. (Every stream fails to attach to this
+    // transport, so the turn comes in through the session itself.)
+    REQUIRE(session->SubmitTurn("and now?"));
+    CHECK(session->WaitForIdleForTesting(5s));
+    std::lock_guard<std::mutex> lock(fixture.script->mu);
+    REQUIRE_FALSE(fixture.script->requests.empty());   // the turn reached the provider
+    CHECK(llm::TextOf(fixture.script->requests.back().messages.back()) == "and now?");
 }
 
 TEST_CASE("client::SessionClient::Stream::Detach leaves the session running",
@@ -1552,6 +1565,108 @@ TEST_CASE("a TERMINATE cancelled past Detach's bound is resent, not downgraded t
     REQUIRE(resent.front().has_end_session());
     CHECK(resent.front().end_session().mode() == v1::EndSession::TERMINATE);
     server->Shutdown();
+}
+
+namespace {
+
+// A server that reads each stream's first event and finishes it OK at once:
+// the stream a client then writes its EndSession into has already ended
+// cleanly. Every first event is recorded.
+class ClosingSessionService final : public v1::SessionService::Service {
+public:
+    grpc::Status OpenSession(
+        grpc::ServerContext*,
+        grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) override {
+        v1::ClientEvent first;
+        if (!stream->Read(&first)) return grpc::Status::OK;
+        std::lock_guard<std::mutex> lock(mutex_);
+        first_events_.push_back(std::move(first));
+        return grpc::Status::OK;
+    }
+
+    std::vector<v1::ClientEvent> first_events() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return first_events_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<v1::ClientEvent> first_events_;
+};
+
+}  // namespace
+
+TEST_CASE("a TERMINATE never written is resent even when the call finished OK",
+          "[session_service][S5]") {
+    // The writer stops on a write error (or a stream already over) and still
+    // half-closes cleanly, so the call can finish OK with the EndSession
+    // unsent -- an OK status alone skipped the resend, downgrading the
+    // terminate to a detach.
+    testing::TempDir dir;
+    const auto socket = dir.path() / "closing.sock";
+    ClosingSessionService service;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort(rpc::SocketTarget(socket), grpc::InsecureServerCredentials());
+    builder.RegisterService(&service);
+    auto server = builder.BuildAndStart();
+    REQUIRE(server != nullptr);
+
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        std::promise<grpc::Status> closed;
+        stream->SetOnClosed([&closed](const grpc::Status& status) { closed.set_value(status); });
+        REQUIRE(stream->Attach("closed-session").has_value());
+        stream->Resume();
+        auto finished = closed.get_future();
+        REQUIRE(finished.wait_for(5s) == std::future_status::ready);
+        REQUIRE(finished.get().ok());   // the call ended cleanly...
+        stream->Detach(minimal::client::EndSessionMode::kTerminate);
+    }
+
+    // ...yet its EndSession never went out on it: said again, on a fresh call.
+    const auto firsts = service.first_events();
+    REQUIRE(firsts.size() == 2);
+    CHECK(firsts.front().has_attach());
+    REQUIRE(firsts.back().has_end_session());
+    CHECK(firsts.back().session_id() == "closed-session");
+    CHECK(firsts.back().end_session().mode() == v1::EndSession::TERMINATE);
+    server->Shutdown();
+}
+
+TEST_CASE("a resume refused for its request leaves the open session running",
+          "[session_service][S5]") {
+    // Resume closes an open, detached, idle session before reopening it. It
+    // used to close it BEFORE checking the request's signal selectors: a bad
+    // one answered an error with the session already gone.
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        REQUIRE(stream->Attach(session_id).has_value());
+        stream->Resume();
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (!session->has_subscribers() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        REQUIRE(session->has_subscribers());
+        stream->Detach();
+    }
+    REQUIRE(session->WaitForIdleForTesting(2s));
+
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_session_id(session_id);
+    request.add_signals("no-such-channel");
+    v1::CreateSessionResponse response;
+    CHECK(fixture.stub->CreateSession(&context, request, &response).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK_FALSE(session->terminated());
+    CHECK(fixture.sessions->Find(session_id) == session);
 }
 
 TEST_CASE("the last client detaching signals shutdown", "[session_service]") {

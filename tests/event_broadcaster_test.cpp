@@ -189,6 +189,53 @@ TEST_CASE("a resync notice says whether a turn is running where it sits",
         REQUIRE(notice.has_value());
         CHECK(notice->turn_in_flight());
     }
+    SECTION("a session's end clears it like a turn's") {
+        EventBroadcaster broadcaster{"s1"};
+        auto first = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        v1::ServerEvent ended;
+        ended.set_session_id("s1");
+        ended.mutable_session_ended();
+        REQUIRE(broadcaster.Publish(ended));
+        auto late = Subscribe(broadcaster);
+        const auto notice = notice_of(broadcaster, late);
+        REQUIRE(notice.has_value());
+        CHECK_FALSE(notice->turn_in_flight());
+    }
+    SECTION("a notice evicted and queued again carries the flag at its new place") {
+        EventBroadcaster broadcaster{"s1", /*max_events=*/4, /*max_bytes=*/0};
+        auto slow = Subscribe(broadcaster);
+        REQUIRE(broadcaster.Publish(turn_started()));
+        for (int i = 0; i < 10; ++i) REQUIRE(broadcaster.Publish(Text("s1", "x")));
+        // The first notice said "running"; the overflow goes on past the
+        // turn's end and evicts it.
+        REQUIRE(broadcaster.Publish(turn_completed()));
+        for (int i = 0; i < 10; ++i) REQUIRE(broadcaster.Publish(Text("s1", "y")));
+        int notices = 0;
+        std::optional<v1::ResyncRequiredEvent> notice;
+        while (const auto event = broadcaster.TryPop(slow)) {
+            if (event->has_resync_required()) {
+                ++notices;
+                notice = event->resync_required();
+            }
+        }
+        CHECK(notices == 1);
+        REQUIRE(notice.has_value());
+        CHECK_FALSE(notice->turn_in_flight());
+    }
+}
+
+TEST_CASE("a turn edge is never published to one subscriber", "[broadcaster]") {
+    // It would skip the turn tracking every later resync notice is stamped
+    // from: those notices would then contradict the edge.
+    EventBroadcaster broadcaster{"s1"};
+    auto handle = Subscribe(broadcaster);
+    v1::ServerEvent started;
+    started.set_session_id("s1");
+    started.mutable_turn_started();
+    CHECK_FALSE(broadcaster.PublishTo(handle, started));
+    CHECK_FALSE(broadcaster.PublishToIfAbsent(handle, started));
+    CHECK(broadcaster.PublishTo(handle, Text("s1", "ok")));
 }
 
 TEST_CASE("the backlog seeds the first subscriber and is a resync for later ones",
