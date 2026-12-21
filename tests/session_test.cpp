@@ -5,11 +5,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "deadline.hpp"
 #include "fakes.hpp"
@@ -598,6 +600,11 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
             summaries.push_back(summary);
         }
     };
+    // Each of ExecuteTurn's three catches takes the hand-over.
+    enum class Failure { kLlmError, kStdException, kNonStandard };
+    const Failure failure =
+        GENERATE(Failure::kLlmError, Failure::kStdException, Failure::kNonStandard);
+
     SessionFixture fixture;
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read", "ok"));
     llm::ChatResponse round1 = testing::ToolUseResponse("call-1", "read");
@@ -608,14 +615,42 @@ TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers"
     fixture.Script(round2);
     auto recorder = std::make_shared<Recorder>();
     fixture.observers.Register(recorder);
+    // The blocking parent's promise sees the same billing as the observers.
+    std::mutex finished_mu;
+    std::optional<agent::TurnResult> finished;
+    fixture.on_turn_finished = [&](const agent::TurnResult& result) {
+        const std::lock_guard<std::mutex> lock(finished_mu);
+        finished = result;
+    };
     fixture.Start();
-    fixture.provider->PushError(
-        llm::LlmError(llm::LlmErrorCategory::AuthError, "Monthly cost quota exceeded", 403));
+    switch (failure) {
+        case Failure::kLlmError:
+            fixture.provider->PushError(llm::LlmError(llm::LlmErrorCategory::AuthError,
+                                                      "Monthly cost quota exceeded", 403));
+            break;
+        case Failure::kStdException:
+            fixture.provider->PushResponseDuring(testing::TextResponse("never"), [] {
+                throw std::runtime_error("transport blew up");
+            });
+            break;
+        case Failure::kNonStandard:
+            fixture.provider->PushResponseDuring(testing::TextResponse("never"),
+                                                 [] { throw 42; });
+            break;
+    }
 
     fixture.session->SubmitTurn("go");
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     fixture.observers.WaitForIdleForTesting();
 
+    {
+        const std::lock_guard<std::mutex> lock(finished_mu);
+        REQUIRE(finished.has_value());
+        CHECK(finished->turn_usage.input_tokens == 3000);
+        CHECK_FALSE(finished->turn_usage_fully_reported);
+        CHECK(finished->stop_reason == llm::StopReason::Unknown);
+        CHECK(finished->final_text.empty());
+    }
     const std::lock_guard<std::mutex> lock(recorder->mu);
     REQUIRE(recorder->summaries.size() == 1);
     const agent::TurnSummary& summary = recorder->summaries[0];

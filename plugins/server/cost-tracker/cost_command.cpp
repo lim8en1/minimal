@@ -247,6 +247,7 @@ std::string FormatSpend(const SpendReport& report) {
     const bool show_cache = std::any_of(report.buckets.begin(), report.buckets.end(),
                                         [&](const SpendBucket& b) { return has_cache(b.totals); });
     const bool show_unpriced = report.window.unpriced_turns > 0;
+    const bool show_partial = report.window.partial_turns > 0;
 
     Column label{SpendPeriodName(report.period), {}, false};
     Column turns{"turns", {}, true};
@@ -255,6 +256,7 @@ std::string FormatSpend(const SpendReport& report) {
     Column cache{"cache r/w", {}, true};
     Column cost{"cost", {}, true};
     Column unpriced{"unpriced", {}, true};
+    Column partial{"partial", {}, true};
     for (const auto& bucket : report.buckets) {
         const SessionTotals& totals = bucket.totals;
         label.cells.push_back(bucket.bounds.label);
@@ -283,6 +285,11 @@ std::string FormatSpend(const SpendReport& report) {
             unpriced.cells.push_back(totals.unpriced_turns > 0 ? std::to_string(totals.unpriced_turns)
                                                                : "");
         }
+        // Why a bucket's cost is a floor when nothing in it was unpriced.
+        if (show_partial) {
+            partial.cells.push_back(totals.partial_turns > 0 ? std::to_string(totals.partial_turns)
+                                                             : "");
+        }
     }
     std::vector<Column> columns;
     columns.push_back(std::move(label));
@@ -292,6 +299,7 @@ std::string FormatSpend(const SpendReport& report) {
     if (show_cache) columns.push_back(std::move(cache));
     columns.push_back(std::move(cost));
     if (show_unpriced) columns.push_back(std::move(unpriced));
+    if (show_partial) columns.push_back(std::move(partial));
 
     std::ostringstream report_text;
     if (!report.project.empty()) report_text << "  project " << report.project << "\n\n";
