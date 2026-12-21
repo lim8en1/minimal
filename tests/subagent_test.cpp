@@ -642,7 +642,7 @@ TEST_CASE("a subagent cut off by a stream guard is an error result for its paren
     const auto& block =
         std::get<llm::ToolResultBlock>(stored.messages[1].message.content.front());
     CHECK(block.is_error);
-    CHECK(TextOf(block).find("cut off by stream guard 'looper': looping") != std::string::npos);
+    CHECK(TextOf(block).find("stopped by plugin 'looper': looping") != std::string::npos);
 
     // The child's own stream says why its turn stopped.
     const auto child_id = fixture.WaitForSubagentStarted(parent);
@@ -652,7 +652,7 @@ TEST_CASE("a subagent cut off by a stream guard is an error result for its paren
     bool said = false;
     for (const auto& event : fixture.DrainQueue(child)) {
         if (event.has_error() &&
-            event.error().message().find("stopped by stream guard 'looper'") != std::string::npos) {
+            event.error().message().find("the turn was stopped by plugin 'looper'") != std::string::npos) {
             said = true;
         }
     }
