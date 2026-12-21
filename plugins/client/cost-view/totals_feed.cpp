@@ -58,6 +58,7 @@ void TotalsFeed::RunLoop() {
         {
             std::lock_guard<std::mutex> lock(mtx_);
             if (stop_) return;
+            fresh_stream_ = true;
         }
         bool delivered = false;
         api_->PluginSubscribe(kPluginName, kMethod, "{}",
@@ -102,6 +103,12 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
     {
         std::lock_guard<std::mutex> lock(mtx_);
         if (stop_) return false;
+        if (std::exchange(fresh_stream_, false)) {
+            for (auto& [id, entry] : cache_) {
+                entry.seed_backoff = std::chrono::milliseconds{0};
+                entry.seed_retry_at = {};
+            }
+        }
         if (type == "totals") {
             const auto session_id = SafeValue<std::string>(message, "session_id", "");
             if (!session_id.empty()) ApplyLocked(session_id, message);

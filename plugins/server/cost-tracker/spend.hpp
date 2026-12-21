@@ -89,6 +89,9 @@ struct SpendReport {
     int skipped_sessions = 0;
     // The project directory the report is scoped to; "" = every session.
     std::string project;
+    // Under a project scope: older histories the session database could not
+    // place (ProjectScope::unplaced) -- not counted, so the figures are low.
+    int unplaced_sessions = 0;
 };
 
 // Turns outside the window (older, or stamped in the future) are left out.
@@ -104,6 +107,7 @@ struct StoredTurns {
     std::vector<TurnRecord> turns;
     int sessions = 0;
     int skipped_sessions = 0;
+    int unplaced_sessions = 0;  // ProjectScope::unplaced, under a scope
 };
 StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope = nullptr);
 
@@ -118,8 +122,10 @@ SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, Spe
 // a local hour start), so it is rebuilt only when one of those moves -- in
 // practice once per completed turn, not once per poll. A project scope is
 // part of the request: its resolved directory is in the key, and a report
-// built while the session database could not place older histories is not
-// kept. One entry: a panel shows one period and one scope at a time.
+// built while the session database could not place older histories is kept
+// only for kIncompleteReportRetry -- then the listing is tried again, rather
+// than on every poll. One entry: a panel shows one period and one scope at a
+// time.
 class SpendReportCache {
 public:
     SpendReport Get(const CostStore& store, const RateTable& rates, SpendPeriod period, int count,
@@ -140,6 +146,9 @@ private:
     // built instead of building its own.
     std::mutex mu_;
     std::optional<Key> key_;
+    // Set when the kept report is incomplete: past it, the key no longer
+    // matches anything.
+    std::optional<std::int64_t> retry_at_unix_ms_;
     SpendReport report_;
 };
 

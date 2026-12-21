@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <exception>
@@ -252,6 +253,7 @@ StoredTurns CollectStoredTurns(const CostStore& store, ProjectScope* scope) {
                 error.what());
         }
     }
+    if (scope != nullptr) stored.unplaced_sessions = scope->unplaced();
     return stored;
 }
 
@@ -262,6 +264,7 @@ SpendReport BuildSpendReport(const CostStore& store, const RateTable& rates, Spe
         AggregateSpend(stored.turns, period, count, clock.now_unix_ms(), clock.utc_offset,
                        [&rates](const std::string& model) { return rates.Resolve(model); });
     report.skipped_sessions = stored.skipped_sessions;
+    report.unplaced_sessions = stored.unplaced_sessions;
     if (scope != nullptr) report.project = scope->root();
     return report;
 }
@@ -277,18 +280,22 @@ SpendReport SpendReportCache::Get(const CostStore& store, const RateTable& rates
                   SpendBuckets(SpendPeriod::kHour, 1, now, clock.utc_offset).front().start_unix_ms,
                   scope != nullptr ? scope->root() : std::string()};
     const std::lock_guard<std::mutex> lock(mu_);
-    if (key_ != key) {
+    const bool expired = retry_at_unix_ms_.has_value() && now >= *retry_at_unix_ms_;
+    if (key_ != key || expired) {
         const StoredTurns stored = CollectStoredTurns(store, scope);
         report_ = AggregateSpend(stored.turns, period, count, now, clock.utc_offset,
                                  [&rates](const std::string& model) { return rates.Resolve(model); });
         report_.skipped_sessions = stored.skipped_sessions;
+        report_.unplaced_sessions = stored.unplaced_sessions;
         report_.project = key.project;
-        // A report that missed older histories' projects is answered, not
-        // kept: the next poll retries the listing.
-        if (scope == nullptr || scope->complete()) {
-            key_ = key;
-        } else {
-            key_.reset();
+        key_ = key;
+        // A report that missed older histories' projects is kept only a
+        // while: the listing is retried then, not on every poll.
+        retry_at_unix_ms_.reset();
+        if (scope != nullptr && !scope->complete()) {
+            retry_at_unix_ms_ =
+                now + std::chrono::duration_cast<std::chrono::milliseconds>(kIncompleteReportRetry)
+                          .count();
         }
     }
     return report_;

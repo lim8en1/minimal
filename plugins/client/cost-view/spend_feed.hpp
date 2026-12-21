@@ -73,12 +73,15 @@ public:
         std::shared_ptr<const SpendSnapshot> snapshot;  // null: none yet
         bool stale = false;   // the last fetch failed; `snapshot` is older
         bool failed = false;  // the last fetch failed (with or without a snapshot)
+        // Never fetched, and never will be: a project key with no project().
+        // Nothing is retried, so nothing falls due (due_in stays zero).
+        bool unavailable = false;
         // Until the report falls due again (zero: a fetch is under way).
         std::chrono::milliseconds due_in{0};
     };
 
     // Never blocks. Wakes the worker when `key`'s report is missing or due.
-    // A project key with no project() never fetches and reports failed.
+    // A project key with no project() never fetches and reports unavailable.
     View Get(SpendKey key) const;
 
     // This client's project directory, read once at construction; "" when

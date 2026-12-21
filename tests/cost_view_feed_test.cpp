@@ -260,6 +260,37 @@ TEST_CASE("a failed seed keeps the last good figures, marked stale", "[cost_view
     CHECK(feed.Render("s1", TotalsField::kCost) == stale);
 }
 
+TEST_CASE("a stream that comes back drops the seed backoff the outage earned", "[cost_view]") {
+    // Failed seeds on a stream whose server cannot answer "totals" back off
+    // toward max_fallback_period; a healed server's new stream must not wait
+    // that out with the figures still marked stale.
+    StreamApi api;
+    TotalsFeed feed(&api, TotalsFeed::Timing{20ms, 100ms, 5000ms});
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
+    api.EndStream();
+    const std::string stale = std::string("$1.00") + kStaleSuffix;
+    REQUIRE(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == stale; }));
+    REQUIRE(WaitFor([&] { return api.Subscribes() >= 2; }));
+    std::this_thread::sleep_for(1500ms);   // failing seeds: the backoff passes a second
+
+    api.EndStream();
+    REQUIRE(WaitFor([&] { return api.Subscribes() >= 3; }));
+    api.SetTotals("s1", TotalsPush("s1", 1.5));   // healed
+    CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == "$1.50"; }, 400ms));
+}
+
+TEST_CASE("a totals body without a turn count keeps the figures, marked stale",
+          "[cost_view]") {
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming);
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
+    api.Push(R"({"type":"totals","session_id":"s1","total_cost_known":true,"total_cost":9})");
+    const std::string stale = std::string("$1.00") + kStaleSuffix;
+    CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == stale; }));
+}
+
 TEST_CASE("a malformed totals push keeps the figures, marked stale", "[cost_view]") {
     StreamApi api;
     TotalsFeed feed(&api, kFastTiming);

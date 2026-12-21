@@ -69,6 +69,8 @@ struct SpendSnapshot {
     std::optional<SpendRow> this_week;
     std::optional<SpendRow> this_month;
     int skipped_sessions = 0;
+    // Older sessions a project scope could not place: not counted.
+    int unplaced_sessions = 0;
     // The directory the server scoped the report to, symlinks resolved; ""
     // when unscoped (or from a server that predates project scopes).
     std::string project;
@@ -118,6 +120,7 @@ inline std::optional<SpendSnapshot> ParseSpend(const std::string& payload) {
         snapshot.this_month = pick("month");
     }
     snapshot.skipped_sessions = std::max(SafeValue<int>(body, "skipped_sessions", 0), 0);
+    snapshot.unplaced_sessions = std::max(SafeValue<int>(body, "unplaced_sessions", 0), 0);
     return snapshot;
 }
 

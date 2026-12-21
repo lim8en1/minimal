@@ -3,6 +3,7 @@
 // and the surfaces that take a project -- the endpoint's "spend" and "list"
 // methods and `/cost project`.
 
+#include <atomic>
 #include <chrono>
 #include <algorithm>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -28,6 +30,7 @@
 #include "temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/in_flight.hpp"
+#include "../plugins/server/cost-tracker/policy.hpp"
 #include "../plugins/server/cost-tracker/rpc_service.hpp"
 #include "../plugins/server/cost-tracker/session_index.hpp"
 
@@ -424,25 +427,123 @@ TEST_CASE("the spend cache keeps scoped and unscoped reports apart, and never a 
         return Projects({{"legacy", "/work/repo"}});
     };
 
+    std::int64_t now = kNow;
+    const SpendClock clock{[&now] { return now; }, FixedUtcOffset(seconds{0})};
+
     ProjectScope down("/work/repo", stored);
-    const auto short_report = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1,
-                                        FixedClock(), &down);
+    const auto short_report =
+        cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, clock, &down);
     CHECK(short_report.window.total_turns == 1);   // the legacy session could not be placed
+    CHECK(short_report.unplaced_sessions == 1);    // ...and the report says so
     CHECK(short_report.project == "/work/repo");
 
+    // Kept only a while: a poll right after is answered from the cache, not
+    // by rebuilding (and re-listing) every few seconds.
     database_up = true;
+    ProjectScope soon("/work/repo", stored);
+    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, clock, &soon)
+              .window.total_turns == 1);
+    CHECK(listings == 1);
+
+    now += duration_cast<milliseconds>(kIncompleteReportRetry).count() + 1;
     ProjectScope up("/work/repo", stored);
-    const auto full = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock(),
-                                &up);
+    const auto full = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, clock, &up);
     CHECK(full.window.total_turns == 2);   // rebuilt, not the short report kept
+    CHECK(full.unplaced_sessions == 0);
     CHECK(listings == 2);
 
-    const auto everything =
-        cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock());
+    const auto everything = cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, clock);
     CHECK(everything.window.total_turns == 3);
     CHECK(everything.project.empty());
 
     ProjectScope again("/work/repo", stored);
-    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock(), &again)
+    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, clock, &again)
+              .window.total_turns == 2);
+}
+
+TEST_CASE("an empty session listing is not kept: it places nothing, and is asked again",
+          "[cost_tracker][project]") {
+    // A history lacking its root was written by a session the database had a
+    // row for: an empty listing says the service could not list (not wired
+    // yet), and kept, it undercounted every scoped report for good.
+    ListingSupport support;
+    plugins::ServiceRegistry services;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    const auto lookup = SessionDatabaseProjects(&services);
+    CHECK(lookup() == nullptr);
+    support.listing = {Listing("old", "/work/repo")};
+    const auto listed = lookup();
+    REQUIRE(listed != nullptr);
+    CHECK(listed->at("old") == "/work/repo");
+    CHECK(support.calls == 2);
+}
+
+TEST_CASE("concurrent reports list the session database once between them",
+          "[cost_tracker][project]") {
+    ListingSupport support;
+    support.listing = {Listing("old", "/work/repo")};
+    plugins::ServiceRegistry services;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    const auto lookup = SessionDatabaseProjects(&services);
+    std::vector<std::thread> reports;
+    std::atomic<int> placed{0};
+    for (int i = 0; i < 8; ++i) {
+        reports.emplace_back([lookup, &placed] {
+            if (const auto projects = lookup(); projects && projects->count("old") != 0) ++placed;
+        });
+    }
+    for (auto& report : reports) report.join();
+    CHECK(placed == 8);
+    CHECK(support.calls == 1);
+}
+
+TEST_CASE("a scoped report says how many older sessions it could not place",
+          "[cost_tracker][project][rpc]") {
+    Harness harness;
+    harness.store.AppendTurn("in", "", "/work/repo", Turn(1));
+    StoreLegacyBlob(harness, "legacy", 1);
+    CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
+                           harness.index, FixedClock(),
+                           []() -> std::shared_ptr<const ProjectMap> { return nullptr; });
+
+    const auto spend = nlohmann::json::parse(
+        service.Handle("spend", R"({"by": "day", "last": 1, "project": "/work/repo"})").payload);
+    CHECK(spend.at("unplaced_sessions") == 1);
+    CHECK(spend.at("total").at("turns") == 1);
+    const auto list =
+        nlohmann::json::parse(service.Handle("list", R"({"project": "/work/repo"})").payload);
+    CHECK(list.at("unplaced_sessions") == 1);
+    // Unscoped, every history counts: nothing to place.
+    const auto all = nlohmann::json::parse(service.Handle("spend", R"({"by": "day"})").payload);
+    CHECK(all.at("unplaced_sessions") == 0);
+    CHECK_FALSE(nlohmann::json::parse(service.Handle("list", "{}").payload)
+                    .contains("unplaced_sessions"));
+}
+
+TEST_CASE("/cost project does not say 'nothing yet' when histories were missed",
+          "[cost_tracker][project][commands]") {
+    Harness harness;
+    testing::CommandFixture fixture;
+    StoreLegacyBlob(harness, "legacy", 1);
+    fixture.registry.Register(std::make_unique<CostCommand>(
+        harness.store, harness.rates, FixedClock(),
+        []() -> std::shared_ptr<const ProjectMap> { return nullptr; }));
+    const auto result = fixture.Run("cost", {"project"});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message.find("no recorded cost yet") == std::string::npos);
+    CHECK(result.message.find("no readable cost under") != std::string::npos);
+    CHECK(result.message.find("1 older session(s) not counted") != std::string::npos);
+}
+
+TEST_CASE("the spend cache sees writes made through another store over the same storage",
+          "[cost_tracker][spend]") {
+    Harness harness;
+    CostStore other{&harness.storage};
+    SpendReportCache cache;
+    harness.store.AppendTurn("a", "", "/work/repo", Turn(1));
+    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock())
+              .window.total_turns == 1);
+    other.AppendTurn("b", "", "/work/repo", Turn(1));
+    CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock())
               .window.total_turns == 2);
 }

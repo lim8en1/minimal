@@ -68,6 +68,12 @@ StoredProjects SessionDatabaseProjects(const plugins::ServiceRegistry* services)
                 error.what());
             return nullptr;
         }
+        // An empty listing is not kept, and answers nothing: a history that
+        // lacks its root was written by a session the database had a row
+        // for, so "no sessions at all" says the service could not list
+        // (not wired yet, or a host without the capability) -- memoised, it
+        // undercounted every scoped report for the life of the process.
+        if (projects->empty()) return nullptr;
         memo->projects = std::move(projects);
         return memo->projects;
     };
@@ -97,7 +103,10 @@ bool ProjectScope::Contains(const std::string& session_id, const SessionHistory&
         asked_ = true;
         if (stored_) fallback_ = stored_();
     }
-    if (fallback_ == nullptr) return false;
+    if (fallback_ == nullptr) {
+        if (stored_) ++unplaced_;
+        return false;
+    }
     const auto it = fallback_->find(session_id);
     return it != fallback_->end() && Holds(it->second);
 }

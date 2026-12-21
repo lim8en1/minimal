@@ -106,6 +106,11 @@ ftxui::Element SpendPanelView::RenderBody() const {
                                       : feed_->project();
         rows.push_back(text(" " + shown) | color(ColorFor("muted")));
     }
+    if (view.unavailable) {
+        rows.push_back(text(" no project directory for this client") |
+                       color(ColorFor("system_message")));
+        return vbox({std::move(header), vbox(std::move(rows)) | flex});
+    }
     if (view.snapshot == nullptr) {
         rows.push_back(view.failed
                            ? text(" cost-tracker unavailable; retrying") | color(ColorFor("error"))
@@ -130,6 +135,9 @@ ftxui::Element SpendPanelView::RenderBody() const {
     }
     if (snapshot.skipped_sessions > 0) {
         total += " · " + std::to_string(snapshot.skipped_sessions) + " unreadable session(s)";
+    }
+    if (snapshot.unplaced_sessions > 0) {
+        total += " · " + std::to_string(snapshot.unplaced_sessions) + " unplaced session(s)";
     }
     rows.push_back(text(total) | color(ColorFor("system_message")));
 

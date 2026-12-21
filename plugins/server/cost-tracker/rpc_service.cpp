@@ -117,6 +117,7 @@ nlohmann::json SpendAsJson(const SpendReport& report) {
         {"current", std::move(current)},
         {"skipped_sessions", report.skipped_sessions},
         {"project", report.project},
+        {"unplaced_sessions", report.unplaced_sessions},
     };
 }
 
@@ -251,7 +252,11 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
                     session_id, error.what());
             }
         }
-        reply.payload = nlohmann::json{{"sessions", std::move(sessions)}}.dump();
+        nlohmann::json body{{"sessions", std::move(sessions)}};
+        // Under a scope: older histories the session database could not
+        // place are missing from the list, and the caller is told how many.
+        if (scope) body["unplaced_sessions"] = scope->unplaced();
+        reply.payload = body.dump();
         return reply;
     }
 
