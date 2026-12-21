@@ -39,11 +39,10 @@ std::vector<TurnRecord> InFlightUsage::Records(const std::string& session_id) co
         record.usage.cache_read_tokens = model_usage.usage.cache_read_input_tokens;
         record.usage.cache_write_tokens = model_usage.usage.cache_creation_input_tokens;
         record.usage.usage_reported =
-            model_usage.fully_reported &&
-            (model_usage.usage.input_tokens > 0 ||
-             model_usage.usage.output_tokens > 0 ||
-             model_usage.usage.cache_read_input_tokens > 0 ||
-             model_usage.usage.cache_creation_input_tokens > 0);
+            model_usage.usage.input_tokens > 0 || model_usage.usage.output_tokens > 0 ||
+            model_usage.usage.cache_read_input_tokens > 0 ||
+            model_usage.usage.cache_creation_input_tokens > 0;
+        record.usage.usage_partial = !model_usage.fully_reported;
         records.push_back(std::move(record));
     }
     return records;

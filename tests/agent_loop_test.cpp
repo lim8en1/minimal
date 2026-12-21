@@ -2094,6 +2094,79 @@ TEST_CASE("an estimated round contributes no tokens and clears the fully-reporte
     CHECK_FALSE(result.turn_usage_fully_reported);
 }
 
+TEST_CASE("a turn that throws hands over what its rounds billed, once",
+          "[agent_loop][usage][invariant]") {
+    // A rate limit or a quota refusal after N rounds: RunTurn's result dies in
+    // the unwind, but the N rounds were billed. Dropping them recorded a
+    // 4,000-round failed turn as $0. The hand-over carries the billing fields
+    // only -- the turn still reads as a failure.
+    Harness h;
+    h.AddTool("read");
+    llm::ChatResponse round1 = ToolUseResponse("tu1", "read");
+    round1.usage = llm::Usage{1000, 10, 0, 0};
+    llm::ChatResponse round2 = ToolUseResponse("tu2", "read");
+    round2.usage = llm::Usage{2000, 20, 7, 3};
+    h.Build();
+    h.provider.PushResponse(round1);
+    h.provider.PushResponse(round2);
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::AuthError, "quota exceeded", 403));
+
+    CHECK_THROWS_AS(h.loop->RunTurn(UserText("go")), llm::LlmError);
+    const agent::TurnResult failed = h.loop->TakeFailedTurn();
+    CHECK(failed.model == "test-model");
+    CHECK(failed.provider_calls == 2);
+    CHECK(failed.turn_usage.input_tokens == 3000);
+    CHECK(failed.turn_usage.output_tokens == 30);
+    CHECK(failed.turn_usage.cache_read_input_tokens == 7);
+    CHECK(failed.turn_usage.cache_creation_input_tokens == 3);
+    // A lower bound: the request that failed may have billed as well.
+    CHECK_FALSE(failed.turn_usage_fully_reported);
+    CHECK(failed.tool_names_invoked == std::vector<std::string>{"read", "read"});
+    // Still a failure: no stop reason, no text, no occupancy snapshot.
+    CHECK(failed.stop_reason == llm::StopReason::Unknown);
+    CHECK(failed.final_text.empty());
+    CHECK(failed.last_usage.input_tokens == 0);
+
+    // Handed over ONCE: a second take is empty, so a later failure can never
+    // report this turn's rounds again.
+    const agent::TurnResult again = h.loop->TakeFailedTurn();
+    CHECK(again.provider_calls == 0);
+    CHECK(again.turn_usage.input_tokens == 0);
+}
+
+TEST_CASE("a turn that fails on its first request hands over zero usage",
+          "[agent_loop][usage]") {
+    Harness h;
+    h.Build();
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::AuthError, "denied", 401));
+
+    CHECK_THROWS_AS(h.loop->RunTurn(UserText("go")), llm::LlmError);
+    const agent::TurnResult failed = h.loop->TakeFailedTurn();
+    CHECK(failed.provider_calls == 0);
+    CHECK(failed.turn_usage.input_tokens == 0);
+    CHECK(failed.turn_usage.output_tokens == 0);
+    CHECK(failed.turn_usage.cache_read_input_tokens == 0);
+    CHECK(failed.turn_usage.cache_creation_input_tokens == 0);
+    CHECK(failed.stop_reason == llm::StopReason::Unknown);
+}
+
+TEST_CASE("a turn that succeeds leaves nothing to take", "[agent_loop][usage]") {
+    // An untaken hand-over from an earlier failure must not survive into a
+    // later turn: RunTurn clears it.
+    Harness h;
+    llm::ChatResponse first = TextResponse("x");
+    first.usage = llm::Usage{500, 5, 0, 0};
+    h.Build();
+    h.provider.PushResponse(first);
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::AuthError, "denied", 401));
+    h.provider.PushResponse(TextResponse("ok"));
+
+    (void)h.loop->RunTurn(UserText("one"));
+    CHECK_THROWS_AS(h.loop->RunTurn(UserText("two")), llm::LlmError);  // never taken
+    (void)h.loop->RunTurn(UserText("three"));
+    CHECK(h.loop->TakeFailedTurn().provider_calls == 0);
+}
+
 TEST_CASE("compaction re-seeds the occupancy estimate", "[agent_loop][compaction][invariant]") {    // The fold halves the working set, but the accumulator still described the
     // pre-fold context -- so the next MaybeCompact, the same turn's next tool
     // cycle, fired on a number that no longer existed: a manual /compact was

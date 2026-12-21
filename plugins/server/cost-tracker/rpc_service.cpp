@@ -59,6 +59,7 @@ nlohmann::json ModelsAsJson(const SessionTotals& totals) {
             {"cache_read_tokens", model.cache_read_tokens},
             {"cache_write_tokens", model.cache_write_tokens},
             {"unpriced_turns", model.unpriced_turns},
+            {"partial_turns", model.partial_turns},
             {"cost", model.cost},
             {"cost_known", model.cost_known},
         });
@@ -82,6 +83,7 @@ nlohmann::json SpendTotalsAsJson(const SessionTotals& totals) {
     return nlohmann::json{
         {"turns", totals.total_turns},
         {"unpriced_turns", totals.unpriced_turns},
+        {"partial_turns", totals.partial_turns},
         {"cost", totals.total_cost},
         {"cost_known", totals.total_cost_known},
         {"input_tokens", input},
@@ -128,6 +130,7 @@ nlohmann::json TotalsAsJson(const SessionTotals& totals) {
         {"parent_session_id", totals.parent_session_id},
         {"turns", totals.total_turns},
         {"unpriced_turns", totals.unpriced_turns},
+        {"partial_turns", totals.partial_turns},
         {"total_cost", totals.total_cost},
         {"total_cost_known", totals.total_cost_known},
         {"currency", "USD"},

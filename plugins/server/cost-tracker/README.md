@@ -88,7 +88,7 @@ session history is skipped and counted.
 ```json
 {"by": "day", "currency": "USD",
  "buckets": [{"start": 1797552000000, "end": 1797638400000, "label": "2026-12-18 Fri",
-              "turns": 3, "unpriced_turns": 1, "cost": 2.0, "cost_known": false,
+              "turns": 3, "unpriced_turns": 1, "partial_turns": 0, "cost": 2.0, "cost_known": false,
               "input_tokens": 1000005, "output_tokens": 5,
               "cache_read_tokens": 0, "cache_write_tokens": 0,
               "models": [{"model": "...", "turns": 2, "cost": 2.0, "cost_known": true, "...": "..."}]}],
@@ -156,6 +156,13 @@ Source formats:
 
 A model with no rate anywhere — and a turn whose usage the backend reported as
 all zeros (the known proxy gap) — renders as "unknown", never as $0.00.
+
+A turn whose count is real but incomplete is priced as a **lower bound**: a
+turn that failed (rate limit, quota, any provider error) after billing rounds,
+or one where some rounds reported usage and others came back all zeros. Its
+reported rounds are priced, the turn is counted in `partial_turns`, and the
+total renders `>= $X` (`cost_known: false`) — real dollars, never claimed
+exact.
 
 ## Configuration
 
