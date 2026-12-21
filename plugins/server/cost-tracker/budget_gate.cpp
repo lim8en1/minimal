@@ -83,7 +83,12 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
     const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
     const SessionTotals totals = Aggregate(request.root_session_id, "", turns, resolve);
     const std::string budget_text = FormatCost(budget);
-    if (!totals.total_cost_known) {
+    // Only what has no price at all refuses. A partial turn -- a failed one,
+    // priced at what its rounds reported -- counts at that floor: what it
+    // lacks is the failing request alone, the same one-response overshoot the
+    // estimate below already allows. Refusing on it would end every later
+    // round of a run after one rate-limited turn.
+    if (totals.unpriced_turns > 0) {
         return "the " + budget_text + " budget cannot be checked: " +
                std::to_string(totals.unpriced_turns) +
                " turn(s) of this run have no price (a model missing from the price tables, or "

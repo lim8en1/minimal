@@ -134,6 +134,23 @@ TEST_CASE("budget: what cannot be priced refuses rather than spends", "[cost_tra
     CHECK(refusal->find("cannot be checked") != std::string::npos);
 }
 
+TEST_CASE("budget: a failed turn's partial cost counts at its floor", "[cost_tracker][budget]") {
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    TurnRecord failed;
+    failed.model = "m1";
+    failed.usage.output_tokens = 50000;   // $0.50 reported before the failure
+    failed.usage.usage_partial = true;
+    h.store.AppendTurn("root", "", "", failed);
+    // A floor is a price, not an unknown: the run goes on under its budget...
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    // ...and the floor counts toward reaching it.
+    h.Spent("root", "", 0.6);
+    const auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->find("budget reached: $1.1000 of $1.0000") == 0);
+}
+
 TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tracker][budget]") {
     CostStore no_store{nullptr};
     InFlightUsage in_flight;
