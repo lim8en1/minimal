@@ -930,12 +930,19 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         SetStatus(bidi_->Finish());
     }
 
-    // A cancel can drop the queued EndSession unsent, and a transport failure
-    // ends the call before it arrives -- and the server reads a bare drop as
-    // DETACH. For TERMINATE that silently downgrades "close anyway" into a
-    // session left running headless. Only an OK finish proves the server
+    // A cancel can drop the queued EndSession unsent, a write error ahead of
+    // it leaves it in the queue (the writer still half-closes cleanly, so
+    // the call can finish OK), and a transport failure ends the call before
+    // it arrives -- and the server reads a bare drop as DETACH. For TERMINATE
+    // that silently downgrades "close anyway" into a session left running
+    // headless. Only an EndSession written AND an OK finish prove the server
     // acted on the mode; anything else says it again on a fresh call.
-    if (mode == EndSessionMode::kTerminate && (cancelled || !status().ok())) {
+    bool written = false;
+    {
+        std::lock_guard lk(qmtx_);
+        written = end_session_written_;
+    }
+    if (mode == EndSessionMode::kTerminate && (cancelled || !written || !status().ok())) {
         TerminateOnFreshCall();
     }
 }
@@ -1105,6 +1112,10 @@ void SessionClient::Stream::LaunchWriterThread() {
                 std::lock_guard lk(qmtx_);
                 closing_ = true;
                 break;
+            }
+            if (ev.has_end_session()) {
+                std::lock_guard lk(qmtx_);
+                end_session_written_ = true;
             }
         }
         // Half-close our send side now that we have stopped writing. The reader continues

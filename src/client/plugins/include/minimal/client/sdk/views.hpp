@@ -54,11 +54,13 @@ class PromptRenderer {
 public:
     virtual ~PromptRenderer() = default;
     virtual std::string_view kind() const = 0;
-    // `theme` outlives the component. Call `on_reply` once per answer. A
-    // send that goes out closes the prompt before the next key; one the host
-    // refuses (a stalled stream) keeps the prompt and this component up, so
-    // a later key's answer is the retry -- never latch for good after the
-    // first call.
+    // `theme` outlives the component. Call `on_reply` once per answer. The
+    // first answer that goes out is the only one: the host drops any later
+    // call, though the component may still see keys until the host closes
+    // the prompt (at its next pass, not at once). One the host refuses (a
+    // stalled stream) keeps the prompt and this component up, so a later
+    // key's answer is the retry -- never latch for good after the first call.
+    // A refused dismissal with `stop_turn` does not cancel the turn either.
     virtual ftxui::Component Make(const PromptView& prompt, const Theme& theme,
                                   std::function<void(PromptReply)> on_reply) const = 0;
 };

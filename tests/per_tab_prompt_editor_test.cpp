@@ -305,6 +305,73 @@ TEST_CASE("PerTabPromptEditors: a factory that throws leaves the tab without an 
     CHECK(attempts == 2);
 }
 
+namespace {
+
+// An editor whose plugin calls reach back into the host, as a real one may:
+// none of them may run under the host's map lock.
+class ReentrantEditor final : public plugins::PromptEditor {
+public:
+    ReentrantEditor(PerTabPromptEditors& tabs, std::string tab, bool* destroyed)
+        : tabs_(tabs), tab_(std::move(tab)), destroyed_(destroyed),
+          component_(ftxui::Renderer([] { return ftxui::text("x"); })) {}
+    ~ReentrantEditor() override { *destroyed_ = true; }
+    ftxui::Component component() override { return component_; }
+    std::string Text() const override { return {}; }
+    void SetText(const std::string&) override {}
+    bool Claims(const ftxui::Event&) const override {
+        // A claim that closes its own tab: the editor must outlive the call.
+        tabs_.ForgetTab(tab_);
+        return !*destroyed_;
+    }
+    bool WantsFrames() const override { return tabs_.Built(tab_); }
+
+private:
+    PerTabPromptEditors& tabs_;
+    std::string tab_;
+    bool* destroyed_;
+    ftxui::Component component_;
+};
+
+}  // namespace
+
+TEST_CASE("PerTabPromptEditors: plugin code runs outside the host's lock",
+          "[prompt_editor][per_tab]") {
+    PerTabPromptEditors tabs;
+    bool destroyed = false;
+    int builds = 0;
+    tabs.SetBuilder([&]() -> std::unique_ptr<plugins::PromptEditor> {
+        ++builds;
+        // A factory resolving its own tab gets nothing, not a recursion
+        // (nor a deadlock on the lock the build used to run under).
+        CHECK(tabs.Editor("A") == nullptr);
+        return std::make_unique<ReentrantEditor>(tabs, "A", &destroyed);
+    });
+    REQUIRE(tabs.Editor("A") != nullptr);
+    CHECK(builds == 1);
+
+    // WantsFrames reaching back into the host does not deadlock.
+    CHECK(tabs.WantsFrames("A"));
+
+    // Claims closing its own tab: alive through the call, gone after it.
+    CHECK(tabs.Claims("A", ftx::Event::Character("a")));
+    CHECK(destroyed);
+    CHECK_FALSE(tabs.Built("A"));
+}
+
+TEST_CASE("PerTabPromptEditors: a tab forgotten while its editor is built gets none",
+          "[prompt_editor][per_tab]") {
+    PerTabPromptEditors tabs;
+    bool destroyed = false;
+    tabs.SetBuilder([&]() -> std::unique_ptr<plugins::PromptEditor> {
+        tabs.ForgetTab("A");   // the tab closed meanwhile
+        return std::make_unique<ReentrantEditor>(tabs, "A", &destroyed);
+    });
+    CHECK(tabs.Editor("A") == nullptr);
+    CHECK(destroyed);   // the discarded build is released
+    CHECK_FALSE(tabs.Built("A"));
+    CHECK_FALSE(tabs.Failed("A"));
+}
+
 TEST_CASE("PerTabPromptEditors: a browse position trimmed away restarts browsing",
           "[prompt_editor][per_tab][history]") {
     // Seq-numbered positions: another tab recording past the bound cannot

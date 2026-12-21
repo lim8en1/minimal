@@ -443,9 +443,11 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     state->qs[i].radio_touched = true;
                     // FTXUI's click moves the pick but not the row the keys
                     // act on: walk that row to the click, or the next Enter
-                    // re-picks the old row.
+                    // re-picks the old row. The walk's bound is fixed first:
+                    // it must not depend on what the arrows do to the pick.
+                    const int clicked = state->qs[i].radio;
                     for (int k = 0; k < rows; ++k) radio->OnEvent(Event::ArrowUp);
-                    for (int k = 0; k < state->qs[i].radio; ++k) radio->OnEvent(Event::ArrowDown);
+                    for (int k = 0; k < clicked; ++k) radio->OnEvent(Event::ArrowDown);
                     sync_other();
                     return true;
                 }
@@ -558,10 +560,10 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
     // their unclaimed remainder is handled here.
     return CatchEvent(body, [state, all, submit, finish, dismiss](const Event& event) {
         if (event == Event::Custom) return false;   // the host's frame wake-up, not a key
-        // A key reaching the modal after a reply means the host kept it up:
-        // the send was refused (a stalled stream) and the server is still
-        // parked on the prompt, so this key may answer again. A reply that
-        // went out has the host tear the modal down before the next key.
+        // A key reaching the modal after a reply: either the send was
+        // refused (a stalled stream) and the server is still parked on the
+        // prompt, so this key may answer again, or it went out and the host
+        // has yet to tear the modal down -- the host then drops the repeat.
         state->replied = false;
         state->interacted = true;
         if (event.is_mouse()) {

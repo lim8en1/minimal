@@ -213,6 +213,9 @@ bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
 }
 
 bool WriteAllToFd(int fd, std::string_view bytes) {
+    // ONE deadline for the whole write: a tty that drains a byte at a time
+    // would otherwise restart the wait on every EAGAIN, unbounded in total.
+    const auto deadline = std::chrono::steady_clock::now() + kTerminalWriteStall;
     while (!bytes.empty()) {
         const ssize_t n = ::write(fd, bytes.data(), bytes.size());
         if (n > 0) {
@@ -223,8 +226,11 @@ bool WriteAllToFd(int fd, std::string_view bytes) {
         // A non-blocking tty that is full: wait for it to drain rather than
         // spin on write(), and give up on one that does not.
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) return false;
             pollfd pfd{fd, POLLOUT, 0};
-            const int ready = ::poll(&pfd, 1, static_cast<int>(kTerminalWriteStall.count()));
+            const int ready = ::poll(&pfd, 1, static_cast<int>(left.count()));
             if (ready > 0 || (ready < 0 && errno == EINTR)) continue;
             return false;
         }

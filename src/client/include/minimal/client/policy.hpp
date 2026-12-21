@@ -125,10 +125,10 @@ inline constexpr std::chrono::milliseconds kUiTick{50};
 // the turn's start), and the poll inside that wait.
 inline constexpr std::chrono::milliseconds kHeadlessCancelWait = std::chrono::seconds(5);
 inline constexpr std::chrono::milliseconds kHeadlessCancelPoll{5};
-// A plugin's write to the terminal (an OSC 52 copy) waits this long for a
-// full, non-blocking tty to drain before giving up: far past any terminal
-// that is reading, short enough that one that never will (a suspended job's
-// pty) costs the UI thread a pause, not a hang.
+// A plugin's write to the terminal (an OSC 52 copy) waits at most this long
+// IN TOTAL for a full, non-blocking tty to drain before giving up: far past
+// any terminal that is reading, short enough that one that never will (a
+// suspended job's pty) costs the UI thread a pause, not a hang.
 inline constexpr std::chrono::milliseconds kTerminalWriteStall = std::chrono::seconds(1);
 
 // --- chat view ---------------------------------------------------------------------

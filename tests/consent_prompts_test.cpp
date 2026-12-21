@@ -694,3 +694,27 @@ TEST_CASE("consent prompts: no renderer, or a throwing one, builds no modal") {
                                    TestTheme(), [](plugins::PromptReply) {}) == nullptr);
 }
 
+
+TEST_CASE("consent prompts: a modal's answer goes out once; a refused one is retried",
+          "[consent_prompts]") {
+    // The modal stays up until the next maintenance pass, and keys already
+    // queued in the same burst still reach it: each could answer again.
+    using Reply = plugins::PromptReply;
+    std::vector<v1::PromptOutcome> sends;
+    bool accept = false;
+    const auto reply = client::SendOnce([&](const Reply& r) {
+        sends.push_back(r.outcome);
+        return accept;
+    });
+
+    reply(Reply{v1::PROMPT_OUTCOME_DISMISSED, nullptr});   // refused: a stalled stream
+    reply(Reply{v1::PROMPT_OUTCOME_DISMISSED, nullptr});   // the retry
+    CHECK(sends.size() == 2);
+
+    accept = true;
+    reply(Reply{v1::PROMPT_OUTCOME_ANSWERED, {{"chosen", "Yes"}}});   // goes out
+    reply(Reply{v1::PROMPT_OUTCOME_ANSWERED, {{"chosen", "No"}}});    // same burst: dropped
+    reply(Reply{v1::PROMPT_OUTCOME_DISMISSED, nullptr});
+    REQUIRE(sends.size() == 3);
+    CHECK(sends.back() == v1::PROMPT_OUTCOME_ANSWERED);
+}

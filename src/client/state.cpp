@@ -10,6 +10,9 @@
 #include <chrono>
 #include <climits>
 #include <iterator>
+#include <memory>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 #include "minimal/client/command_line.hpp"
@@ -41,6 +44,24 @@ bool NoticeExpiresOnTick(CommandNotice& notice, std::chrono::steady_clock::time_
     if (notice.ticks_remaining > 0) --notice.ticks_remaining;
     if (notice.ticks_remaining > 0) return false;
     return now - notice.shown_at >= kNoticeMinVisible;
+}
+
+// Detaches every stream at once: each Detach is bounded (a wedged server
+// costs its two join bounds plus, for TERMINATE, the fresh-call retry), but
+// one after another N wedged tabs cost N times that. A stream whose thread
+// cannot be started is detached inline -- it must still be detached.
+void DetachConcurrently(const std::vector<std::shared_ptr<SessionClient::Stream>>& streams,
+                        EndSessionMode mode) {
+    std::vector<std::thread> workers;
+    workers.reserve(streams.size());
+    for (const auto& stream : streams) {
+        try {
+            workers.emplace_back([stream, mode] { stream->Detach(mode); });
+        } catch (const std::system_error&) {
+            stream->Detach(mode);
+        }
+    }
+    for (auto& worker : workers) worker.join();
 }
 }  // namespace
 
@@ -731,10 +752,21 @@ void SessionState::OnResyncRequired(const std::string& reason,
             server_turn_active_ = true;
             if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Working;
         } else {
+            // A turn the tab still had running ended inside the gap: how is
+            // unknown (an ErrorEvent may have gone with it, and the
+            // transcript does not record one), so say so rather than read a
+            // quiet Idle.
+            const bool lost_end = turn_in_flight_ && !turn_error_seen_;
             live_.EndTurn();
             EndTurnLocked(/*completed=*/false);
             server_turn_active_ = false;
             turn_error_seen_ = false;
+            if (lost_end) {
+                SetNoticeLocked(CommandNotice{
+                    "updates were missed while the turn ended; check the transcript for how "
+                    "it finished",
+                    /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS, /*view_hint=*/{}});
+            }
         }
     }
     // Nothing else re-derives state_ after a resync otherwise -- a resync
@@ -750,7 +782,8 @@ void SessionState::OnResyncRequired(const std::string& reason,
 // SessionRewoundEvent (proto/minimal/v1): the transcript tail was cut (rewind)
 // or restored (redo). The durable record moved under the window -- trim it to
 // the ACTIVE transcript and drop the live/pending-turn state that belonged to
-// the discarded rows. Not a turn terminator, so state_ is left alone.
+// the discarded rows. Not a turn terminator, so state_ is left alone -- except
+// for a server turn whose end the client missed (below).
 void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_last_seq) {
     std::lock_guard lk(mtx_);
     // The window (rows, compactions, echoes, refresh bookkeeping) follows the
@@ -760,6 +793,15 @@ void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_las
     live_.Clear();
     last_turn_cancelled_ = false;   // its rows may be the ones just cut
     cancel_requested_ = false;
+    // A rewind runs on the session worker BETWEEN turns: a server turn still
+    // marked active here lost its TurnCompleted, and is over. One only armed
+    // locally (submitted, queued behind the rewind) stays: it runs next.
+    if (server_turn_active_) {
+        EndTurnLocked(/*completed=*/false);
+        MaybeGoIdleLocked();
+    }
+    server_turn_active_ = false;
+    turn_error_seen_ = false;
     // The version bump is the mismatch the refresh state machine refetches.
     ++transcript_version_;
     ++fetch_generation_;
@@ -1832,10 +1874,11 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
     }
     // Off the loop thread (see closer_), ahead of the Close a following
     // CloseTab queues for the same stream.
-    for (auto& stream : to_end) {
-        if (!closer_.Submit([stream, mode] { stream->Detach(mode); }, /*must_run=*/true)) {
-            stream->Detach(mode);   // shutdown: the closer has stopped
-        }
+    // One job for the whole group, detaching concurrently: a TERMINATE's
+    // retry against a wedged server would otherwise add up per tab.
+    if (to_end.empty()) return;
+    if (!closer_.Submit([to_end, mode] { DetachConcurrently(to_end, mode); }, /*must_run=*/true)) {
+        DetachConcurrently(to_end, mode);   // shutdown: the closer has stopped
     }
 }
 
@@ -2349,7 +2392,7 @@ void AppState::RequestListCommands(
     });
 }
 
-void AppState::AnswerPermission(const std::string& session_id, const std::string& request_id,
+bool AppState::AnswerPermission(const std::string& session_id, const std::string& request_id,
                                 v1::PermissionDecision decision,
                                 std::vector<std::string> granted_keys, std::string deny_message,
                                 bool stop_turn) {
@@ -2368,15 +2411,16 @@ void AppState::AnswerPermission(const std::string& session_id, const std::string
             pr->set_stop_turn(stop_turn);
             return true;
         }, SendRefusal::kKeepPending)) {
-        return;
+        return false;
     }
     // The server collects every permission for a round before starting any
     // tool, so no tool event or message stop necessarily follows THIS answer:
     // without the re-derive the tab stayed Waiting for the whole tool run.
     ResolvePending(session_id, request_id);
+    return true;
 }
 
-void AppState::AnswerConfirmation(const std::string& session_id, const std::string& request_id,
+bool AppState::AnswerConfirmation(const std::string& session_id, const std::string& request_id,
                                   const std::string& chosen_option) {
     // Same refusal rule as AnswerPermission.
     if (!SendOnStream(session_id, "answer", [&](v1::ClientEvent& ev) {
@@ -2385,13 +2429,14 @@ void AppState::AnswerConfirmation(const std::string& session_id, const std::stri
             cr->set_chosen_option(chosen_option);
             return true;
         }, SendRefusal::kKeepPending)) {
-        return;
+        return false;
     }
     // The worker was parked on THIS answer: nothing else re-derives the tab.
     ResolvePending(session_id, request_id);
+    return true;
 }
 
-void AppState::AnswerPluginPrompt(const std::string& session_id, const std::string& request_id,
+bool AppState::AnswerPluginPrompt(const std::string& session_id, const std::string& request_id,
                                   v1::PromptOutcome outcome, const std::string& answer_json) {
     // Same refusal rule as AnswerPermission.
     if (!SendOnStream(session_id, "answer", [&](v1::ClientEvent& ev) {
@@ -2401,9 +2446,10 @@ void AppState::AnswerPluginPrompt(const std::string& session_id, const std::stri
             if (outcome == v1::PROMPT_OUTCOME_ANSWERED) response->set_answer_json(answer_json);
             return true;
         }, SendRefusal::kKeepPending)) {
-        return;
+        return false;
     }
     ResolvePending(session_id, request_id);
+    return true;
 }
 
 void AppState::SendCommand(const std::string& session_id, const std::string& line) {
@@ -2908,7 +2954,7 @@ void AppState::DetachAllTabs() {
         tabs_.clear();
         focused_id_.clear();
     }
-    for (auto& stream : to_detach) stream->Detach();
+    DetachConcurrently(to_detach, EndSessionMode::kDetach);
 }
 
 AppState::TabEntry* AppState::FindTab(const std::string& tab_id) {
