@@ -7,7 +7,10 @@
 //
 // SHAPE. One blob per session, key "sessions/<session_id>", value JSON:
 //   {"parent_session_id": "...", "project_root": "...", "turns": [{"model",
-//    "at", "in", "out", "cr", "cw", "reported", "fs", "ls"}, ...]}
+//    "at", "in", "out", "cr", "cw", "reported", "partial", "fs", "ls"}, ...]}
+// "partial" marks a lower-bound count (UsageRecord::usage_partial); blobs
+// written before it existed decode it false -- such turns were recorded
+// whole-or-unpriced, so a partial turn from then stays unpriced.
 // "fs"/"ls" are the turn's transcript seq bounds; blobs written before they
 // existed lack them and decode with the -1 sentinel (never re-cut on rewind).
 // "project_root" is the session's project directory, pinned by the first

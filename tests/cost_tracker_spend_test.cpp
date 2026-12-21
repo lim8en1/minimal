@@ -352,6 +352,22 @@ TEST_CASE("/cost by renders the period table, the window by model, and refuses b
     CHECK(text.find("$2.0000") != std::string::npos);
     CHECK(text.find("last 3 days by model:") != std::string::npos);
     CHECK(text.find("mystery") != std::string::npos);
+    // Nothing partial in the window: no partial column.
+    CHECK(text.find("partial") == std::string::npos);
+
+    // A partly-reported turn (a failed one): its day is a floor, and the
+    // partial column says why.
+    TurnRecord failed = TurnAt(Utc(2026, 12, 17, 9), "m1", 1'000'000, 0);
+    failed.usage.usage_partial = true;
+    harness.store.AppendTurn("s2", "", "", failed);
+    const auto with_partial = fixture.Run("cost", {"by", "day", "3"});
+    REQUIRE(with_partial.status == Status::kOk);
+    const std::string& partial_text = with_partial.message;
+    const auto mid = partial_text.find("2026-12-17 Thu");
+    REQUIRE(mid != std::string::npos);
+    const std::string mid_row = partial_text.substr(mid, partial_text.find('\n', mid) - mid);
+    CHECK(mid_row.find(">= $") != std::string::npos);
+    CHECK(partial_text.find("partial") != std::string::npos);
 
     // No count: the period's default window.
     const auto month = fixture.Run("cost", {"by", "month"});

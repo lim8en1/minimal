@@ -1485,6 +1485,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
 
 TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& first_seq) {
     TurnResult result;
+    std::optional<SessionEvent> failure;
     try {
         first_seq = store_->last_appended_seq() + 1;
         if (text) {
@@ -1508,11 +1509,11 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
         // can retry. What the turn billed before it failed is reported, not
         // dropped (TakeFailedTurn); every catch below does the same.
         result = loop_->TakeFailedTurn();
-        EmitEvent(SessionEvent{error});
+        failure.emplace(SessionEvent{error});
         logger_.warn("session {}: turn failed: {}", params_.session_id, error.what());
     } catch (const std::exception& e) {
         result = loop_->TakeFailedTurn();
-        EmitEvent(SessionEvent{SessionError{e.what()}});
+        failure.emplace(SessionEvent{SessionError{e.what()}});
         logger_.warn("session {}: turn threw: {}", params_.session_id, e.what());
     } catch (...) {
         // Neither an LlmError nor a std::exception. The catches above existed to
@@ -1521,8 +1522,19 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
         // std::terminate through WorkerMain. Same treatment: one degraded turn,
         // a live session.
         result = loop_->TakeFailedTurn();
-        EmitEvent(SessionEvent{SessionError{"the turn threw an unrecognized exception"}});
+        failure.emplace(SessionEvent{SessionError{"the turn threw an unrecognized exception"}});
         logger_.warn("session {}: turn threw a non-standard exception", params_.session_id);
+    }
+    // Emitted OUTSIDE the catches and guarded, as FinishTurn guards its own
+    // emits: the sink is arbitrary code, and a throw from a catch block would
+    // skip FinishTurn -- the turn's terminator, its observers and the billing
+    // just taken from the loop.
+    if (failure) {
+        try {
+            EmitOrWarn(*failure, "turn failure");
+        } catch (...) {
+            logger_.warn("session {}: emitting the turn failure failed", params_.session_id);
+        }
     }
     return result;
 }
@@ -1593,6 +1605,10 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     try {
         // dump()'s default handler throws on a tool result holding invalid
         // UTF-8 -- caught below, which would drop the turn's terminator.
+        // last_usage is the last round's OCCUPANCY snapshot, and a failed
+        // turn has none: it reports zero here. What a failed turn billed
+        // travels to observers only (TurnSummary::turn_usage, below) -- the
+        // wire usage was never a billing figure.
         EmitTurnCompleted(result.stop_reason, result.last_usage, result.hit_max_turns,
                           result.usage_estimated,
                           result.turn_result

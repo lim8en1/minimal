@@ -60,7 +60,8 @@ namespace minimal::cost_tracker {
 nlohmann::json TotalsAsJson(const SessionTotals& totals);
 std::string TotalsToJson(const SessionTotals& totals);
 // The "spend" body: {"by", "currency", "buckets": [{"start", "end" (unix ms),
-// "label", "turns", "unpriced_turns", "cost", "cost_known", the four token
+// "label", "turns", "unpriced_turns", "partial_turns", "cost", "cost_known"
+// (false when either count is non-zero), the four token
 // sums, "models": [totals' model rows]}...], "total": {the window, same
 // fields minus start/end/label}, "current": {"hour"|"day"|"week"|"month":
 // the bucket holding now}, "skipped_sessions", "project"}.

@@ -45,9 +45,9 @@ struct TurnSummary {
     // the rate.
     std::string model;
     // True when `usage` is the request's bytes/4 estimate rather than a
-    // backend-reported count (the zero-usage proxy gap). A pricing observer
-    // must treat an estimated turn as unreported -- an estimated token count
-    // is not a reported one.
+    // backend-reported count (the zero-usage proxy gap). It describes the
+    // last round only; a pricing observer keys off turn_usage and
+    // turn_usage_fully_reported below, which cover every round.
     bool usage_estimated = false;
     // The turn's CUMULATIVE usage: the sum across every provider round of the
     // turn (each round is a separately-billed request, so summing is what
