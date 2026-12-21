@@ -68,6 +68,9 @@ struct CostSettings {
     // The operator's own price table ({"<model>": {...}}), highest precedence
     // over the bundled and fetched ones; parsed by the rate table itself.
     nlohmann::json rates = nlohmann::json::object();
+    // The spend ceiling for every run (a top-level session and its
+    // subagents) that names none of its own (budget_gate.hpp); 0 = none.
+    double max_session_usd = 0.0;
 
     // The fetched tiers' names, in priority order -- what RateTable needs.
     std::vector<std::string> RateSourceNames() const;

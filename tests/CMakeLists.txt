@@ -324,6 +324,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/session_index.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/totals_hub.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/endpoint.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/budget_gate.cpp"
     # Same pattern for tools-search. The walker forks nothing and needs the
     # real filesystem only, so the whole plugin compiles in directly.
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search/search_settings.cpp"
@@ -367,6 +368,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # (see PLUGINS.md "User plugins"); its test travels with the plugin and
     # registers into ctest from there, still linking minimal::test_support.
     cost_tracker_test.cpp
+    cost_tracker_budget_test.cpp
     cost_tracker_spend_test.cpp
     cost_tracker_project_test.cpp
     hooks_config_test.cpp

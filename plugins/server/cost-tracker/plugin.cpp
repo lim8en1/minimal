@@ -50,6 +50,7 @@
 #include <chrono>
 #include <memory>
 
+#include "budget_gate.hpp"
 #include "cost_command.hpp"
 #include "cost_observer.hpp"
 #include "cost_settings.hpp"
@@ -127,6 +128,11 @@ std::shared_ptr<minimal::cost_tracker::TotalsHub>& SharedHub() {
 // from RatesRefresherOwner's destructor (see below), while the worker can
 // still see a living PluginStorage; a static destructor would join after
 // plugin_storage is gone.
+std::shared_ptr<minimal::cost_tracker::BudgetGate>& SharedBudgetGate() {
+    static std::shared_ptr<minimal::cost_tracker::BudgetGate> gate;
+    return gate;
+}
+
 std::shared_ptr<minimal::cost_tracker::RatesRefresher>& SharedRefresher() {
     static std::shared_ptr<minimal::cost_tracker::RatesRefresher> refresher;
     return refresher;
@@ -213,17 +219,18 @@ extern "C" {
 
 MINIMAL_PLUGIN_ABI_SYMBOLS(minimal::cost_tracker::kPluginName)
 
-// Only `rates` is live: the price table's config tier swaps under its own
-// lock. The rest of CostSettings is held by reference elsewhere and stays as
-// registered.
+// Live: `rates` (the price table's config tier swaps under its own lock) and
+// `max_session_usd` (the budget gate's atomic). The rest of CostSettings is
+// held by reference elsewhere and stays as registered.
 bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error) {
     if (!SharedRates()) {
         error = "cost-tracker is not registered";
         return false;
     }
     try {
-        SharedRates()->SetConfigRates(
-            minimal::cost_tracker::ParseCostSettings(config, SharedSecrets()).rates);
+        auto settings = minimal::cost_tracker::ParseCostSettings(config, SharedSecrets());
+        SharedRates()->SetConfigRates(settings.rates);
+        if (SharedBudgetGate()) SharedBudgetGate()->SetMaxSessionUsd(settings.max_session_usd);
         return true;
     } catch (const std::exception& e) {
         error = e.what();
@@ -253,6 +260,18 @@ void minimal_plugin_register_session_observer(
     registry.Register(std::make_shared<minimal::cost_tracker::RatesRefresherOwner>(
         *SharedRefresher()));
     registry.Register(std::make_shared<minimal::cost_tracker::TotalsHubOwner>(*SharedHub()));
+}
+
+// The spend ceiling (budget_gate.hpp). Registering it is also what lets a run
+// pass this plugin `--plugin-option cost-tracker.max_usd=N`.
+void minimal_plugin_register_round_gates(
+    minimal::agent::RoundGateRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    EnsureSharedState(context);
+    SharedBudgetGate() = std::make_shared<minimal::cost_tracker::BudgetGate>(
+        *SharedStore(), *SharedRates(), *SharedInFlight(), *SharedIndex(),
+        SharedSettings()->max_session_usd);
+    registry.Register(SharedBudgetGate());
 }
 
 void minimal_plugin_register_services(
