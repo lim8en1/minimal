@@ -219,7 +219,9 @@ model request -- its round gate (`agent/round_gate.hpp`):
 - **Fails closed:** a budget that cannot be checked refuses -- a model with no
   price, a round whose usage the backend did not report, an unreadable
   history, or a malformed option. The message says how to proceed: add the
-  model under `rates`, or run without a budget.
+  model under `rates`, or run without a budget. A failed turn priced as a
+  lower bound (`partial_turns`) is not one of these: it counts at its floor,
+  since what it lacks is the failing request alone.
 
 ## Notes
 
