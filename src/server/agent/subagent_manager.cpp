@@ -54,9 +54,10 @@ ChildResult ResultOf(const TurnResult& result) {
         return {true, "subagent reported that the task failed: " + *result.turn_failure};
     }
     if (result.turn_result) return {false, result.turn_result->dump()};
-    // Whatever text it left was cut off, not an answer.
+    // A plugin stopped it (a budget, a looping response): whatever text it
+    // left is not an answer.
     if (result.stop_reason == llm::StopReason::Guarded) {
-        return {true, "subagent's response was cut off by stream guard " +
+        return {true, "subagent was stopped by plugin " +
                           result.guard_stop.value_or(std::string("(no reason given)"))};
     }
     // A child that used its whole budget answered on a final round with tools
@@ -359,6 +360,10 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     // inherited as child session state -- it is the parent's choice for ITS
     // children, consumed here at spawn time.
     params.model_override = spawn_model;
+    // A subagent is part of its parent's run: the run's limits (round gates
+    // keyed by the root, its plugin options) reach it unchanged.
+    params.root_session_id = parent->root_session_id();
+    params.run_options = parent->run_options();
 
     // Inheritance is OPT-IN for the advisor: the default child answers Ask
     // through its own wire checker -- the human -- even when the parent had an

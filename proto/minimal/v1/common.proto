@@ -89,9 +89,10 @@ enum StopReason {
   // core.user_prompt_submit hook or a plugin turn gate, e.g. a node preset's
   // input contract); an ErrorEvent carrying the reason precedes it.
   STOP_REASON_REJECTED = 9;
-  // A plugin stream guard cut the response off mid-stream (a model stuck
-  // repeating itself, say) instead of letting it run to max_tokens. An
-  // ErrorEvent carrying the guard's reason precedes it.
+  // A plugin stopped the turn: a stream guard cut the response off
+  // mid-stream (a model stuck repeating itself), or a round gate refused the
+  // next request (a budget reached). An ErrorEvent carrying the plugin and
+  // its reason precedes it; `minimal -p` exits 8.
   STOP_REASON_GUARDED = 10;
 }
 

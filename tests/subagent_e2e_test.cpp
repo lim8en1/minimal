@@ -26,6 +26,7 @@
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/agent/permission.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/rpc/server.hpp"
@@ -106,7 +107,8 @@ struct SubagentE2EFixture {
         sessions = std::make_unique<agent::SessionRegistry>(*presets, rpc::FinishSessionWiring,
             plugins::HostRegistries{.tools = &tools,
                                     .providers = &providers,
-                                    .observers = observers.get()},
+                                    .observers = observers.get(),
+                                    .round_gates = &round_gates},
             *db, agent::LoopConfig{}, common::DefaultLogger());
         manager = std::make_unique<agent::SubagentManager>(*sessions, *db, *presets, 4,
                                                            /*default_subagent_model=*/"",
@@ -118,9 +120,10 @@ struct SubagentE2EFixture {
                 return mgr->Spawn(request, ctx);
             }));
 
-        service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
-                                                            config::SettingsConfig{},
-                                                            common::DefaultLogger());
+        service = std::make_unique<rpc::SessionServiceImpl>(
+            *sessions, *db, config::SettingsConfig{}, common::DefaultLogger(),
+            plugins::HostRegistries{.round_gates = &round_gates},
+            rpc::SessionServiceImpl::Options{});
         socket = dir / "subagent.sock";
         server = std::make_unique<rpc::Server>(*service, socket);
         REQUIRE(server->listening());
@@ -143,6 +146,8 @@ struct SubagentE2EFixture {
     std::filesystem::path dir, socket;
     std::map<std::string, std::shared_ptr<testing::ScriptedProviderScript>> scripts;
     tools::ToolRegistry tools;
+    // Request vetoes; a test registers its gate before Start().
+    agent::RoundGateRegistry round_gates{common::DefaultLogger()};
     llm::ProviderFactoryRegistry providers;
     tools::PermissionModelRegistry permission_models;  // outlives presets
     std::unique_ptr<agent::AgentPresetRegistry> presets;
@@ -507,4 +512,62 @@ TEST_CASE("a cancelled blocking subagent delivers SessionEnded to its attached c
         CHECK(observations->session_ended);  // the kill is on the wire, not silence
         CHECK_FALSE(observations->turn_completed);  // the child never finished its turn
     }
+}
+
+namespace {
+
+// Records which session, under which root and options, each request came from.
+class RunGate final : public agent::RoundGate {
+public:
+    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+        std::lock_guard lock(mu);
+        calls.push_back({request.session_id, request.parent_session_id, request.root_session_id,
+                         request.options});
+        return std::nullopt;
+    }
+    struct Call {
+        std::string session, parent, root;
+        nlohmann::json options;
+    };
+    std::mutex mu;
+    std::vector<Call> calls;
+};
+
+}  // namespace
+
+TEST_CASE("a subagent's requests are gated as part of its parent's run",
+          "[subagent][round_gate]") {
+    SubagentE2EFixture fixture;
+    auto gate = std::make_shared<RunGate>();
+    fixture.round_gates.SetAttribution("budget");
+    fixture.round_gates.Register(gate);
+    fixture.round_gates.ClearAttribution();
+    fixture.Start();
+    fixture.scripts["parent-script"]->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent", {{"task", "find it"}, {"agent_preset", "child"}}));
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("all done"),
+                                           TextStream("all done", llm::StopReason::EndTurn));
+    fixture.scripts["child-script"]->Push(testing::TextResponse("found"),
+                                          TextStream("found", llm::StopReason::EndTurn));
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    options.plugin_options = {{"budget", R"({"max_usd":5})"}};
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    REQUIRE(fixture.client
+                ->RunTurn(created.session_id, "go", [](const v1::ServerEvent&) { return true; })
+                .ok());
+
+    std::lock_guard lock(gate->mu);
+    // Parent round 1, the child's one request, parent round 2.
+    REQUIRE(gate->calls.size() == 3);
+    const auto& child = gate->calls[1];
+    CHECK(child.session != created.session_id);
+    CHECK(child.parent == created.session_id);
+    CHECK(child.root == created.session_id);
+    CHECK(child.options == nlohmann::json{{"max_usd", 5}});
+    CHECK(gate->calls[0].root == created.session_id);
 }

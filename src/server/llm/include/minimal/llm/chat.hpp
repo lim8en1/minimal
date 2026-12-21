@@ -49,9 +49,10 @@ enum class StopReason {
     // core.user_prompt_submit hook or a plugin turn gate (turn_gate.hpp). Never
     // produced by a provider.
     Rejected,
-    // A plugin stream guard cut the response off mid-stream
-    // (agent/stream_guard.hpp) -- a model stuck repeating itself, say. Never
-    // produced by a provider.
+    // A plugin stopped the turn: a stream guard cut the response off
+    // mid-stream (agent/stream_guard.hpp; a model stuck repeating itself), or
+    // a round gate refused the next request (agent/round_gate.hpp; a budget
+    // reached). Never produced by a provider.
     Guarded,
     Unknown,
 };

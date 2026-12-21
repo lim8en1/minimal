@@ -14,6 +14,7 @@ minimal_server_module(agent
         compaction_controller.cpp
         request_builder.cpp
         stream_guard.cpp
+        round_gate.cpp
         retry_policy.cpp
         tool_result_caps.cpp
         tool_round.cpp

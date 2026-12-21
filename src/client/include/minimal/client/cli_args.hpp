@@ -16,6 +16,7 @@
 //      when the value legitimately starts with a dash.
 //   2. Anything unrecognised is an error. Silence is what let rule 1 hide.
 
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -49,6 +50,9 @@ struct HeadlessOptions {
     // --max-steps: ceiling on tool rounds per turn, replacing the preset's
     // `steps`; 0 = the preset's. Sent on create and resume alike.
     int max_steps = 0;
+    // --plugin-option PLUGIN.KEY=VALUE, gathered per plugin: plugin name ->
+    // a JSON object as text, sent as CreateSessionRequest.plugin_options.
+    std::map<std::string, std::string> plugin_options;
     bool jsonl = false;
     // --output-format result: stdout carries ONLY the turn's structured result
     // (TurnCompletedEvent.result_json) and a newline; a turn without one exits

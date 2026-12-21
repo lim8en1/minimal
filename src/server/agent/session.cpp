@@ -147,6 +147,9 @@ Session::Session(SessionParams params, AgentPreset preset,
                               }};
     SessionSinks sinks = BuildSessionSinks(sink_deps);
     SessionContext& context = sinks.context;
+    context.parent_session_id = params_.parent_session_id;
+    context.root_session_id = params_.root_session_id;
+    context.run_options = params_.run_options;
     llm::StreamEventSink& stream_event_sink = sinks.stream_event_sink;
     channels_->SetWake(sink_deps.wake_worker);
     channels_->SetTaskObserver([this](const tools::BackgroundTaskEvent& event) {
@@ -1567,13 +1570,15 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     // happened, ahead of the terminator like every other bookkeeping event.
     try {
         if (result.stop_reason == llm::StopReason::Guarded) {
+            // A stream guard cut a response off, or a round gate refused the
+            // next request; either way "'<plugin>': <reason>".
             EmitOrWarn(SessionEvent{SessionError{
-                           "the response was cut off and the turn stopped by stream guard " +
+                           "the turn was stopped by plugin " +
                            result.guard_stop.value_or(std::string("(no reason given)"))}},
-                       "stream guard notice");
+                       "plugin stop notice");
         }
     } catch (...) {
-        logger_.warn("session {}: emitting the stream guard notice failed", params_.session_id);
+        logger_.warn("session {}: emitting the plugin stop notice failed", params_.session_id);
     }
     try {
         if (!vetoed) EmitDefaultNameIfComputed(default_name_candidate);

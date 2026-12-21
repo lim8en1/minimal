@@ -9,6 +9,7 @@
 // caller (the RPC service holds all of it for the process lifetime).
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,7 @@ namespace minimal::agent {
 
 class SessionRegistry;
 class SignalRouter;
+class RoundGateRegistry;
 
 // Why a launch was refused. The codes line up with the gRPC status the RPC
 // layer answers with, but carry no gRPC dependency.
@@ -54,6 +56,8 @@ struct LaunchContext {
     common::Logger& logger;
     const tools::PermissionAdvisorRegistry* advisors = nullptr;  // null: no advisor applies
     SignalRouter* signal_router = nullptr;         // null: signals are not offered
+    // Who may receive plugin options: a plugin with a round gate. Null: none.
+    const RoundGateRegistry* round_gates = nullptr;
 };
 
 // A new session (session_id empty) or a RESUME of a stored one (session_id
@@ -71,6 +75,9 @@ struct LaunchRequest {
     // Ceiling on tool rounds per turn, replacing the preset's `steps`; 0 = the
     // preset's. Per stream, like signals.
     int max_steps = 0;
+    // Per-run plugin options: plugin name -> a JSON object as text. Per
+    // stream, like signals; validated against the round gates.
+    std::map<std::string, std::string> plugin_options;
 };
 
 struct ForkRequest {

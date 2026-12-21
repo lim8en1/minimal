@@ -20,6 +20,7 @@
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/stream_guard.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -182,6 +183,9 @@ struct Harness {
     // Atomic because the backoff test flips it from the main thread while the
     // loop polls it mid-sleep; every other test sets it from the same thread.
     std::atomic<bool> cancel_flag{false};
+    // The run identity round gates see (SessionContext); set before Build().
+    std::string root_session_id;
+    nlohmann::json run_options = nlohmann::json::object();
     // The pause probe the loop polls at its top; tests raise it to model
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
@@ -235,6 +239,8 @@ struct Harness {
         agent::SessionContext session{common::DefaultLogger()};
         session.session_id = "s1";
         session.project_root = project.path();
+        session.root_session_id = root_session_id;
+        session.run_options = run_options;
         if (throwing_lifecycle_sink) {
             session.tool_lifecycle_sink = [](const agent::ToolLifecycleEvent&) {
                 throw std::runtime_error("simulated sink failure");
@@ -999,6 +1005,108 @@ TEST_CASE("a throwing stream guard fails open", "[agent_loop][stream_guard]") {
 
     CHECK(result.stop_reason == llm::StopReason::EndTurn);
     CHECK(TextDeltasSeen(h.seen_events) == TextDeltasSeen(stream));
+}
+
+// Records what it was asked; refuses from round `refuse_at` on (0 = never).
+class RecordingGate final : public agent::RoundGate {
+public:
+    explicit RecordingGate(int refuse_at, bool throws = false)
+        : refuse_at_(refuse_at), throws_(throws) {}
+    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+        rounds.push_back(request.round);
+        rounds_seen.push_back(request.turn_rounds.size());
+        roots.push_back(request.root_session_id);
+        options.push_back(request.options);
+        estimates.push_back(request.estimated_input_tokens);
+        if (throws_) throw std::runtime_error("ledger unreadable");
+        if (refuse_at_ > 0 && request.round >= refuse_at_) return "budget reached";
+        return std::nullopt;
+    }
+    std::vector<int> rounds;
+    std::vector<std::size_t> rounds_seen;
+    std::vector<std::string> roots;
+    std::vector<nlohmann::json> options;
+    std::vector<std::int64_t> estimates;
+
+private:
+    int refuse_at_;
+    bool throws_;
+};
+
+TEST_CASE("a round gate is asked before every request and sees the turn so far",
+          "[agent_loop][round_gate]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushResponse(TextResponse("done"));
+    agent::RoundGateRegistry gates(minimal::common::DefaultLogger());
+    gates.SetAttribution("budget");
+    auto gate = std::make_shared<RecordingGate>(0);
+    gates.Register(gate);
+    gates.ClearAttribution();
+    h.root_session_id = "root-1";
+    h.run_options = {{"budget", {{"max_usd", 5}}}, {"other", {{"x", 1}}}};
+    agent::LoopConfig config;
+    config.round_gates = &gates;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(gate->rounds == std::vector<int>{1, 2});
+    CHECK(gate->rounds_seen == std::vector<std::size_t>{0, 1});
+    CHECK(gate->roots == std::vector<std::string>{"root-1", "root-1"});
+    // Its own plugin's options only.
+    CHECK(gate->options[0] == nlohmann::json{{"max_usd", 5}});
+    CHECK(gate->estimates[0] > 0);
+}
+
+TEST_CASE("a round gate's refusal sends nothing and ends the turn Guarded on a paired boundary",
+          "[agent_loop][round_gate]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushResponse(TextResponse("never requested"));
+    agent::RoundGateRegistry gates(minimal::common::DefaultLogger());
+    gates.SetAttribution("budget");
+    auto gate = std::make_shared<RecordingGate>(2);
+    gates.Register(gate);
+    gates.ClearAttribution();
+    agent::LoopConfig config;
+    config.round_gates = &gates;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK(result.guard_stop == std::optional<std::string>("'budget': budget reached"));
+    CHECK(h.provider.call_count() == 1);
+    // The tool round committed whole: the transcript ends on its results.
+    REQUIRE_FALSE(h.store.messages.empty());
+    const auto& last = h.store.messages.back();
+    CHECK(last.role == llm::Role::User);
+    CHECK(std::holds_alternative<llm::ToolResultBlock>(last.content.front()));
+    // No root named: the session is its own.
+    CHECK(gate->roots.front() == "s1");
+}
+
+TEST_CASE("a throwing round gate fails closed", "[agent_loop][round_gate]") {
+    Harness h;
+    h.provider.PushResponse(TextResponse("never requested"));
+    agent::RoundGateRegistry gates(minimal::common::DefaultLogger());
+    gates.SetAttribution("budget");
+    gates.Register(std::make_shared<RecordingGate>(0, /*throws=*/true));
+    gates.ClearAttribution();
+    agent::LoopConfig config;
+    config.round_gates = &gates;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    REQUIRE(result.guard_stop.has_value());
+    CHECK(result.guard_stop->find("'budget': the gate failed: ledger unreadable") == 0);
+    CHECK(h.provider.call_count() == 0);
 }
 
 TEST_CASE("cancellation stops the loop and keeps what completed", "[agent_loop][cancel]") {

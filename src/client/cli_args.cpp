@@ -7,6 +7,8 @@
 #include <optional>
 #include <system_error>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/env.hpp"
@@ -105,6 +107,10 @@ std::string UsageText() {
            "      --max-steps N         at most N tool rounds per turn (replaces the\n"
            "                              preset's steps; the last round answers with\n"
            "                              tools off, and the run exits 2)\n"
+           "      --plugin-option PLUGIN.KEY=VALUE\n"
+           "                            a per-run option for a plugin's request gates,\n"
+           "                              e.g. cost-tracker.max_usd=5 (repeatable;\n"
+           "                              VALUE is JSON when it parses, else text)\n"
            "      --signals LIST        comma-separated signal subscriptions for this\n"
            "                              session: 'channel/signal', 'channel' (extended\n"
            "                              channels), or 'sessions' (agent-to-agent)\n"
@@ -125,7 +131,8 @@ std::string UsageText() {
            "process exits 4 once the server reports the turn cancelled.\n"
            "\n"
            "Exit codes: 0 ok, 2 output truncated, 3 model error, 4 cancelled,\n"
-           "5 paused, 6 no structured result (--output-format result), 64 usage,\n"
+           "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
+           "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
            "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
            "69 server unavailable, 70 internal error.\n"
            "\n"
@@ -316,6 +323,31 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 return parsed;
             }
             parsed.headless.max_steps = steps;
+        } else if (name == "--plugin-option") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            const std::string_view text = *value;
+            const auto dot = text.find('.');
+            const auto equals = text.find('=');
+            if (dot == std::string_view::npos || equals == std::string_view::npos || dot == 0 ||
+                equals <= dot + 1) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--plugin-option wants PLUGIN.KEY=VALUE, got '" +
+                               std::string(text) + "'";
+                return parsed;
+            }
+            const std::string plugin(text.substr(0, dot));
+            const std::string key(text.substr(dot + 1, equals - dot - 1));
+            const std::string raw(text.substr(equals + 1));
+            // JSON when it parses (5, true, "x", [..]), else the text itself:
+            // `max_usd=5` is a number, `label=nightly` a string.
+            nlohmann::json option = nlohmann::json::parse(raw, nullptr, /*allow_exceptions=*/false);
+            if (option.is_discarded()) option = raw;
+            auto& slot = parsed.headless.plugin_options[plugin];
+            nlohmann::json object =
+                slot.empty() ? nlohmann::json::object() : nlohmann::json::parse(slot);
+            object[key] = std::move(option);
+            slot = object.dump();
         } else if (name == "--signals") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -410,10 +442,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
         if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty() ||
-            !parsed.headless.signals.empty() || parsed.headless.max_steps > 0) {
+            !parsed.headless.signals.empty() || parsed.headless.max_steps > 0 ||
+            !parsed.headless.plugin_options.empty()) {
             parsed.action = ParsedArgs::Action::Error;
             parsed.error = "--list-sessions takes no session options "
-                           "(--agent/--model/--signals/--max-steps)";
+                           "(--agent/--model/--signals/--max-steps/--plugin-option)";
             return parsed;
         }
         if (parsed.headless.bypass) {
@@ -455,6 +488,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                            "/agent or /model once the session is open";
             return parsed;
         }
+    }
+    if (!headless && !parsed.headless.plugin_options.empty()) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--plugin-option needs -p: it shapes a headless run";
+        return parsed;
     }
     if (!headless && parsed.headless.max_steps > 0) {
         parsed.action = ParsedArgs::Action::Error;

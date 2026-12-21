@@ -1,5 +1,7 @@
 #include "minimal/agent/session_launch.hpp"
 
+#include "minimal/agent/round_gate.hpp"
+
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -121,6 +123,28 @@ std::optional<session::SessionSummary> ReadRow(const LaunchContext& context,
     }
 }
 
+// CreateSessionRequest.plugin_options: each a JSON object for a plugin that
+// has a round gate to read it -- the only reader there is. Refused rather
+// than carried unread: an option nobody reads is a limit that silently does
+// not apply.
+void ApplyPluginOptions(const LaunchContext& context,
+                        const std::map<std::string, std::string>& options,
+                        SessionParams& params) {
+    for (const auto& [plugin, text] : options) {
+        if (context.round_gates == nullptr || context.round_gates->CountOwnedBy(plugin) == 0) {
+            throw LaunchError(LaunchError::Code::kInvalidArgument,
+                              "plugin option for '" + plugin +
+                                  "': no loaded plugin of that name takes run options");
+        }
+        nlohmann::json value = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        if (!value.is_object()) {
+            throw LaunchError(LaunchError::Code::kInvalidArgument,
+                              "plugin option for '" + plugin + "' is not a JSON object: " + text);
+        }
+        params.run_options[plugin] = std::move(value);
+    }
+}
+
 // CreateSessionRequest.max_steps: 0 leaves the preset's `steps` in charge.
 void ApplyMaxSteps(int max_steps, SessionParams& params) {
     if (max_steps < 0) {
@@ -191,6 +215,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     try {
         ApplySignals(context, request.signals, params);
         ApplyMaxSteps(request.max_steps, params);
+        ApplyPluginOptions(context, request.plugin_options, params);
     } catch (const LaunchError&) {
         rollback("request refusal");
         throw;
@@ -265,6 +290,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // previous stream. Same for the step ceiling.
     ApplySignals(context, request.signals, params);
     ApplyMaxSteps(request.max_steps, params);
+    ApplyPluginOptions(context, request.plugin_options, params);
 
     try {
         // Loads the stored transcript, repairs a torn tool-call tail if there
