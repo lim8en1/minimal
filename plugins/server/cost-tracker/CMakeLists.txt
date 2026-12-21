@@ -14,4 +14,5 @@ minimal_add_plugin(cost-tracker
     rpc_service.cpp
     session_index.cpp
     totals_hub.cpp
-    endpoint.cpp)
+    endpoint.cpp
+    budget_gate.cpp)

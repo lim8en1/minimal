@@ -119,6 +119,10 @@ CostSettings ParseCostSettings(const nlohmann::json& config,
                               "when reported, so a change reprices past usage too.",
                               config::ApplyPolicy::kLive});
     reader.Default("rates", nlohmann::json::object());
+    reader.Describe("max_session_usd",
+                    {"Spend ceiling for each run -- a session and its subagents -- that names "
+                     "none of its own (--plugin-option cost-tracker.max_usd=N); 0 = none.",
+                     config::ApplyPolicy::kLive});
     static const config::SecretResolver kDefaultSecrets;
     const config::SecretResolver& resolver = secrets != nullptr ? *secrets : kDefaultSecrets;
     // Present (even []) replaces the defaults; absent keeps them.
@@ -132,6 +136,7 @@ CostSettings ParseCostSettings(const nlohmann::json& config,
     settings.rates_fetch_timeout_ms = static_cast<int>(reader.Int(
         "rates_fetch_timeout_ms", settings.rates_fetch_timeout_ms, 1,
         std::min<std::int64_t>(std::numeric_limits<int>::max(), common::kMaxDeadline.count())));
+    settings.max_session_usd = reader.Double("max_session_usd", settings.max_session_usd, 0.0);
     // 0 is meaningful ("always refresh").
     settings.rates_refresh_days = static_cast<int>(
         reader.Int("rates_refresh_days", settings.rates_refresh_days, 0, std::numeric_limits<int>::max()));

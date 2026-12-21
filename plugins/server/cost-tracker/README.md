@@ -185,6 +185,33 @@ optional; an absent or partial config object is normal rather than an error.
 | `rate_sources` | OpenRouter `/api/v1/models`, then LiteLLM's catalog on GitHub | What the fetch (startup auto-refresh, the flag, the `.rpc` method) reads, highest priority first. Setting it replaces the whole list; `[]` fetches nothing. Each entry: `format` (required, above), `url` (required), `name` (defaults to `format`; must be unique — it keys the cached snapshot, so two sources of one format need names), `api_key` (optional key reference — `"secret:NAME"`, `"env:NAME"`, `"secret:<plugin>:NAME"` or a literal, docs/CONFIGURATION.md § Secrets — sent as `Authorization: Bearer`; a stored secret is read per fetch). Restart to apply. |
 | `rates_fetch_timeout_ms` | `30000` | Every fetch — the startup auto-refresh included — is bounded even when the transfer stalls. |
 | `rates_refresh_days` | `7` | How stale a cached snapshot may be before a server start fetches again. `0` fetches on every start; `refresh_rates` always fetches regardless. |
+| `max_session_usd` | `0` (none) | The spend ceiling for every run that names none of its own (below). Applied live. |
+
+## Budget
+
+A run -- a top-level session and every subagent under it -- can be capped:
+
+```sh
+minimal -p "audit the repo" --plugin-option cost-tracker.max_usd=5
+```
+
+or, for every run, `max_session_usd` above (a run's own `max_usd` outranks
+it; `max_usd=0` means no budget for that run). The plugin checks before every
+model request -- its round gate (`agent/round_gate.hpp`):
+
+- **Spent so far:** every stored turn of the run's sessions, plus their
+  running turns' rounds. On a resumed session that includes its earlier runs.
+- **Refused** once that, or that plus the next request's estimated input,
+  reaches the budget. Nothing is sent; the turn ends `STOP_REASON_GUARDED`
+  with `budget reached: $X of $Y spent by this run ...`, and `minimal -p`
+  exits 8. A subagent stopped this way hands its parent an error, and the
+  parent's next request is refused too.
+- **Overshoot:** a response's output is only known once it is paid for, so a
+  run can end above its budget by at most one response's output.
+- **Fails closed:** a budget that cannot be checked refuses -- a model with no
+  price, a round whose usage the backend did not report, an unreadable
+  history, or a malformed option. The message says how to proceed: add the
+  model under `rates`, or run without a budget.
 
 ## Notes
 
