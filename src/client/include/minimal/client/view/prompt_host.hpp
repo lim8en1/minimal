@@ -67,6 +67,9 @@ private:
 // forgotten -- every render and key resolves the editor, so a retry ran the
 // failing plugin code (and logged) at frame rate.
 // Loop thread, except WantsFrames (the redraw pump; the mutex exists for it).
+// No plugin code runs under mtx_: the factory, Claims and WantsFrames are
+// called with it released, since plugin code may reach back into the host
+// (and so into Editor()) or take its own locks.
 class PerTabPromptEditors {
 public:
     using Build = std::function<std::unique_ptr<plugins::PromptEditor>()>;
@@ -79,9 +82,13 @@ public:
     // Whether the tab's editor exists already (a peek: never builds).
     bool Built(const std::string& tab) const;
     // The pump thread's read of the focused tab's editor. Never builds.
+    // Holds pin_mtx_ (not mtx_) across the call, so ForgetTab cannot destroy
+    // the editor under it.
     bool WantsFrames(const std::string& tab) const;
     // Whether the tab's editor claims `event` ahead of the key bindings.
-    // Never builds: an unbuilt editor claims nothing.
+    // Never builds: an unbuilt editor claims nothing. A throwing editor
+    // claims nothing either (fail open): the key goes on to the bindings, so
+    // an editor that throws on every key cannot trap the user.
     bool Claims(const std::string& tab, const ftxui::Event& event);
     // Whether building the tab's editor failed (a peek: never builds).
     bool Failed(const std::string& tab) const;
@@ -91,14 +98,26 @@ public:
 
 private:
     struct Entry {
-        std::unique_ptr<plugins::PromptEditor> editor;
+        // Shared so a loop-thread call (Claims) keeps its editor alive
+        // through a ForgetTab the plugin's own code triggers.
+        std::shared_ptr<plugins::PromptEditor> editor;
         ftxui::Component component;
     };
-    Entry* EntryFor(const std::string& tab);   // mtx_ held
+    // The tab's entry (copied out), built on first use OUTSIDE mtx_; empty
+    // when it cannot be built. Takes mtx_ itself.
+    Entry EntryFor(const std::string& tab);
 
     mutable std::mutex mtx_;
+    // Held by the pump across its WantsFrames call and taken (alone) by
+    // ForgetTab before it lets a dropped editor go. Never held with mtx_
+    // except pin_mtx_ -> mtx_ in WantsFrames.
+    mutable std::mutex pin_mtx_;
     std::map<std::string, Entry> entries_;
     std::set<std::string> failed_;
+    // Tabs whose factory is running: a factory that resolves its own tab
+    // gets nothing rather than recursing, and a ForgetTab meanwhile drops
+    // the tab from here, so the finished build is discarded.
+    std::set<std::string> building_;
     Build build_;
 };
 

@@ -269,6 +269,11 @@ public:
         // is (right after the reader's own Finish(), before on_closed_).
         std::condition_variable reader_cv_;
         bool reader_exited_ = false;   // guarded by qmtx_; set once, near the reader's end
+        // Whether the writer's Write() of an EndSession returned true. A
+        // clean finish is not proof on its own: a write error before the
+        // EndSession breaks the writer, which still half-closes cleanly, and
+        // the server finishes OK having read a bare drop (DETACH).
+        bool end_session_written_ = false;   // guarded by qmtx_
 
         // Single source of truth for the resume/close race. Resume() (does it
         // get to launch threads?) and Close()/Detach() (were there ever any

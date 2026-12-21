@@ -86,12 +86,15 @@ public:
     // Asked BEFORE core's global key bindings: true keeps `event` from any
     // binding, so it reaches the editor (an open suggestion list's keys, a
     // pasted byte that looks like a bound key, a modal editor's Escape).
+    // A throw (here or in the component's OnEvent) is logged and counts as
+    // false: the key goes on to the bindings.
     virtual bool Claims(const ftxui::Event& event) const = 0;
     // Any thread: the editor is waiting on time to pass (a debounce) and
     // needs frames meanwhile. The redraw pump asks while the UI thread may be
     // inside Render/OnEvent, so answer from state that is safe to read
     // concurrently (an atomic the UI thread stores), never the editor's
-    // plain members.
+    // plain members. Cheap and lock-free: no call back into the host and no
+    // lock the UI thread may hold -- a tab close waits for this call.
     virtual bool WantsFrames() const = 0;
     // A modal took the keyboard: drop state a key sequence left half-done (a
     // paste whose end marker the modal will swallow).

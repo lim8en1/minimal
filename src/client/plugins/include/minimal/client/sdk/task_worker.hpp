@@ -5,7 +5,8 @@
 // Post() from any thread; tasks run in order, one at a time, on the worker's
 // own thread; `after_each` (typically HostUi::RequestRedraw: the frame only
 // repaints when something asks) runs after every task, outside any lock. A
-// task that throws is logged under the worker's name and the queue goes on.
+// task or an `after_each` that throws is logged under the worker's name and
+// the queue goes on.
 //
 // LIFETIME: own it as a member declared LAST. Members are destroyed in
 // reverse order, so the worker -- whose destructor drops what is still

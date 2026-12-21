@@ -33,7 +33,9 @@ std::string HistoryLine(const std::string& line, const CommandCatalogSource& cat
 
 // Plugin code on every key and every pump tick: a throw is logged and the
 // call answers false (not claimed, not consumed, nothing armed) -- that one
-// call dropped, never the TUI.
+// call dropped, never the TUI. Fail open on purpose: the key then goes on to
+// core's bindings (Ctrl+C, Escape), so an editor that throws on every key
+// leaves the user a way out instead of swallowing the keyboard.
 template <typename Call>
 bool GuardEditor(const char* what, const Call& call) {
     try {
@@ -109,43 +111,49 @@ void PromptHistory::Save() const {
 
 void PerTabPromptEditors::SetBuilder(Build build) { build_ = std::move(build); }
 
-PerTabPromptEditors::Entry* PerTabPromptEditors::EntryFor(const std::string& tab) {
-    auto it = entries_.find(tab);
-    if (it != entries_.end()) return &it->second;
-    if (!build_ || failed_.count(tab) != 0) return nullptr;
-    // Plugin code: a throw (or a null editor) leaves the tab without one --
-    // logged once, never fatal, not retried until the tab is forgotten.
+PerTabPromptEditors::Entry PerTabPromptEditors::EntryFor(const std::string& tab) {
+    {
+        std::lock_guard lock(mtx_);
+        const auto it = entries_.find(tab);
+        if (it != entries_.end()) return it->second;
+        if (!build_ || failed_.count(tab) != 0 || building_.count(tab) != 0) return {};
+        building_.insert(tab);
+    }
+    // Plugin code, run with mtx_ released (it may reach back into Editor()):
+    // a throw (or a null editor) leaves the tab without one -- logged once,
+    // never fatal, not retried until the tab is forgotten.
     Entry entry;
+    bool built = false;
     try {
         entry.editor = build_();
         if (entry.editor != nullptr) entry.component = entry.editor->component();
+        built = entry.editor != nullptr && entry.component != nullptr;
+        if (!built) common::DefaultLogger().error("prompt editor: the factory made no editor");
     } catch (const std::exception& error) {
         common::DefaultLogger().error("prompt editor: building one threw: {}", error.what());
-        failed_.insert(tab);
-        return nullptr;
     } catch (...) {
         common::DefaultLogger().error("prompt editor: building one threw");
-        failed_.insert(tab);
-        return nullptr;
     }
-    if (entry.editor == nullptr || entry.component == nullptr) {
-        common::DefaultLogger().error("prompt editor: the factory made no editor");
-        failed_.insert(tab);
-        return nullptr;
+    {
+        std::lock_guard lock(mtx_);
+        if (building_.erase(tab) != 0) {
+            if (built) return entries_.emplace(tab, std::move(entry)).first->second;
+            failed_.insert(tab);
+        }
     }
-    return &entries_.emplace(tab, std::move(entry)).first->second;
+    // Failed, or forgotten while it was being built: whatever was made is
+    // released here, with the lock dropped (a destructor is plugin code too).
+    return {};
 }
 
 ftxui::Component PerTabPromptEditors::Resolve(const std::string& tab) {
-    std::lock_guard lock(mtx_);
-    Entry* entry = EntryFor(tab);
-    return entry != nullptr ? entry->component : nullptr;
+    return EntryFor(tab).component;
 }
 
 plugins::PromptEditor* PerTabPromptEditors::Editor(const std::string& tab) {
-    std::lock_guard lock(mtx_);
-    Entry* entry = EntryFor(tab);
-    return entry != nullptr ? entry->editor.get() : nullptr;
+    // Loop thread: the map keeps the editor alive until ForgetTab, which runs
+    // on this thread too.
+    return EntryFor(tab).editor.get();
 }
 
 bool PerTabPromptEditors::Built(const std::string& tab) const {
@@ -154,25 +162,34 @@ bool PerTabPromptEditors::Built(const std::string& tab) const {
 }
 
 bool PerTabPromptEditors::WantsFrames(const std::string& tab) const {
-    std::lock_guard lock(mtx_);
-    // find, not EntryFor: a tab the pump peeked at must not have an editor
-    // built for it from another thread; absent means "nothing armed".
-    const auto it = entries_.find(tab);
-    if (it == entries_.end()) return false;
-    const auto& editor = *it->second.editor;
-    return GuardEditor("WantsFrames", [&] { return editor.WantsFrames(); });
-}
-
-bool PerTabPromptEditors::Claims(const std::string& tab, const ftxui::Event& event) {
-    plugins::PromptEditor* editor = nullptr;
+    // pin_mtx_, not mtx_, across the plugin call: ForgetTab waits on it before
+    // letting the editor go, and the loop thread's own editor calls (which
+    // may reach back into Editor() and so mtx_) never wait on it.
+    std::lock_guard pin(pin_mtx_);
+    const plugins::PromptEditor* editor = nullptr;
     {
         std::lock_guard lock(mtx_);
+        // find, not EntryFor: a tab the pump peeked at must not have an
+        // editor built for it from another thread; absent means "nothing
+        // armed".
         const auto it = entries_.find(tab);
         if (it == entries_.end()) return false;
         editor = it->second.editor.get();
     }
+    return GuardEditor("WantsFrames", [&] { return editor->WantsFrames(); });
+}
+
+bool PerTabPromptEditors::Claims(const std::string& tab, const ftxui::Event& event) {
+    std::shared_ptr<plugins::PromptEditor> editor;
+    {
+        std::lock_guard lock(mtx_);
+        const auto it = entries_.find(tab);
+        if (it == entries_.end()) return false;
+        editor = it->second.editor;
+    }
     // Outside the lock, like every other loop-thread editor call: plugin code
-    // may reach back into the host (and so into Editor()).
+    // may reach back into the host (and so into Editor()). The copy keeps the
+    // editor alive through a ForgetTab that code triggers.
     return GuardEditor("Claims", [&] { return editor->Claims(event); });
 }
 
@@ -182,12 +199,23 @@ bool PerTabPromptEditors::Failed(const std::string& tab) const {
 }
 
 void PerTabPromptEditors::ForgetTab(const std::string& tab) {
-    std::lock_guard lock(mtx_);
     // The "" (pre-tab) entry is never forgotten -- it IS the app's no-tab
     // editor.
     if (tab.empty()) return;
-    entries_.erase(tab);
-    failed_.erase(tab);
+    Entry dropped;
+    {
+        std::lock_guard lock(mtx_);
+        const auto it = entries_.find(tab);
+        if (it != entries_.end()) {
+            dropped = std::move(it->second);
+            entries_.erase(it);
+        }
+        failed_.erase(tab);
+        building_.erase(tab);
+    }
+    // A pump WantsFrames that found the editor before the erase may still be
+    // inside it: wait that out, then let it go -- here, on the loop thread.
+    { std::lock_guard pin(pin_mtx_); }
 }
 
 // The per-tab editor host. A ComponentBase subclass, NOT a

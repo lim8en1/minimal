@@ -1122,15 +1122,17 @@ public:
 
     // --- User answers to pending prompts (UI calls these; routes ClientEvents back) ---
 
+    // Each returns whether the answer went out: a refused send keeps the
+    // request pending (and its modal up) for a retry.
     // deny_message / stop_turn refine a DENY (the server ignores both on ALLOW).
-    void AnswerPermission(const std::string& session_id, const std::string& request_id,
+    bool AnswerPermission(const std::string& session_id, const std::string& request_id,
                          v1::PermissionDecision decision, std::vector<std::string> granted_keys,
                          std::string deny_message = {}, bool stop_turn = false);
 
-    void AnswerConfirmation(const std::string& session_id, const std::string& request_id,
+    bool AnswerConfirmation(const std::string& session_id, const std::string& request_id,
                             const std::string& chosen_option);
     // `answer_json` rides only with PROMPT_OUTCOME_ANSWERED.
-    void AnswerPluginPrompt(const std::string& session_id, const std::string& request_id,
+    bool AnswerPluginPrompt(const std::string& session_id, const std::string& request_id,
                             v1::PromptOutcome outcome, const std::string& answer_json = {});
 
     // --- Focus (tab cycling lives in keybinding_dispatch: NextVisibleTab) ---

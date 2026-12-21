@@ -2718,6 +2718,64 @@ TEST_CASE("a resync takes the server's word on whether a turn is running",
     }
 }
 
+TEST_CASE("a resync that ends the tab's turn says updates were missed",
+          "[session_state][turn_liveness]") {
+    SECTION("a turn the tab had running: a notice, not a quiet Idle") {
+        // Its ErrorEvent may have gone with the gap, and the transcript
+        // records no error: Idle alone read as a clean finish.
+        SessionState state("s-1");
+        state.OnChatSubmitted("go");
+        state.OnTurnStarted(1);
+        state.OnResyncRequired("overflow", false);
+        const auto snap = state.TakeSnapshot();
+        CHECK(snap.state == SessionStateKind::Idle);
+        REQUIRE(snap.latest_notice.has_value());
+        CHECK_FALSE(snap.latest_notice->is_error);
+        CHECK(snap.latest_notice->message.find("missed") != std::string::npos);
+    }
+    SECTION("no turn running: nothing to say") {
+        SessionState state("s-1");
+        state.OnResyncRequired("overflow", false);
+        CHECK_FALSE(state.TakeSnapshot().latest_notice.has_value());
+    }
+    SECTION("the turn's own error is already showing: no second notice") {
+        SessionState state("s-1");
+        state.OnChatSubmitted("go");
+        state.OnTurnStarted(1);
+        state.OnServerError("provider failed");
+        state.OnResyncRequired("overflow", false);
+        const auto snap = state.TakeSnapshot();
+        REQUIRE(snap.latest_notice.has_value());
+        CHECK(snap.latest_notice->message == "provider failed");
+    }
+}
+
+TEST_CASE("a rewind ends a server turn whose end the tab missed",
+          "[session_state][turn_liveness][rewind]") {
+    // A rewind runs on the session worker between turns: a server turn still
+    // marked running lost its TurnCompleted.
+    SECTION("server turn: ended, the observer pair closes") {
+        SessionState state("s-1");
+        state.OnChatSubmitted("go");
+        state.OnTurnStarted(1);
+        REQUIRE(state.TakeSnapshot().turn_in_flight);
+        state.OnSessionRewound(0, 0);
+        const auto snap = state.TakeSnapshot();
+        CHECK_FALSE(snap.turn_in_flight);
+        CHECK(snap.turns_started == snap.turns_ended);
+        CHECK(snap.state == SessionStateKind::Idle);
+        // A later error is not taken as mid-turn: it ends nothing and shows.
+        state.OnServerError("refused");
+        CHECK(state.TakeSnapshot().state == SessionStateKind::Error);
+    }
+    SECTION("a submission queued behind the rewind stays in flight") {
+        SessionState state("s-1");
+        state.OnChatSubmitted("after the rewind");   // armed locally, not started
+        state.OnSessionRewound(0, 0);
+        CHECK(state.TakeSnapshot().turn_in_flight);
+    }
+}
+
 TEST_CASE("a server error during a running turn does not end it",
           "[session_state][turn_liveness]") {
     // A hook refusing a steered message, a rejected rewind, a tool source
