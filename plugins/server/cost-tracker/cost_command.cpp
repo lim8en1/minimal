@@ -318,6 +318,11 @@ std::string FormatSpend(const SpendReport& report) {
         report_text << "  (" << report.skipped_sessions
                     << " session(s) with unreadable cost history not counted)\n";
     }
+    if (report.unplaced_sessions > 0) {
+        report_text << "  (" << report.unplaced_sessions
+                    << " older session(s) not counted: the session list could not place them "
+                       "in a project; try again shortly)\n";
+    }
     return report_text.str();
 }
 
@@ -370,7 +375,13 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
     const StoredTurns stored = CollectStoredTurns(store_, &scope);
     std::ostringstream out;
     if (stored.turns.empty()) {
-        out << "no recorded cost yet under " << scope.root() << '\n';
+        // "yet" only when nothing was missed: unreadable or unplaced
+        // histories may well hold this project's cost.
+        if (stored.skipped_sessions > 0 || stored.unplaced_sessions > 0) {
+            out << "no readable cost under " << scope.root() << '\n';
+        } else {
+            out << "no recorded cost yet under " << scope.root() << '\n';
+        }
     } else {
         out << "  project " << scope.root() << ": " << stored.sessions << " session(s)\n\n"
             << FormatSessionTotals(Aggregate("", "", stored.turns, [this](const std::string& model) {
@@ -380,6 +391,11 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
     if (stored.skipped_sessions > 0) {
         out << "  (" << stored.skipped_sessions
             << " session(s) with unreadable cost history not counted)\n";
+    }
+    if (stored.unplaced_sessions > 0) {
+        out << "  (" << stored.unplaced_sessions
+            << " older session(s) not counted: the session list could not place them in a "
+               "project; try again shortly)\n";
     }
     return commands::CommandResult::Ok(out.str());
 }

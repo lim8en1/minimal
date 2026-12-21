@@ -389,13 +389,49 @@ TEST_CASE("the spend feed asks for this client's project when scoped to it, cach
     CHECK(feed.Get(project).snapshot->buckets.size() == 1);
 }
 
+TEST_CASE("a project report is kept, stale, through a failure, like every-session's",
+          "[cost_view][spend][feed]") {
+    SpendApi api;
+    api.project_root = "/work/repo";
+    api.SetReport("day@/work/repo", WeekReport());
+    SpendFeed feed(&api, kFastTiming);
+    const SpendKey project{SpendPeriod::kDay, SpendScope::kProject};
+    REQUIRE(WaitFor([&] { return feed.Get(project).snapshot != nullptr; }));
+
+    api.SetFail(true);
+    REQUIRE(WaitFor([&] {
+        (void)feed.Get(project);
+        return api.Calls("day@/work/repo") >= 2 && feed.Get(project).stale;
+    }));
+    const auto stale = feed.Get(project);
+    REQUIRE(stale.snapshot != nullptr);
+    CHECK(stale.snapshot->buckets.size() == 1);
+    CHECK(stale.failed);
+
+    api.SetFail(false);
+    CHECK(WaitFor([&] { return !feed.Get(project).stale; }));
+}
+
+TEST_CASE("the spend model reads how many older sessions a project report could not place",
+          "[cost_view][spend]") {
+    auto body = nlohmann::json::parse(DayReport());
+    body["unplaced_sessions"] = 2;
+    const auto snapshot = ParseSpend(body.dump());
+    REQUIRE(snapshot.has_value());
+    CHECK(snapshot->unplaced_sessions == 2);
+    CHECK(ParseSpend(DayReport())->unplaced_sessions == 0);   // absent: none
+}
+
 TEST_CASE("without a known project the project scope never fetches", "[cost_view][spend]") {
     SpendApi api;
     api.SetReport("day", DayReport());
     SpendFeed feed(&api, kFastTiming);
     CHECK(feed.project().empty());
     const auto view = feed.Get({SpendPeriod::kDay, SpendScope::kProject});
-    CHECK(view.failed);
+    // Unavailable, not failed: nothing is retried, so nothing falls due.
+    CHECK(view.unavailable);
+    CHECK_FALSE(view.failed);
+    CHECK(view.due_in.count() == 0);
     CHECK(view.snapshot == nullptr);
     std::this_thread::sleep_for(50ms);   // a wrongly woken worker would have called by now
     CHECK(api.TotalCalls() == 0);
