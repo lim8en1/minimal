@@ -125,6 +125,9 @@ public:
 
     // Targets ONE subscriber -- attach-time metadata, prompt replay. Same
     // contract as Publish, plus false when the handle is unknown or closed.
+    // Never a turn edge (TurnStarted/TurnCompleted/SessionEnded): those go
+    // through Publish, whose tracking stamps every later resync notice; one
+    // routed here is refused (false).
     bool PublishTo(const Handle& handle, v1::ServerEvent event);
 
     // PublishTo, unless an identical event is already queued for this
@@ -183,8 +186,13 @@ private:
     // Appends the resync notice unless one is already queued.
     void TakeResyncLocked(SubscriberState& sub, const char* reason);
     // Publish's turn tracking: a TurnStarted sets turn_in_flight_, a
-    // TurnCompleted or SessionEnded clears it.
+    // TurnCompleted or SessionEnded clears it. The flag is noted under
+    // set_mutex_ but delivered outside it, so the notice a concurrent
+    // publisher stamps is in step with the edges only because the turn edges
+    // have ONE publisher (the session worker) and so never race each other.
+    // (SessionEnded may race a TurnStarted at terminate; nothing follows it.)
     void NoteTurnEdge(const v1::ServerEvent& event);
+    static bool IsTurnEdge(const v1::ServerEvent& event);
     static std::size_t SizeOf(const v1::ServerEvent& event);
 
     const std::string session_id_;

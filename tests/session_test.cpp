@@ -431,7 +431,7 @@ TEST_CASE("a stream attachment delivers what is published to it", "[session][str
 
     v1::ServerEvent event;
     event.set_session_id(fixture.session->info().session_id);
-    event.mutable_session_ended();
+    event.mutable_session_metadata()->set_name("targeted");
     REQUIRE(attachment.PublishTo(event));
     // A later subscriber is told it missed earlier events (resync) before anything
     // targeted at it; skip that notice and find ours.
@@ -439,9 +439,14 @@ TEST_CASE("a stream attachment delivers what is published to it", "[session][str
     for (int i = 0; i < 4 && !found; ++i) {
         const auto popped = attachment.Pop();
         REQUIRE(popped.has_value());
-        found = popped->has_session_ended();
+        found = popped->has_session_metadata() && popped->session_metadata().name() == "targeted";
     }
     CHECK(found);
+    // A turn edge is never targeted: it would skip the broadcaster's turn
+    // tracking (event_broadcaster.hpp).
+    v1::ServerEvent ended;
+    ended.mutable_session_ended();
+    CHECK_FALSE(attachment.PublishTo(ended));
 
     attachment.Detach();
     CHECK_FALSE(attachment.PublishTo(event));  // the stream's queue is closed

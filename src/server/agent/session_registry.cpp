@@ -589,10 +589,21 @@ void SessionRegistry::Terminate(const std::string& session_id) {
 }
 
 void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session) {
-    session->Terminate();
-    std::lock_guard<std::mutex> lock(mutex_);
-    reserved_.erase(session->info().session_id);
-    reservations_cv_.notify_all();
+    // The reservation goes whatever Terminate() does: a throw (a failed
+    // join) used to leave the id reserved forever, and TerminateAll's wait
+    // for an empty reserved_ never returned.
+    const auto release = [this, &session] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        reserved_.erase(session->info().session_id);
+        reservations_cv_.notify_all();
+    };
+    try {
+        session->Terminate();
+    } catch (...) {
+        release();
+        throw;
+    }
+    release();
 }
 
 bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
@@ -660,16 +671,17 @@ std::unordered_map<std::string, std::size_t> SessionRegistry::LiveChildCountsLoc
 //     owns everyone else.
 //   no subscribers -- an attached client IS the reason to keep the session;
 //     detachment starts the clock.
-//   idle -- no turn in flight, no queued work. A worker parked on a
-//     permission prompt counts as busy (it is mid-turn), so unattended prompts
-//     are never reaped.
+//   settled -- no turn in flight, no queued work, and no wake owed from
+//     outside the worker (a pending injection it would wake for, a steer
+//     waiting on its flush). A worker parked on a permission prompt counts as
+//     busy (it is mid-turn), so unattended prompts are never reaped.
 //   no live background tasks -- reaping would killpg them.
 //   no subagent children -- a reaped parent loses the child's completion
 //     injection.
 bool SessionRegistry::DetachedQuiescentLocked(
     const std::string& session_id, const Session& session,
     const std::unordered_map<std::string, std::size_t>& live_child_counts) const {
-    return session.ever_attached() && !session.has_subscribers() && session.idle() &&
+    return session.ever_attached() && !session.has_subscribers() && session.settled() &&
            session.background_tasks_live() == 0 &&
            live_child_counts.find(session_id) == live_child_counts.end();
 }
