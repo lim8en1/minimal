@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -120,6 +121,10 @@ struct SessionError {
 // `minimal -p` in such a directory into exit 3.
 struct SessionNotice {
     std::string message;
+    // Set when the notice announces a provider retry (wire:
+    // NoticeEvent.retry), so a client can drop the failed attempt's partial
+    // output instead of printing the retried response after it.
+    std::optional<ProviderRetry> retry;
 };
 
 // A user turn was ACCEPTED (not yet running -- the seed user row persists

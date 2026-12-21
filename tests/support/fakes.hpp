@@ -67,6 +67,11 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         steps_.push_back(Step{std::nullopt, std::move(error), {}});
     }
+    // A stream that fails part-way: `events` reach the sink, then `error`.
+    void PushErrorAfter(llm::LlmError error, std::vector<llm::StreamEvent> events) {
+        std::lock_guard<std::mutex> lock(mu_);
+        steps_.push_back(Step{std::nullopt, std::move(error), std::move(events)});
+    }
 
     llm::ChatResponse Complete(const llm::ChatRequest& request) override {
         return StreamComplete(request, [](const llm::StreamEvent&) { return true; });

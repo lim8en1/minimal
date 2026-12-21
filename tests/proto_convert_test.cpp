@@ -501,6 +501,22 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     CHECK(notice_out.has_notice());
     CHECK_FALSE(notice_out.has_error());
     CHECK(notice_out.notice().message() == "content ignored");
+    CHECK_FALSE(notice_out.notice().has_retry());
+
+    // A retry notice carries the retry, so a client can drop the failed
+    // attempt's partial output.
+    const auto retry_out = trip(agent::SessionNotice{
+        "retrying", agent::ProviderRetry{llm::LlmErrorCategory::ServerError, "overloaded", 529, 2,
+                                         8, std::chrono::milliseconds(4000)}});
+    REQUIRE(retry_out.notice().has_retry());
+    const auto& retry = retry_out.notice().retry();
+    CHECK(retry.attempt() == 2);
+    CHECK(retry.max_retries() == 8);
+    CHECK(retry.delay_ms() == 4000);
+    CHECK(retry.error().category() == v1::LLM_ERROR_CATEGORY_SERVER_ERROR);
+    CHECK(retry.error().message() == "overloaded");
+    CHECK(retry.error().http_status() == 529);
+    CHECK(retry.error().is_retryable());
 }
 
 // --- Permission round-trip ---------------------------------------------------

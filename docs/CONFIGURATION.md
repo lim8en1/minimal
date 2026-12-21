@@ -301,6 +301,26 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `server.idle_shutdown_seconds` | int | `5` | exit after this long with zero attached clients and no live session still doing work (a detached-but-busy session holds the server until it finishes); `0` = never (daemon) |
 | `server.discovery_warmup_timeout_seconds` | int | `15` | wall-clock budget for the background warm-up of `discover: true` providers started right after the server begins listening, so the `/model` picker lists discovered models without a manual ctrl+r; startup never waits on the fetch, and a fetch exceeding the budget keeps running in the background; `0` = disabled (static models only until ctrl+r or first use) |
 
+### `provider_retry.*`
+
+How a model request that fails retryably is retried before the turn fails.
+Retryable: network failures, a stream cut off before its end, HTTP 408, 429
+and 5xx (Anthropic's `overloaded_error` included). Never retried: 401/403 and
+other 4xx, which fail the turn at once. A request too large for the model's
+window is compacted and resent once, without spending a retry.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `max_retries` | int | `8` | 0–100; retries after the first attempt; `0` = fail on the first error |
+| `base_delay_ms` | int | `1000` | ≥ 0; the wait before the first retry, doubled per retry; `0` = retry at once |
+| `max_delay_ms` | int | `60000` | ≥ `base_delay_ms`; the longest computed wait |
+
+Each wait is drawn from the upper half of its step (jitter), and a provider's
+`Retry-After` (up to 10 minutes) outranks it. The defaults ride out roughly
+one to three minutes of outage. Each retry is announced as a notice (the TUI's
+notice line; `notice: …` on a headless run's stderr; a `notice` line with a
+`retry` object in jsonl) and can be cancelled during its wait.
+
 ### `permissions.*` (run mode and advisor)
 
 How sessions treat the permission rules, not the rules themselves — those

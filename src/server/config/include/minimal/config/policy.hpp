@@ -79,6 +79,22 @@ inline constexpr std::chrono::seconds kDefaultIdleShutdown{5};
 // waits on it): a reachable backend lists its models well within it.
 inline constexpr std::chrono::seconds kDefaultDiscoveryWarmupTimeout{15};
 
+// --- settings.json provider_retry.* ---------------------------------------------
+
+// A provider request that fails retryably (transport, 408, 429, 5xx) is retried
+// this many times, with exponential backoff from the base delay up to the
+// ceiling. The defaults ride out about two minutes of outage (an overloaded
+// backend, a local server restarting): a long unattended run that died on a
+// thirty-second blip lost everything its turn had not yet persisted. A human
+// watching sees a notice per retry and can cancel any wait.
+inline constexpr int kDefaultProviderMaxRetries = 8;
+inline constexpr std::chrono::milliseconds kDefaultProviderRetryBaseDelay{1000};
+inline constexpr std::chrono::milliseconds kDefaultProviderRetryMaxDelay =
+    std::chrono::seconds(60);
+// Past this, a retry count is a typo, not a policy: the backoff ceiling alone
+// makes it hours of waiting.
+inline constexpr int kMaxProviderMaxRetries = 100;
+
 // --- `minimal plugin` CLI ---------------------------------------------------------------
 
 // The value column in `minimal plugin show`: a typical value fits; a long one

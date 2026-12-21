@@ -125,27 +125,71 @@ void CloseCancelPipe() {
     g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
 }
 
+// Text mode's stdout. A provider request that fails mid-stream is retried, and
+// the retry streams its response again from the start: printed live, a pipe
+// would get the failed attempt's fragment and then the whole response after
+// it. So on a pipe each response is held until it completes (message_delta /
+// message_stop) and dropped when a retry supersedes it. A terminal keeps live
+// streaming -- its reader sees the retry notice on stderr, and nothing parses
+// the screen.
+class TextOutput {
+public:
+    explicit TextOutput(bool buffered) : buffered_(buffered) {}
+
+    void Append(const std::string& text) {
+        if (buffered_) {
+            pending_ += text;
+            return;
+        }
+        std::fputs(text.c_str(), stdout);
+        std::fflush(stdout);
+    }
+    // The response completed, or the turn ended with it (a cancel keeps what
+    // the model had said).
+    void Commit() {
+        if (pending_.empty()) return;
+        std::fputs(pending_.c_str(), stdout);
+        std::fflush(stdout);
+        pending_.clear();
+    }
+    // A retry supersedes it, or the turn failed with it unfinished.
+    void Discard() { pending_.clear(); }
+
+private:
+    bool buffered_;
+    std::string pending_;
+};
+
 // One event, in the chosen output format. jsonl prints every event; text and
 // result modes keep stdout for the output and send the reason a run failed (a
 // rejected prompt, a provider error) to stderr instead of losing it behind a
 // bare exit code. Shared by the direct turn and a command's submitted one.
-void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool result_only) {
+void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool result_only,
+                    TextOutput& text) {
     if (jsonl) {
         // One JSON value per line, so the stream stays parseable
         // incrementally rather than only once complete.
         PrintJsonLine(minimal::client::ServerEventToJsonLine(event));
     } else if (event.has_error()) {
+        text.Discard();
         std::fprintf(stderr, "error: %s\n", event.error().message().c_str());
     } else if (event.has_notice()) {
+        if (event.notice().has_retry()) text.Discard();
         // Diagnostics, like an error -- but it fails nothing (TurnOutcome
         // does not count it).
         std::fprintf(stderr, "notice: %s\n", event.notice().message().c_str());
     } else if (result_only) {
         // Nothing streams: stdout is the result alone, written at the end.
-    } else if (event.has_stream_event() && event.stream_event().has_text_delta()) {
+    } else if (event.has_stream_event()) {
         // Text mode prints the assistant's words and nothing else.
-        std::fputs(event.stream_event().text_delta().text().c_str(), stdout);
-        std::fflush(stdout);
+        const auto& stream = event.stream_event();
+        if (stream.has_text_delta()) {
+            text.Append(stream.text_delta().text());
+        } else if (stream.has_message_delta() || stream.has_message_stop()) {
+            text.Commit();
+        }
+    } else if (event.has_turn_completed()) {
+        text.Commit();
     }
 }
 
@@ -347,6 +391,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     }
 
     TurnOutcome outcome;
+    TextOutput text_output(/*buffered=*/isatty(STDOUT_FILENO) == 0);
     // One attach stream per spawned child. Attaching is a PROTOCOL OBLIGATION:
     // a subagent no client attaches to is terminated by the server's
     // initial-attach guard. Each thread pumps the child's events until the
@@ -374,7 +419,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // output is otherwise indistinguishable from one this process started
     // directly.
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
-        PrintTurnEvent(event, options.jsonl, options.result_only);
+        PrintTurnEvent(event, options.jsonl, options.result_only, text_output);
         outcome.Observe(event);
 
         if (event.has_background_task() || event.has_subagent_started()) saw_detached = true;

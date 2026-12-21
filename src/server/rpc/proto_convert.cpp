@@ -335,7 +335,19 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 completed->set_result_json(Clean(value.result_json));
                 completed->set_result_failure(Clean(value.result_failure));
             } else if constexpr (std::is_same_v<T, agent::SessionNotice>) {
-                out.mutable_notice()->set_message(Clean(value.message));
+                auto* notice = out.mutable_notice();
+                notice->set_message(Clean(value.message));
+                if (value.retry) {
+                    auto* retry = notice->mutable_retry();
+                    auto* error = retry->mutable_error();
+                    error->set_category(ToProto(value.retry->category));
+                    error->set_message(Clean(value.retry->message));
+                    if (value.retry->http_status) error->set_http_status(*value.retry->http_status);
+                    error->set_is_retryable(true);
+                    retry->set_attempt(value.retry->attempt);
+                    retry->set_max_retries(value.retry->max_retries);
+                    retry->set_delay_ms(value.retry->delay.count());
+                }
             } else if constexpr (std::is_same_v<T, agent::SessionError>) {
                 auto* error = out.mutable_error();
                 error->set_category(v1::LLM_ERROR_CATEGORY_UNSPECIFIED);

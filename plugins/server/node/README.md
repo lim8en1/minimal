@@ -65,7 +65,11 @@ for it. See `examples/agents/node-extract.md`.
   model may end the turn in prose. `--output-format result` then exits 6 ("no
   structured result").
 - With `tool_choice: final`, the model works freely, and the turn ends only
-  through a valid `submit_result`, a `report_failure`, or the turn ceiling. A
+  through a valid `submit_result`, a `report_failure`, or the turn ceiling.
+  The last round the preset's `steps` allow asks for the call that submits
+  what the node has: a result submitted then is flagged
+  (`TurnCompletedEvent.hit_max_turns`), `minimal -p --output-format result`
+  prints it and exits 2, and a parent sees it labelled as possibly partial. A
   reply that ends the turn in prose costs one more request: a reminder, with a
   tool call demanded. A backend that ignores the demand ends the turn there.
 - `tool_choice: required` demands a call on every request instead. Anthropic
@@ -89,7 +93,12 @@ field to carry failure: the contract would then pass a "failed" value as a
 result. Grant `report_failure` instead; `submit_result` tells the model never
 to invent a value and, when granted, to report failure through it.
 
-The input gate applies to top-level turns, i.e. headless runs and TUI turns.
+The input gate applies to top-level turns, i.e. headless runs and TUI turns,
+except a turn that continues the node's own task: the session has a history
+and its last turn ran under the same preset. `minimal --resume <id> -p
+"continue"` after an exit 2 is such a turn; its input was checked when the
+task started. A turn under another preset (`--resume <id> --agent <node>`
+on someone else's session, an `/agent` switch) is gated.
 A node spawned as a subagent gets its task from its parent model, unchecked.
 Its `submit_result` contract still holds.
 

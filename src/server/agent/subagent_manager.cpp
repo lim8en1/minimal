@@ -53,7 +53,17 @@ ChildResult ResultOf(const TurnResult& result) {
     if (result.turn_failure) {
         return {true, "subagent reported that the task failed: " + *result.turn_failure};
     }
-    if (result.turn_result) return {false, result.turn_result->dump()};
+    if (result.turn_result) {
+        // Submitted on its last round, after the notice asked for whatever it
+        // had: a value, but maybe not a finished one.
+        if (result.hit_max_turns) {
+            return {false,
+                    "[The subagent submitted this on its last tool round (max_turns), "
+                    "when told to submit what it had; the result may be partial.]\n\n" +
+                        result.turn_result->dump()};
+        }
+        return {false, result.turn_result->dump()};
+    }
     // A plugin stopped it (a budget, a looping response): whatever text it
     // left is not an answer.
     if (result.stop_reason == llm::StopReason::Guarded) {

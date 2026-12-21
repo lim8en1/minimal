@@ -177,6 +177,15 @@ struct PermissionSettings {
     int advisor_timeout_ms = static_cast<int>(kDefaultAdvisorTimeout.count());
 };
 
+// `provider_retry`: how the agent loop retries a provider request that failed
+// retryably (transport, 408, 429, 5xx). A Retry-After from the provider
+// outranks the computed backoff.
+struct ProviderRetrySettings {
+    int max_retries = kDefaultProviderMaxRetries;
+    std::int64_t base_delay_ms = kDefaultProviderRetryBaseDelay.count();
+    std::int64_t max_delay_ms = kDefaultProviderRetryMaxDelay.count();
+};
+
 struct SettingsConfig {
     std::string default_agent_preset;
     // "<provider>/<model>". Was default_provider, which named a connection back
@@ -214,6 +223,7 @@ struct SettingsConfig {
     SessionSettings sessions;
     ServerSettings server;
     PermissionSettings permissions;
+    ProviderRetrySettings provider_retry;
     std::string session_db_path;
     LoggingSettings logging;
 };

@@ -106,6 +106,10 @@ inline llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool i
 // a task result, so it is never mistaken for something the user typed.
 inline constexpr std::string_view kFinalRoundTag = "<final-round>";
 
+// "This turn's": the notice stays in the history, and a resumed session's next
+// turn has a fresh budget -- worded as the session's, it read as "no more
+// rounds, ever" to the model continuing the task.
+//
 // `tools_available`: the round keeps its tools, because the preset can only
 // answer through one (a node's submit_result) -- then the notice asks for
 // that call rather than for prose.
@@ -113,11 +117,11 @@ inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
     std::string body =
         std::string(kFinalRoundTag) +
         (tools_available
-             ? "\nYour tool-round budget is used up: this is your last round. Give your final "
+             ? "\nThis turn's tool-round budget is used up: this is its last round. Give your final "
                "answer now, through the tool that submits it, from what you already have -- "
                "with what you did not get to and what is unverified. A partial answer is a "
                "valid result; none is not.\n"
-             : "\nYour tool-round budget is used up: this is your last reply, and tools "
+             : "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
                "are disabled for it. Write your final answer now from what you already "
                "have -- what you found, what you did not get to, and what is "
                "unverified. A partial answer is a valid result; an empty one is not.\n") +

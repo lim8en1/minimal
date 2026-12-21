@@ -442,10 +442,23 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
             if (!error.is_retryable() || attempt == config_.max_retries) {
                 throw;
             }
-            // Backoff, not a bare retry. Without it the four attempts land
+            // Backoff, not a bare retry. Without it the attempts land
             // inside a few milliseconds, which turns a 429 into four 429s
             // and is worse for the backend than not retrying at all.
-            if (!retry_.SleepForBackoff(attempt, error.retry_after())) {
+            const std::chrono::milliseconds delay =
+                retry_.BackoffDelay(attempt, error.retry_after());
+            session_.logger.warn("session {}: provider request failed ({}); retry {}/{} in {}ms",
+                                 session_.session_id, error.what(), attempt + 1,
+                                 config_.max_retries, delay.count());
+            // Announced before the wait: a stalled turn says why, and a
+            // client that streamed the failed attempt's output knows the next
+            // attempt supersedes it.
+            if (session_.retry_sink) {
+                session_.retry_sink(ProviderRetry{error.category(), error.what(),
+                                                  error.http_status(), attempt + 1,
+                                                  config_.max_retries, delay});
+            }
+            if (!retry_.Wait(delay)) {
                 // CancelTurn landed inside the backoff sleep. That is a
                 // cancellation, not a mysterious failure: report it as the
                 // Cancelled it is rather than letting the turn fall out with
@@ -584,10 +597,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         std::optional<llm::ChatResponse> streamed = StreamWithRetry(chat_request, result);
         if (!streamed) break;
         llm::ChatResponse response = std::move(*streamed);
-        // Flagged once the final round has answered: a final round that was
+        // Flagged once the last round has answered: a last round that was
         // cancelled or failed ends for THAT reason, not "hit the ceiling"
-        // (a headless cancel exited 2, truncated, instead of 4).
-        if (final_round && response.stop_reason != llm::StopReason::Cancelled) {
+        // (a headless cancel exited 2, truncated, instead of 4). The last
+        // round of a preset that answers through a tool counts too: the
+        // notice asked it to submit what it has, so a result submitted here
+        // may be partial, and its caller must be able to tell it from one
+        // submitted with budget to spare.
+        if (last_round && response.stop_reason != llm::StopReason::Cancelled) {
             result.hit_max_turns = true;
         }
 

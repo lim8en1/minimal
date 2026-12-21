@@ -22,13 +22,17 @@ public:
                 std::function<bool()> cancelled)
         : base_delay_(base_delay), max_delay_(max_delay), cancelled_(std::move(cancelled)) {}
 
-    // Waits before retry `attempt`, polling cancellation. False means "give up"
-    // -- cancelled during the wait -- so the caller stops retrying. The server's
-    // own hint (a parsed Retry-After) outranks the computed backoff: retrying a
-    // 429 sooner than it permitted converts one rate-limit event into
-    // max_retries more.
-    bool SleepForBackoff(int attempt,
-                         std::optional<std::chrono::milliseconds> retry_after = std::nullopt);
+    // How long to wait before retry `attempt` (0-based): exponential backoff
+    // with jitter, capped at max_delay. The server's own hint (a parsed
+    // Retry-After) outranks it: retrying a 429 sooner than it permitted
+    // converts one rate-limit event into max_retries more. Separate from
+    // Wait so the caller can announce the wait before it starts.
+    std::chrono::milliseconds BackoffDelay(
+        int attempt, std::optional<std::chrono::milliseconds> retry_after = std::nullopt);
+
+    // Sleeps `delay`, polling cancellation. False means "give up" --
+    // cancelled during the wait -- so the caller stops retrying.
+    bool Wait(std::chrono::milliseconds delay);
 
     // A provider's "this request does not fit the model's window" refusal. There
     // is no portable error code -- Anthropic, OpenAI and the local servers each

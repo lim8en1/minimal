@@ -78,7 +78,8 @@ struct LoopConfig {
     // miss, nothing worse).
     std::vector<llm::ToolDefinition> strategy_tools;
     std::map<std::string, std::string> strategy_tool_replies;
-    int max_retries = 3;
+    // settings.json provider_retry; main.cpp copies it in.
+    int max_retries = config::kDefaultProviderMaxRetries;
     int max_turns = 0;  // 0 = unbounded; subagents bound their own life
 
     // Parallel tool dispatch width (ARCHITECTURE.md "Tool dispatch"): how many
@@ -114,8 +115,8 @@ struct LoopConfig {
     // unassertable. Zero base delay disables the wait, which is what the tests
     // that assert on attempt COUNTS want -- they would otherwise pay the delay
     // for nothing.
-    std::chrono::milliseconds retry_base_delay = kRetryBaseDelay;
-    std::chrono::milliseconds retry_max_delay = kRetryMaxDelay;
+    std::chrono::milliseconds retry_base_delay = config::kDefaultProviderRetryBaseDelay;
+    std::chrono::milliseconds retry_max_delay = config::kDefaultProviderRetryMaxDelay;
 
     // The process-wide hook dispatcher (track O). Borrowed; null in tests that
     // do not exercise hooks -- both compaction emissions are observe-only
@@ -273,6 +274,18 @@ struct CompactionEvent {
     bool skipped = false;
 };
 
+// A failed provider request about to be retried, announced before the wait
+// (SessionContext::retry_sink): the client learns why the turn is stalled,
+// and that whatever the failed attempt streamed is superseded by the next.
+struct ProviderRetry {
+    llm::LlmErrorCategory category = llm::LlmErrorCategory::Transport;
+    std::string message;
+    std::optional<int> http_status;
+    int attempt = 0;  // 1-based: this is retry `attempt` of `max_retries`
+    int max_retries = 0;
+    std::chrono::milliseconds delay{0};
+};
+
 // Session-scoped, as distinct from the preset (which is switchable via /agent)
 // and the config (which is tuning). project_root in particular is per-session,
 // not server-global: it is the boundary for path confinement, @-mentions, and
@@ -303,6 +316,10 @@ struct SessionContext {
     // Fired once per successful compaction, on the worker, after the fold.
     // Optional: unset in tests that only care about the working set.
     std::function<void(const CompactionEvent&)> compaction_sink;
+
+    // Fired before each provider retry's backoff wait. Optional: unset in
+    // tests that only count attempts.
+    std::function<void(const ProviderRetry&)> retry_sink;
 
     // Handed to every ToolContext this session builds. Session-scoped rather than
     // a free function so a later per-session sink (session-id prefix) is an
