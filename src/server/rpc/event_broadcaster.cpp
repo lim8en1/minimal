@@ -161,12 +161,14 @@ bool EventBroadcaster::Publish(v1::ServerEvent event) {
 }
 
 bool EventBroadcaster::PublishTo(const Handle& handle, v1::ServerEvent event) {
-    if (handle == nullptr) return false;
+    // A turn edge here would reach one subscriber and skip NoteTurnEdge:
+    // every later resync notice would then contradict it.
+    if (handle == nullptr || IsTurnEdge(event)) return false;
     return Deliver(*handle, std::move(event));
 }
 
 bool EventBroadcaster::PublishToIfAbsent(const Handle& handle, v1::ServerEvent event) {
-    if (handle == nullptr) return false;
+    if (handle == nullptr || IsTurnEdge(event)) return false;
     {
         // Only an event of the same oneof case can be identical, so the
         // integer compare runs first and only those few candidates (the open
@@ -332,6 +334,10 @@ void EventBroadcaster::TakeResyncLocked(SubscriberState& sub, const char* reason
     // moved-from event sizes to 0 (the byte accounting would drift).
     const std::size_t bytes = SizeOf(event);
     AcceptLocked(sub, std::move(event), bytes);
+}
+
+bool EventBroadcaster::IsTurnEdge(const v1::ServerEvent& event) {
+    return event.has_turn_started() || event.has_turn_completed() || event.has_session_ended();
 }
 
 void EventBroadcaster::NoteTurnEdge(const v1::ServerEvent& event) {

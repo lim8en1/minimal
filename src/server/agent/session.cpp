@@ -1215,11 +1215,21 @@ void Session::WorkerMain() {
         worker_started_ = true;
     }
     turn_cv_.notify_all();
+    bool item_done = false;
     while (true) {
         WorkItem item;
         bool wake_turn = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
+            if (std::exchange(item_done, false)) {
+                // Idle and the next wake check under ONE hold of the lock:
+                // released between them, the reaper (or a resume) could read
+                // the session idle in the instant before a wake it owes (an
+                // unanswered notice, a steer that missed its flush) bumps
+                // busy_generation_, and close it with that answer unrun.
+                worker_activity_ = WorkerActivity::kIdle;
+                turn_cv_.notify_all();
+            }
             turn_cv_.wait(lock, [this] { return WorkerShouldProceed(WakeSnapshot()); });
             if (terminated_.load(std::memory_order_acquire)) return;
             // Record the cancel generation THIS turn must be measured against,
@@ -1325,11 +1335,7 @@ void Session::WorkerMain() {
         // there is no client stream left worth answering on. (A dropped gate
         // check's promise breaks with the item: its submitter reads a denial.)
 
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            worker_activity_ = WorkerActivity::kIdle;
-        }
-        turn_cv_.notify_all();
+        item_done = true;   // idle is set at the top, under the wait's lock
     }
 }
 

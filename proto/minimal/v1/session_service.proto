@@ -545,8 +545,8 @@ message ResyncRequiredEvent {
   // before this one). Informational -- the client action is identical.
   string reason = 1;
   // Whether a turn is running at this point in the stream: the state after
-  // every turn edge (TurnStartedEvent / TurnCompletedEvent) published before
-  // the notice. The edges the gap swallowed are exactly what a client can no
+  // every turn edge (TurnStartedEvent / TurnCompletedEvent, and
+  // SessionEndedEvent, which clears it) published before the notice. The edges the gap swallowed are exactly what a client can no
   // longer derive this from -- a tab attached mid-turn, or one whose
   // TurnCompletedEvent was evicted, would otherwise read idle (or busy)
   // until the next edge. Edges that follow the notice still apply on top.
