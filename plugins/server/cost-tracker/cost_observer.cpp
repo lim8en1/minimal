@@ -34,6 +34,9 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
          summary.turn_usage.cache_creation_input_tokens > 0);
     record.first_seq = summary.first_seq;
     record.last_seq = summary.last_seq;
+    // The append and the Clear below are one step to a budget check
+    // (InFlightUsage::LockCommits).
+    const auto commit = in_flight_.LockCommits();
     try {
         store_.AppendTurn(info.session_id, info.parent_session_id, info.project_root.string(),
                           record);

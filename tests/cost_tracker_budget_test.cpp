@@ -2,8 +2,11 @@
 // stored turns and running rounds, its subagents included -- against the
 // run's budget, and the refusals when it cannot be checked.
 
+#include <atomic>
+#include <chrono>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -129,6 +132,39 @@ TEST_CASE("budget: what cannot be priced refuses rather than spends", "[cost_tra
     refusal = h.Ask("root", "", "root");
     REQUIRE(refusal);
     CHECK(refusal->find("cannot be checked") != std::string::npos);
+}
+
+TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tracker][budget]") {
+    CostStore no_store{nullptr};
+    InFlightUsage in_flight;
+    SessionIndex index{no_store};
+    RateTable rates{Prices(), nullptr};
+    BudgetGate gate{no_store, rates, in_flight, index, 5.0};
+    const std::vector<agent::RoundUsage> rounds;
+    const nlohmann::json options;
+    const auto refusal = gate.Check({"s", "", "s", "m1", 1, rounds, 0, std::nullopt, options});
+    REQUIRE(refusal);
+    CHECK(refusal->find("keeps no cost history") != std::string::npos);
+}
+
+TEST_CASE("budget: a turn being committed counts once", "[cost_tracker][budget]") {
+    // The observer's commit (store append, then in-flight clear) holds the
+    // commit lock; between the two steps the turn is on both sides.
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    h.in_flight.RecordRound("root", Round(60000));   // $0.60, in flight
+    std::atomic<bool> mid_commit{false};
+    std::thread observer([&] {
+        const auto commit = h.in_flight.LockCommits();
+        h.Spent("root", "", 0.6);                     // ... and now stored too
+        mid_commit = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        h.in_flight.Clear("root");
+    });
+    while (!mid_commit) std::this_thread::yield();
+    // Asked mid-commit: waits for it, then counts $0.60, not $1.20.
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    observer.join();
 }
 
 TEST_CASE("budget: run options are checked; a bad one throws (the gate fails closed)",

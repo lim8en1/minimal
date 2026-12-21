@@ -177,8 +177,10 @@ struct TurnOutcome {
             const auto& completed = event.turn_completed();
             exit_code = ExitCodeFor(completed.stop_reason());
             // Hitting the turn ceiling is not success: the work stopped
-            // short of an answer, which is the same shape as truncation.
-            if (completed.hit_max_turns()) exit_code = kTruncated;
+            // short of an answer, which is the same shape as truncation --
+            // unless the last round ended for a more specific reason (a
+            // plugin's stop, a refusal), which then stands.
+            if (completed.hit_max_turns() && exit_code == kOk) exit_code = kTruncated;
             if (!completed.result_json().empty()) result = completed.result_json();
             if (!completed.result_failure().empty()) failure = completed.result_failure();
         }

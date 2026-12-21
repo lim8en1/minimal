@@ -374,6 +374,10 @@ TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses
         CHECK(refused.action == ParsedArgs::Action::Error);
     }
     CHECK(Parse({"--plugin-option", "a.b=1"}).action == ParsedArgs::Action::Error);
+    // Invalid UTF-8 is repaired, not thrown out of the parser.
+    const auto latin1 = Parse({"-p", "x", "--plugin-option", "p.label=caf\xe9"});
+    REQUIRE(latin1.action == ParsedArgs::Action::Headless);
+    CHECK(nlohmann::json::parse(latin1.headless.plugin_options.at("p")).at("label").is_string());
     CHECK(UsageText().find("--plugin-option") != std::string::npos);
 }
 

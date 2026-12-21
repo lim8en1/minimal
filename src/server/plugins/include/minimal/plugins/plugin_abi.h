@@ -381,7 +381,8 @@ void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,
 void minimal_plugin_register_stream_guards(minimal::agent::StreamGuardRegistry&,
                                            const minimal::plugins::PluginRegistrationContext&);
 
-// Additive: vetoes asked before every provider request (subagents' too), each
+// Additive: vetoes asked once per round, before its provider request and
+// anything else it spends (subagents' too), each
 // handed its plugin's run options (CreateSessionRequest.plugin_options). A
 // refusal sends nothing and completes the turn with StopReason::Guarded; a
 // throwing gate fails closed. Registering one is also what lets a run pass
