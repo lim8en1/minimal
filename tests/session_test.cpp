@@ -583,6 +583,59 @@ TEST_CASE("a failing tool still reports finished", "[session]") {
     CHECK(saw_error_finish);
 }
 
+TEST_CASE("a turn that fails mid-loop reports the rounds it billed to observers",
+          "[session][usage]") {
+    // The cost ledger's blind spot: a rate limit after N billed rounds
+    // reached observers as an all-zero, model-less turn, so the most
+    // expensive failures priced at $0. The summary must carry the N rounds'
+    // sum, flagged as a lower bound -- and still read as a failure.
+    struct Recorder : agent::SessionObserver {
+        std::mutex mu;
+        std::vector<agent::TurnSummary> summaries;
+        void OnTurnCompleted(const agent::SessionInfo&,
+                             const agent::TurnSummary& summary) override {
+            const std::lock_guard<std::mutex> lock(mu);
+            summaries.push_back(summary);
+        }
+    };
+    SessionFixture fixture;
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read", "ok"));
+    llm::ChatResponse round1 = testing::ToolUseResponse("call-1", "read");
+    round1.usage = llm::Usage{1000, 10, 0, 0};
+    llm::ChatResponse round2 = testing::ToolUseResponse("call-2", "read");
+    round2.usage = llm::Usage{2000, 20, 0, 0};
+    fixture.Script(round1);
+    fixture.Script(round2);
+    auto recorder = std::make_shared<Recorder>();
+    fixture.observers.Register(recorder);
+    fixture.Start();
+    fixture.provider->PushError(
+        llm::LlmError(llm::LlmErrorCategory::AuthError, "Monthly cost quota exceeded", 403));
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    fixture.observers.WaitForIdleForTesting();
+
+    const std::lock_guard<std::mutex> lock(recorder->mu);
+    REQUIRE(recorder->summaries.size() == 1);
+    const agent::TurnSummary& summary = recorder->summaries[0];
+    CHECK(summary.turn_usage.input_tokens == 3000);
+    CHECK(summary.turn_usage.output_tokens == 30);
+    CHECK_FALSE(summary.turn_usage_fully_reported);
+    CHECK(summary.tool_names_invoked == std::vector<std::string>{"read", "read"});
+    CHECK(summary.stop_reason == llm::StopReason::Unknown);
+
+    // The wire terminator still reports the failure, not a natural stop.
+    bool saw_completed = false;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_turn_completed()) {
+            saw_completed = true;
+            CHECK(event.turn_completed().stop_reason() == v1::STOP_REASON_UNSPECIFIED);
+        }
+    }
+    CHECK(saw_completed);
+}
+
 TEST_CASE("tool output reaches the queue as its own event", "[session]") {
     // Tool output is not part of the LLM stream and must not be folded into it:
     // it is lossy by design downstream, while the transcript's ToolResultBlock

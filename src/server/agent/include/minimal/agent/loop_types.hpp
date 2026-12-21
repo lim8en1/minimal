@@ -391,8 +391,9 @@ struct TurnResult {
     // the final round's occupancy-shaped count). Estimated rounds contribute
     // nothing. Session copies this into TurnSummary::turn_usage for observers.
     llm::Usage turn_usage;
-    // False when ANY round of the turn went unreported: the sum above is then
-    // a lower bound and must be treated as unreported, not billed partially.
+    // False when ANY round of the turn went unreported, or the turn threw
+    // (AgentLoop::TakeFailedTurn): the sum above is then a lower bound, never
+    // to be presented as the whole bill.
     bool turn_usage_fully_reported = true;
     // Set when a tool finished the turn with a structured result
     // (tools::ToolResult::turn_result); the turn then ends with EndTurn.

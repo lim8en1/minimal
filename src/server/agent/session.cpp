@@ -1505,10 +1505,13 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
     } catch (const llm::LlmError& error) {
         // The loop rethrows once retries are exhausted. The session survives:
         // one failed turn is not a reason to tear down a conversation the user
-        // can retry.
+        // can retry. What the turn billed before it failed is reported, not
+        // dropped (TakeFailedTurn); every catch below does the same.
+        result = loop_->TakeFailedTurn();
         EmitEvent(SessionEvent{error});
         logger_.warn("session {}: turn failed: {}", params_.session_id, error.what());
     } catch (const std::exception& e) {
+        result = loop_->TakeFailedTurn();
         EmitEvent(SessionEvent{SessionError{e.what()}});
         logger_.warn("session {}: turn threw: {}", params_.session_id, e.what());
     } catch (...) {
@@ -1517,6 +1520,7 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
         // process -- but anything else escaping here would still have reached
         // std::terminate through WorkerMain. Same treatment: one degraded turn,
         // a live session.
+        result = loop_->TakeFailedTurn();
         EmitEvent(SessionEvent{SessionError{"the turn threw an unrecognized exception"}});
         logger_.warn("session {}: turn threw a non-standard exception", params_.session_id);
     }
@@ -1542,9 +1546,10 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
                          result.stop_reason == llm::StopReason::StopSequence ||
                          result.stop_reason == llm::StopReason::ContentFilter ||
                          result.stop_reason == llm::StopReason::Refusal;
-    // BOTH endings run through here, and that is the point. A failed turn leaves
-    // `result` default-constructed -- StopReason::Unknown, zero usage -- which is
-    // exactly what a failure should report.
+    // BOTH endings run through here, and that is the point. A failed turn's
+    // `result` is default-constructed but for its billing fields
+    // (AgentLoop::TakeFailedTurn): StopReason::Unknown, as a failure should
+    // report, yet the rounds it billed still reach the cost observers.
     //
     // The wire event is emitted on every exit path because a client that learns
     // a turn ended only by seeing it succeed hangs on every error. The observer
@@ -1631,9 +1636,9 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
     // Last, after every wire event and observer notification: a blocking
     // parent waiting on this result may proceed the instant the callback
     // returns, and must not observe a session that still has bookkeeping in
-    // flight. Fired on EVERY exit path -- `result` is default-constructed
-    // after a failed turn, which is exactly what a waiter needs to unblock
-    // with an error.
+    // flight. Fired on EVERY exit path -- after a failed turn `result` is
+    // default-constructed but for its billing fields (StopReason::Unknown,
+    // no text), which is exactly what a waiter needs to unblock with an error.
     // EXCHANGE, not store. Terminate() guards the same hook with an exchange
     // (see FireOnTurnFinishedOnce) -- exactly-once holds whatever the
     // ordering between the two, not because either one joins the other's

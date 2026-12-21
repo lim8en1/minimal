@@ -20,6 +20,7 @@ constexpr const char* kOutKey = "out";
 constexpr const char* kCacheReadKey = "cr";
 constexpr const char* kCacheWriteKey = "cw";
 constexpr const char* kReportedKey = "reported";
+constexpr const char* kPartialKey = "partial";
 constexpr const char* kFirstSeqKey = "fs";
 constexpr const char* kLastSeqKey = "ls";
 
@@ -59,6 +60,7 @@ nlohmann::json EncodeTurn(const TurnRecord& turn) {
         {kCacheReadKey, turn.usage.cache_read_tokens},
         {kCacheWriteKey, turn.usage.cache_write_tokens},
         {kReportedKey, turn.usage.usage_reported},
+        {kPartialKey, turn.usage.usage_partial},
         {kFirstSeqKey, turn.first_seq},
         {kLastSeqKey, turn.last_seq},
     };
@@ -90,6 +92,11 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
     }
     if (const auto it = entry.find(kReportedKey); it != entry.end() && it->is_boolean()) {
         turn.usage.usage_reported = it->get<bool>();
+    }
+    // Absent in blobs written before lower bounds were priced: those turns
+    // were recorded whole-or-unpriced, so "not partial" is what they meant.
+    if (const auto it = entry.find(kPartialKey); it != entry.end() && it->is_boolean()) {
+        turn.usage.usage_partial = it->get<bool>();
     }
     // TOLERANT of absence: blobs written before the seq bounds existed decode
     // with the struct's -1 sentinel. A record without bounds is never cut on
