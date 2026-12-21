@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "minimal/session/policy.hpp"
+
 #include <signal.h>
 #include <sqlite3.h>
 #include <sys/wait.h>
@@ -964,6 +966,33 @@ TEST_CASE("LoadMessagesFrom returns the complete tail across internal chunk boun
         const auto seq = kFloor + 1 + static_cast<std::int64_t>(i);
         CHECK(tail[i].seq == seq);
         CHECK(MessagesEqual(tail[i].message, UserMsg("m" + std::to_string(seq))));
+    }
+}
+
+TEST_CASE("whole-transcript loads are exact at a multiple of the chunk size",
+          "[session][resume][invariant]") {
+    // The seam cases the 1200-row tests step over: a load that ends exactly
+    // on a chunk boundary must neither lose the last chunk nor ask for an
+    // empty one as if it were more.
+    constexpr int kChunk = minimal::session::kRowsPerLockedChunk;
+    for (const int count : {kChunk, 2 * kChunk}) {
+        TempDir dir;
+        SessionDatabase db(dir.path() / "load_exact.db");
+        const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        for (int i = 0; i < count; ++i) db.AppendMessage(id, UserMsg("m" + std::to_string(i)));
+
+        const auto loaded = SessionReader(db).LoadAll(id);
+        REQUIRE(loaded.size() == static_cast<std::size_t>(count));
+        CHECK(loaded.front().seq == 0);
+        CHECK(loaded.back().seq == count - 1);
+        CHECK(MessagesEqual(loaded.back().message, UserMsg("m" + std::to_string(count - 1))));
+
+        // From a floor that leaves exactly one chunk.
+        const std::int64_t floor = count - kChunk - 1;
+        const auto tail = db.LoadMessagesFrom(id, floor);
+        REQUIRE(tail.size() == static_cast<std::size_t>(kChunk));
+        CHECK(tail.front().seq == floor + 1);
+        CHECK(tail.back().seq == count - 1);
     }
 }
 

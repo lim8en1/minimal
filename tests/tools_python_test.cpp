@@ -2162,4 +2162,15 @@ TEST_CASE("StreamRing: byte-at-a-time appends keep the window exact through lazy
     CHECK(compacted.Read(17, 2).text == "HI");
     CHECK(compacted.TakeBack(3) == "HIJ");
     CHECK(compacted.Read(0, 17).text == "0123\n[..., 12 bytes lost ...]\nG");
+
+    // A whole-window chunk while a dropped prefix is pending replaces the
+    // tail outright: the pending prefix goes with it, never resurfacing.
+    tools_python::StreamRing replaced(4, 4);
+    feed(replaced, "0123456789");   // two bytes marked dropped
+    replaced.Append("WXYZ");        // exactly tail_cap
+    CHECK(replaced.total() == 14);
+    CHECK(replaced.Read(0, 14).text == "0123\n[..., 6 bytes lost ...]\nWXYZ");
+    CHECK(replaced.TakeBack(2) == "YZ");
+    replaced.Append("ab");
+    CHECK(replaced.Read(10, 4).text == "WXab");
 }
