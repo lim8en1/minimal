@@ -19,6 +19,8 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/screen.hpp>
@@ -637,6 +639,33 @@ TEST_CASE("WriteAllToFd waits out a full non-blocking fd, and gives up on one th
     reader.join();
     ::close(fds[0]);
     ::close(fds[1]);
+}
+
+TEST_CASE("WriteAllToFd's stall bound is one deadline, not one per drained byte",
+          "[client_plugins][host_actions]") {
+    // A tty draining a trickle restarted the wait on every EAGAIN: the UI
+    // thread's total pause had no bound while the reader kept nibbling.
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    REQUIRE(::fcntl(fds[1], F_SETFL, ::fcntl(fds[1], F_GETFL, 0) | O_NONBLOCK) == 0);
+    std::atomic<bool> done{false};
+    std::thread trickle([&] {
+        std::string sink(256, '\0');
+        while (!done.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            (void)::read(fds[0], sink.data(), sink.size());
+        }
+    });
+    const std::string big(8 * 1024 * 1024, 'x');   // far more than the trickle drains in time
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(WriteAllToFd(fds[1], big));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    done = true;
+    trickle.join();
+    ::close(fds[0]);
+    ::close(fds[1]);
+    CHECK(elapsed >= kTerminalWriteStall);
+    CHECK(elapsed < kTerminalWriteStall * 2);
 }
 
 TEST_CASE("host reads answer empty until the TUI attaches them, then through every plugin's ui",

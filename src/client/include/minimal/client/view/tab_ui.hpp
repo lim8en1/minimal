@@ -58,9 +58,16 @@ nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& t
                                    const std::string& detail,
                                    const std::vector<std::string>& options);
 // Answers `request` from a "permission" reply: allow only on an ANSWERED
-// {"decision":"allow"}, granting only offered keys; deny otherwise.
-void AnswerPermissionFromReply(AppState& app, const std::string& session_id,
+// {"decision":"allow"}, granting only offered keys; deny otherwise. Returns
+// whether the answer went out (a refused send keeps the request pending).
+bool AnswerPermissionFromReply(AppState& app, const std::string& session_id,
                                const PendingPermission& request, const plugins::PromptReply& reply);
+// Wraps a modal's answer: `send` reports whether the answer went out, and
+// once one has, every later reply is dropped -- the modal stays up until the
+// next maintenance pass, and keys already queued could answer again. A
+// refused send does not latch: the next reply is the retry.
+std::function<void(plugins::PromptReply)> SendOnce(
+    std::function<bool(const plugins::PromptReply&)> send);
 // A "confirmation" reply's choice: one of `options`, or "" (do not proceed).
 std::string ConfirmationChoice(const std::vector<std::string>& options,
                                const plugins::PromptReply& reply);

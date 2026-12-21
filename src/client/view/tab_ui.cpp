@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <string_view>
 
 #include <nlohmann/json.hpp>
@@ -120,7 +121,7 @@ nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& t
     return {{"kind", kind}, {"title", title}, {"detail", detail}, {"options", options}};
 }
 
-void AnswerPermissionFromReply(AppState& app, const std::string& session_id,
+bool AnswerPermissionFromReply(AppState& app, const std::string& session_id,
                                const PendingPermission& request, const plugins::PromptReply& reply) {
     bool allow = false;
     bool stop = false;
@@ -145,9 +146,9 @@ void AnswerPermissionFromReply(AppState& app, const std::string& session_id,
         }
         // "deny", and anything else: deny.
     }
-    app.AnswerPermission(session_id, request.request_id,
-                         allow ? v1::PERMISSION_DECISION_ALLOW : v1::PERMISSION_DECISION_DENY,
-                         std::move(granted), std::move(message), stop);
+    return app.AnswerPermission(session_id, request.request_id,
+                                allow ? v1::PERMISSION_DECISION_ALLOW : v1::PERMISSION_DECISION_DENY,
+                                std::move(granted), std::move(message), stop);
 }
 
 std::string ConfirmationChoice(const std::vector<std::string>& options,
@@ -159,6 +160,15 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
         if (option == chosen) return chosen;
     }
     return {};
+}
+
+std::function<void(plugins::PromptReply)> SendOnce(
+    std::function<bool(const plugins::PromptReply&)> send) {
+    return [send = std::move(send), sent = std::make_shared<bool>(false)](
+               plugins::PromptReply reply) {
+        if (*sent) return;
+        *sent = send(reply);
+    };
 }
 
 ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registry,
@@ -212,9 +222,9 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             // sessioned tab, so the snapshot's session id is the right key.
             const auto session_id = snap.session_id;
             AppState& app = deps_.app;
-            const auto answer = [&app, session_id, request](const plugins::PromptReply& reply) {
-                AnswerPermissionFromReply(app, session_id, request, reply);
-            };
+            const auto answer = SendOnce([&app, session_id, request](const plugins::PromptReply& reply) {
+                return AnswerPermissionFromReply(app, session_id, request, reply);
+            });
             ui.permission_modal = MakeConsentModal(deps_.prompt_registry, "permission",
                                                    PermissionPayload(request), snap.agent_preset,
                                                    deps_.theme, answer);
@@ -237,10 +247,10 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             ui.confirmation_for_request = request.request_id;
             const auto session_id = snap.session_id;   // SESSION-keyed (see above)
             AppState& app = deps_.app;
-            const auto answer = [&app, session_id, request](const plugins::PromptReply& reply) {
-                app.AnswerConfirmation(session_id, request.request_id,
-                                       ConfirmationChoice(request.options, reply));
-            };
+            const auto answer = SendOnce([&app, session_id, request](const plugins::PromptReply& reply) {
+                return app.AnswerConfirmation(session_id, request.request_id,
+                                              ConfirmationChoice(request.options, reply));
+            });
             ui.confirmation_modal =
                 MakeConsentModal(deps_.prompt_registry, "confirmation",
                                  ConfirmationPayload(request.kind, request.title, request.detail,
@@ -272,17 +282,20 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             const auto session_id = snap.session_id;
             const auto request_id = request.request_id;
             AppState& app = deps_.app;
-            const auto reply = [&app, session_id, request_id](plugins::PromptReply answer) {
+            const auto reply = SendOnce([&app, session_id,
+                                         request_id](const plugins::PromptReply& answer) {
                 const bool answered = answer.outcome == v1::PROMPT_OUTCOME_ANSWERED;
-                app.AnswerPluginPrompt(
+                const bool sent = app.AnswerPluginPrompt(
                     session_id, request_id, answer.outcome,
                     answered ? answer.answer.dump(-1, ' ', false,
                                                   nlohmann::json::error_handler_t::replace)
                              : std::string{});
                 // After the dismissal, on the same stream: the tool gets its
-                // "dismissed" result first, then the turn unwinds.
-                if (answer.stop_turn && !answered) app.SendCancel(session_id);
-            };
+                // "dismissed" result first, then the turn unwinds. A refused
+                // dismissal keeps the prompt up -- and the turn running.
+                if (sent && answer.stop_turn && !answered) app.SendCancel(session_id);
+                return sent;
+            });
             ftxui::Component modal;
             if (const auto* renderer = deps_.prompt_registry.Find(request.kind)) {
                 try {
