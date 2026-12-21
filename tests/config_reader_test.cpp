@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <fstream>
@@ -172,4 +174,22 @@ TEST_CASE("LoadJsonConfig: a document past the config file cap is refused unpars
     CHECK_THAT(error, ContainsSubstring("big.json: file exceeds the " +
                                         std::to_string(minimal::common::kMaxConfigFileBytes)));
     CHECK_FALSE(parsed);
+}
+
+TEST_CASE("LoadJsonConfig: a document exactly at the config file cap is read",
+          "[config_reader][regression]") {
+    // The cap is inclusive: the largest document allowed is kMaxConfigFileBytes.
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "full.json";
+    // A JSON string of exactly the cap: two quotes around cap - 2 bytes.
+    std::ofstream(path) << "\"" << std::string(minimal::common::kMaxConfigFileBytes - 2, 'x')
+                        << "\"";
+    REQUIRE(std::filesystem::file_size(path) == minimal::common::kMaxConfigFileBytes);
+    const int size = LoadJsonConfig<int>(path, "full.json", AbsencePolicy::kThrow,
+                                         EmptyFilePolicy::kTreatAsMalformed,
+                                         [](const nlohmann::json& doc) {
+                                             return static_cast<int>(
+                                                 doc.get_ref<const std::string&>().size());
+                                         });
+    CHECK(size == static_cast<int>(minimal::common::kMaxConfigFileBytes - 2));
 }
