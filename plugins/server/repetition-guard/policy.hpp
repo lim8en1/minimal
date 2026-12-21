@@ -21,9 +21,20 @@ inline constexpr std::size_t kDefaultMinBytes = 2 * common::kKiB;
 // paragraphs. A longer one is rare, and max_tokens still bounds it.
 inline constexpr std::size_t kDefaultMaxPeriodBytes = 1 * common::kKiB;
 
-// Bounds on the configured values. Two repeats is the least that is a
-// repetition at all; past the period ceiling a check (which walks every
-// candidate period) stops being cheap on the per-delta path.
+// Defaults for the tool-round side: a turn trips when the same calls return
+// the same results this many rounds in a row. In a history of ~22k assistant
+// messages, legitimate work never repeated an identical round (calls AND
+// results) more than 3 times in a row, while one looping model made the same
+// call 3,162 times in a row. Ten leaves a wide margin for polling that sees
+// no change for a while. A round whose every result is an error trips
+// sooner: four identical failures in a row is three retries that learned
+// nothing, and every run of three or more in that history was a loop.
+inline constexpr std::size_t kDefaultMinRepeatedRounds = 10;
+inline constexpr std::size_t kDefaultMinRepeatedFailedRounds = 4;
+
+// Bounds on the configured values. Two repeats (cycles, or rounds) is the
+// least that is a repetition at all; past the period ceiling a check (which
+// walks every candidate period) stops being cheap on the per-delta path.
 inline constexpr std::size_t kMinRepeatsFloor = 2;
 inline constexpr std::size_t kMaxPeriodCeiling = 16 * common::kKiB;
 

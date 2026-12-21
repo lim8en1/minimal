@@ -1,10 +1,12 @@
 // The repetition-guard plugin: when a streamed tail counts as a model stuck
-// in a loop, what the stored text keeps of it, and its config. The plugin's
+// in a loop, what the stored text keeps of it, when a run of tool rounds
+// does, and its config. The plugin's
 // sources compile straight into the test binary.
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -13,7 +15,9 @@
 using minimal::repetition_guard::MakeRepetitionGuardFactory;
 using minimal::repetition_guard::ParseRepetitionConfig;
 using minimal::repetition_guard::RepetitionConfig;
+using minimal::repetition_guard::MakeRoundRepetitionGuardFactory;
 using minimal::repetition_guard::RepetitionDetector;
+using minimal::repetition_guard::RoundRepetitionDetector;
 using minimal::repetition_guard::TrimRepeatingTail;
 namespace agent = minimal::agent;
 
@@ -122,4 +126,191 @@ TEST_CASE("repetition: the config reads its thresholds and bounds them", "[repet
     CHECK_THROWS(ParseRepetitionConfig({{"min_repeats", 1}}));
     CHECK_THROWS(ParseRepetitionConfig({{"max_period_bytes", 1 << 20}}));
     CHECK_THROWS(ParseRepetitionConfig({{"unknown", true}}));
+}
+
+namespace {
+
+// A round as the loop hands it over; owns what the views point into.
+struct Round {
+    struct Call {
+        std::string id;
+        std::string name;
+        nlohmann::json input;
+        bool is_error = false;
+        std::string result;
+    };
+    std::vector<Call> calls;
+
+    std::vector<agent::RoundCall> View() const {
+        std::vector<agent::RoundCall> out;
+        for (const auto& call : calls) {
+            out.push_back(
+                agent::RoundCall{call.id, call.name, call.input, call.is_error, call.result});
+        }
+        return out;
+    }
+};
+
+Round Bash(const std::string& command, const std::string& output, bool is_error = false) {
+    return Round{{{"", "bash", {{"command", command}}, is_error, output}}};
+}
+
+// Rounds fed before the detector trips; 0 if it never does within `limit`.
+std::size_t RoundsToTrip(RoundRepetitionDetector& detector, const Round& round,
+                         std::size_t limit = 100) {
+    for (std::size_t i = 1; i <= limit; ++i) {
+        if (detector.Feed(round.View())) return i;
+    }
+    return 0;
+}
+
+}  // namespace
+
+TEST_CASE("repetition: the same call and result trips after the configured rounds",
+          "[repetition_guard][round]") {
+    RoundRepetitionDetector detector{RepetitionConfig{}};
+    CHECK(RoundsToTrip(detector, Bash("ls", "a b c")) ==
+          minimal::repetition_guard::kDefaultMinRepeatedRounds);
+}
+
+TEST_CASE("repetition: the same failing call trips sooner", "[repetition_guard][round]") {
+    RoundRepetitionDetector detector{RepetitionConfig{}};
+    CHECK(RoundsToTrip(detector, Bash("lss", "command not found", /*is_error=*/true)) ==
+          minimal::repetition_guard::kDefaultMinRepeatedFailedRounds);
+    // One call failing among several that worked is not a failed round.
+    RoundRepetitionDetector mixed{RepetitionConfig{}};
+    Round round = Bash("ls", "a b c");
+    round.calls.push_back({"", "read", {{"path", "x"}}, true, "no such file"});
+    CHECK(RoundsToTrip(mixed, round) == minimal::repetition_guard::kDefaultMinRepeatedRounds);
+}
+
+TEST_CASE("repetition: polling that sees progress never trips", "[repetition_guard][round]") {
+    RoundRepetitionDetector detector{RepetitionConfig{}};
+    for (int i = 0; i < 200; ++i) {
+        REQUIRE_FALSE(detector.Feed(Bash("tail -1 build.log", std::to_string(i) + "% done").View()));
+    }
+}
+
+TEST_CASE("repetition: a different round in between starts the count over",
+          "[repetition_guard][round]") {
+    RepetitionConfig config;
+    config.min_repeated_rounds = 3;
+    RoundRepetitionDetector detector{config};
+    const Round same = Bash("ls", "a");
+    CHECK_FALSE(detector.Feed(same.View()));
+    CHECK_FALSE(detector.Feed(same.View()));
+    CHECK_FALSE(detector.Feed(Bash("pwd", "/").View()));
+    CHECK_FALSE(detector.Feed(same.View()));
+    CHECK_FALSE(detector.Feed(same.View()));
+    CHECK(detector.Feed(same.View()) == 3u);
+}
+
+TEST_CASE("repetition: parallel calls are the same round in any order",
+          "[repetition_guard][round]") {
+    RepetitionConfig config;
+    config.min_repeated_rounds = 2;
+    RoundRepetitionDetector detector{config};
+    Round forward = Bash("ls", "a");
+    forward.calls.push_back({"", "read", {{"path", "x"}}, false, "text"});
+    Round backward;
+    backward.calls = {forward.calls[1], forward.calls[0]};
+    CHECK_FALSE(detector.Feed(forward.View()));
+    CHECK(detector.Feed(backward.View()) == 2u);
+}
+
+TEST_CASE("repetition: a call's input and its result both count", "[repetition_guard][round]") {
+    RepetitionConfig config;
+    config.min_repeated_rounds = 2;
+    RoundRepetitionDetector input{config};
+    CHECK_FALSE(input.Feed(Bash("ls a", "x").View()));
+    CHECK_FALSE(input.Feed(Bash("ls b", "x").View()));
+    RoundRepetitionDetector error{config};
+    CHECK_FALSE(error.Feed(Bash("ls", "x").View()));
+    CHECK_FALSE(error.Feed(Bash("ls", "x", /*is_error=*/true).View()));
+}
+
+TEST_CASE("repetition: an input with invalid UTF-8 is hashed, not thrown on",
+          "[repetition_guard][round]") {
+    RepetitionConfig config;
+    config.min_repeated_rounds = 2;
+    RoundRepetitionDetector detector{config};
+    const Round round = Bash("echo \xff\xfe", "?");
+    CHECK_FALSE(detector.Feed(round.View()));
+    CHECK(detector.Feed(round.View()) == 2u);
+}
+
+TEST_CASE("repetition: the round guard stops with a reason naming the calls",
+          "[repetition_guard][round]") {
+    RepetitionConfig values;
+    values.min_repeated_failed_rounds = 2;
+    const auto config = std::make_shared<minimal::common::LiveValue<RepetitionConfig>>(values);
+    auto guard = MakeRoundRepetitionGuardFactory(config)->Begin({"s1"});
+    REQUIRE(guard != nullptr);
+    Round round{{{"", "ask_user", nlohmann::json::object(), true, "questions required"},
+                 {"", "ask_user", nlohmann::json::object(), true, "questions required"}}};
+    CHECK_FALSE(guard->OnRound(round.View()));
+    const auto stop = guard->OnRound(round.View());
+    REQUIRE(stop.has_value());
+    CHECK(stop->reason ==
+          "the model made the same calls (ask_user) 2 rounds in a row and got the same errors "
+          "each time (plugins.d/repetition-guard.json)");
+}
+
+TEST_CASE("repetition: the reason says call or calls, result or results",
+          "[repetition_guard][round]") {
+    RepetitionConfig values;
+    values.min_repeated_rounds = 2;
+    const auto config = std::make_shared<minimal::common::LiveValue<RepetitionConfig>>(values);
+    const auto stop_after_two = [&](const Round& round) {
+        auto guard = MakeRoundRepetitionGuardFactory(config)->Begin({"s1"});
+        (void)guard->OnRound(round.View());
+        const auto stop = guard->OnRound(round.View());
+        REQUIRE(stop.has_value());
+        return stop->reason;
+    };
+    CHECK(stop_after_two(Bash("ls", "a")) ==
+          "the model made the same call (bash) 2 rounds in a row and got the same result each "
+          "time (plugins.d/repetition-guard.json)");
+    // A failing call among ones that worked: results, and each name once.
+    Round mixed = Bash("ls", "a");
+    mixed.calls.push_back({"", "read", {{"path", "x"}}, true, "no such file"});
+    mixed.calls.push_back({"", "bash", {{"command", "pwd"}}, false, "/"});
+    CHECK(stop_after_two(mixed) ==
+          "the model made the same calls (bash, read) 2 rounds in a row and got the same "
+          "results each time (plugins.d/repetition-guard.json)");
+}
+
+TEST_CASE("repetition: a result naming its call's id still repeats", "[repetition_guard][round]") {
+    // A capped result names its spill file after the call's id, which no two
+    // calls share.
+    RepetitionConfig config;
+    config.min_repeated_rounds = 2;
+    RoundRepetitionDetector detector{config};
+    const auto capped = [](const std::string& id) {
+        return Round{{{id, "bash", {{"command", "make"}}, false,
+                       "head...[cut] The full output is saved at .minimal/out/" + id +
+                           ".result.txt"}}};
+    };
+    CHECK_FALSE(detector.Feed(capped("tu_1").View()));
+    CHECK(detector.Feed(capped("tu_2").View()) == 2u);
+    // The id masks only itself: a different output still differs.
+    RoundRepetitionDetector other{config};
+    CHECK_FALSE(other.Feed(capped("tu_1").View()));
+    Round changed = capped("tu_2");
+    changed.calls[0].result += " (and more)";
+    CHECK_FALSE(other.Feed(changed.View()));
+}
+
+TEST_CASE("repetition: the config reads the round thresholds and bounds them",
+          "[repetition_guard][round]") {
+    const auto defaults = ParseRepetitionConfig(nlohmann::json::object());
+    CHECK(defaults.min_repeated_rounds == minimal::repetition_guard::kDefaultMinRepeatedRounds);
+    CHECK(defaults.min_repeated_failed_rounds ==
+          minimal::repetition_guard::kDefaultMinRepeatedFailedRounds);
+    const auto set =
+        ParseRepetitionConfig({{"min_repeated_rounds", 5}, {"min_repeated_failed_rounds", 3}});
+    CHECK(set.min_repeated_rounds == 5);
+    CHECK(set.min_repeated_failed_rounds == 3);
+    CHECK_THROWS(ParseRepetitionConfig({{"min_repeated_rounds", 1}}));
+    CHECK_THROWS(ParseRepetitionConfig({{"min_repeated_failed_rounds", 1}}));
 }

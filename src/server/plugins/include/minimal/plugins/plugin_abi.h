@@ -43,6 +43,7 @@
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
@@ -389,6 +390,13 @@ void minimal_plugin_register_stream_guards(minimal::agent::StreamGuardRegistry&,
 // this plugin options. See round_gate.hpp for the full contract.
 void minimal_plugin_register_round_gates(minimal::agent::RoundGateRegistry&,
                                          const minimal::plugins::PluginRegistrationContext&);
+
+// Additive: watchers fed every tool round of every turn (calls and results),
+// which may stop the turn. A stop lets the round commit, makes no further
+// provider call, and completes the turn with StopReason::Guarded; a throwing
+// guard fails open. See round_guard.hpp for the full contract.
+void minimal_plugin_register_round_guards(minimal::agent::RoundGuardRegistry&,
+                                          const minimal::plugins::PluginRegistrationContext&);
 
 
 // Exclusive: one global choice. First registration wins; a second logs a

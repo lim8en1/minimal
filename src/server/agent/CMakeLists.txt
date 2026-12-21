@@ -15,6 +15,7 @@ minimal_server_module(agent
         request_builder.cpp
         stream_guard.cpp
         round_gate.cpp
+        round_guard.cpp
         retry_policy.cpp
         tool_result_caps.cpp
         tool_round.cpp

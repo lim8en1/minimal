@@ -18,6 +18,7 @@ minimal/agent/context_contributor.hpp
 minimal/agent/turn_gate.hpp           # TurnGate, TurnGateRegistry (prompt vetoes)
 minimal/agent/stream_guard.hpp        # StreamGuard, StreamGuardRegistry (response cut-offs)
 minimal/agent/round_gate.hpp          # RoundGate, RoundGateRegistry (request vetoes)
+minimal/agent/round_guard.hpp         # RoundGuard, RoundGuardRegistry (tool-round stops)
 minimal/agent/policy.hpp
 minimal/agent/mention_resolver.hpp
 minimal/agent/session_observer_registry.hpp

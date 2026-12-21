@@ -15,12 +15,17 @@ std::optional<StreamGuardSet::Stop> StreamGuardSet::OnDelta(StreamChannel channe
             }
             ++it;
         } catch (const std::exception& error) {
-            logger_->warn("session {}: stream guard from '{}' threw; dropped for this response: {}",
-                          session_id_, it->plugin, error.what());
+            if (logger_ != nullptr) {
+                logger_->warn(
+                    "session {}: stream guard from '{}' threw; dropped for this response: {}",
+                    session_id_, it->plugin, error.what());
+            }
             it = guards_.erase(it);
         } catch (...) {
-            logger_->warn("session {}: stream guard from '{}' threw; dropped for this response",
-                          session_id_, it->plugin);
+            if (logger_ != nullptr) {
+                logger_->warn("session {}: stream guard from '{}' threw; dropped for this response",
+                              session_id_, it->plugin);
+            }
             it = guards_.erase(it);
         }
     }

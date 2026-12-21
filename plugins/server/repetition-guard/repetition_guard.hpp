@@ -9,15 +9,25 @@
 // Exact repetition only: a loop that varies a word per cycle is not caught,
 // and max_tokens still bounds it. That keeps the guard free of false
 // positives on prose that merely repeats a phrase.
+//
+// The same model can loop in its tool calls instead -- one short response
+// after another, each making the same call and getting the same result, a
+// full provider request billed per round. A round guard watches that: it
+// trips once the same calls have returned the same results for enough rounds
+// in a row. Fewer when every result is an error: a call that keeps failing
+// the same way is not converging on anything.
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/common/live_value.hpp"
 
@@ -29,6 +39,8 @@ struct RepetitionConfig {
     std::size_t min_repeats = kDefaultMinRepeats;
     std::size_t min_bytes = kDefaultMinBytes;
     std::size_t max_period_bytes = kDefaultMaxPeriodBytes;
+    std::size_t min_repeated_rounds = kDefaultMinRepeatedRounds;
+    std::size_t min_repeated_failed_rounds = kDefaultMinRepeatedFailedRounds;
 };
 
 // plugins.d/repetition-guard.json. Throws on a malformed value.
@@ -62,6 +74,30 @@ private:
 // The stream-guard factory: one text and one thinking detector per request,
 // with the config current when the request starts.
 std::shared_ptr<agent::StreamGuardFactory> MakeRepetitionGuardFactory(
+    std::shared_ptr<common::LiveValue<RepetitionConfig>> config);
+
+// A round whose every result is an error; an empty round is not.
+bool AllFailed(std::span<const agent::RoundCall> calls);
+
+// One turn's tool rounds.
+class RoundRepetitionDetector {
+public:
+    explicit RoundRepetitionDetector(RepetitionConfig config) : config_(config) {}
+
+    // Feeds one round. Returns how many rounds in a row it has repeated once
+    // that passes the thresholds, nullopt until then.
+    std::optional<std::size_t> Feed(std::span<const agent::RoundCall> calls);
+
+private:
+    RepetitionConfig config_;
+    // The previous round, as a fingerprint of its calls and results.
+    std::optional<std::uint64_t> last_;
+    std::size_t run_ = 0;
+};
+
+// The round-guard factory: one detector per turn, with the config current
+// when the turn starts.
+std::shared_ptr<agent::RoundGuardFactory> MakeRoundRepetitionGuardFactory(
     std::shared_ptr<common::LiveValue<RepetitionConfig>> config);
 
 }  // namespace minimal::repetition_guard

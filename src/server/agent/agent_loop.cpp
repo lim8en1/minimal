@@ -17,6 +17,7 @@
 #include "minimal/agent/tool_round.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/retry_policy.hpp"
+#include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "tool_result_caps.hpp"
@@ -275,6 +276,34 @@ struct SteeringCloser {
     std::atomic<bool>& flag;
     ~SteeringCloser() { flag.store(false, std::memory_order_release); }
 };
+
+// A round's calls paired with their results for the round guards. `results`
+// holds one ToolResultBlock per tool_use, in block order (ToolRound::Outcome).
+// A result of one text block -- nearly all of them -- is viewed in place; only
+// a multi-block one is joined into `joined`, which must outlive the views.
+std::vector<RoundCall> RoundCallsOf(const std::vector<const llm::ToolUseBlock*>& tool_uses,
+                                    const std::vector<llm::ContentBlock>& results,
+                                    std::vector<std::string>& joined) {
+    std::vector<RoundCall> calls;
+    joined.resize(tool_uses.size());
+    calls.reserve(tool_uses.size());
+    for (std::size_t i = 0; i < tool_uses.size() && i < results.size(); ++i) {
+        const auto& result = std::get<llm::ToolResultBlock>(results[i]);
+        std::string_view text;
+        if (result.content.size() == 1) {
+            text = std::get<llm::TextBlock>(result.content.front()).text;
+        } else {
+            for (const auto& block : result.content) {
+                joined[i] += std::get<llm::TextBlock>(block).text;
+            }
+            text = joined[i];
+        }
+        calls.push_back(RoundCall{tool_uses[i]->id, tool_uses[i]->name, tool_uses[i]->input,
+                                  result.is_error, text});
+    }
+    return calls;
+}
+
 }  // namespace
 
 TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
@@ -435,6 +464,10 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         turn_open_to_steering_.store(true, std::memory_order_release);
     }
     int turns = 0;
+    // One set for the whole turn: a round guard's judgment spans rounds.
+    RoundGuardSet round_guards = config_.round_guards != nullptr
+                                     ? config_.round_guards->Begin({session_.session_id})
+                                     : RoundGuardSet{};
     // Set by a tool_choice final round the model ended in prose: the next
     // request carries the reminder's demand for a call (see below).
     bool remind_turn_end = false;
@@ -657,6 +690,17 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         std::vector<llm::ContentBlock>& results = round.results;
         const bool stop_requested = round.stop_requested;
 
+        // Judged before the fit below (see RoundCall::result) and before the
+        // commit moves the results; acted on after it, so the round that
+        // tripped is answered and persisted like any other. A round that ends
+        // the turn anyway ends it for its own reason.
+        std::optional<RoundGuardSet::Stop> round_stop;
+        if (!round_guards.empty() && !stop_requested && !round.turn_result &&
+            !round.turn_failure) {
+            std::vector<std::string> joined;   // what multi-block result views point into
+            round_stop = round_guards.OnRound(RoundCallsOf(tool_uses, results, joined));
+        }
+
         // THE ROOM LEFT IN THE WINDOW. Each result is already under its own
         // ceiling, but a round lands on whatever context there is: past the
         // window minus the compaction headroom, the next request -- and the
@@ -709,6 +753,16 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             result.stop_reason = llm::StopReason::EndTurn;
             result.turn_result = std::move(round.turn_result);
             result.turn_failure = std::move(round.turn_failure);
+            break;
+        }
+
+        // A round guard judged the turn stuck: no provider call follows, the
+        // same way a stream guard's cut is not retried.
+        if (round_stop) {
+            result.stop_reason = llm::StopReason::Guarded;
+            result.guard_stop = "'" + round_stop->plugin + "': " + round_stop->stop.reason;
+            session_.logger.warn("session {}: turn stopped by round guard {}",
+                                 session_.session_id, *result.guard_stop);
             break;
         }
 

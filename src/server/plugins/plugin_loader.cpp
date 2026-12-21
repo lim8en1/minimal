@@ -286,6 +286,11 @@ void PluginLoader::BuildTargets() {
               [](const agent::RoundGateRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.CountOwnedBy(plugin), "request gate");
               });
+    AddTarget(targets_, "minimal_plugin_register_round_guards", "round guard",
+              registries_.round_guards,
+              [](const agent::RoundGuardRegistry& registry, const std::string& plugin) {
+                  return Repeat(registry.CountOwnedBy(plugin), "tool round guard");
+              });
     AddTarget(targets_, "minimal_plugin_register_mention_resolver", "mention", registries_.mention_resolvers,
               [](const agent::MentionResolverRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.OwnedBy(plugin) ? 1 : 0, "@-mention resolver");

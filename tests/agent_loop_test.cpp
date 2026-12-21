@@ -19,6 +19,7 @@
 #include "minimal/agent/agent_loop.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
+#include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "structured_compaction.hpp"
@@ -977,7 +978,8 @@ TEST_CASE("a stream guard's stop cuts the response off and ends the turn Guarded
     const auto result = h.loop->RunTurn(UserText("do it"));
 
     CHECK(result.stop_reason == llm::StopReason::Guarded);
-    CHECK(result.guard_stop == std::optional<std::string>("'looper': looping"));
+    CHECK(result.guard_stop ==
+          std::optional<std::string>("'looper': looping"));
     CHECK(h.provider.call_count() == 1);   // not retried: it would go wrong again
     CHECK(factory->begun == 1);
     // The tripping delta and everything after it never reached the client.
@@ -1137,6 +1139,215 @@ TEST_CASE("a throwing round gate fails closed", "[agent_loop][round_gate]") {
     REQUIRE(result.guard_stop.has_value());
     CHECK(result.guard_stop->find("'budget': the gate failed: ledger unreadable") == 0);
     CHECK(h.provider.call_count() == 0);
+}
+
+// Trips on the Nth round of a turn, or throws on the Mth; records what each
+// round showed it.
+class CountingRoundGuard final : public agent::RoundGuardFactory {
+public:
+    struct Seen {
+        std::string id;
+        std::string name;
+        nlohmann::json input;
+        bool is_error;
+        std::string result;
+    };
+
+    explicit CountingRoundGuard(int after, int throw_on = 0,
+                                std::string reason = "same call again")
+        : after_(after), throw_on_(throw_on), reason_(std::move(reason)) {}
+
+    std::unique_ptr<agent::RoundGuard> Begin(const agent::RoundGuardTurn&) override {
+        ++begun;
+        struct Guard final : agent::RoundGuard {
+            CountingRoundGuard* owner;
+            int left;
+            int round = 0;
+            std::optional<agent::RoundStop> OnRound(
+                std::span<const agent::RoundCall> calls) override {
+                if (++round == owner->throw_on_) throw std::runtime_error("broken guard");
+                for (const auto& call : calls) {
+                    owner->seen.push_back({std::string(call.id), std::string(call.name),
+                                           call.input, call.is_error, std::string(call.result)});
+                }
+                if (--left > 0) return std::nullopt;
+                return agent::RoundStop{owner->reason_};
+            }
+        };
+        auto guard = std::make_unique<Guard>();
+        guard->owner = this;
+        guard->left = after_;
+        return guard;
+    }
+    int begun = 0;
+    std::vector<Seen> seen;
+
+private:
+    int after_;
+    int throw_on_;
+    std::string reason_;
+};
+
+TEST_CASE("a round guard's stop ends the turn Guarded after the round commits",
+          "[agent_loop][round_guard]") {
+    Harness h;
+    auto& tool = h.AddTool("read");
+    tool.set_is_error(true);
+    for (int i = 0; i < 5; ++i) {
+        h.provider.PushResponse(
+            ToolUseResponse("tu" + std::to_string(i), "read", {{"path", "a.txt"}}));
+    }
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.SetAttribution("looper");
+    auto factory = std::make_shared<CountingRoundGuard>(3);
+    guards.Register(factory);
+    guards.ClearAttribution();
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("read it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK(result.guard_stop ==
+          std::optional<std::string>("'looper': same call again"));
+    // Three rounds ran and no provider call followed the third.
+    CHECK(h.provider.call_count() == 3);
+    CHECK(tool.calls.size() == 3);
+    CHECK(factory->begun == 1);   // one guard for the whole turn
+    // The guard saw each call with the result the model reads.
+    REQUIRE(factory->seen.size() == 3);
+    CHECK(factory->seen[0].id == "tu0");
+    CHECK(factory->seen[0].name == "read");
+    CHECK(factory->seen[0].input == nlohmann::json{{"path", "a.txt"}});
+    CHECK(factory->seen[0].is_error);
+    CHECK(factory->seen[0].result == "ok");
+    // The tripping round is answered and persisted: the transcript ends on
+    // its results, not on an orphaned call.
+    REQUIRE(h.store.messages.size() == 7);
+    CHECK(std::holds_alternative<llm::ToolResultBlock>(h.store.messages.back().content.front()));
+}
+
+TEST_CASE("a throwing round guard is dropped for the rest of the turn",
+          "[agent_loop][round_guard]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "read"));
+    h.provider.PushResponse(TextResponse("done"));
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    // Throws on the first round; would stop on the second if it were still asked.
+    auto factory = std::make_shared<CountingRoundGuard>(2, /*throw_on=*/1);
+    guards.Register(factory);
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("read it"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(h.provider.call_count() == 3);
+    CHECK(factory->seen.empty());
+}
+
+TEST_CASE("round guards: a factory that throws sits the turn out; the first stop wins",
+          "[agent_loop][round_guard]") {
+    struct ThrowingFactory final : agent::RoundGuardFactory {
+        std::unique_ptr<agent::RoundGuard> Begin(const agent::RoundGuardTurn&) override {
+            throw std::runtime_error("cannot start");
+        }
+    };
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(TextResponse("unreached"));
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.SetAttribution("broken");
+    guards.Register(std::make_shared<ThrowingFactory>());
+    guards.SetAttribution("first");
+    guards.Register(std::make_shared<CountingRoundGuard>(1, 0, "first reason"));
+    guards.SetAttribution("second");
+    auto second = std::make_shared<CountingRoundGuard>(1, 0, "second reason");
+    guards.Register(second);
+    guards.ClearAttribution();
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("read it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK(result.guard_stop ==
+          std::optional<std::string>("'first': first reason"));
+    CHECK(second->seen.empty());   // not asked once the first stopped
+}
+
+TEST_CASE("round guards see every call of a parallel round with its own result",
+          "[agent_loop][round_guard]") {
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("read", "read out"));
+    auto failing = std::make_unique<FakeTool>("write", "write failed");
+    failing->set_is_error(true);
+    h.registry.Register(std::move(failing));
+    h.provider.PushResponse(MultiToolUseResponse({{"tu1", "read"}, {"tu2", "write"}}));
+    h.provider.PushResponse(TextResponse("done"));
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    auto factory = std::make_shared<CountingRoundGuard>(5);
+    guards.Register(factory);
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    h.loop->RunTurn(UserText("both"));
+
+    REQUIRE(factory->seen.size() == 2);
+    CHECK(factory->seen[0].id == "tu1");
+    CHECK(factory->seen[0].result == "read out");
+    CHECK_FALSE(factory->seen[0].is_error);
+    CHECK(factory->seen[1].id == "tu2");
+    CHECK(factory->seen[1].result == "write failed");
+    CHECK(factory->seen[1].is_error);
+}
+
+TEST_CASE("a round that ends the turn anyway is not shown to round guards",
+          "[agent_loop][round_guard]") {
+    Harness h;
+    auto& tool = h.AddTool("submit");
+    tool.set_turn_result({{"answer", 42}});
+    h.provider.PushResponse(ToolUseResponse("tu1", "submit"));
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    auto factory = std::make_shared<CountingRoundGuard>(1);
+    guards.Register(factory);
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("answer"));
+
+    // Ends for its own reason, not Guarded.
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(result.turn_result.has_value());
+    CHECK(factory->seen.empty());
+}
+
+TEST_CASE("each turn gets a fresh round guard", "[agent_loop][round_guard]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
+    h.provider.PushResponse(TextResponse("first done"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "read"));
+    h.provider.PushResponse(TextResponse("second done"));
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    // Would trip on a second round, were rounds counted across turns.
+    auto factory = std::make_shared<CountingRoundGuard>(2);
+    guards.Register(factory);
+    agent::LoopConfig config;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    CHECK(h.loop->RunTurn(UserText("one")).stop_reason == llm::StopReason::EndTurn);
+    CHECK(h.loop->RunTurn(UserText("two")).stop_reason == llm::StopReason::EndTurn);
+    CHECK(factory->begun == 2);
 }
 
 TEST_CASE("cancellation stops the loop and keeps what completed", "[agent_loop][cancel]") {
