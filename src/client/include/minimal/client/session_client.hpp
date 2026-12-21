@@ -59,6 +59,9 @@ public:
         // the stored row. Validated server-side; an unknown selector fails the
         // create.
         std::vector<std::string> signals;
+        // Ceiling on tool rounds per turn (0 = the preset's `steps`). Like
+        // signals, a property of this invocation.
+        int max_steps = 0;
         // agent_preset/model came from the project's remembered last pick,
         // not a choice made now: the server falls back instead of refusing
         // when they no longer resolve (see created() for what actually ran).

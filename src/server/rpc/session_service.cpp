@@ -174,6 +174,7 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
     launch.run_mode = FromProto(request->run_mode());
     launch.model = request->model();
     launch.signals.assign(request->signals().begin(), request->signals().end());
+    launch.max_steps = request->max_steps();
     // A remembered selection is a preference: when it no longer resolves, the
     // session starts without it -- the model dropped first, then the agent --
     // rather than leaving the user with a tab that cannot start. A failed

@@ -340,6 +340,23 @@ TEST_CASE("the --signals flag without -p is an error, like --resume", "[client_a
     CHECK(parsed.error.find("--signals needs -p") != std::string::npos);
 }
 
+TEST_CASE("the --max-steps flag takes a positive number and needs -p", "[client_args][max_steps]") {
+    const auto parsed = Parse({"-p", "x", "--max-steps", "5"});
+    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+    CHECK(parsed.headless.max_steps == 5);
+    CHECK(Parse({"-p", "x", "--max-steps=3"}).headless.max_steps == 3);
+    for (const char* bad : {"0", "-2", "x", "3x", ""}) {
+        const std::string flag = std::string("--max-steps=") + bad;
+        const auto refused = Parse({"-p", "x", flag.c_str()});
+        CHECK(refused.action == ParsedArgs::Action::Error);
+    }
+    const auto tui = Parse({"--max-steps", "5"});
+    REQUIRE(tui.action == ParsedArgs::Action::Error);
+    CHECK(tui.error.find("--max-steps needs -p") != std::string::npos);
+    CHECK(Parse({"--list-sessions", "--max-steps", "5"}).action == ParsedArgs::Action::Error);
+    CHECK(UsageText().find("--max-steps") != std::string::npos);
+}
+
 TEST_CASE("auto-spawn defaults on and --no-autospawn turns it off", "[client_args]") {
     CHECK(Parse({"-p", "hi"}).headless.autospawn);
     const auto off = Parse({"-p", "hi", "--no-autospawn"});

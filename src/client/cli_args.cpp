@@ -1,6 +1,7 @@
 #include "minimal/client/cli_args.hpp"
 
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
@@ -101,6 +102,9 @@ std::string UsageText() {
            "                              structured result, e.g. a node preset's\n"
            "                              submit_result; exit 6 when there is none);\n"
            "                              json is a --list-sessions listing for scripts\n"
+           "      --max-steps N         at most N tool rounds per turn (replaces the\n"
+           "                              preset's steps; the last round answers with\n"
+           "                              tools off, and the run exits 2)\n"
            "      --signals LIST        comma-separated signal subscriptions for this\n"
            "                              session: 'channel/signal', 'channel' (extended\n"
            "                              channels), or 'sessions' (agent-to-agent)\n"
@@ -299,6 +303,19 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                                "' (want text, jsonl, result or json)";
                 return parsed;
             }
+        } else if (name == "--max-steps") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            int steps = 0;
+            const auto* end = value->data() + value->size();
+            const auto [ptr, ec] = std::from_chars(value->data(), end, steps);
+            if (ec != std::errc() || ptr != end || steps < 1) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--max-steps needs a positive whole number, got '" +
+                               std::string(*value) + "'";
+                return parsed;
+            }
+            parsed.headless.max_steps = steps;
         } else if (name == "--signals") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -393,10 +410,10 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             return parsed;
         }
         if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty() ||
-            !parsed.headless.signals.empty()) {
+            !parsed.headless.signals.empty() || parsed.headless.max_steps > 0) {
             parsed.action = ParsedArgs::Action::Error;
             parsed.error = "--list-sessions takes no session options "
-                           "(--agent/--model/--signals)";
+                           "(--agent/--model/--signals/--max-steps)";
             return parsed;
         }
         if (parsed.headless.bypass) {
@@ -438,6 +455,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                            "/agent or /model once the session is open";
             return parsed;
         }
+    }
+    if (!headless && parsed.headless.max_steps > 0) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--max-steps needs -p: it bounds a headless run's turns";
+        return parsed;
     }
     if (!headless && !parsed.headless.signals.empty()) {
         parsed.action = ParsedArgs::Action::Error;

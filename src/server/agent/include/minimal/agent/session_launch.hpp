@@ -68,6 +68,9 @@ struct LaunchRequest {
     std::optional<tools::PermissionRunMode> run_mode;  // unset: the preset's own
     std::string model;          // raw "<provider>/<model>"; empty: none
     std::vector<std::string> signals;
+    // Ceiling on tool rounds per turn, replacing the preset's `steps`; 0 = the
+    // preset's. Per stream, like signals.
+    int max_steps = 0;
 };
 
 struct ForkRequest {

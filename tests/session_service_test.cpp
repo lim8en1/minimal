@@ -620,6 +620,51 @@ TEST_CASE("CreateSession requires a project_root", "[session_service]") {
     CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
 }
 
+TEST_CASE("CreateSession: max_steps bounds the session's turns; negative is refused",
+          "[session_service][max_steps]") {
+    ServiceFixture fixture;
+    fixture.Script(testing::TextResponse("the answer"));
+    fixture.Start();
+
+    {
+        grpc::ClientContext context;
+        v1::CreateSessionRequest request;
+        request.set_project_root((fixture.dir / "work").string());
+        request.set_agent_preset("main");
+        request.set_max_steps(-1);
+        v1::CreateSessionResponse response;
+        CHECK(fixture.stub->CreateSession(&context, request, &response).error_code() ==
+              grpc::StatusCode::INVALID_ARGUMENT);
+    }
+
+    grpc::ClientContext create_context;
+    v1::CreateSessionRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_agent_preset("main");
+    request.set_max_steps(1);
+    v1::CreateSessionResponse response;
+    REQUIRE(fixture.stub->CreateSession(&create_context, request, &response).ok());
+    const std::string session_id = response.session().session_id();
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "go")));
+    v1::ServerEvent event;
+    bool hit = false;
+    while (stream->Read(&event)) {
+        if (event.has_turn_completed()) {
+            hit = event.turn_completed().hit_max_turns();
+            break;
+        }
+        if (event.has_error()) break;
+    }
+    (void)DrainAndFinish(stream);
+    // One step: the first round is the last, answered with tools off.
+    CHECK(hit);
+    REQUIRE(fixture.script->requests.size() == 1);
+    CHECK(fixture.script->requests[0].tool_choice.kind == llm::ToolChoiceKind::None);
+}
+
 TEST_CASE("CreateSession: a remembered selection falls back instead of refusing",
           "[session_service][last_selection]") {
     ServiceFixture fixture;
