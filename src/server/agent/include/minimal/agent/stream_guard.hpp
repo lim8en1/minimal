@@ -12,8 +12,10 @@
 // here knows about it.
 //
 // CONTRACT for implementers:
-//   - Begin() is asked once per provider request (every retry is a fresh
-//     response) and returns that request's guard, or null to sit it out.
+//   - Begin() is asked once per agent-loop provider request (every retry is
+//     a fresh response) and returns that request's guard, or null to sit it
+//     out. Compaction's summary requests are not guarded: they stream to no
+//     client and have their own size bound.
 //   - OnDelta() runs synchronously on the session worker for every text and
 //     thinking delta -- the hottest path there is. Keep it cheap: no I/O, no
 //     locks another thread holds.
@@ -21,7 +23,8 @@
 //     that request are never shown to any guard.
 //   - Throwing FAILS OPEN: that guard is dropped for the rest of the request
 //     and the response goes on. A guard catches a misbehaving model; a broken
-//     guard must not break every turn.
+//     guard must not break every turn. A StreamStop::trim that throws keeps
+//     the block as streamed; the turn still ends Guarded.
 //   - Guards run in registration (plugins.json load) order; the first stop
 //     wins.
 
@@ -52,7 +55,10 @@ struct StreamStop {
     // Rewrites the cut block -- the newest block of the channel that tripped
     // -- before it is stored: the stored message is what the model reads
     // back next turn. Null keeps it as streamed. A thinking block it rewrites
-    // loses its signature (it no longer matches) and is not replayed.
+    // loses its signature (it no longer matches) and is not replayed. Only
+    // the stored copy changes: the deltas before the trip were already
+    // streamed to the client, so the live view keeps them until the
+    // transcript is next loaded -- by design, the trim is for the model.
     std::function<void(std::string&)> trim;
 };
 

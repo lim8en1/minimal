@@ -28,6 +28,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "minimal/agent/stream_guard.hpp"
+
 #include "deadline.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/tools/permission_advisor.hpp"
@@ -159,7 +161,8 @@ struct SubagentFixture {
             plugins::HostRegistries{.tools = &tools,
                                     .providers = &providers,
                                     .commands = commands,
-                                    .observers = observers.get()},
+                                    .observers = observers.get(),
+                                    .stream_guards = stream_guards},
             *db, agent::LoopConfig{}, common::DefaultLogger(), 60s);
         manager = std::make_unique<agent::SubagentManager>(*sessions, *db, *presets,
                                                            /*max_concurrent_subagents=*/4,
@@ -178,6 +181,7 @@ struct SubagentFixture {
     // Optional; set before Build().
     commands::CommandRegistry* commands = nullptr;
     hooks::HookDispatcher* hooks = nullptr;
+    agent::StreamGuardRegistry* stream_guards = nullptr;
 
     void BuildWithLimit(std::int64_t max_concurrent) {
         presets = std::make_unique<agent::AgentPresetRegistry>(
@@ -597,6 +601,62 @@ TEST_CASE("a blocking subagent returns its final text as the parent's tool resul
         }
     }
     CHECK(saw_result);
+}
+
+TEST_CASE("a subagent cut off by a stream guard is an error result for its parent",
+          "[subagent][blocking][stream_guard]") {
+    // Whatever text the child left was cut off, not an answer: the parent
+    // must not take it for a result.
+    struct StopOnLoop final : agent::StreamGuardFactory {
+        std::unique_ptr<agent::StreamGuard> Begin(const agent::StreamGuardRequest&) override {
+            struct Guard final : agent::StreamGuard {
+                std::optional<agent::StreamStop> OnDelta(agent::StreamChannel,
+                                                         std::string_view delta) override {
+                    if (delta != "LOOP") return std::nullopt;
+                    return agent::StreamStop{"looping", nullptr};
+                }
+            };
+            return std::make_unique<Guard>();
+        }
+    };
+    agent::StreamGuardRegistry guards(common::DefaultLogger());
+    guards.SetAttribution("looper");
+    guards.Register(std::make_shared<StopOnLoop>());
+    guards.ClearAttribution();
+    SubagentFixture fixture;
+    fixture.stream_guards = &guards;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* script = fixture.scripts["parent-script"].get();
+    script->Push(testing::ToolUseResponse("call-spawn", "spawn_subagent", {{"task", "loop"}}));
+    script->Push(testing::TextResponse("LOOP LOOP"),
+                 {llm::StreamEvent{llm::MessageStartEvent{"m-1", "parent-script"}},
+                  llm::StreamEvent{llm::TextDeltaEvent{0, "LOOP"}}});
+    script->Push(testing::TextResponse("parent done"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    const auto& stored = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    REQUIRE(stored.messages.size() == 4);
+    const auto& block =
+        std::get<llm::ToolResultBlock>(stored.messages[1].message.content.front());
+    CHECK(block.is_error);
+    CHECK(TextOf(block).find("cut off by stream guard 'looper': looping") != std::string::npos);
+
+    // The child's own stream says why its turn stopped.
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    bool said = false;
+    for (const auto& event : fixture.DrainQueue(child)) {
+        if (event.has_error() &&
+            event.error().message().find("stopped by stream guard 'looper'") != std::string::npos) {
+            said = true;
+        }
+    }
+    CHECK(said);
 }
 
 TEST_CASE("core.subagent_completed classifies a submitted result as the parent does",

@@ -373,7 +373,8 @@ void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,
                                         const minimal::plugins::PluginRegistrationContext&);
 
 // Additive: watchers fed every streamed text and thinking delta of every
-// provider request, which may cut the response off. A cut aborts the request
+// agent-loop provider request (not compaction's summary requests), which may
+// cut the response off. A cut aborts the request
 // (no retry), keeps what the guard's trim leaves, and completes the turn with
 // StopReason::Guarded; a throwing guard fails open. See stream_guard.hpp for
 // the full contract.

@@ -50,6 +50,18 @@ void WorkingHistory::Append(llm::Message message, std::optional<int> output_toke
     messages_.push_back(std::move(message));
 }
 
+namespace {
+
+// A User row the loop wrote to steer its own next request (<final-round>,
+// <turn-end>), or one with no text at all.
+bool IsLoopReminder(const llm::Message& message) {
+    const std::string text = llm::TextOf(message);
+    return text.empty() || text.starts_with(llm::kFinalRoundTag) ||
+           text.starts_with(llm::kTurnEndTag);
+}
+
+}  // namespace
+
 UnansweredTail WorkingHistory::Unanswered() const {
     // Every trailing message, not just the last: a task result flushed after
     // a steering message must not hide the prompt behind it.
@@ -62,6 +74,10 @@ UnansweredTail WorkingHistory::Unanswered() const {
             });
         if (tool_results) break;
         if (IsUserTextMessage(*it)) return UnansweredTail::kUserText;
+        // The loop's own round reminders and an empty row are owed nothing:
+        // a reminder left last by a failed or cancelled request must not
+        // wake a turn the loop asked for itself.
+        if (IsLoopReminder(*it)) continue;
         tail = UnansweredTail::kNotice;
     }
     return tail;

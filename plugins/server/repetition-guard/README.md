@@ -23,13 +23,18 @@ its signature and is not replayed to the model.
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `min_repeats` | `8` | how many cycles of one block before the response is cut off (at least 2) |
-| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles. This keeps a short rule like `========` or a small refrain from tripping it |
+| `min_repeats` | `8` | how many cycles of one block before the response is cut off (2 to 32) |
+| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles (at most 65536). This keeps a short rule like `========` or a small refrain from tripping it |
 | `max_period_bytes` | `1024` | the longest repeated block looked for (at most 16384) |
 
 The guard needs exact repetition, so prose that merely repeats a phrase never
 trips it. For the same reason, a loop that changes a word on each cycle is not
 caught; `max_tokens` still bounds it.
+
+A response's text blocks are watched as one stream, but the cut rewrites only
+the newest block. If a loop started in an earlier text block (one before a tool
+call in the same response), the cycles in that block stay in the stored
+message.
 
 ## Degrade
 
