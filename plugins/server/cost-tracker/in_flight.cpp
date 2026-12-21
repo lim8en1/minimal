@@ -13,6 +13,13 @@ void InFlightUsage::RecordRound(const std::string& session_id,
         model_usage.fully_reported = false;
         return;
     }
+    // An all-zero round NOT replaced by an estimate (estimate_zero_usage
+    // off) billed something unknown all the same: the sum is a lower bound.
+    if (round.usage.input_tokens == 0 && round.usage.output_tokens == 0 &&
+        round.usage.cache_read_input_tokens == 0 && round.usage.cache_creation_input_tokens == 0) {
+        model_usage.fully_reported = false;
+        return;
+    }
     model_usage.usage.input_tokens += round.usage.input_tokens;
     model_usage.usage.output_tokens += round.usage.output_tokens;
     model_usage.usage.cache_read_input_tokens += round.usage.cache_read_input_tokens;

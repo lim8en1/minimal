@@ -1107,6 +1107,18 @@ TEST_CASE("an estimated round is recorded as existing but never as tokens",
     // floor (">= $X"), never a figure claimed whole.
     CHECK(records[0].usage.usage_reported);
     CHECK(records[0].usage.usage_partial);
+
+    // An all-zero round with no estimate (estimate_zero_usage off) is
+    // unreported all the same.
+    InFlightUsage no_estimate;
+    no_estimate.RecordRound("s1", reported);
+    agent::RoundUsage zero;
+    zero.model = "m1";
+    no_estimate.RecordRound("s1", zero);
+    const auto zero_records = no_estimate.Records("s1");
+    REQUIRE(zero_records.size() == 1);
+    CHECK(zero_records[0].usage.usage_reported);
+    CHECK(zero_records[0].usage.usage_partial);
 }
 
 TEST_CASE("the observer feeds rounds live and retires them at turn end",
