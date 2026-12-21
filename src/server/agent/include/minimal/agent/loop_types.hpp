@@ -47,6 +47,7 @@ namespace minimal::agent {
 
 class TurnGateRegistry;
 class StreamGuardRegistry;
+class RoundGateRegistry;
 
 // True on a thread while it runs a tool's execute(): a permission check
 // marshalled onto the session worker from there would deadlock (the worker
@@ -127,6 +128,9 @@ struct LoopConfig {
     // Plugin stream guards (stream_guard.hpp), wired like `turn_gates`; null =
     // none.
     const StreamGuardRegistry* stream_guards = nullptr;
+    // Plugin round gates (round_gate.hpp), asked before every provider
+    // request; wired like `turn_gates`; null = none.
+    const RoundGateRegistry* round_gates = nullptr;
 
     // S4: the compaction strategy, resolved ONCE in main.cpp by name
     // (memory.compaction_strategy) via CompactionStrategyRegistry and copied
@@ -275,6 +279,14 @@ struct SessionContext {
 
     std::string session_id;
     std::filesystem::path project_root;
+    // The run this session belongs to, for round gates (round_gate.hpp): its
+    // parent ("" when top-level), the top-level session it descends from
+    // ("" = itself), and the run's plugin options (CreateSessionRequest
+    // .plugin_options, plugin name -> object; a subagent inherits its
+    // parent's).
+    std::string parent_session_id;
+    std::string root_session_id;
+    nlohmann::json run_options = nlohmann::json::object();
 
     // Incremental tool output. Separate from StreamEventSink because tool output
     // is not part of the LLM stream -- it reaches the client as its own

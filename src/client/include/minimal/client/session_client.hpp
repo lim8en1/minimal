@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <unordered_set>
 #include <vector>
@@ -62,6 +63,8 @@ public:
         // Ceiling on tool rounds per turn (0 = the preset's `steps`). Like
         // signals, a property of this invocation.
         int max_steps = 0;
+        // Per-run plugin options: plugin name -> JSON object text.
+        std::map<std::string, std::string> plugin_options;
         // agent_preset/model came from the project's remembered last pick,
         // not a choice made now: the server falls back instead of refusing
         // when they no longer resolve (see created() for what actually ran).

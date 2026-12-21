@@ -18,6 +18,7 @@
 #include "minimal/agent/working_history.hpp"
 #include "minimal/agent/retry_policy.hpp"
 #include "minimal/agent/stream_guard.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "tool_result_caps.hpp"
 #include "minimal/common/utf8.hpp"
 
@@ -410,6 +411,22 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
     return response;
 }
 
+std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
+    int round, const std::vector<RoundUsage>& turn_rounds) {
+    if (config_.round_gates == nullptr) return std::nullopt;
+    const RoundGateRequest request{
+        session_.session_id,
+        session_.parent_session_id,
+        session_.root_session_id.empty() ? session_.session_id : session_.root_session_id,
+        preset_.provider.model_name,
+        round,
+        turn_rounds,
+        EstimateContextTokens(),
+        preset_.max_tokens,
+        session_.run_options};
+    return config_.round_gates->Check(request, session_.run_options);
+}
+
 void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     if (flush_first) {
         FlushInjectedMessages();
@@ -419,6 +436,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // Set by a tool_choice final round the model ended in prose: the next
     // request carries the reminder's demand for a call (see below).
     bool remind_turn_end = false;
+    // This turn's provider rounds, for the round gates: authoritative where
+    // an observer's view of them may lag (round_gate.hpp).
+    std::vector<RoundUsage> turn_rounds;
     while (true) {
         if (Cancelled()) {
             result.stop_reason = llm::StopReason::Cancelled;
@@ -452,6 +472,16 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // Reached only by a preset whose last round ran tools (see below).
         if (max_turns > 0 && turns >= max_turns) {
             result.hit_max_turns = true;
+            break;
+        }
+        // THE ROUND GATES, before anything this round would spend or write --
+        // the final-round notice, a compaction (itself a provider call), the
+        // request. A refusal ends the turn here, on a clean boundary.
+        if (const auto refusal = CheckRoundGates(turns + 1, turn_rounds)) {
+            result.stop_reason = llm::StopReason::Guarded;
+            result.guard_stop = "'" + refusal->plugin + "': " + refusal->reason;
+            session_.logger.warn("session {}: request refused by round gate {}",
+                                 session_.session_id, *result.guard_stop);
             break;
         }
         ++turns;
@@ -529,12 +559,13 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // readout moves while the turn (and any subagent it spawned) is still
         // working. Estimated rounds fire too, flagged -- the consumer keeps
         // the round's existence honest without pricing fabricated tokens.
-        if (config_.on_provider_round) {
+        {
             RoundUsage round;
             round.model = result.model;
             round.usage = response.usage;
             round.usage_estimated = result.usage_estimated;
-            config_.on_provider_round(std::move(round));
+            turn_rounds.push_back(round);
+            if (config_.on_provider_round) config_.on_provider_round(std::move(round));
         }
         result.stop_reason = response.stop_reason;
 

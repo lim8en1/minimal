@@ -28,6 +28,7 @@
 
 #include "deadline.hpp"
 #include "fakes.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "temp_dir.hpp"
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "minimal/rpc/session_wiring.hpp"
@@ -170,7 +171,8 @@ struct ServiceFixture {
                                                  .observers = observers.get(),
                                                  .permission_advisors = &permission_advisors,
                                                  .mention_resolvers = &mention_resolvers,
-                                                 .services = &services};
+                                                 .services = &services,
+                                                 .round_gates = &round_gates};
         sessions = std::make_unique<agent::SessionRegistry>(
             *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
         rpc::SessionServiceImpl::Options service_options;
@@ -253,6 +255,8 @@ struct ServiceFixture {
     // resolves sessions with (the advisor selection).
     config::PermissionSettings service_permissions;
     tools::PermissionAdvisorRegistry permission_advisors;
+    // Request vetoes: tests register gates on it before Start().
+    agent::RoundGateRegistry round_gates{common::DefaultLogger()};
 };
 
 v1::ClientEvent ChatTurn(const std::string& session_id, const std::string& text) {
@@ -663,6 +667,74 @@ TEST_CASE("CreateSession: max_steps bounds the session's turns; negative is refu
     CHECK(hit);
     REQUIRE(fixture.script->requests.size() == 1);
     CHECK(fixture.script->requests[0].tool_choice.kind == llm::ToolChoiceKind::None);
+}
+
+namespace {
+
+// Refuses every request whose run options say {"stop": true}.
+class OptionGate final : public agent::RoundGate {
+public:
+    std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
+        std::lock_guard lock(mu);
+        seen.push_back(request.options);
+        if (request.options.is_object() && request.options.value("stop", false)) {
+            return "stopped by option";
+        }
+        return std::nullopt;
+    }
+    std::mutex mu;
+    std::vector<nlohmann::json> seen;
+};
+
+}  // namespace
+
+TEST_CASE("CreateSession: plugin options reach that plugin's round gate; unknown or "
+          "malformed ones are refused",
+          "[session_service][round_gate]") {
+    ServiceFixture fixture;
+    auto gate = std::make_shared<OptionGate>();
+    fixture.round_gates.SetAttribution("budget");
+    fixture.round_gates.Register(gate);
+    fixture.round_gates.ClearAttribution();
+    fixture.Start();
+
+    const auto create = [&](std::map<std::string, std::string> options, std::string* id) {
+        grpc::ClientContext context;
+        v1::CreateSessionRequest request;
+        request.set_project_root((fixture.dir / "work").string());
+        request.set_agent_preset("main");
+        request.mutable_plugin_options()->insert(options.begin(), options.end());
+        v1::CreateSessionResponse response;
+        const auto status = fixture.stub->CreateSession(&context, request, &response);
+        if (id != nullptr) *id = response.session().session_id();
+        return status.error_code();
+    };
+    CHECK(create({{"nobody", R"({"a":1})"}}, nullptr) == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(create({{"budget", "[1,2]"}}, nullptr) == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(create({{"budget", "not json"}}, nullptr) == grpc::StatusCode::INVALID_ARGUMENT);
+
+    std::string session_id;
+    REQUIRE(create({{"budget", R"({"stop":true})"}}, &session_id) == grpc::StatusCode::OK);
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "go")));
+    v1::ServerEvent event;
+    std::string error;
+    v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
+    while (stream->Read(&event)) {
+        if (event.has_error()) error = event.error().message();
+        if (event.has_turn_completed()) {
+            stop = event.turn_completed().stop_reason();
+            break;
+        }
+    }
+    (void)DrainAndFinish(stream);
+    CHECK(stop == v1::STOP_REASON_GUARDED);
+    CHECK(error.find("'budget': stopped by option") != std::string::npos);
+    CHECK(fixture.script->requests.empty());   // nothing was sent
+    std::lock_guard lock(gate->mu);
+    REQUIRE_FALSE(gate->seen.empty());
+    CHECK(gate->seen.front() == nlohmann::json{{"stop", true}});
 }
 
 TEST_CASE("CreateSession: a remembered selection falls back instead of refusing",

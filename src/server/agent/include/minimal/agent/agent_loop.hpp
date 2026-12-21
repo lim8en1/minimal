@@ -19,6 +19,7 @@
 #include "minimal/agent/context_compactor.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/retry_policy.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -249,6 +250,9 @@ private:
     // path (no seed) does its initial injection flush here; the seeded path
     // flushed BEFORE appending the seed, which is the chronological order.
     void RunTurnLoop(TurnResult& result, bool flush_first);
+    // The round gates' verdict on the turn's `round`-th request (1-based).
+    std::optional<RoundGateRegistry::Refusal> CheckRoundGates(
+        int round, const std::vector<RoundUsage>& turn_rounds);
     // One provider request with retry, backoff and context-overflow recovery.
     std::optional<llm::ChatResponse> StreamWithRetry(llm::ChatRequest& chat_request,
                                                      TurnResult& result);

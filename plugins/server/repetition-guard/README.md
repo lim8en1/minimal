@@ -14,7 +14,7 @@ the cutting:
   the model does not read the loop back next turn;
 - the client gets an error naming this plugin and the repeated block's size;
 - the turn ends `STOP_REASON_GUARDED`: `core.stop` `stop_reason: "guarded"`,
-  and `minimal -p` exits 3.
+  and `minimal -p` exits 8.
 
 Text and thinking are watched separately. A thinking block that is cut loses
 its signature and is not replayed to the model.

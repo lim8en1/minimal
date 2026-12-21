@@ -34,6 +34,7 @@ class MentionResolverRegistry;
 class PresetExtensionRegistry;
 class TurnGateRegistry;
 class StreamGuardRegistry;
+class RoundGateRegistry;
 }  // namespace minimal::agent
 namespace minimal::rpc {
 class AuthProviderRegistry;
@@ -75,6 +76,8 @@ struct HostRegistries {
     agent::TurnGateRegistry* turn_gates = nullptr;
     // Watchers that may cut a streaming response off (stream_guard.hpp).
     agent::StreamGuardRegistry* stream_guards = nullptr;
+    // Vetoes on each provider request (round_gate.hpp).
+    agent::RoundGateRegistry* round_gates = nullptr;
 };
 
 }  // namespace minimal::plugins

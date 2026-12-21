@@ -85,7 +85,8 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
     presets_ = options.presets;
     signal_router_ = options.signal_router;
     launch_context_.emplace(agent::LaunchContext{sessions_, db_, settings_, logger_,
-                                                 permission_advisors_, signal_router_});
+                                                 permission_advisors_, signal_router_,
+                                                 registries.round_gates});
 }
 
 
@@ -175,6 +176,8 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
     launch.model = request->model();
     launch.signals.assign(request->signals().begin(), request->signals().end());
     launch.max_steps = request->max_steps();
+    launch.plugin_options.insert(request->plugin_options().begin(),
+                                 request->plugin_options().end());
     // A remembered selection is a preference: when it no longer resolves, the
     // session starts without it -- the model dropped first, then the agent --
     // rather than leaving the user with a tab that cannot start. A failed

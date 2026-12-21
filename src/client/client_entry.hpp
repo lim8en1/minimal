@@ -30,6 +30,9 @@ enum ExitCode {
     kFailed = 7,      // the model reported the task failed
                       // (TurnCompletedEvent.result_failure: a node's
                       // report_failure); the reason goes to stderr
+    kGuarded = 8,     // a plugin stopped the turn (STOP_REASON_GUARDED): a
+                      // round gate such as a budget, or a stream guard that
+                      // cut a looping response off; the reason goes to stderr
     kUsage = 64,
     kRejected = 65,   // EX_DATAERR: the prompt was vetoed (STOP_REASON_REJECTED)
                       // -- a hook, or a turn gate such as a node input contract

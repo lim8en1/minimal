@@ -197,6 +197,13 @@ struct SessionParams {
     // A ceiling on tool rounds per turn that replaces the preset's `steps`
     // (CreateSessionRequest.max_steps); unset = the preset's. Never persisted.
     std::optional<int> max_steps;
+    // The run's plugin options (CreateSessionRequest.plugin_options, validated
+    // at launch): plugin name -> JSON object, handed to that plugin's round
+    // gates. Never persisted; a subagent inherits its parent's.
+    nlohmann::json run_options = nlohmann::json::object();
+    // The top-level session a subagent descends from; empty for a top-level
+    // session (it is its own root).
+    std::string root_session_id;
     // True when this Session reopens a STORED session: the registry loads the
     // stored transcript as the loop's seeded history (without re-appending it)
     // before construction. The session row must already exist either way --
@@ -507,6 +514,11 @@ public:
     // command that touches this is not ReadOnly(), so it runs on the worker
     // between turns -- the same thread that reads it while running one.
     const std::string& session_id() const override { return params_.session_id; }
+    // What a subagent spawned from this session inherits (SessionParams).
+    std::string root_session_id() const {
+        return params_.root_session_id.empty() ? params_.session_id : params_.root_session_id;
+    }
+    const nlohmann::json& run_options() const { return params_.run_options; }
     // Immutable for the session's lifetime (SessionParams::project_root): no
     // lock, and safe from any thread.
     std::filesystem::path project_root() const override { return params_.project_root; }

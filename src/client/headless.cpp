@@ -78,8 +78,9 @@ int ExitCodeFor(minimal::v1::StopReason stop_reason) {
             return kRejected;
         case minimal::v1::STOP_REASON_CONTENT_FILTER:
         case minimal::v1::STOP_REASON_REFUSAL:
-        case minimal::v1::STOP_REASON_GUARDED:
             return kModelError;
+        case minimal::v1::STOP_REASON_GUARDED:
+            return kGuarded;
         default:
             return kOk;
     }
@@ -196,6 +197,10 @@ struct TurnOutcome {
         // A rejected prompt always carries an ErrorEvent with the reason; the
         // rejection is the more specific outcome, so it outranks saw_error.
         if (exit_code == kRejected) return kRejected;
+        // Likewise a plugin's stop: its ErrorEvent carries the reason, and the
+        // stop is the more specific outcome -- a budget reached is no model
+        // error.
+        if (exit_code == kGuarded) return kGuarded;
         if (saw_error) return kModelError;
         // A reported failure is the run's answer, in every output format: the
         // task could not be done, said so, and that is neither "no result" nor
@@ -265,6 +270,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                                      : minimal::v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
     create.signals = options.signals;
     create.max_steps = options.max_steps;
+    create.plugin_options = options.plugin_options;
 
     // SESSIONLESS COMMAND FAST PATH. A command the server catalog marks
     // requires_session=false runs via RunSessionlessCommand with NO session

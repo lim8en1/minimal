@@ -42,6 +42,7 @@
 #include "minimal/agent/context_contributor.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/agent/stream_guard.hpp"
+#include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
@@ -379,6 +380,14 @@ void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,
 // the full contract.
 void minimal_plugin_register_stream_guards(minimal::agent::StreamGuardRegistry&,
                                            const minimal::plugins::PluginRegistrationContext&);
+
+// Additive: vetoes asked before every provider request (subagents' too), each
+// handed its plugin's run options (CreateSessionRequest.plugin_options). A
+// refusal sends nothing and completes the turn with StopReason::Guarded; a
+// throwing gate fails closed. Registering one is also what lets a run pass
+// this plugin options. See round_gate.hpp for the full contract.
+void minimal_plugin_register_round_gates(minimal::agent::RoundGateRegistry&,
+                                         const minimal::plugins::PluginRegistrationContext&);
 
 
 // Exclusive: one global choice. First registration wins; a second logs a

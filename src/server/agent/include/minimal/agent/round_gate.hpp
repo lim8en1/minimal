@@ -1,0 +1,117 @@
+#pragma once
+
+// Round gates: plugins that may REFUSE a provider request before it is sent
+// -- a spend ceiling, say: once the run has spent its budget, the next
+// request must not go out. Core owns the stop: no request is sent, the turn
+// ends at a clean boundary (the transcript is paired; nothing is cut), an
+// error carrying the reason reaches the client, and the turn ends
+// StopReason::Guarded.
+//
+// Reachable from the plugin ABI: minimal_plugin_register_round_gates
+// (plugin_abi.h). The cost-tracker plugin's budget is the first consumer;
+// nothing here knows about money.
+//
+// WHERE: on the session worker, before EVERY provider request of every turn
+// -- subagents' included, and the first request of a turn as well as each
+// one after a tool round. (A turn gate, turn_gate.hpp, is asked once per
+// top-level prompt; a stream guard, stream_guard.hpp, watches a response
+// while it streams.)
+//
+// CONTRACT for implementers:
+//   - Check() runs synchronously on the session worker, once per request;
+//     keep it local and cheap (no network, no provider calls).
+//   - nullopt passes. A string refuses; it is shown to the client.
+//   - Throwing FAILS CLOSED: the request is refused naming the plugin. A gate
+//     guards a limit, and a broken guard must not wave spending through.
+//   - Gates run in registration (plugins.json load) order; the first refusal
+//     wins and later gates are not asked.
+//   - `turn_rounds` is authoritative for THIS session's running turn: session
+//     observers run on their own thread and may not have seen the latest
+//     round yet when the next request is gated.
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/agent/session_observer.hpp"
+#include "minimal/common/logger.hpp"
+
+namespace minimal::agent {
+
+struct RoundGateRequest {
+    std::string session_id;
+    std::string parent_session_id;  // empty for a top-level session
+    // The top-level session this one descends from (itself when top-level):
+    // what a limit on "the run, subagents included" is keyed by.
+    std::string root_session_id;
+    // The request's model ("<provider>/<model>" as the preset names it).
+    std::string model;
+    // 1-based: this request's position in the running turn.
+    int round = 1;
+    // This session's provider rounds so far in the running turn, oldest first.
+    const std::vector<RoundUsage>& turn_rounds;
+    // The request's size by the bytes/4 estimate, and its output cap (nullopt
+    // when the request names none).
+    std::int64_t estimated_input_tokens = 0;
+    std::optional<int> max_output_tokens;
+    // This plugin's run options (CreateSessionRequest.plugin_options): a JSON
+    // object, or null when the run named none for it.
+    const nlohmann::json& options;
+};
+
+class RoundGate {
+public:
+    virtual ~RoundGate() = default;
+    virtual std::optional<std::string> Check(const RoundGateRequest& request) = 0;
+};
+
+// Additive: every plugin may register any number of gates.
+class RoundGateRegistry {
+public:
+    explicit RoundGateRegistry(common::Logger& logger);
+
+    RoundGateRegistry(const RoundGateRegistry&) = delete;
+    RoundGateRegistry& operator=(const RoundGateRegistry&) = delete;
+
+    // Attribution window, the loader's shape for every registry.
+    void SetAttribution(std::string plugin_name);
+    void ClearAttribution();
+
+    // Startup-only in production (plugin load). A gate registered outside an
+    // attribution window is attributed to "core".
+    void Register(std::shared_ptr<RoundGate> gate);
+
+    // Registration-time rollback for a plugin whose hook threw.
+    void RemoveByAttribution(const std::string& plugin_name);
+    std::size_t CountOwnedBy(const std::string& plugin_name) const;
+
+    struct Refusal {
+        std::string plugin;
+        std::string reason;
+    };
+
+    // The first refusal, or nullopt when every gate passes. `run_options` is
+    // the session's plugin_options object (plugin name -> object); each gate
+    // sees its own plugin's entry as `options`. `request.options` is ignored.
+    std::optional<Refusal> Check(const RoundGateRequest& request,
+                                 const nlohmann::json& run_options) const;
+
+private:
+    struct Entry {
+        std::string plugin;
+        std::shared_ptr<RoundGate> gate;
+    };
+
+    mutable std::mutex mutex_;
+    std::vector<Entry> entries_;
+    std::string attribution_;
+    common::Logger& logger_;
+};
+
+}  // namespace minimal::agent

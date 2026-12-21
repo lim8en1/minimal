@@ -107,6 +107,8 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
         request.add_signals(selector);
     }
     request.set_max_steps(options.max_steps);
+    request.mutable_plugin_options()->insert(options.plugin_options.begin(),
+                                             options.plugin_options.end());
 
     v1::CreateSessionResponse response;
     const grpc::Status status = stub_->CreateSession(&context, request, &response);

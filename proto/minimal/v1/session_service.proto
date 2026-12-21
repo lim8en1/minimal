@@ -929,6 +929,13 @@ message CreateSessionRequest {
   // `steps`; 0 = the preset's. A property of this stream like `signals`:
   // re-supplied on resume, never persisted. Negative is INVALID_ARGUMENT.
   int32 max_steps = 9;
+  // Per-run options for plugins, keyed by plugin name; each value is a JSON
+  // object as text (e.g. {"cost-tracker": "{\"max_usd\": 5}"}). Core carries
+  // them to that plugin's round gates without reading them. A key naming no
+  // plugin with a round gate, or a value that is not a JSON object, is
+  // INVALID_ARGUMENT. Per stream like `signals`; a subagent inherits its
+  // parent's.
+  map<string, string> plugin_options = 10;
 }
 
 message CreateSessionResponse {

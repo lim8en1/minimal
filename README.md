@@ -96,6 +96,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
 | `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one; a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
 | `--max-steps N` | at most `N` tool rounds per turn, replacing the preset's `steps`; the last round answers with tools off and the run exits 2 (requires `-p`; applies on `--resume` too, never stored) |
+| `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; requires `-p`, applies on `--resume` too, never stored, inherited by subagents) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
 | `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
 | `--no-autospawn` | never start a server; fail if none is reachable |

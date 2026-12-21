@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
 #include <catch2/interfaces/catch_interfaces_testcase.hpp>
 #include <catch2/internal/catch_context.hpp>
 #include <catch2/internal/catch_test_case_registry_impl.hpp>
@@ -355,6 +356,25 @@ TEST_CASE("the --max-steps flag takes a positive number and needs -p", "[client_
     CHECK(tui.error.find("--max-steps needs -p") != std::string::npos);
     CHECK(Parse({"--list-sessions", "--max-steps", "5"}).action == ParsedArgs::Action::Error);
     CHECK(UsageText().find("--max-steps") != std::string::npos);
+}
+
+TEST_CASE("the --plugin-option flag gathers keys per plugin, JSON when it parses",
+          "[client_args][plugin_option]") {
+    const auto parsed = Parse({"-p", "x", "--plugin-option", "cost-tracker.max_usd=5",
+                               "--plugin-option=cost-tracker.label=nightly",
+                               "--plugin-option", "other.on=true"});
+    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+    const auto& options = parsed.headless.plugin_options;
+    REQUIRE(options.size() == 2);
+    CHECK(nlohmann::json::parse(options.at("cost-tracker")) ==
+          nlohmann::json{{"max_usd", 5}, {"label", "nightly"}});
+    CHECK(nlohmann::json::parse(options.at("other")) == nlohmann::json{{"on", true}});
+    for (const char* bad : {"max_usd=5", "cost-tracker.=5", ".k=5", "cost-tracker.max_usd"}) {
+        const auto refused = Parse({"-p", "x", "--plugin-option", bad});
+        CHECK(refused.action == ParsedArgs::Action::Error);
+    }
+    CHECK(Parse({"--plugin-option", "a.b=1"}).action == ParsedArgs::Action::Error);
+    CHECK(UsageText().find("--plugin-option") != std::string::npos);
 }
 
 TEST_CASE("auto-spawn defaults on and --no-autospawn turns it off", "[client_args]") {
