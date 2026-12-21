@@ -368,7 +368,12 @@ void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) 
     }
 }
 
-TurnResult AgentLoop::TakeFailedTurn() { return std::exchange(failed_turn_, TurnResult{}); }
+TurnResult AgentLoop::TakeFailedTurn() {
+    TurnResult taken = std::exchange(failed_turn_, TurnResult{});
+    // Even an empty take is a FAILED turn's result: never "fully reported".
+    taken.turn_usage_fully_reported = false;
+    return taken;
+}
 
 // One provider request with the loop's retry policy: a context-overflow refusal
 // compacts and resends once (without spending a retry); other retryable errors back
@@ -606,7 +611,11 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
                 response.usage.cache_read_input_tokens;
             result.turn_usage.cache_creation_input_tokens +=
                 response.usage.cache_creation_input_tokens;
-        } else {
+        }
+        // Keyed on what the backend reported, not on whether an estimate
+        // replaced it: with estimate_zero_usage off an all-zero round still
+        // billed something unknown, and the turn's sum is a lower bound.
+        if (result.usage_estimated || !llm::ReportedUsage(response.usage)) {
             result.turn_usage_fully_reported = false;
         }
         // Mid-turn usage signal: fire per round, not per turn, so a live cost

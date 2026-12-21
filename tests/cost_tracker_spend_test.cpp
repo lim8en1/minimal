@@ -367,7 +367,18 @@ TEST_CASE("/cost by renders the period table, the window by model, and refuses b
     REQUIRE(mid != std::string::npos);
     const std::string mid_row = partial_text.substr(mid, partial_text.find('\n', mid) - mid);
     CHECK(mid_row.find(">= $") != std::string::npos);
-    CHECK(partial_text.find("partial") != std::string::npos);
+    // The partial column is last, after unpriced, and the row's count is 1.
+    const auto header_row = partial_text.substr(partial_text.find("day "),
+                                                 partial_text.find('\n', partial_text.find("day ")) -
+                                                     partial_text.find("day "));
+    const auto unpriced_at = header_row.find("unpriced");
+    const auto partial_at = header_row.find("partial");
+    REQUIRE(unpriced_at != std::string::npos);
+    REQUIRE(partial_at != std::string::npos);
+    CHECK(unpriced_at < partial_at);
+    const auto last_cell = mid_row.find_last_not_of(' ');
+    REQUIRE(last_cell != std::string::npos);
+    CHECK(mid_row[last_cell] == '1');
 
     // No count: the period's default window.
     const auto month = fixture.Run("cost", {"by", "month"});
