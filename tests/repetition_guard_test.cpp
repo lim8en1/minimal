@@ -5,11 +5,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/host_registries.hpp"
+#include "minimal/common/logger.hpp"
+#include "minimal/plugins/plugin_loader.hpp"
 #include "repetition_guard.hpp"
 
 using minimal::repetition_guard::MakeRepetitionGuardFactory;
@@ -126,6 +130,50 @@ TEST_CASE("repetition: the config reads its thresholds and bounds them", "[repet
     CHECK_THROWS(ParseRepetitionConfig({{"min_repeats", 1}}));
     CHECK_THROWS(ParseRepetitionConfig({{"max_period_bytes", 1 << 20}}));
     CHECK_THROWS(ParseRepetitionConfig({{"unknown", true}}));
+    // The detector's buffer is max(min_bytes, max_period_bytes * min_repeats)
+    // twice over: neither factor may grow it without bound.
+    CHECK_THROWS(ParseRepetitionConfig({{"min_bytes", 500000000}}));
+    CHECK_THROWS(ParseRepetitionConfig({{"min_repeats", 1000000}}));
+    const auto ceilings = ParseRepetitionConfig(
+        {{"min_repeats", minimal::repetition_guard::kMinRepeatsCeiling},
+         {"min_bytes", minimal::repetition_guard::kMinBytesCeiling}});
+    CHECK(ceilings.min_repeats == minimal::repetition_guard::kMinRepeatsCeiling);
+    CHECK(ceilings.min_bytes == minimal::repetition_guard::kMinBytesCeiling);
+}
+
+TEST_CASE("repetition: the built plugin registers its guard and reconfigures it live",
+          "[repetition_guard][plugin]") {
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    minimal::plugins::PluginLoader loader{minimal::plugins::HostRegistries{.stream_guards = &guards}};
+    minimal::common::PluginFileCandidate candidate;
+    candidate.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) /
+                     "repetition-guard" / "repetition-guard.so";
+    candidate.provenance = minimal::common::PluginProvenance::Bundled;
+    candidate.enabled = true;
+    candidate.config = {{"min_repeats", 4}, {"min_bytes", 100}, {"max_period_bytes", 64}};
+    const auto records = loader.LoadAll({candidate});
+    REQUIRE(records.size() == 1);
+    INFO(records.front().error);
+    REQUIRE(records.front().error.empty());
+    CHECK(guards.CountOwnedBy("repetition-guard") == 1);
+
+    // Trips on what the configured (lower) thresholds catch.
+    const auto trips = [&guards] {
+        auto set = guards.Begin({"s-1", "m"});
+        return set.OnDelta(agent::StreamChannel::kText, Repeat("abcdefgh", 40)).has_value();
+    };
+    CHECK(trips());
+
+    // Live: the next response reads the new values; a bad config is refused
+    // and keeps the old ones.
+    const auto reconfigure = records.front().config.reconfigure;
+    REQUIRE(reconfigure != nullptr);
+    std::string error;
+    CHECK(reconfigure(nlohmann::json::object(), error));   // back to the defaults
+    CHECK_FALSE(trips());
+    CHECK_FALSE(reconfigure({{"min_bytes", 0}}, error));
+    CHECK_FALSE(error.empty());
+    CHECK_FALSE(trips());
 }
 
 namespace {

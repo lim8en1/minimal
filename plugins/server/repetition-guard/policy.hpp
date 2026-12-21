@@ -34,8 +34,14 @@ inline constexpr std::size_t kDefaultMinRepeatedFailedRounds = 4;
 
 // Bounds on the configured values. Two repeats (cycles, or rounds) is the
 // least that is a repetition at all; past the period ceiling a check (which
-// walks every candidate period) stops being cheap on the per-delta path.
+// walks every candidate period) stops being cheap on the per-delta path. The
+// repeat and byte ceilings bound the detector's buffer: it keeps up to twice
+// max(min_bytes, max_period_bytes * min_repeats) per channel -- 1 MiB at the
+// ceilings, far past any loop worth catching late. The round thresholds keep
+// no buffer and need no ceiling.
 inline constexpr std::size_t kMinRepeatsFloor = 2;
+inline constexpr std::size_t kMinRepeatsCeiling = 32;
+inline constexpr std::size_t kMinBytesCeiling = 64 * common::kKiB;
 inline constexpr std::size_t kMaxPeriodCeiling = 16 * common::kKiB;
 
 // The tail is re-examined after this many new bytes, not per delta: a check

@@ -35,7 +35,8 @@ public:
     }
 
 private:
-    // Separate: text and thinking interleave per block.
+    // Separate: text and thinking interleave per block. Each channel's own
+    // blocks run together, though the trim edits only the newest (README).
     RepetitionDetector text_;
     RepetitionDetector thinking_;
 };
@@ -141,9 +142,11 @@ RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
                      config::ApplyPolicy::kLive});
     out.min_repeats = static_cast<std::size_t>(
         reader.Int("min_repeats", static_cast<std::int64_t>(out.min_repeats),
-                   static_cast<std::int64_t>(kMinRepeatsFloor)));
+                   static_cast<std::int64_t>(kMinRepeatsFloor),
+                   static_cast<std::int64_t>(kMinRepeatsCeiling)));
     out.min_bytes = static_cast<std::size_t>(
-        reader.Int("min_bytes", static_cast<std::int64_t>(out.min_bytes), 1));
+        reader.Int("min_bytes", static_cast<std::int64_t>(out.min_bytes), 1,
+                   static_cast<std::int64_t>(kMinBytesCeiling)));
     out.max_period_bytes = static_cast<std::size_t>(
         reader.Int("max_period_bytes", static_cast<std::int64_t>(out.max_period_bytes), 1,
                    static_cast<std::int64_t>(kMaxPeriodCeiling)));

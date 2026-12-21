@@ -440,6 +440,32 @@ TEST_CASE("HistoryUnanswered tracks who owes a reply", "[agent_loop]") {
     }
 }
 
+TEST_CASE("the loop's own reminders are not an unanswered tail", "[agent_loop]") {
+    // Under wake_on_injection a trailing notice wakes a seedless turn: one
+    // the loop wrote itself (a final round whose request failed) would wake
+    // a turn for nothing anybody asked.
+    SECTION("a final-round reminder left last, after a tool round") {
+        Harness h;
+        h.AddTool("read");
+        h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+        agent::AgentPreset preset;
+        preset.steps = 2;
+        h.Build(preset, agent::LoopConfig{});
+        CHECK_THROWS(h.loop->RunTurn(UserText("go")));   // the final round has no reply
+        REQUIRE(llm::TextOf(h.store.messages.back()).starts_with(llm::kFinalRoundTag));
+        CHECK(h.loop->HistoryUnanswered() == agent::UnansweredTail::kNone);
+    }
+    SECTION("an empty user row") {
+        Harness h;
+        h.provider.PushResponse(TextResponse("answered"));
+        h.Build();
+        h.loop->RunTurn(UserText("hi"));
+        h.loop->PushInjectedMessage(llm::Message{llm::Role::User, {}});
+        CHECK_THROWS(h.loop->RunTurn());
+        CHECK(h.loop->HistoryUnanswered() == agent::UnansweredTail::kNone);
+    }
+}
+
 TEST_CASE("a tool round's own results are not an unanswered tail", "[agent_loop]") {
     // A turn a tool ends (submit_result) stops on its tool results with a
     // natural EndTurn: those answer the model's call, and must not read as
@@ -1407,6 +1433,170 @@ TEST_CASE("each turn gets a fresh round guard", "[agent_loop][round_guard]") {
     CHECK(h.loop->RunTurn(UserText("one")).stop_reason == llm::StopReason::EndTurn);
     CHECK(h.loop->RunTurn(UserText("two")).stop_reason == llm::StopReason::EndTurn);
     CHECK(factory->begun == 2);
+}
+
+namespace {
+
+// Stops on the first delta of `channel`, with `trim` as the stop's trim.
+class ChannelGuard final : public agent::StreamGuardFactory {
+public:
+    ChannelGuard(agent::StreamChannel channel, std::function<void(std::string&)> trim)
+        : channel_(channel), trim_(std::move(trim)) {}
+    std::unique_ptr<agent::StreamGuard> Begin(const agent::StreamGuardRequest&) override {
+        ++begun;
+        struct Guard final : agent::StreamGuard {
+            agent::StreamChannel channel;
+            std::function<void(std::string&)> trim;
+            std::optional<agent::StreamStop> OnDelta(agent::StreamChannel seen,
+                                                     std::string_view) override {
+                if (seen != channel) return std::nullopt;
+                return agent::StreamStop{"stuck", trim};
+            }
+        };
+        auto guard = std::make_unique<Guard>();
+        guard->channel = channel_;
+        guard->trim = trim_;
+        return guard;
+    }
+    int begun = 0;
+
+private:
+    agent::StreamChannel channel_;
+    std::function<void(std::string&)> trim_;
+};
+
+llm::ChatResponse ThinkingThenText(const std::string& thinking, const std::string& text) {
+    llm::ChatResponse response = TextResponse(text);
+    response.content.insert(response.content.begin(),
+                            llm::ThinkingBlock{thinking, std::string("sig")});
+    return response;
+}
+
+}  // namespace
+
+TEST_CASE("a stream guard's throwing trim keeps the block as streamed, still Guarded",
+          "[agent_loop][stream_guard]") {
+    // The trim is plugin code under the guard's fail-open contract: a throw
+    // used to unwind the turn as Unknown, the streamed text stored untrimmed.
+    Harness h;
+    h.provider.PushPartialOnAbort(ThinkingThenText("pondering", "the loop so far"),
+                                  LoopingStream(2));
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.Register(std::make_shared<ChannelGuard>(
+        agent::StreamChannel::kText, [](std::string&) { throw std::runtime_error("bad trim"); }));
+    agent::LoopConfig config;
+    config.stream_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("do it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    const auto& stored = h.store.messages.back();
+    REQUIRE(stored.content.size() == 2);
+    CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "the loop so far");
+}
+
+TEST_CASE("a thinking-channel stop trims the thinking block and drops its signature",
+          "[agent_loop][stream_guard]") {
+    Harness h;
+    std::vector<llm::StreamEvent> stream{llm::StreamEvent{llm::MessageStartEvent{"m-1", "m"}},
+                                         llm::StreamEvent{llm::ThinkingDeltaEvent{0, "again "}}};
+    h.provider.PushPartialOnAbort(ThinkingThenText("again again again", "text"), stream);
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.Register(std::make_shared<ChannelGuard>(agent::StreamChannel::kThinking,
+                                                   [](std::string& text) { text = "again"; }));
+    agent::LoopConfig config;
+    config.stream_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("do it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    const auto& stored = h.store.messages.back();
+    REQUIRE(stored.content.size() == 2);
+    const auto& thinking = std::get<llm::ThinkingBlock>(stored.content[0]);
+    CHECK(thinking.text == "again");
+    CHECK_FALSE(thinking.signature.has_value());   // it covered the text as streamed
+    CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "text");   // other channel untouched
+
+    SECTION("a trim that changes nothing keeps the signature") {
+        Harness k;
+        k.provider.PushPartialOnAbort(ThinkingThenText("fine", "text"), stream);
+        agent::StreamGuardRegistry same(minimal::common::DefaultLogger());
+        same.Register(std::make_shared<ChannelGuard>(agent::StreamChannel::kThinking,
+                                                     [](std::string&) {}));
+        agent::LoopConfig same_config;
+        same_config.stream_guards = &same;
+        k.Build({}, same_config);
+        k.loop->RunTurn(UserText("do it"));
+        const auto& kept = std::get<llm::ThinkingBlock>(k.store.messages.back().content[0]);
+        CHECK(kept.signature == std::optional<std::string>("sig"));
+    }
+}
+
+TEST_CASE("every retry gets a fresh guard set", "[agent_loop][stream_guard][retry]") {
+    Harness h;
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RateLimit, "429"));
+    h.provider.PushResponse(TextResponse("recovered"));
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    auto factory = std::make_shared<CountingGuard>(1000);
+    guards.Register(factory);
+    agent::LoopConfig config{.max_retries = 3, .retry_base_delay = 0ms};
+    config.stream_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("hi"));
+
+    CHECK(result.final_text == "recovered");
+    CHECK(factory->begun == 2);
+}
+
+TEST_CASE("a guard stop on the last round reports the guard, not the round ceiling",
+          "[agent_loop][stream_guard]") {
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    h.provider.PushPartialOnAbort(TextResponse("the loop so far"), LoopingStream(2));
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.Register(std::make_shared<ChannelGuard>(agent::StreamChannel::kText, nullptr));
+    agent::AgentPreset preset;
+    preset.steps = 2;
+    agent::LoopConfig config;
+    config.stream_guards = &guards;
+    h.Build(preset, config);
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK_FALSE(result.hit_max_turns);
+}
+
+TEST_CASE("stream guards: the first registered stop wins; a broken one drops out",
+          "[agent_loop][stream_guard]") {
+    agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
+    const auto add = [&guards](const std::string& plugin,
+                               std::shared_ptr<agent::StreamGuardFactory> factory) {
+        guards.SetAttribution(plugin);
+        guards.Register(std::move(factory));
+        guards.ClearAttribution();
+    };
+    add("broken", std::make_shared<CountingGuard>(1, /*throws=*/true));
+    add("first", std::make_shared<CountingGuard>(2));
+    add("second", std::make_shared<CountingGuard>(2));
+    // A factory that throws sits the request out.
+    struct ThrowingFactory final : agent::StreamGuardFactory {
+        std::unique_ptr<agent::StreamGuard> Begin(const agent::StreamGuardRequest&) override {
+            throw std::runtime_error("no guard today");
+        }
+    };
+    add("absent", std::make_shared<ThrowingFactory>());
+
+    auto set = guards.Begin({"s-1", "m"});
+    CHECK_FALSE(set.OnDelta(agent::StreamChannel::kText, "a"));   // "broken" throws: dropped
+    const auto stop = set.OnDelta(agent::StreamChannel::kText, "b");
+    REQUIRE(stop.has_value());
+    CHECK(stop->plugin == "first");   // both tripped on this delta: load order decides
+    CHECK(stop->stop.reason == "looping");
 }
 
 TEST_CASE("cancellation stops the loop and keeps what completed", "[agent_loop][cancel]") {
