@@ -94,14 +94,17 @@ session history is skipped and counted.
               "models": [{"model": "...", "turns": 2, "cost": 2.0, "cost_known": true, "...": "..."}]}],
  "total": {"turns": 3, "cost": 2.0, "cost_known": false, "...": "..."},
  "current": {"hour": {...}, "day": {...}, "week": {...}, "month": {...}},
- "skipped_sessions": 0, "project": ""}
+ "skipped_sessions": 0, "project": "", "unplaced_sessions": 0}
 ```
 
 `start`/`end` are unix ms (end exclusive); `models` rows are the `totals`
 method's; `total` is the whole window; `current` holds the bucket containing
 now for each period, whatever `by` asked -- a "today / this week / this
 month" line without three more calls. `project` echoes the scope (`""`:
-every session).
+every session). `unplaced_sessions` counts older histories a project scope
+could not place because the session list failed: they are not counted, so the
+figures are low (see "Per project"). `list` carries the same count under a
+scope.
 
 ## Per project
 
@@ -120,9 +123,11 @@ monorepo's root sums its sub-projects too; `/a/foo` is not under `/a/fo`.
 Each history records its session's root on the first turn. Histories
 written before that come from the session database (core's
 `core.session_support` service), listed once per server process, the first
-time a project report meets such a history (that set never grows; a failed
-listing is retried on the next report); one whose session is gone from the database too belongs to
-no project -- it still counts in the unscoped reports, as does a session
+time a project report meets such a history (that set never grows). A
+listing that fails or comes back empty is not kept: the report counts those
+histories as `unplaced_sessions` (not in its figures) and the listing is tried
+again on a later report (the spend panel's cached report after 30 s). A
+history whose session is gone from the database too belongs to no project -- it still counts in the unscoped reports, as does a session
 whose recorded root is relative. Both the queried
 directory and each session's root are compared with symlinks resolved, as
 far as the directory still exists (`/tmp/x` is `/private/tmp/x` on macOS),

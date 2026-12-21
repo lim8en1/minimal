@@ -18,7 +18,8 @@
 // needed for blobs that predate project_root, and that set never grows: every
 // new turn records its root. So the first project report that meets such a
 // blob pays for one listing, and every later report reuses it. A listing that
-// fails is not kept: the next report asks again.
+// fails, or comes back empty, is not kept: the next report asks again, and
+// this one counts the histories it could not place (unplaced()).
 //
 // PHYSICAL PATHS. Both sides are compared with their symlinks resolved, as
 // far as the directory still exists (ResolveProjectRoot): a client's
@@ -69,10 +70,11 @@ public:
 
     bool Contains(const std::string& session_id, const SessionHistory& history);
 
-    // False when an older history needed the session database and the lookup
-    // came back empty-handed (a failed listing): the result undercounts, so a
-    // cache must not keep it.
-    bool complete() const { return !asked_ || !stored_ || fallback_ != nullptr; }
+    // Older histories (no project_root of their own) the session database
+    // could not place because the listing failed: the report undercounts by
+    // them, says so, and a cache must not keep it for long.
+    int unplaced() const { return unplaced_; }
+    bool complete() const { return unplaced_ == 0; }
 
 private:
     bool Holds(const std::string& session_root);
@@ -81,6 +83,7 @@ private:
     std::unordered_map<std::string, bool> held_;  // per distinct session root
     StoredProjects stored_;
     bool asked_ = false;
+    int unplaced_ = 0;
     std::shared_ptr<const ProjectMap> fallback_;  // null: none to ask
 };
 

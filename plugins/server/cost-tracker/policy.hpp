@@ -28,5 +28,10 @@ inline constexpr int kDefaultSpendMonths = 12;
 // The most buckets one report holds: a year of days. Past it a table stops
 // being read, and the report would still have to scan the whole store.
 inline constexpr int kMaxSpendBuckets = 366;
+// A project report built while the session database could not place older
+// histories is answered from the cache this long before the listing is
+// tried again: the panel polls every few seconds, and each retry rebuilds
+// the whole report.
+inline constexpr std::chrono::seconds kIncompleteReportRetry{30};
 
 }  // namespace minimal::cost_tracker

@@ -297,11 +297,24 @@ TEST_CASE("the spend cache rebuilds on a stored turn, a rates change, a new hour
     };
     CHECK(window().total_turns == 1);
 
-    // A write this store did not make (a second CostStore over the same
-    // storage) bumps no generation, so it is unseen: the poll was served
-    // from the cache, not from a fresh read.
-    CostStore behind_its_back{&harness.storage};
-    behind_its_back.AppendTurn("s2", "", "", TurnAt(Utc(2026, 12, 18, 10), "m1", 1'000'000, 0));
+    // Straight into the storage, past every CostStore: no generation moves.
+    const auto write_unseen = [&harness](const std::vector<std::int64_t>& at) {
+        nlohmann::json turns = nlohmann::json::array();
+        for (const auto when : at) {
+            turns.push_back({{"model", "m1"}, {"at", when}, {"in", 1'000'000}, {"out", 0},
+                             {"cr", 0}, {"cw", 0}, {"reported", true}});
+        }
+        harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s2",
+                            nlohmann::json{{"parent_session_id", ""},
+                                           {"project_root", ""},
+                                           {"turns", std::move(turns)}}
+                                .dump());
+    };
+    // A write no CostStore made (straight into the storage) bumps no
+    // generation, so it is unseen: the poll was served from the cache, not
+    // from a fresh read. (A second CostStore over the same storage shares the
+    // generation, and is seen at once -- cost_tracker_project_test.cpp.)
+    write_unseen({Utc(2026, 12, 18, 10)});
     CHECK(window().total_turns == 1);
 
     now = Utc(2026, 12, 18, 15);  // the local hour turned
@@ -314,7 +327,8 @@ TEST_CASE("the spend cache rebuilds on a stored turn, a rates change, a new hour
     harness.rates.SetConfigRates(nlohmann::json::parse(R"({"m1": {"input": 4.0, "output": 8.0}})"));
     CHECK(window().total_cost == 12.0);
 
-    behind_its_back.AppendTurn("s2", "", "", TurnAt(Utc(2026, 12, 18, 11), "m1", 1'000'000, 0));
+    write_unseen({Utc(2026, 12, 18, 10), Utc(2026, 12, 18, 11)});
+    CHECK(window().total_turns == 3);   // unseen: the same request is still the cache's
     CHECK(window(2).total_turns == 4);  // a different window is a fresh build
 }
 

@@ -118,6 +118,10 @@ private:
     // mutable: Render() is const and records the focus hint.
     mutable std::string focused_session_id_;
     mutable bool refresh_requested_ = false;
+    // Set at each (re)subscribe, cleared by its first payload: a stream that
+    // delivers again says the server healed, so every seed backoff earned
+    // during the outage is dropped rather than waited out.
+    bool fresh_stream_ = false;
     std::map<std::string, Entry> cache_;
 };
 

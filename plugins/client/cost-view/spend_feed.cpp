@@ -30,7 +30,7 @@ SpendFeed::~SpendFeed() {
 SpendFeed::View SpendFeed::Get(SpendKey key) const {
     if (key.scope == SpendScope::kProject && project_.empty()) {
         View none;
-        none.failed = true;
+        none.unavailable = true;
         return none;
     }
     const auto now = std::chrono::steady_clock::now();

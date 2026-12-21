@@ -1,6 +1,9 @@
 #include "cost_store.hpp"
 
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -105,7 +108,26 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
 
 }  // namespace
 
-CostStore::CostStore(plugins::PluginStorage* storage) : storage_(storage) {}
+namespace {
+
+// One write counter per storage, shared by every CostStore over it: a cache
+// keyed on one store's generation must see writes made through another.
+// Storages live for the process, so the map only grows by the handful there
+// are.
+std::shared_ptr<std::atomic<std::uint64_t>> GenerationFor(const plugins::PluginStorage* storage) {
+    static std::mutex mtx;
+    static std::map<const plugins::PluginStorage*, std::shared_ptr<std::atomic<std::uint64_t>>>
+        generations;
+    std::lock_guard<std::mutex> lock(mtx);
+    auto& slot = generations[storage];
+    if (!slot) slot = std::make_shared<std::atomic<std::uint64_t>>(0);
+    return slot;
+}
+
+}  // namespace
+
+CostStore::CostStore(plugins::PluginStorage* storage)
+    : storage_(storage), history_generation_(GenerationFor(storage)) {}
 
 void CostStore::AppendTurn(const std::string& session_id, const std::string& parent_session_id,
                            const std::string& project_root, const TurnRecord& turn) {
@@ -140,7 +162,7 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
     document[kTurnsKey] = std::move(turns);
     storage_->Set(kStorageNamespace, kSessionKeyPrefix + session_id, document.dump());
-    history_generation_.fetch_add(1, std::memory_order_acq_rel);
+    history_generation_->fetch_add(1, std::memory_order_acq_rel);
 }
 
 SessionHistory CostStore::Load(const std::string& session_id) const {
