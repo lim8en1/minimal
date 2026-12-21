@@ -2289,3 +2289,39 @@ TEST_CASE("wait_tasks hands a non-blocking subagent's result over inline, with n
     CHECK_FALSE(notification);
     CHECK(parent->background_tasks_live() == 0);
 }
+
+TEST_CASE("a result a child submits on its last round reaches the parent labelled partial",
+          "[subagent][max_turns]") {
+    // The last round's notice asks for whatever the child has; the value is
+    // delivered, but the parent must not take it for a finished task.
+    SubagentFixture fixture;
+    fixture.Write("agents/child-node.md",
+                  "---\nname: child-node\nmodel: childmain/child-script\ntools: "
+                  "[\"*\"]\ntool_choice: required\n---\nYou are the child agent.\n");
+    auto submit = std::make_unique<testing::FakeTool>("read", "submitted");
+    submit->set_turn_result(nlohmann::json{{"answer", 42}});
+    fixture.tools.Register(std::move(submit));
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "answer it"}, {"agent_preset", "child-node"}, {"max_turns", 2}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+    // A first round that answers nothing (a tool that does not exist: an
+    // error result, no prompt), then the submission on the last round.
+    child_script->Push(testing::ToolUseResponse("g1", "no-such-tool"));
+    child_script->Push(testing::ToolUseResponse("r1", "read"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    const auto& block =
+        std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
+    CHECK_FALSE(block.is_error);
+    CHECK(TextOf(block).find("may be partial") != std::string::npos);
+    CHECK(TextOf(block).find(R"({"answer":42})") != std::string::npos);
+}

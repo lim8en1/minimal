@@ -159,6 +159,33 @@ ServerSettings ParseServer(Reader& root) {
     return result;
 }
 
+// A base delay of 0 retries without waiting (a Retry-After still holds); a
+// ceiling below the base would make the base meaningless, so it is refused
+// rather than silently swapped.
+ProviderRetrySettings ParseProviderRetry(Reader& root) {
+    ProviderRetrySettings result;
+    Reader section = root.Object("provider_retry");
+    section.Describe("max_retries",
+                     {.doc = "How many times a model request that failed retryably (network, "
+                             "408, 429, 5xx) is retried before the turn fails. 0: never retry."});
+    result.max_retries = static_cast<int>(
+        section.Int("max_retries", result.max_retries, 0, kMaxProviderMaxRetries));
+    section.Describe("base_delay_ms",
+                     {.doc = "The wait before the first retry; it doubles per retry up to "
+                             "max_delay_ms. A Retry-After from the provider outranks it."});
+    result.base_delay_ms = section.Int("base_delay_ms", result.base_delay_ms, 0,
+                                       common::kMaxDeadline.count());
+    section.Describe("max_delay_ms", {.doc = "The longest computed wait between two retries."});
+    result.max_delay_ms = section.Int("max_delay_ms", result.max_delay_ms, 0,
+                                      common::kMaxDeadline.count());
+    section.Finish();
+    if (result.max_delay_ms < result.base_delay_ms) {
+        section.Fail("max_delay_ms", "must not be below base_delay_ms (" +
+                                         std::to_string(result.base_delay_ms) + ")");
+    }
+    return result;
+}
+
 PermissionSettings ParsePermissions(Reader& root) {
     PermissionSettings result;
     Reader section = root.Object("permissions");
@@ -209,6 +236,7 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.tools = ParseTools(root);
     config.tools_view = ParseToolsView(root);
     config.permissions = ParsePermissions(root);
+    config.provider_retry = ParseProviderRetry(root);
     config.project_local = ParseProjectLocal(root);
     config.context_contributors = ParseContextContributors(root);
     config.sessions = ParseSessions(root);

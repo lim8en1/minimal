@@ -209,6 +209,11 @@ struct SessionParams {
     // before construction. The session row must already exist either way --
     // the database mints ids -- but a fresh session's transcript is empty.
     bool resume = false;
+    // A resume: the preset the stored session last ran under (its row's,
+    // before this resume's --agent replaced it). Empty for a fresh session.
+    // Seeds the continuation test turn gates get
+    // (TurnGateRequest::continues_session).
+    std::string last_turn_preset;
 
     // When an out-of-band message (a non-blocking subagent completion, a
     // background task's result) lands on an IDLE session, run a turn for it
@@ -812,6 +817,10 @@ private:
     // it builds, instead of also taking its own SessionParams::hooks.
     const hooks::HookDispatcher* hooks_ = nullptr;
     const TurnGateRegistry* turn_gates_ = nullptr;
+    // The preset the last turn ran under (a per-turn borrow included); on a
+    // resume, seeded with the stored row's (SessionParams::last_turn_preset).
+    // What TurnGateRequest::continues_session compares against. Worker-only.
+    std::string last_turn_preset_;
     // The user's explicit model choice. Outranks the preset's, and survives
     // /agent re-resolving it.
     std::optional<common::ModelRef> model_override_;

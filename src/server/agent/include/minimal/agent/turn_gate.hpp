@@ -11,7 +11,8 @@
 // here knows about it.
 //
 // WHERE: on the session worker at turn start, AFTER the per-turn preset
-// override is applied (so `--agent X` on a resumed session is gated by X),
+// override is applied (so `--agent X` on a resumed session is gated by X,
+// and the request says whether X continues the session's last turn),
 // for top-level turns with a prompt only -- the same scope as the hook veto
 // (a subagent's task is its parent's formulation; a seedless wake carries no
 // prompt). A rejection persists nothing, emits an error carrying the reason,
@@ -44,6 +45,13 @@ struct TurnGateRequest {
     const AgentPreset& preset;
     // The prompt as the client sent it, before @-mention expansion.
     const std::string& prompt;
+    // The turn continues the session's task: it has a history, and its last
+    // turn ran under this same preset (`minimal --resume <id> -p ...`, a
+    // follow-up in the TUI). False for a session's first turn and for a turn
+    // under a different preset (a per-turn --agent, an /agent switch). A gate
+    // guarding a task's INPUT can pass a continuation: its input was checked
+    // when the task started.
+    bool continues_session = false;
 };
 
 class TurnGate {

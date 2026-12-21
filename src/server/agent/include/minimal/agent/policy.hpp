@@ -63,12 +63,6 @@ inline constexpr std::size_t kMaxPendingInjections = 64;
 
 // --- waits -------------------------------------------------------------------
 
-// Retry backoff (exponential, equal jitter): the first wait and the ceiling.
-// Half a second rides out a momentary blip; eight seconds keeps a rate-limited
-// turn moving without hammering the backend. A Retry-After hint overrides.
-inline constexpr std::chrono::milliseconds kRetryBaseDelay{500};
-inline constexpr std::chrono::milliseconds kRetryMaxDelay{8000};
-
 // Shared budget for activating a preset's tool-source members (MCP connect +
 // tools/list) at session start. A local server answers in well under it; a
 // dead one costs this much once instead of stalling the session.

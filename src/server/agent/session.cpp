@@ -195,6 +195,7 @@ Session::Session(SessionParams params, AgentPreset preset,
     // SessionParams::hooks in sync with LoopConfig::hooks by convention.
     hooks_ = loop_config.hooks;
     turn_gates_ = loop_config.turn_gates;
+    last_turn_preset_ = params_.last_turn_preset;
 
     observers_.NotifySessionCreated(InfoSnapshot());
     worker_ = std::thread([this] { WorkerMain(); });
@@ -1466,8 +1467,13 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // AFTER the borrow, so the gate sees the preset this turn actually runs
     // under. Same scope and fall-through shape as the hook veto above.
     if (!vetoed && turn_gates_ != nullptr && params_.parent_session_id.empty() && text) {
-        if (auto rejection = turn_gates_->Check(
-                TurnGateRequest{params_.session_id, loop_->preset(), *text})) {
+        // A continuation: this preset already ran the session's last turn and
+        // left a history (a resume of a run, a follow-up). A different
+        // preset -- a per-turn --agent, an /agent switch -- starts a task.
+        const bool continues_session =
+            !loop_->history().empty() && loop_->preset().name == last_turn_preset_;
+        if (auto rejection = turn_gates_->Check(TurnGateRequest{
+                params_.session_id, loop_->preset(), *text, continues_session})) {
             logger_.warn("session {}: turn gate rejected the prompt: {}", params_.session_id,
                          *rejection);
             EmitEvent(SessionEvent{SessionError{"prompt rejected: " + *rejection}});
@@ -1479,7 +1485,11 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     std::int64_t first_seq = 0;
     TurnResult result;
     if (vetoed) result.stop_reason = veto_stop_reason;
-    if (!vetoed) result = ExecuteTurn(std::move(text), first_seq);
+    if (!vetoed) {
+        // Before the borrow ends: a per-turn --agent ran this turn.
+        last_turn_preset_ = loop_->preset().name;
+        result = ExecuteTurn(std::move(text), first_seq);
+    }
     FinishTurn(std::move(result), vetoed, first_seq, default_name_candidate, started);
 }
 

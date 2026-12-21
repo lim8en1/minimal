@@ -153,10 +153,25 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             if (error.has_http_status()) line["http_status"] = error.http_status();
             break;
         }
-        case v1::ServerEvent::kNotice:
+        case v1::ServerEvent::kNotice: {
+            const auto& notice = event.notice();
             line["type"] = "notice";
-            line["message"] = event.notice().message();
+            line["message"] = notice.message();
+            if (notice.has_retry()) {
+                const auto& retry = notice.retry();
+                nlohmann::json fields;
+                fields["attempt"] = retry.attempt();
+                fields["max_retries"] = retry.max_retries();
+                fields["delay_ms"] = retry.delay_ms();
+                fields["category"] = v1::LlmErrorCategory_Name(retry.error().category());
+                fields["error"] = retry.error().message();
+                if (retry.error().has_http_status()) {
+                    fields["http_status"] = retry.error().http_status();
+                }
+                line["retry"] = std::move(fields);
+            }
             break;
+        }
         case v1::ServerEvent::kTurnCompleted:
             TurnCompletedFields(event.turn_completed(), line);
             break;

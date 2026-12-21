@@ -142,6 +142,10 @@ struct HeadlessFixture {
     void ScriptError(llm::LlmError error) {
         steps.push_back({llm::ChatResponse{}, {}, std::move(error)});
     }
+    // A stream that fails part-way, after `events` reached the client.
+    void ScriptErrorAfter(llm::LlmError error, std::vector<llm::StreamEvent> events) {
+        steps.push_back({llm::ChatResponse{}, std::move(events), std::move(error)});
+    }
 
     // Incremented once per provider CALL (not per provider instance), so a
     // test can rendezvous with a specific attempt -- e.g. "the first attempt
@@ -158,7 +162,9 @@ struct HeadlessFixture {
         providers.Register("fake", [scripted, attempts](const llm::ProviderConfig&) {
             auto provider = std::make_unique<CountingFakeProvider>(attempts);
             for (const auto& step : *scripted) {
-                if (step.error) {
+                if (step.error && !step.events.empty()) {
+                    provider->PushErrorAfter(*step.error, step.events);
+                } else if (step.error) {
                     provider->PushError(*step.error);
                 } else {
                     provider->PushResponse(step.response, step.events);
@@ -1703,4 +1709,48 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
     CHECK(turns == 1);
     CHECK(inline_output);
     CHECK_FALSE(notification);
+}
+
+TEST_CASE("minimal -p on a pipe prints a response retried mid-stream once",
+          "[headless][retry]") {
+    // The failed attempt streamed a fragment before the connection dropped;
+    // the retry streams the whole response again. Printed live, stdout got
+    // the fragment followed by the full answer.
+    HeadlessFixture fixture;
+    fixture.ScriptErrorAfter(
+        llm::LlmError(llm::LlmErrorCategory::Transport, "connection reset"),
+        {llm::StreamEvent{llm::MessageStartEvent{"m-0", "test-model"}},
+         llm::StreamEvent{llm::TextDeltaEvent{0, "the answer i"}}});
+    fixture.Script(testing::TextResponse("the answer is 42"),
+                   TextStream("the answer is 42", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "hi"});
+
+    CHECK(run.exit_code == 0);
+    CHECK(run.out == "the answer is 42\n");
+    CHECK(run.err.find("notice: model request failed (network): connection reset -- retry 1/")
+          != std::string::npos);
+}
+
+TEST_CASE("minimal -p jsonl announces a retry in band", "[headless][retry]") {
+    HeadlessFixture fixture;
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529));
+    fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "hi", "--output-format", "jsonl"});
+
+    CHECK(run.exit_code == 0);
+    bool saw_retry = false;
+    std::istringstream lines(run.out);
+    for (std::string line; std::getline(lines, line);) {
+        const auto json = nlohmann::json::parse(line);
+        if (json.at("type") != "notice" || !json.contains("retry")) continue;
+        saw_retry = true;
+        CHECK(json.at("retry").at("attempt") == 1);
+        CHECK(json.at("retry").at("http_status") == 529);
+        CHECK(json.at("retry").at("category") == "LLM_ERROR_CATEGORY_SERVER_ERROR");
+    }
+    CHECK(saw_retry);
 }

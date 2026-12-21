@@ -275,6 +275,19 @@ TEST_CASE("node: the input gate passes anything for presets without an input sch
         Gate(*gate, NodePreset(/*with_input=*/false), "free text").has_value());
 }
 
+TEST_CASE("node: a turn continuing the node's own task is not re-gated", "[node]") {
+    // `minimal --resume <id> -p "continue"`: the input was checked when the
+    // task started, and a follow-up is not a new input.
+    auto gate = node::MakeInputGate(std::make_shared<node::SchemaCache>());
+    const auto preset = NodePreset();
+    const std::string prompt = "keep going: you stopped at the second page";
+    CHECK_FALSE(
+        gate->Check(agent::TurnGateRequest{"s", preset, prompt, /*continues_session=*/true})
+            .has_value());
+    CHECK(gate->Check(agent::TurnGateRequest{"s", preset, prompt, /*continues_session=*/false})
+              .has_value());
+}
+
 // --- the turn gate registry ---------------------------------------------------
 
 TEST_CASE("turn gates: first rejection wins, and a throwing gate fails closed", "[turn_gate]") {
@@ -467,4 +480,39 @@ TEST_CASE("node e2e: input violating the contract is rejected before any provide
     CHECK(completed->result_json().empty());
     CHECK(f.provider->call_count() == 0);
     CHECK(f.store->messages.empty());
+}
+
+TEST_CASE("node e2e: a follow-up turn on the node's own session is not re-gated",
+          "[node][session]") {
+    // `minimal --resume <id> -p "continue"`: the task's input passed the gate
+    // when it started; the follow-up continues that task.
+    NodeSessionFixture f;
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "report_failure", {{"reason", "ran out of pages"}}));
+    f.scripted.push_back(
+        testing::ToolUseResponse("t2", "submit_result", {{"total", 12.5}, {"currency", "EUR"}}));
+    f.Start();
+
+    const auto first = f.RunTurn(R"({"text": "Total 12.50 EUR"})");
+    REQUIRE(first.has_value());
+    CHECK(first->stop_reason() == v1::STOP_REASON_END_TURN);
+
+    const auto follow_up = f.RunTurn("continue from the second page");
+
+    REQUIRE(follow_up.has_value());
+    CHECK(follow_up->stop_reason() == v1::STOP_REASON_END_TURN);
+    CHECK(nlohmann::json::parse(follow_up->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    CHECK(f.provider->call_count() == 2);
+}
+
+TEST_CASE("node e2e: a rejected first turn leaves the next first turn gated",
+          "[node][session]") {
+    // Nothing was persisted, so there is no task to continue.
+    NodeSessionFixture f;
+    f.Start();
+
+    CHECK(f.RunTurn("not json")->stop_reason() == v1::STOP_REASON_REJECTED);
+    CHECK(f.RunTurn("still not json")->stop_reason() == v1::STOP_REASON_REJECTED);
+    CHECK(f.provider->call_count() == 0);
 }

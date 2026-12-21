@@ -87,14 +87,14 @@ seeding): **[BUILD.md](BUILD.md)**.
 
 | Flag | Description |
 |---|---|
-| `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin |
+| `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin. Text streams live on a terminal; on a pipe each response is printed once complete, so a response retried after a failed request is not printed twice |
 | `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
 | `--workdir DIR` | run as if started in `DIR`: the new session's project root (`AGENTS.md` and its trust, `.minimal/`, commands, `--list-sessions` scope), for a caller that cannot `cd` first; other relative paths (`--server`) stay relative to where `minimal` started; not with `--resume` |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
-| `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one; a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
+| `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one, or 2 when it was submitted on the last round the preset's `steps` allow (it may be partial); a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
 | `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (requires `-p`; applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer -- with tools off, unless the preset can only answer through a tool call -- and a turn that reaches the ceiling exits 2 |
 | `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; requires `-p`, applies on `--resume` too, never stored, inherited by subagents) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
