@@ -35,7 +35,11 @@
 // LOWER BOUNDS. A turn whose sum is real but incomplete -- some rounds
 // reported and some did not, or the turn failed after billing rounds -- is
 // PRICED (the dollars were spent) and flagged usage_partial: it adds to the
-// cost, and the total becomes a floor (">= $X"), not an exact figure.
+// cost, and the total becomes a floor (">= $X"), not an exact figure. Its
+// tokens join the token sums, which were never exact either: an unpriced
+// turn's tokens are unknown and add nothing. A partial turn whose model has
+// no rate is unpriced, not partial -- partial_turns counts turns whose
+// floor is IN the cost.
 
 #include <cstdint>
 #include <functional>

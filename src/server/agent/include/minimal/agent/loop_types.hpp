@@ -368,8 +368,8 @@ struct TurnResult {
     std::string model;
     // True when last_usage is the request's bytes/4 estimate rather than a
     // backend-reported count (the zero-usage proxy gap). The wire mirrors it
-    // on TurnCompletedEvent and TurnSummary carries it to observers -- cost
-    // pricing keys off it to keep an estimated token count unpriced.
+    // on TurnCompletedEvent and TurnSummary carries it to observers. Cost
+    // pricing does not read it: turn_usage_fully_reported covers every round.
     bool usage_estimated = false;
     // The turn's CUMULATIVE usage: the sum across every reported provider
     // round (each round is a separately-billed request; `last_usage` is only
