@@ -95,6 +95,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
 | `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one; a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format (`json` is a `--list-sessions` listing) |
+| `--max-steps N` | at most `N` tool rounds per turn, replacing the preset's `steps`; the last round answers with tools off and the run exits 2 (requires `-p`; applies on `--resume` too, never stored) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
 | `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
 | `--no-autospawn` | never start a server; fail if none is reachable |

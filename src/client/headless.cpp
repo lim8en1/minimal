@@ -264,6 +264,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     create.run_mode = options.bypass ? minimal::v1::PERMISSION_RUN_MODE_BYPASS
                                      : minimal::v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
     create.signals = options.signals;
+    create.max_steps = options.max_steps;
 
     // SESSIONLESS COMMAND FAST PATH. A command the server catalog marks
     // requires_session=false runs via RunSessionlessCommand with NO session

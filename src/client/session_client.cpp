@@ -106,6 +106,7 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
     for (const auto& selector : options.signals) {
         request.add_signals(selector);
     }
+    request.set_max_steps(options.max_steps);
 
     v1::CreateSessionResponse response;
     const grpc::Status status = stub_->CreateSession(&context, request, &response);
@@ -724,6 +725,7 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
     for (const auto& selector : opts.signals) {
         request.add_signals(selector);
     }
+    request.set_max_steps(opts.max_steps);
     request.set_remembered_selection(opts.remembered_selection);
 
     v1::CreateSessionResponse response;

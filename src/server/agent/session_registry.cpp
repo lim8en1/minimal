@@ -105,7 +105,10 @@ std::shared_ptr<Session> SessionRegistry::Create(SessionParams params) {
     AgentPreset preset =
         presets_.Resolve(params.agent_preset, params.project_root, nullptr,
                          params.model_override);
-    return CreateResolved(std::move(params), std::move(preset));
+    // The operator's step ceiling replaces the preset's (a spawn's request can
+    // only lower it; that path calls CreateResolved itself).
+    const std::optional<int> max_steps = params.max_steps;
+    return CreateResolved(std::move(params), std::move(preset), max_steps);
 }
 
 std::shared_ptr<Session> SessionRegistry::ForkSession(

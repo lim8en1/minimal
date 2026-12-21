@@ -46,6 +46,9 @@ struct HeadlessOptions {
     // ("ci/build.completed", "reminder", "sessions"). Validated server-side at
     // session start; works on resume too (subscriptions never persist).
     std::vector<std::string> signals;
+    // --max-steps: ceiling on tool rounds per turn, replacing the preset's
+    // `steps`; 0 = the preset's. Sent on create and resume alike.
+    int max_steps = 0;
     bool jsonl = false;
     // --output-format result: stdout carries ONLY the turn's structured result
     // (TurnCompletedEvent.result_json) and a newline; a turn without one exits

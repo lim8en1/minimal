@@ -121,6 +121,15 @@ std::optional<session::SessionSummary> ReadRow(const LaunchContext& context,
     }
 }
 
+// CreateSessionRequest.max_steps: 0 leaves the preset's `steps` in charge.
+void ApplyMaxSteps(int max_steps, SessionParams& params) {
+    if (max_steps < 0) {
+        throw LaunchError(LaunchError::Code::kInvalidArgument,
+                          "max_steps must not be negative, got " + std::to_string(max_steps));
+    }
+    if (max_steps > 0) params.max_steps = max_steps;
+}
+
 session::SessionSummary Create(const LaunchContext& context, const LaunchRequest& request) {
     SessionParams params;
     // Passed through EMPTY when the client sent nothing, never defaulted to a
@@ -181,8 +190,9 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     SelectAdvisor(context, params);
     try {
         ApplySignals(context, request.signals, params);
+        ApplyMaxSteps(request.max_steps, params);
     } catch (const LaunchError&) {
-        rollback("signal refusal");
+        rollback("request refusal");
         throw;
     }
 
@@ -252,8 +262,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         params.subagent_model_override = common::SplitModelRef(*stored->subagent_model);
     }
     // Signals on resume follow the creation rules; never persisted from the
-    // previous stream.
+    // previous stream. Same for the step ceiling.
     ApplySignals(context, request.signals, params);
+    ApplyMaxSteps(request.max_steps, params);
 
     try {
         // Loads the stored transcript, repairs a torn tool-call tail if there

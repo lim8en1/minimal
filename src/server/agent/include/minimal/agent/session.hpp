@@ -194,6 +194,9 @@ struct SessionParams {
     // to call SignalRouter::Subscribe once per selector; empty whenever
     // signal_router is null.
     std::vector<std::string> signal_selectors;
+    // A ceiling on tool rounds per turn that replaces the preset's `steps`
+    // (CreateSessionRequest.max_steps); unset = the preset's. Never persisted.
+    std::optional<int> max_steps;
     // True when this Session reopens a STORED session: the registry loads the
     // stored transcript as the loop's seeded history (without re-appending it)
     // before construction. The session row must already exist either way --
