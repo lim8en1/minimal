@@ -35,7 +35,7 @@ std::optional<double> ParseRunBudget(const nlohmann::json& options) {
     if (options.is_null()) return std::nullopt;
     config::Reader reader(options, "--plugin-option cost-tracker");
     reader.Describe("max_usd", {"Budget for this run, its subagents included; 0 = none."});
-    const auto budget = reader.MaybeDouble("max_usd", 0.0);
+    const auto budget = reader.MaybeDouble("max_usd", /*min=*/0.0);
     reader.Finish();
     return budget;
 }
@@ -44,6 +44,11 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
     const double budget = ParseRunBudget(request.options).value_or(max_session_usd_.load());
     if (budget <= 0.0) return std::nullopt;
 
+    if (!store_.available()) {
+        return "the " + FormatCost(budget) +
+               " budget cannot be checked: this server keeps no cost history (no plugin "
+               "storage); run without a budget";
+    }
     // The edge the request carries is authoritative and may be newer than the
     // index (the observer notes it on its own thread).
     index_.Note(request.session_id, request.parent_session_id);
@@ -53,9 +58,18 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
     }
 
     std::vector<TurnRecord> turns;
+    // Held across the reads: a turn moving from the in-flight table into the
+    // store (the observer's commit) is seen on one side, never on both.
+    const auto commit = in_flight_.LockCommits();
     for (const auto& id : members) {
-        // An unreadable history throws out of Check: refused, with the reason.
-        SessionHistory history = store_.Load(id);
+        SessionHistory history;
+        try {
+            history = store_.Load(id);
+        } catch (const std::exception& error) {
+            return "the " + FormatCost(budget) +
+                   " budget cannot be checked: the cost history of session " + id +
+                   " is unreadable (" + error.what() + "); run without a budget";
+        }
         turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
                      std::make_move_iterator(history.turns.end()));
         if (id == request.session_id && !request.turn_rounds.empty()) {

@@ -336,9 +336,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                                std::string(text) + "'";
                 return parsed;
             }
-            const std::string plugin(text.substr(0, dot));
-            const std::string key(text.substr(dot + 1, equals - dot - 1));
-            const std::string raw(text.substr(equals + 1));
+            // Scrubbed like -p's prompt: the request's map is proto3
+            // strings, and a JSON dump of invalid UTF-8 throws.
+            const std::string plugin = common::ScrubUtf8(text.substr(0, dot));
+            const std::string key = common::ScrubUtf8(text.substr(dot + 1, equals - dot - 1));
+            const std::string raw = common::ScrubUtf8(text.substr(equals + 1));
             // JSON when it parses (5, true, "x", [..]), else the text itself:
             // `max_usd=5` is a number, `label=nightly` a string.
             nlohmann::json option = nlohmann::json::parse(raw, nullptr, /*allow_exceptions=*/false);

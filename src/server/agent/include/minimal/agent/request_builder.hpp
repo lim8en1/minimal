@@ -93,6 +93,12 @@ public:
     // two cannot drift. The two-argument form reuses values the caller already
     // built, avoiding a second tools materialisation and sort.
     std::int64_t EstimateContextTokens() const;
+    // What the next request is sized as, and the output cap it will carry --
+    // the figures BuildChatRequest uses (the estimate or the last reported
+    // occupancy, whichever is larger), for a caller that must judge the
+    // request before building it (a round gate).
+    std::int64_t NextRequestInputTokens() const;
+    std::optional<int> NextRequestOutputCap() const;
     // The fixed part alone (system + project context + tools): what no
     // compaction can remove.
     std::int64_t FixedContextTokens() const;

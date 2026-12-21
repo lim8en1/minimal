@@ -728,6 +728,8 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
         request.add_signals(selector);
     }
     request.set_max_steps(opts.max_steps);
+    request.mutable_plugin_options()->insert(opts.plugin_options.begin(),
+                                             opts.plugin_options.end());
     request.set_remembered_selection(opts.remembered_selection);
 
     v1::CreateSessionResponse response;

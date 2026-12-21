@@ -47,8 +47,9 @@ struct HeadlessOptions {
     // ("ci/build.completed", "reminder", "sessions"). Validated server-side at
     // session start; works on resume too (subscriptions never persist).
     std::vector<std::string> signals;
-    // --max-steps: ceiling on tool rounds per turn, replacing the preset's
-    // `steps`; 0 = the preset's. Sent on create and resume alike.
+    // --max-steps: ceiling on rounds per turn, replacing the preset's `steps`
+    // (the flag takes N >= 1; 0 = not given, the preset's stands). Sent on
+    // create and resume alike.
     int max_steps = 0;
     // --plugin-option PLUGIN.KEY=VALUE, gathered per plugin: plugin name ->
     // a JSON object as text, sent as CreateSessionRequest.plugin_options.

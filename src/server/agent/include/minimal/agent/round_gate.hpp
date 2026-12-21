@@ -11,14 +11,17 @@
 // (plugin_abi.h). The cost-tracker plugin's budget is the first consumer;
 // nothing here knows about money.
 //
-// WHERE: on the session worker, before EVERY provider request of every turn
-// -- subagents' included, and the first request of a turn as well as each
-// one after a tool round. (A turn gate, turn_gate.hpp, is asked once per
-// top-level prompt; a stream guard, stream_guard.hpp, watches a response
-// while it streams.)
+// WHERE: on the session worker, once per ROUND of every turn -- subagents'
+// included; the first request of a turn as well as each one after a tool
+// round -- before anything the round spends: its compaction, its final-round
+// notice, its request. Not asked again for that round's retries of a FAILED
+// request (unbilled), nor for the overflow recovery a refused-as-too-large
+// request triggers inside the round. (A turn gate, turn_gate.hpp, is asked
+// once per top-level prompt; a stream guard, stream_guard.hpp, watches a
+// response while it streams.)
 //
 // CONTRACT for implementers:
-//   - Check() runs synchronously on the session worker, once per request;
+//   - Check() runs synchronously on the session worker, once per round;
 //     keep it local and cheap (no network, no provider calls).
 //   - nullopt passes. A string refuses; it is shown to the client.
 //   - Throwing FAILS CLOSED: the request is refused naming the plugin. A gate
@@ -50,14 +53,17 @@ struct RoundGateRequest {
     // The top-level session this one descends from (itself when top-level):
     // what a limit on "the run, subagents included" is keyed by.
     std::string root_session_id;
-    // The request's model ("<provider>/<model>" as the preset names it).
+    // The request's model id: the providers.json `models` key, no provider
+    // prefix -- the name the backend is sent and usage is reported under.
     std::string model;
     // 1-based: this request's position in the running turn.
     int round = 1;
     // This session's provider rounds so far in the running turn, oldest first.
     const std::vector<RoundUsage>& turn_rounds;
-    // The request's size by the bytes/4 estimate, and its output cap (nullopt
-    // when the request names none).
+    // The request's input size as the request builder sizes it (the bytes/4
+    // estimate or the last reported occupancy, whichever is larger) and the
+    // output cap it will carry (nullopt when none) -- both estimates until the
+    // response reports usage.
     std::int64_t estimated_input_tokens = 0;
     std::optional<int> max_output_tokens;
     // This plugin's run options (CreateSessionRequest.plugin_options): a JSON

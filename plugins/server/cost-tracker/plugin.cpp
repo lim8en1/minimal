@@ -268,6 +268,7 @@ void minimal_plugin_register_round_gates(
     minimal::agent::RoundGateRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
+    if (SharedBudgetGate()) return;   // one gate, whose ceiling reconfigure swaps
     SharedBudgetGate() = std::make_shared<minimal::cost_tracker::BudgetGate>(
         *SharedStore(), *SharedRates(), *SharedInFlight(), *SharedIndex(),
         SharedSettings()->max_session_usd);

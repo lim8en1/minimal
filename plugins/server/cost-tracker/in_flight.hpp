@@ -50,12 +50,20 @@ public:
     // state is never stored, so the rewind classifier never sees it).
     std::vector<TurnRecord> Records(const std::string& session_id) const;
 
+    // Held by the observer across a turn's commit (the store append, then
+    // Clear) and by a reader that sums the store and this table (the budget
+    // gate), so the reader never sees a turn on both sides or on neither.
+    std::unique_lock<std::mutex> LockCommits() const {
+        return std::unique_lock<std::mutex>(commit_mtx_);
+    }
+
 private:
     struct ModelUsage {
         llm::Usage usage;
         bool fully_reported = true;
     };
     mutable std::mutex mtx_;
+    mutable std::mutex commit_mtx_;
     std::map<std::string, std::map<std::string, ModelUsage>> sessions_;
 };
 

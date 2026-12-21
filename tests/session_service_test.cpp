@@ -3162,6 +3162,71 @@ TEST_CASE("resume validates its request", "[session_service][resume]") {
     }
 }
 
+TEST_CASE("max_steps and plugin_options apply per stream: re-supplied on resume, never kept",
+          "[session_service][resume][round_gate][max_steps]") {
+    ServiceFixture fixture;
+    auto gate = std::make_shared<OptionGate>();
+    fixture.round_gates.SetAttribution("budget");
+    fixture.round_gates.Register(gate);
+    fixture.round_gates.ClearAttribution();
+    for (int i = 0; i < 3; ++i) fixture.Script(testing::TextResponse("ok"));
+    fixture.Start();
+
+    // One turn on a fresh stream, then terminate; the TurnCompleted it ended with.
+    const auto run = [&](const std::string& id) {
+        grpc::ClientContext context;
+        auto stream = fixture.stub->OpenSession(&context);
+        REQUIRE(stream->Write(ChatTurn(id, "go")));
+        v1::TurnCompletedEvent completed;
+        v1::ServerEvent event;
+        while (stream->Read(&event)) {
+            if (event.has_turn_completed()) {
+                completed = event.turn_completed();
+                break;
+            }
+        }
+        REQUIRE(stream->Write(EndSession(id, v1::EndSession::TERMINATE)));
+        (void)DrainAndFinish(stream);
+        WaitForTerminated(*fixture.sessions, id);
+        return completed;
+    };
+    const auto last_options = [&] {
+        std::lock_guard lock(gate->mu);
+        REQUIRE_FALSE(gate->seen.empty());
+        return gate->seen.back();
+    };
+
+    grpc::ClientContext create_context;
+    v1::CreateSessionRequest create;
+    create.set_project_root((fixture.dir / "work").string());
+    create.set_agent_preset("main");
+    (*create.mutable_plugin_options())["budget"] = R"({"tag":"first"})";
+    v1::CreateSessionResponse created;
+    REQUIRE(fixture.stub->CreateSession(&create_context, create, &created).ok());
+    const std::string id = created.session().session_id();
+    CHECK_FALSE(run(id).hit_max_turns());
+    CHECK(last_options() == nlohmann::json{{"tag", "first"}});
+
+    // Resumed with its own: they apply.
+    {
+        grpc::ClientContext context;
+        v1::CreateSessionRequest resume;
+        resume.set_session_id(id);
+        resume.set_max_steps(1);
+        (*resume.mutable_plugin_options())["budget"] = R"({"tag":"second"})";
+        v1::CreateSessionResponse response;
+        REQUIRE(fixture.stub->CreateSession(&context, resume, &response).ok());
+    }
+    CHECK(run(id).hit_max_turns());
+    CHECK(last_options() == nlohmann::json{{"tag", "second"}});
+
+    // Resumed with none: nothing carried over from the last stream.
+    v1::CreateSessionResponse bare;
+    REQUIRE(ResumeOverWire(*fixture.stub, id, &bare).ok());
+    CHECK_FALSE(run(id).hit_max_turns());
+    CHECK(last_options().is_null());
+}
+
 TEST_CASE("a session whose stored preset was deleted resumes on a preset the resume names",
           "[session_service][resume]") {
     // Without this a deleted preset stranded its sessions: every resume

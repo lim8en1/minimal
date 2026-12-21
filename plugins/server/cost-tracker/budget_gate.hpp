@@ -11,15 +11,19 @@
 //
 // THE SPEND, per request: every stored turn of the run's sessions, plus their
 // running turns' rounds. The asking session's running turn comes from the
-// request itself, never from the in-flight table: the observer that fills the
-// table runs on its own thread and may not have seen the last round yet.
+// request itself once it has rounds: the observer that fills the in-flight
+// table runs on its own thread and may not have seen the last round yet. A
+// turn the observer is committing (in-flight table -> store) is read under its
+// commit lock, so it counts once. Rounds the observer has not processed yet
+// (its queue runs behind) are the one window left unseen.
 // Refused once the spend -- or the spend plus the next request's estimated
 // input -- reaches the budget. A response's output is only known once it is
 // paid for, so a run can overshoot by at most one response's output.
 //
 // FAILS CLOSED: a budget it cannot check (a model with no price, a round whose
-// usage the backend did not report, an unreadable history) refuses rather
-// than lets spending through, and says how to proceed.
+// usage the backend did not report, an unreadable history, no cost history
+// kept at all) refuses rather than lets spending through, and says how to
+// proceed.
 
 #include <atomic>
 #include <memory>

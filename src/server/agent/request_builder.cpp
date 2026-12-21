@@ -101,11 +101,7 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
 llm::ChatRequest RequestBuilder::BuildChatRequest() const {
     llm::ChatRequest request;
     const Cache& cache = EnsureCache();
-    // The larger of the fresh estimate and the last backend-reported
-    // occupancy: the estimate can undercount, the occupancy lags a round.
-    const std::int64_t input_tokens =
-        std::max(EstimatedTokensFromBytes(cache.fixed_bytes) + working_.estimated_tokens(),
-                 tokens_.last_occupancy());
+    const std::int64_t input_tokens = NextRequestInputTokens();
     request.system = cache.value.system;
     request.tools = cache.value.tools;
     request.messages = working_.messages();
@@ -139,6 +135,17 @@ llm::ChatRequest RequestBuilder::BuildChatRequest() const {
 // estimate with the backend's ground truth anyway.
 std::int64_t RequestBuilder::EstimateContextTokens() const {
     return EstimatedTokensFromBytes(EnsureCache().fixed_bytes) + working_.estimated_tokens();
+}
+
+// The larger of the fresh estimate and the last backend-reported occupancy:
+// the estimate can undercount, the occupancy lags a round.
+std::int64_t RequestBuilder::NextRequestInputTokens() const {
+    return std::max(EstimateContextTokens(), tokens_.last_occupancy());
+}
+
+std::optional<int> RequestBuilder::NextRequestOutputCap() const {
+    return FitOutputCap(preset_.max_tokens, preset_.context_window_tokens,
+                        NextRequestInputTokens());
 }
 
 std::int64_t RequestBuilder::FixedContextTokens() const {

@@ -1014,19 +1014,25 @@ public:
         : refuse_at_(refuse_at), throws_(throws) {}
     std::optional<std::string> Check(const agent::RoundGateRequest& request) override {
         rounds.push_back(request.round);
-        rounds_seen.push_back(request.turn_rounds.size());
+        rounds_seen.push_back(request.turn_rounds);
         roots.push_back(request.root_session_id);
+        sessions.push_back(request.session_id);
+        models.push_back(request.model);
         options.push_back(request.options);
         estimates.push_back(request.estimated_input_tokens);
+        caps.push_back(request.max_output_tokens);
         if (throws_) throw std::runtime_error("ledger unreadable");
         if (refuse_at_ > 0 && request.round >= refuse_at_) return "budget reached";
         return std::nullopt;
     }
     std::vector<int> rounds;
-    std::vector<std::size_t> rounds_seen;
+    std::vector<std::vector<agent::RoundUsage>> rounds_seen;
     std::vector<std::string> roots;
+    std::vector<std::string> sessions;
+    std::vector<std::string> models;
     std::vector<nlohmann::json> options;
     std::vector<std::int64_t> estimates;
+    std::vector<std::optional<int>> caps;
 
 private:
     int refuse_at_;
@@ -1053,12 +1059,31 @@ TEST_CASE("a round gate is asked before every request and sees the turn so far",
     const auto result = h.loop->RunTurn(UserText("go"));
 
     CHECK(result.stop_reason == llm::StopReason::EndTurn);
-    CHECK(gate->rounds == std::vector<int>{1, 2});
-    CHECK(gate->rounds_seen == std::vector<std::size_t>{0, 1});
+    REQUIRE(gate->rounds == std::vector<int>{1, 2});
+    CHECK(gate->rounds_seen[0].empty());
+    // Round 2 sees round 1 as the response reported it.
+    REQUIRE(gate->rounds_seen[1].size() == 1);
+    const auto& first = gate->rounds_seen[1][0];
+    CHECK(first.model == "test-model");
+    CHECK(first.usage.input_tokens == 10);
+    CHECK(first.usage.output_tokens == 5);
+    CHECK_FALSE(first.usage_estimated);
     CHECK(gate->roots == std::vector<std::string>{"root-1", "root-1"});
+    CHECK(gate->sessions == std::vector<std::string>{"s1", "s1"});
+    CHECK(gate->models == std::vector<std::string>{"test-model", "test-model"});
     // Its own plugin's options only.
     CHECK(gate->options[0] == nlohmann::json{{"max_usd", 5}});
+    // The request as the builder sizes it: the next request carries what
+    // round 1 added.
     CHECK(gate->estimates[0] > 0);
+    CHECK(gate->estimates[1] > gate->estimates[0]);
+
+    // A new turn starts its rounds afresh.
+    h.provider.PushResponse(TextResponse("again"));
+    (void)h.loop->RunTurn(UserText("again"));
+    REQUIRE(gate->rounds.size() == 3);
+    CHECK(gate->rounds[2] == 1);
+    CHECK(gate->rounds_seen[2].empty());
 }
 
 TEST_CASE("a round gate's refusal sends nothing and ends the turn Guarded on a paired boundary",
@@ -1081,12 +1106,17 @@ TEST_CASE("a round gate's refusal sends nothing and ends the turn Guarded on a p
     CHECK(result.stop_reason == llm::StopReason::Guarded);
     CHECK(result.guard_stop == std::optional<std::string>("'budget': budget reached"));
     CHECK(h.provider.call_count() == 1);
-    // The tool round committed whole: the transcript ends on its results.
-    REQUIRE_FALSE(h.store.messages.empty());
-    const auto& last = h.store.messages.back();
-    CHECK(last.role == llm::Role::User);
-    CHECK(std::holds_alternative<llm::ToolResultBlock>(last.content.front()));
+    // The tool round committed whole: user prompt, the call, its result --
+    // and nothing after it.
+    REQUIRE(h.store.messages.size() == 3);
+    const auto& call = h.store.messages[1];
+    const auto& last = h.store.messages[2];
+    REQUIRE(std::holds_alternative<llm::ToolUseBlock>(call.content.front()));
+    REQUIRE(std::holds_alternative<llm::ToolResultBlock>(last.content.front()));
+    CHECK(std::get<llm::ToolResultBlock>(last.content.front()).tool_use_id ==
+          std::get<llm::ToolUseBlock>(call.content.front()).id);
     // No root named: the session is its own.
+    REQUIRE_FALSE(gate->roots.empty());
     CHECK(gate->roots.front() == "s1");
 }
 

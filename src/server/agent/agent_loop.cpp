@@ -414,6 +414,8 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
 std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
     int round, const std::vector<RoundUsage>& turn_rounds) {
     if (config_.round_gates == nullptr) return std::nullopt;
+    // The registry hands each gate its own plugin's options.
+    static const nlohmann::json kNoOptions;
     const RoundGateRequest request{
         session_.session_id,
         session_.parent_session_id,
@@ -421,9 +423,9 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
         preset_.provider.model_name,
         round,
         turn_rounds,
-        EstimateContextTokens(),
-        preset_.max_tokens,
-        session_.run_options};
+        request_.NextRequestInputTokens(),
+        request_.NextRequestOutputCap(),
+        kNoOptions};
     return config_.round_gates->Check(request, session_.run_options);
 }
 
