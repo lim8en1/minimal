@@ -1,9 +1,12 @@
 #include "repetition_guard.hpp"
 
 #include <algorithm>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "minimal/common/config_reader.hpp"
+#include "minimal/common/fnv.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 
 namespace minimal::repetition_guard {
@@ -50,6 +53,70 @@ private:
     std::shared_ptr<common::LiveValue<RepetitionConfig>> config_;
 };
 
+// Folds `result` into `hash` with every occurrence of the call's id left out:
+// a capped result names its spill file after the id, which no two calls
+// share, so the same output would otherwise never compare equal.
+std::uint64_t HashResult(std::string_view result, std::string_view id, std::uint64_t hash) {
+    if (id.empty()) return common::Fnv1a64(result, hash);
+    std::size_t from = 0;
+    for (std::size_t at = result.find(id); at != std::string_view::npos;
+         at = result.find(id, from)) {
+        hash = common::Fnv1a64(result.substr(from, at - from), hash);
+        from = at + id.size();
+    }
+    return common::Fnv1a64(result.substr(from), hash);
+}
+
+// The tool names of a round, each once, in call order: what the reason shows.
+std::string NamesOf(std::span<const agent::RoundCall> calls) {
+    std::vector<std::string_view> names;
+    for (const auto& call : calls) {
+        if (std::find(names.begin(), names.end(), call.name) == names.end()) {
+            names.push_back(call.name);
+        }
+    }
+    std::string out;
+    for (const auto name : names) {
+        if (!out.empty()) out += ", ";
+        out += name;
+    }
+    return out;
+}
+
+class RoundRepetitionGuard final : public agent::RoundGuard {
+public:
+    explicit RoundRepetitionGuard(const RepetitionConfig& config) : detector_(config) {}
+
+    std::optional<agent::RoundStop> OnRound(std::span<const agent::RoundCall> calls) override {
+        const auto rounds = detector_.Feed(calls);
+        if (!rounds) return std::nullopt;
+        const bool one = calls.size() == 1;
+        const char* got =
+            AllFailed(calls) ? (one ? "error" : "errors") : (one ? "result" : "results");
+        return agent::RoundStop{"the model made the same " + std::string(one ? "call" : "calls") +
+                                " (" + NamesOf(calls) + ") " + std::to_string(*rounds) +
+                                " rounds in a row and got the same " + got +
+                                " each time (plugins.d/repetition-guard.json)"};
+    }
+
+private:
+    RoundRepetitionDetector detector_;
+};
+
+class RoundRepetitionGuardFactory final : public agent::RoundGuardFactory {
+public:
+    explicit RoundRepetitionGuardFactory(
+        std::shared_ptr<common::LiveValue<RepetitionConfig>> config)
+        : config_(std::move(config)) {}
+
+    std::unique_ptr<agent::RoundGuard> Begin(const agent::RoundGuardTurn&) override {
+        return std::make_unique<RoundRepetitionGuard>(*config_->Get());
+    }
+
+private:
+    std::shared_ptr<common::LiveValue<RepetitionConfig>> config_;
+};
+
 }  // namespace
 
 RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
@@ -64,6 +131,14 @@ RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
                                   config::ApplyPolicy::kLive});
     reader.Describe("max_period_bytes", {"The longest repeated block looked for.",
                                          config::ApplyPolicy::kLive});
+    reader.Describe("min_repeated_rounds",
+                    {"Tool rounds in a row making the same calls with the same results before "
+                     "the turn is stopped. Applies from the next turn.",
+                     config::ApplyPolicy::kLive});
+    reader.Describe("min_repeated_failed_rounds",
+                    {"The same, for rounds whose every result is an error (the same error each "
+                     "time). Applies from the next turn.",
+                     config::ApplyPolicy::kLive});
     out.min_repeats = static_cast<std::size_t>(
         reader.Int("min_repeats", static_cast<std::int64_t>(out.min_repeats),
                    static_cast<std::int64_t>(kMinRepeatsFloor)));
@@ -72,6 +147,12 @@ RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
     out.max_period_bytes = static_cast<std::size_t>(
         reader.Int("max_period_bytes", static_cast<std::int64_t>(out.max_period_bytes), 1,
                    static_cast<std::int64_t>(kMaxPeriodCeiling)));
+    out.min_repeated_rounds = static_cast<std::size_t>(
+        reader.Int("min_repeated_rounds", static_cast<std::int64_t>(out.min_repeated_rounds),
+                   static_cast<std::int64_t>(kMinRepeatsFloor)));
+    out.min_repeated_failed_rounds = static_cast<std::size_t>(reader.Int(
+        "min_repeated_failed_rounds", static_cast<std::int64_t>(out.min_repeated_failed_rounds),
+        static_cast<std::int64_t>(kMinRepeatsFloor)));
     reader.Finish();
     return out;
 }
@@ -112,9 +193,50 @@ void TrimRepeatingTail(std::string& text, std::size_t period) {
     }
 }
 
+bool AllFailed(std::span<const agent::RoundCall> calls) {
+    return !calls.empty() &&
+           std::all_of(calls.begin(), calls.end(),
+                       [](const agent::RoundCall& call) { return call.is_error; });
+}
+
+std::optional<std::size_t> RoundRepetitionDetector::Feed(std::span<const agent::RoundCall> calls) {
+    // One hash per call, sorted: parallel calls may come back in any order,
+    // and the same set is the same round. Replace, not throw, on invalid
+    // UTF-8: a tool input the model wrote is not guaranteed to be clean.
+    std::vector<std::uint64_t> hashes;
+    hashes.reserve(calls.size());
+    for (const auto& call : calls) {
+        std::uint64_t hash = common::Fnv1a64(call.name);
+        hash = common::Fnv1a64(std::string_view("\0", 1), hash);
+        hash = common::Fnv1a64(
+            call.input.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), hash);
+        hash = common::Fnv1a64(call.is_error ? std::string_view("\1E", 2)
+                                             : std::string_view("\1R", 2),
+                               hash);
+        hashes.push_back(HashResult(call.result, call.id, hash));
+    }
+    std::sort(hashes.begin(), hashes.end());
+    std::uint64_t round = common::kFnv1a64OffsetBasis;
+    for (const std::uint64_t hash : hashes) {
+        round = common::Fnv1a64(
+            std::string_view(reinterpret_cast<const char*>(&hash), sizeof hash), round);
+    }
+    run_ = last_ == round ? run_ + 1 : 1;
+    last_ = round;
+    const std::size_t threshold =
+        AllFailed(calls) ? config_.min_repeated_failed_rounds : config_.min_repeated_rounds;
+    if (run_ < threshold) return std::nullopt;
+    return run_;
+}
+
 std::shared_ptr<agent::StreamGuardFactory> MakeRepetitionGuardFactory(
     std::shared_ptr<common::LiveValue<RepetitionConfig>> config) {
     return std::make_shared<RepetitionGuardFactory>(std::move(config));
+}
+
+std::shared_ptr<agent::RoundGuardFactory> MakeRoundRepetitionGuardFactory(
+    std::shared_ptr<common::LiveValue<RepetitionConfig>> config) {
+    return std::make_shared<RoundRepetitionGuardFactory>(std::move(config));
 }
 
 }  // namespace minimal::repetition_guard

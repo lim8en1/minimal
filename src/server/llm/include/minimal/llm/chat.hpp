@@ -50,9 +50,11 @@ enum class StopReason {
     // produced by a provider.
     Rejected,
     // A plugin stopped the turn: a stream guard cut the response off
-    // mid-stream (agent/stream_guard.hpp; a model stuck repeating itself), or
-    // a round gate refused the next request (agent/round_gate.hpp; a budget
-    // reached). Never produced by a provider.
+    // mid-stream (agent/stream_guard.hpp; a model stuck repeating itself), a
+    // round guard stopped it between tool rounds (agent/round_guard.hpp; the
+    // same calls getting the same results), or a round gate refused the next
+    // request (agent/round_gate.hpp; a budget reached). Never produced by a
+    // provider.
     Guarded,
     Unknown,
 };

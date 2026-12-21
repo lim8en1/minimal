@@ -280,6 +280,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     if (loop_config.turn_gates == nullptr) loop_config.turn_gates = registries_.turn_gates;
     if (loop_config.stream_guards == nullptr) loop_config.stream_guards = registries_.stream_guards;
     if (loop_config.round_gates == nullptr) loop_config.round_gates = registries_.round_gates;
+    if (loop_config.round_guards == nullptr) loop_config.round_guards = registries_.round_guards;
 
     auto provider = resolver_.Acquire(preset);
 
