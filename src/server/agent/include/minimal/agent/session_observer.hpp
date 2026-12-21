@@ -55,9 +55,10 @@ struct TurnSummary {
     // occupancy-shaped count). Rounds whose usage was estimated (unreported)
     // contribute nothing to the sum.
     llm::Usage turn_usage;
-    // False when ANY round of the turn went unreported (estimated): the sum
-    // above is then a lower bound, and a pricing observer must treat the turn
-    // as unpriced rather than bill a partial count as if it were whole.
+    // False when the sum above is a lower bound: ANY round of the turn went
+    // unreported (estimated), or the turn FAILED -- its billed rounds are
+    // still summed, but the request that failed may have billed as well. A
+    // pricing observer may price the sum, but must not present it as whole.
     bool turn_usage_fully_reported = true;
     // The structured result a tool finished the turn with
     // (tools::ToolResult::turn_result); nullopt when none did.

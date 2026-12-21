@@ -14,8 +14,9 @@
 namespace minimal::cost_tracker {
 namespace {
 
-// "$X" when every turn of the row was priced; ">= $X" when the priced turns
-// sum to something but others could not be priced (the total is a floor);
+// "$X" when every turn of the row was priced in full; ">= $X" when the priced
+// turns sum to something but others could not be priced, or were priced from
+// a partial count (the total is a floor);
 // "?" when nothing at all was priced. A missing price is never "$0.0000" --
 // the cost_view status segment's "cost?" rule, same honesty, table shape.
 std::string CostCell(double cost, bool known) {
@@ -156,6 +157,9 @@ std::string FormatAllSessions(const std::vector<std::string>& session_ids, CostS
         if (row.totals.unpriced_turns > 0) {
             out << "  [" << row.totals.unpriced_turns << " turn(s) unpriced]";
         }
+        if (row.totals.partial_turns > 0) {
+            out << "  [" << row.totals.partial_turns << " turn(s) partly reported]";
+        }
         out << '\n';
     }
     return out.str();
@@ -224,6 +228,11 @@ std::string FormatSessionTotals(const SessionTotals& totals) {
         report << "  (" << totals.unpriced_turns
                << " turn(s) unpriced -- prices refresh at server start; refresh now with "
                   "minimal plugin call cost-tracker refresh_rates)";
+    }
+    if (totals.partial_turns > 0) {
+        report << "  (" << totals.partial_turns
+               << " turn(s) partly reported -- a failed turn or a round the backend gave no "
+                  "usage for; their reported rounds are priced, so the total is a floor)";
     }
     report << '\n';
     return report.str();

@@ -102,6 +102,12 @@ SessionTotals Aggregate(const std::string& session_id, const std::string& parent
             continue;
         }
         totals.cost += CostFor(*rate, turn.usage);
+        if (turn.usage.usage_partial) {
+            // Real dollars, but not all of them: counted, and the total says
+            // it is a floor.
+            ++totals.partial_turns;
+            totals.cost_known = false;
+        }
     }
 
     SessionTotals result;
@@ -113,6 +119,7 @@ SessionTotals Aggregate(const std::string& session_id, const std::string& parent
         if (!totals.cost_known) result.total_cost_known = false;
         result.total_turns += totals.turns;
         result.unpriced_turns += totals.unpriced_turns;
+        result.partial_turns += totals.partial_turns;
         result.models.push_back(std::move(totals));
     }
     // std::map iteration is already model-sorted; keep that visible.

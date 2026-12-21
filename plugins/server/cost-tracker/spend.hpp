@@ -19,7 +19,8 @@
 //
 // HONESTY. Each bucket is an Aggregate() over its turns -- the same function
 // /cost uses -- so an unpriced turn (no rate, or unreported usage) is counted
-// and flags the bucket's cost unknown, never priced as zero. An EMPTY bucket
+// and flags the bucket's cost unknown, never priced as zero; a partly
+// reported turn is priced and makes the bucket's cost a floor. An EMPTY bucket
 // is a real zero: no turn happened in it.
 
 #include <chrono>

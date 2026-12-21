@@ -83,6 +83,17 @@ public:
     // body is shared with RunTurn(seed); only the seed differs.
     TurnResult RunTurn();
 
+    // What a turn that THREW had already billed, handed over once (the next
+    // call returns an empty result). RunTurn's own result dies in the unwind,
+    // but every round it summed was a real, billed request -- dropping them
+    // recorded a 4,000-round failed turn as $0. Only the billing fields
+    // survive (model, provider_calls, turn_usage, the tools it ran); the rest
+    // stays default, so a failed turn still reads as a failure
+    // (StopReason::Unknown, no steering sweep). turn_usage_fully_reported is
+    // false: the request that failed may have billed as well, so the sum is
+    // a lower bound.
+    TurnResult TakeFailedTurn();
+
     // A bare push onto the injection queue, flushed at a turn boundary rather
     // than injected out-of-band: landing a user message between a tool_use
     // and its tool_result is a hard 400 on both wire formats. Unrelated to
@@ -271,6 +282,11 @@ private:
     // lowered when the turn loop exits. The reader thread's SubmitTurn polls
     // it mid-turn, hence the atomic.
     std::atomic<bool> turn_open_to_steering_{false};
+    // TakeFailedTurn()'s hand-over slot. Worker-thread only, like RunTurn.
+    TurnResult failed_turn_;
+    // RunTurnLoop through the failed-turn capture: a throw stores `result`'s
+    // billing fields in failed_turn_ and rethrows.
+    void RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first);
     LoopConfig config_;
     SessionContext session_;
     std::function<bool()> is_cancelled_;

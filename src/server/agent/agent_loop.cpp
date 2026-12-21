@@ -278,6 +278,7 @@ struct SteeringCloser {
 
 TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
     TurnResult result;
+    failed_turn_ = TurnResult{};  // an untaken one is a previous turn's, not this one's
     SteeringCloser steering_closer{turn_open_to_steering_};
     compaction_.BeginTurn();
     // A stale open flag from a turn that exited via exception (RunTurnLoop's
@@ -302,13 +303,14 @@ TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
     // that window queues on the work queue instead (Session's SubmitTurn
     // polls OpenToSteering), and runs its own turn.
     turn_open_to_steering_.store(true, std::memory_order_release);
-    RunTurnLoop(result, /*flush_first=*/false);
+    RunTurnLoopKeepingBilling(result, /*flush_first=*/false);
     turn_open_to_steering_.store(false, std::memory_order_release);
     return result;
 }
 
 TurnResult AgentLoop::RunTurn() {
     TurnResult result;
+    failed_turn_ = TurnResult{};
     SteeringCloser steering_closer{turn_open_to_steering_};
     compaction_.BeginTurn();
     turn_open_to_steering_.store(false, std::memory_order_release);
@@ -316,10 +318,27 @@ TurnResult AgentLoop::RunTurn() {
     // turn, flushed at the top of the loop body. Steering opens only after
     // that flush (RunTurnLoop), so a submission can never precede the content
     // this turn exists to answer.
-    RunTurnLoop(result, /*flush_first=*/true);
+    RunTurnLoopKeepingBilling(result, /*flush_first=*/true);
     turn_open_to_steering_.store(false, std::memory_order_release);
     return result;
 }
+
+void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) {
+    try {
+        RunTurnLoop(result, flush_first);
+    } catch (...) {
+        TurnResult billed;
+        billed.model = result.model;
+        billed.provider_calls = result.provider_calls;
+        billed.turn_usage = result.turn_usage;
+        billed.turn_usage_fully_reported = false;
+        billed.tool_names_invoked = std::move(result.tool_names_invoked);
+        failed_turn_ = std::move(billed);
+        throw;
+    }
+}
+
+TurnResult AgentLoop::TakeFailedTurn() { return std::exchange(failed_turn_, TurnResult{}); }
 
 // One provider request with the loop's retry policy: a context-overflow refusal
 // compacts and resends once (without spending a retry); other retryable errors back

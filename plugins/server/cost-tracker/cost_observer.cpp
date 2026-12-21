@@ -19,19 +19,17 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
     record.usage.output_tokens = summary.turn_usage.output_tokens;
     record.usage.cache_read_tokens = summary.turn_usage.cache_read_input_tokens;
     record.usage.cache_write_tokens = summary.turn_usage.cache_creation_input_tokens;
+    // Priced whenever any round reported: those rounds were billed, and a
+    // 500-round turn is not unknown because one round fell into the
+    // zero-usage proxy gap (or because the turn failed after billing). A sum
+    // that is not the whole turn is flagged partial -- the total becomes a
+    // floor (">= $X"), never an exact figure. Only an all-zero turn stays
+    // unpriced: its size is genuinely unknown.
     record.usage.usage_reported =
-        // A turn with ANY unreported round (the zero-usage proxy gap's
-        // bytes/4 fallback) prices as unreported even though its other
-        // rounds reported: the sum is a lower bound, and billing a partial
-        // count as whole would understate silently. The estimate exists to
-        // arm the compaction trigger, nothing else -- the honesty rule
-        // ("unknown", never a fabricated $0 or a fabricated $X) applies to
-        // the whole turn, not per round.
-        summary.turn_usage_fully_reported &&
-        (summary.turn_usage.input_tokens > 0 ||
-         summary.turn_usage.output_tokens > 0 ||
-         summary.turn_usage.cache_read_input_tokens > 0 ||
-         summary.turn_usage.cache_creation_input_tokens > 0);
+        summary.turn_usage.input_tokens > 0 || summary.turn_usage.output_tokens > 0 ||
+        summary.turn_usage.cache_read_input_tokens > 0 ||
+        summary.turn_usage.cache_creation_input_tokens > 0;
+    record.usage.usage_partial = !summary.turn_usage_fully_reported;
     record.first_seq = summary.first_seq;
     record.last_seq = summary.last_seq;
     try {

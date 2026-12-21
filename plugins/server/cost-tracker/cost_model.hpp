@@ -31,6 +31,11 @@
 // (a known harness gap, ARCHITECTURE.md "Deferred"). A turn whose usage sums
 // to zero is recorded with usage_reported = false and contributes "unknown",
 // never $0.00: a missing price is not a price of zero.
+//
+// LOWER BOUNDS. A turn whose sum is real but incomplete -- some rounds
+// reported and some did not, or the turn failed after billing rounds -- is
+// PRICED (the dollars were spent) and flagged usage_partial: it adds to the
+// cost, and the total becomes a floor (">= $X"), not an exact figure.
 
 #include <cstdint>
 #include <functional>
@@ -81,6 +86,9 @@ struct UsageRecord {
     // False when the backend reported all zeros: the turn happened but its
     // size is unknown, so it is EXCLUDED from cost and surfaced separately.
     bool usage_reported = true;
+    // True when the counts above are a lower bound (an unreported round, or a
+    // failed turn): priced, but the total it lands in is a floor.
+    bool usage_partial = false;
 };
 
 struct TurnRecord {
@@ -105,8 +113,11 @@ struct ModelTotals {
     // rate for the model id. Cost covers only the priced turns; this counter
     // is what keeps the report honest about the rest.
     int unpriced_turns = 0;
+    // Turns priced from a lower-bound count (UsageRecord::usage_partial):
+    // included in cost, which is then a floor.
+    int partial_turns = 0;
     double cost = 0.0;
-    bool cost_known = true;  // false when unpriced_turns > 0
+    bool cost_known = true;  // false when unpriced_turns or partial_turns > 0
 };
 
 struct SessionTotals {
@@ -117,6 +128,7 @@ struct SessionTotals {
     bool total_cost_known = true;
     int total_turns = 0;
     int unpriced_turns = 0;
+    int partial_turns = 0;
 };
 
 double CostFor(const Rate& rate, const UsageRecord& usage);

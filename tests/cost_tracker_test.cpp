@@ -571,12 +571,13 @@ TEST_CASE("the observer prices the whole turn, not the last round", "[cost_track
     CHECK(history.turns[0].usage.usage_reported);
 }
 
-TEST_CASE("a turn with any unreported round prices as unreported", "[cost_tracker][invariant]") {
+TEST_CASE("a turn with any unreported round prices its reported rounds as a floor",
+          "[cost_tracker][invariant]") {
     // The zero-usage fallback mirrors its bytes/4 estimate into the usage
     // fields so the status bar can render; an estimated ROUND makes the
-    // turn's summed count a lower bound. Billing the reported rounds as if
-    // they were whole would understate silently -- the whole turn goes
-    // unpriced instead.
+    // turn's summed count a lower bound. The reported rounds were billed: a
+    // 500-round turn is not "unknown" because one round fell into the gap.
+    // Priced, flagged partial, and the total says it is a floor.
     Harness harness;
     CostSessionObserver observer(harness.store, harness.in_flight);
 
@@ -585,19 +586,86 @@ TEST_CASE("a turn with any unreported round prices as unreported", "[cost_tracke
 
     agent::TurnSummary partial;
     partial.model = "gpt-4o";
-    partial.turn_usage = llm::Usage{1234, 0, 0, 0};  // only the reported rounds' sum
+    partial.turn_usage = llm::Usage{1'000'000, 0, 0, 0};  // only the reported rounds' sum
     partial.turn_usage_fully_reported = false;
     observer.OnTurnCompleted(info, partial);
 
     const auto history = harness.store.Load("s1");
     REQUIRE(history.turns.size() == 1);
-    CHECK(!history.turns[0].usage.usage_reported);
+    CHECK(history.turns[0].usage.usage_reported);
+    CHECK(history.turns[0].usage.usage_partial);
     const auto totals = Aggregate("s1", "", history.turns, [](const std::string&) {
         return std::optional<Rate>{Rate{2.0, 8.0}};
     });
-    CHECK(totals.models[0].unpriced_turns == 1);
-    CHECK(totals.models[0].cost == 0.0);
+    CHECK(totals.models[0].partial_turns == 1);
+    CHECK(totals.models[0].unpriced_turns == 0);
+    CHECK(totals.models[0].cost == 2.0);
     CHECK(!totals.models[0].cost_known);
+    CHECK(totals.total_cost == 2.0);
+    CHECK(!totals.total_cost_known);
+    CHECK(totals.partial_turns == 1);
+    CHECK(FormatSessionTotals(totals).find(">= $2.0000") != std::string::npos);
+}
+
+TEST_CASE("a failed turn's billed rounds price as a floor; a first-request failure stays unknown",
+          "[cost_tracker][invariant]") {
+    // The shape Session reports after a turn threw (AgentLoop::TakeFailedTurn):
+    // the rounds it billed, never claimed whole. A quota refusal after 3,991
+    // rounds once recorded {"model":"","in":0,...} -- $0 for ~$63 of spend.
+    Harness harness;
+    CostSessionObserver observer(harness.store, harness.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "s1";
+
+    agent::TurnSummary failed;
+    failed.model = "gpt-4o";
+    failed.stop_reason = llm::StopReason::Unknown;
+    failed.turn_usage = llm::Usage{2'000'000, 500'000, 0, 0};
+    failed.turn_usage_fully_reported = false;
+    observer.OnTurnCompleted(info, failed);
+
+    agent::TurnSummary failed_first;  // failed before any response: nothing billed that we know of
+    failed_first.model = "gpt-4o";
+    failed_first.turn_usage_fully_reported = false;
+    observer.OnTurnCompleted(info, failed_first);
+
+    const auto history = harness.store.Load("s1");
+    REQUIRE(history.turns.size() == 2);
+    CHECK(history.turns[0].model == "gpt-4o");
+    CHECK(history.turns[0].usage.usage_reported);
+    CHECK(history.turns[0].usage.usage_partial);
+    CHECK_FALSE(history.turns[1].usage.usage_reported);
+    const auto totals = Aggregate("s1", "", history.turns, [](const std::string&) {
+        return std::optional<Rate>{Rate{2.0, 8.0}};
+    });
+    CHECK(totals.total_cost == 2.0 * 2 + 8.0 * 0.5);
+    CHECK(!totals.total_cost_known);
+    CHECK(totals.partial_turns == 1);
+    CHECK(totals.unpriced_turns == 1);
+    CHECK(totals.total_turns == 2);
+}
+
+TEST_CASE("the store round-trips the partial flag; older blobs decode as whole",
+          "[cost_tracker]") {
+    Harness harness;
+    TurnRecord partial = Turn("m1", 10, 5);
+    partial.usage.usage_partial = true;
+    harness.store.AppendTurn("s1", "", "", partial);
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 10, 5));
+    auto history = harness.store.Load("s1");
+    REQUIRE(history.turns.size() == 2);
+    CHECK(history.turns[0].usage.usage_partial);
+    CHECK_FALSE(history.turns[1].usage.usage_partial);
+
+    // A turn written before the flag existed carries no "partial" key.
+    const nlohmann::json old_blob = {
+        {"turns", nlohmann::json::array({{{"model", "m1"}, {"in", 10}, {"out", 5},
+                                          {"reported", true}}})}};
+    harness.storage.Set("cost-tracker", "sessions/old", old_blob.dump());
+    history = harness.store.Load("old");
+    REQUIRE(history.turns.size() == 1);
+    CHECK(history.turns[0].usage.usage_reported);
+    CHECK_FALSE(history.turns[0].usage.usage_partial);
 }
 
 TEST_CASE("turn records carry transcript seq bounds; old blobs decode with the sentinel",
@@ -843,6 +911,19 @@ TEST_CASE("the /cost table sizes columns to content and never fakes a price",
     CHECK(partial_text.find(">= $6.0000") != std::string::npos);
     CHECK(partial_text.find("$0.0000") == std::string::npos);
 
+    // Priced from a lower-bound count (a failed turn): a floor too, with its
+    // own note -- a price refresh cannot fix it, so the unpriced note's
+    // advice would mislead.
+    SessionTotals lower_bound = one_model;
+    lower_bound.models.front().cost_known = false;
+    lower_bound.models.front().partial_turns = 1;
+    lower_bound.total_cost_known = false;
+    lower_bound.partial_turns = 1;
+    const auto lower_text = FormatSessionTotals(lower_bound);
+    CHECK(lower_text.find(">= $") != std::string::npos);
+    CHECK(lower_text.find("1 turn(s) partly reported") != std::string::npos);
+    CHECK(lower_text.find("refresh_rates") == std::string::npos);
+
     // An all-zero cache column is noise (OpenAI-shaped backends): dropped.
     CHECK(text.find("cache r/w") == std::string::npos);
     // Present again as soon as any cache tokens exist.
@@ -1005,7 +1086,7 @@ TEST_CASE("an estimated round is recorded as existing but never as tokens",
           "[cost_tracker][invariant]") {
     // The bytes/4 fallback fabricates counts; the provisional total must not
     // price them. It must also not silently pretend the round was fine: the
-    // session's live rows go unreported, which is what renders "cost?".
+    // session's live rows go partial, which is what renders ">= $X".
     InFlightUsage in_flight;
 
     agent::RoundUsage reported;
@@ -1022,7 +1103,10 @@ TEST_CASE("an estimated round is recorded as existing but never as tokens",
     const auto records = in_flight.Records("s1");
     REQUIRE(records.size() == 1);
     CHECK(records[0].usage.input_tokens == 100);
-    CHECK(!records[0].usage.usage_reported);
+    // The reported round prices; the estimated one makes the live total a
+    // floor (">= $X"), never a figure claimed whole.
+    CHECK(records[0].usage.usage_reported);
+    CHECK(records[0].usage.usage_partial);
 }
 
 TEST_CASE("the observer feeds rounds live and retires them at turn end",

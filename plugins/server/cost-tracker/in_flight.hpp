@@ -33,10 +33,9 @@ class InFlightUsage {
 public:
     // Adds one provider round to the session's provisional total. An
     // estimated round (the zero-usage proxy gap) contributes NO tokens but
-    // marks the session's provisional sum not-fully-reported -- the same
-    // honesty rule the turn record applies, so a live total with an
-    // unreported round in it renders "cost?", never a partial figure
-    // dressed up as whole.
+    // marks the session's provisional sum partial -- the same rule the turn
+    // record applies, so a live total with an unreported round in it renders
+    // as a floor (">= $X"), never a partial figure dressed up as whole.
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
     // Drops the session's provisional total. Called on turn completion (the
@@ -45,7 +44,7 @@ public:
 
     // The session's provisional rounds as synthetic TurnRecords, ready to
     // merge into Aggregate()'s input. Model-keyed: a mid-turn /model switch
-    // keeps each round priced at its own rate. usage_reported follows the
+    // keeps each round priced at its own rate. usage_partial follows the
     // fully-reported rule above; seq bounds carry the -1 sentinel (this
     // state is never stored, so the rewind classifier never sees it).
     std::vector<TurnRecord> Records(const std::string& session_id) const;
