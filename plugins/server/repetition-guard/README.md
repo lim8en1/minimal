@@ -31,8 +31,8 @@ its signature and is not replayed to the model.
 
 | Field | Default | Notes |
 | --- | --- | --- |
-| `min_repeats` | `8` | how many cycles of one block before the response is cut off (at least 2) |
-| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles. This keeps a short rule like `========` or a small refrain from tripping it |
+| `min_repeats` | `8` | how many cycles of one block before the response is cut off (2 to 32) |
+| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles (at most 65536). This keeps a short rule like `========` or a small refrain from tripping it |
 | `max_period_bytes` | `1024` | the longest repeated block looked for (at most 16384) |
 | `min_repeated_rounds` | `10` | how many tool rounds in a row making the same calls with the same results stop the turn (at least 2) |
 | `min_repeated_failed_rounds` | `4` | the same, for rounds in which every result is an error, and the same error each time (at least 2) |
@@ -48,6 +48,11 @@ output. The round thresholds a reconfigure sets apply from the next turn.
 Polling that sees any change in its output never trips it, and neither does a
 loop whose results differ each time (a timestamp in the output, say); `steps`
 still bounds that.
+
+A response's text blocks are watched as one stream, but the cut rewrites only
+the newest block. If a loop started in an earlier text block (one before a tool
+call in the same response), the cycles in that block stay in the stored
+message.
 
 ## Degrade
 

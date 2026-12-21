@@ -28,21 +28,41 @@ namespace {
 
 // A response a stream guard cut off: it ends the turn as Guarded, and the
 // guard's trim rewrites the block it tripped in -- the newest block of that
-// channel, since the request was aborted the moment it tripped.
-void ApplyStreamStop(llm::ChatResponse& response, const StreamGuardSet::Stop& stop) {
+// channel, since the request was aborted the moment it tripped. The trim is
+// plugin code under the same fail-open contract as OnDelta: it edits a copy,
+// and a throw keeps the block as streamed (still Guarded).
+void ApplyStreamStop(llm::ChatResponse& response, const StreamGuardSet::Stop& stop,
+                     const common::Logger& logger, const std::string& session_id) {
     response.stop_reason = llm::StopReason::Guarded;
     if (!stop.stop.trim) return;
+    const auto trimmed = [&](std::string& text) {
+        std::string copy = text;
+        try {
+            stop.stop.trim(copy);
+        } catch (const std::exception& error) {
+            logger.warn("session {}: stream guard '{}' trim threw: {}; keeping the block as "
+                        "streamed",
+                        session_id, stop.plugin, error.what());
+            return false;
+        } catch (...) {
+            logger.warn("session {}: stream guard '{}' trim threw; keeping the block as streamed",
+                        session_id, stop.plugin);
+            return false;
+        }
+        if (copy == text) return false;
+        text = std::move(copy);
+        return true;
+    };
     for (auto it = response.content.rbegin(); it != response.content.rend(); ++it) {
         if (stop.channel == StreamChannel::kText) {
             if (auto* text = std::get_if<llm::TextBlock>(&*it)) {
-                stop.stop.trim(text->text);
+                trimmed(text->text);
                 return;
             }
         } else if (auto* thinking = std::get_if<llm::ThinkingBlock>(&*it)) {
-            stop.stop.trim(thinking->text);
             // The signature covered the text as streamed: an edited block
             // replayed with it would be refused, so it is not replayed.
-            thinking->signature.reset();
+            if (trimmed(thinking->text)) thinking->signature.reset();
             return;
         }
     }
@@ -413,7 +433,7 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
             got_response = true;
             if (stopped) {
                 // Not a retry: the same request goes wrong the same way.
-                ApplyStreamStop(response, *stopped);
+                ApplyStreamStop(response, *stopped, session_.logger, session_.session_id);
                 result.guard_stop = "'" + stopped->plugin + "': " + stopped->stop.reason;
                 session_.logger.warn("session {}: response cut off by stream guard {}",
                                      session_.session_id, *result.guard_stop);
@@ -598,13 +618,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         if (!streamed) break;
         llm::ChatResponse response = std::move(*streamed);
         // Flagged once the last round has answered: a last round that was
-        // cancelled or failed ends for THAT reason, not "hit the ceiling"
-        // (a headless cancel exited 2, truncated, instead of 4). The last
-        // round of a preset that answers through a tool counts too: the
-        // notice asked it to submit what it has, so a result submitted here
-        // may be partial, and its caller must be able to tell it from one
-        // submitted with budget to spare.
-        if (last_round && response.stop_reason != llm::StopReason::Cancelled) {
+        // cancelled, failed or cut off by a stream guard ends for THAT
+        // reason, not "hit the ceiling" (a headless cancel exited 2,
+        // truncated, instead of 4). The last round of a preset that answers
+        // through a tool counts too: the notice asked it to submit what it
+        // has, so a result submitted here may be partial, and its caller must
+        // be able to tell it from one submitted with budget to spare.
+        if (last_round && response.stop_reason != llm::StopReason::Cancelled &&
+            response.stop_reason != llm::StopReason::Guarded) {
             result.hit_max_turns = true;
         }
 
