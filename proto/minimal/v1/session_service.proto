@@ -565,6 +565,17 @@ message PromptResolvedEvent {
 
 message NoticeEvent {
   string message = 1;
+  // Set when the notice announces a provider retry: the request failed
+  // retryably, and another attempt starts after delay_ms. Whatever the failed
+  // attempt streamed since its message_start is superseded by that attempt.
+  ProviderRetry retry = 2;
+}
+
+message ProviderRetry {
+  ErrorEvent error = 1;
+  int32 attempt = 2;      // 1-based: this is retry `attempt` of `max_retries`
+  int32 max_retries = 3;
+  int64 delay_ms = 4;
 }
 
 message ServerEvent {

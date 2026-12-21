@@ -237,6 +237,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.project_root = stored->project_root;
     params.run_mode_override = request.run_mode;
     params.resume = true;
+    // Not the preset this resume may name: a turn under the one the session
+    // last ran continues its task, a turn under another starts one.
+    params.last_turn_preset = stored->agent_preset;
     ApplyDeploymentSettings(context, params);
     SelectAdvisor(context, params);
     // A model named on THIS request outranks the stored one; with none, the

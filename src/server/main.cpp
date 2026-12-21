@@ -834,6 +834,9 @@ static int RunServer(int argc, char** argv) {
     loop_config.max_tool_result_window_percent = settings.tools.max_result_window_percent;
     loop_config.max_tool_display_bytes = settings.tools.max_display_bytes;
     loop_config.estimate_zero_usage = settings.memory.estimate_zero_usage;
+    loop_config.max_retries = settings.provider_retry.max_retries;
+    loop_config.retry_base_delay = std::chrono::milliseconds(settings.provider_retry.base_delay_ms);
+    loop_config.retry_max_delay = std::chrono::milliseconds(settings.provider_retry.max_delay_ms);
     loop_config.hooks = &hook_dispatcher;
 
     // S4: resolve memory.compaction_strategy ONCE here and copy the whole

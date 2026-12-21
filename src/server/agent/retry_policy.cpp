@@ -10,31 +10,38 @@
 
 namespace minimal::agent {
 
-bool RetryPolicy::SleepForBackoff(int attempt,
-                                  std::optional<std::chrono::milliseconds> retry_after) {
-    if (base_delay_.count() <= 0 && !retry_after) return !Cancelled();
-
-    // Exponential with EQUAL jitter: half the ceiling fixed, half random.
-    // Jitter matters even for one local user -- several sessions that failed
-    // against the same backend would otherwise retry in lockstep forever -- but
-    // full jitter (drawing from [0, ceiling]) can legally return zero, which
-    // makes "the retry waited" unassertable in a single run and leaves a real
-    // 429 answered immediately every so often. Half the ceiling is the floor.
-    // `attempt` tracks retries for a configured max_retries that could exceed
-    // 31; shifting that far is UB. Anything past 2^30 ms is already far beyond
-    // retry_max_delay, so the min() below clamps it regardless.
-    const auto ceiling =
-        std::min(base_delay_ * (1 << std::min(attempt, 30)), max_delay_);
-    const std::int64_t half = ceiling.count() / 2;
-    std::uniform_int_distribution<std::int64_t> pick(0, ceiling.count() - half);
-    std::chrono::milliseconds delay{half + pick(jitter_)};
+std::chrono::milliseconds RetryPolicy::BackoffDelay(
+    int attempt, std::optional<std::chrono::milliseconds> retry_after) {
+    std::chrono::milliseconds delay{0};
+    if (base_delay_.count() > 0) {
+        // Exponential with EQUAL jitter: half the ceiling fixed, half random.
+        // Jitter matters even for one local user -- several sessions that
+        // failed against the same backend would otherwise retry in lockstep
+        // forever -- but full jitter (drawing from [0, ceiling]) can legally
+        // return zero, which makes "the retry waited" unassertable in a
+        // single run and leaves a real 429 answered immediately every so
+        // often. Half the ceiling is the floor.
+        //
+        // Doubled step by step and saturated at max_delay: both delays are
+        // configurable (settings.json provider_retry), so base << attempt can
+        // overflow where the constants it replaced could not.
+        auto ceiling = std::min(base_delay_, max_delay_);
+        for (int i = 0; i < attempt && ceiling < max_delay_; ++i) {
+            ceiling = ceiling > max_delay_ / 2 ? max_delay_ : ceiling * 2;
+        }
+        const std::int64_t half = ceiling.count() / 2;
+        std::uniform_int_distribution<std::int64_t> pick(0, ceiling.count() - half);
+        delay = std::chrono::milliseconds{half + pick(jitter_)};
+    }
 
     // The server's own hint outranks the computed backoff: retrying a 429
     // sooner than its Retry-After converts one rate-limit event into
-    // max_retries more. The hint was parsed, carried and tested end to end --
-    // and then ignored here, the only consumer there ever was.
+    // max_retries more.
     if (retry_after && *retry_after > delay) delay = *retry_after;
+    return delay;
+}
 
+bool RetryPolicy::Wait(std::chrono::milliseconds delay) {
     // Slept in slices, polling cancellation. Sleeping the whole delay would
     // make CancelTurn wait out a backoff the user just asked to abandon --
     // the same argument that put a cancel-polling sink in the compactor.

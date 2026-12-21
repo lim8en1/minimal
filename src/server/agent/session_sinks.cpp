@@ -1,10 +1,34 @@
 #include "minimal/agent/session_sinks.hpp"
 
+#include <string>
 #include <utility>
 
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::agent {
+
+namespace {
+
+std::string CategoryLabel(llm::LlmErrorCategory category) {
+    switch (category) {
+        case llm::LlmErrorCategory::Transport: return "network";
+        case llm::LlmErrorCategory::RateLimit: return "rate limited";
+        case llm::LlmErrorCategory::ServerError: return "server error";
+        case llm::LlmErrorCategory::AuthError: return "auth error";
+        case llm::LlmErrorCategory::RequestError: return "request error";
+        case llm::LlmErrorCategory::ParseError: return "parse error";
+    }
+    return "error";
+}
+
+// Whole seconds once the wait is long enough for them to be what a reader
+// counts in; milliseconds for the short waits tests and a zero base produce.
+std::string FormatRetryDelay(std::chrono::milliseconds delay) {
+    if (delay < std::chrono::seconds(1)) return std::to_string(delay.count()) + "ms";
+    return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(delay).count()) + "s";
+}
+
+}  // namespace
 
 SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     SessionSinks out{SessionContext{deps.logger}, {}};
@@ -115,6 +139,18 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // record rides scrollback pages via the compactions table).
     context.compaction_sink = [sink = event_sink](const CompactionEvent& compaction) {
         sink(SessionEvent{compaction});
+    };
+
+    // A notice, not an error: the turn goes on, and a headless run neither
+    // fails nor exits non-zero for a retry that then succeeds.
+    context.retry_sink = [sink = event_sink](const ProviderRetry& retry) {
+        std::string message = "model request failed";
+        std::string tag = CategoryLabel(retry.category);
+        if (retry.http_status) tag += ", HTTP " + std::to_string(*retry.http_status);
+        message += " (" + tag + "): " + retry.message + " -- retry " +
+                   std::to_string(retry.attempt) + "/" + std::to_string(retry.max_retries) +
+                   " in " + FormatRetryDelay(retry.delay);
+        sink(SessionEvent{SessionNotice{std::move(message), retry}});
     };
 
     context.tool_lifecycle_sink = [sink = event_sink, observers = &deps.observers,

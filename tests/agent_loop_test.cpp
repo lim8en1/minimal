@@ -175,6 +175,7 @@ struct Harness {
     std::unique_ptr<agent::AgentLoop> loop;
     std::vector<llm::StreamEvent> seen_events;
     std::vector<agent::CompactionEvent> compaction_events;
+    std::vector<agent::ProviderRetry> retries;
     // Pushed from tool workers (parallel dispatch): guarded.
     std::mutex sink_mu;
     std::vector<agent::ToolLifecycleEvent> lifecycle_events;
@@ -251,6 +252,9 @@ struct Harness {
         };
         session.compaction_sink = [this](const agent::CompactionEvent& event) {
             compaction_events.push_back(event);
+        };
+        session.retry_sink = [this](const agent::ProviderRetry& retry) {
+            retries.push_back(retry);
         };
 
         loop = std::make_unique<agent::AgentLoop>(
@@ -885,6 +889,61 @@ TEST_CASE("retry backoff is bounded by retry_max_delay", "[agent_loop][retry]") 
     CHECK(elapsed >= 20ms);
     CHECK(elapsed < 1s);
     CHECK(h.provider.call_count() == 11);
+}
+
+TEST_CASE("each retry is announced before its wait, with why and how long",
+          "[agent_loop][retry]") {
+    // A turn stalled in backoff was silent: a headless run looked hung, and a
+    // client that had streamed the failed attempt's text could not know the
+    // next attempt would stream it again.
+    Harness h;
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RateLimit, "slow down", 429,
+                                       std::chrono::milliseconds(30)));
+    h.provider.PushResponse(TextResponse("recovered"));
+    h.Build({}, agent::LoopConfig{.max_retries = 4, .retry_base_delay = 0ms});
+
+    const auto result = h.loop->RunTurn(UserText("hi"));
+
+    CHECK(result.final_text == "recovered");
+    REQUIRE(h.retries.size() == 2);
+    CHECK(h.retries[0].attempt == 1);
+    CHECK(h.retries[0].max_retries == 4);
+    CHECK(h.retries[0].category == llm::LlmErrorCategory::ServerError);
+    CHECK(h.retries[0].message == "overloaded");
+    CHECK(h.retries[0].http_status == 529);
+    CHECK(h.retries[0].delay == 0ms);
+    CHECK(h.retries[1].attempt == 2);
+    CHECK(h.retries[1].category == llm::LlmErrorCategory::RateLimit);
+    CHECK(h.retries[1].delay == 30ms);  // the Retry-After, announced as waited
+}
+
+TEST_CASE("no retry is announced for an error that is not retried", "[agent_loop][retry]") {
+    Harness h;
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::ServerError, "500"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::ServerError, "500"));
+    h.Build({}, agent::LoopConfig{.max_retries = 1, .retry_base_delay = 0ms});
+
+    CHECK_THROWS_AS(h.loop->RunTurn(UserText("hi")), llm::LlmError);
+    CHECK(h.retries.size() == 1);  // the last failure ends the turn instead
+}
+
+TEST_CASE("backoff saturates at its ceiling instead of overflowing", "[agent_loop][retry]") {
+    // Both delays are settings now (provider_retry), so base << attempt is no
+    // longer bounded by a small constant.
+    agent::RetryPolicy policy(std::chrono::hours(24 * 365), std::chrono::hours(24 * 365 * 2),
+                              [] { return false; });
+    for (const int attempt : {0, 1, 2, 30, 62, 100}) {
+        const auto delay = policy.BackoffDelay(attempt);
+        CHECK(delay >= std::chrono::hours(24 * 365) / 2);
+        CHECK(delay <= std::chrono::hours(24 * 365 * 2));
+    }
+    agent::RetryPolicy doubling(100ms, 1000ms, [] { return false; });
+    CHECK(doubling.BackoffDelay(0) <= 100ms);
+    CHECK(doubling.BackoffDelay(3) >= 400ms);  // 800ms ceiling, half fixed
+    CHECK(doubling.BackoffDelay(3) <= 800ms);
+    CHECK(doubling.BackoffDelay(40) >= 500ms);  // capped at 1000ms
+    CHECK(doubling.BackoffDelay(40) <= 1000ms);
 }
 
 TEST_CASE("max_tokens is surfaced, not collapsed into end_turn", "[agent_loop][invariant]") {
@@ -3755,6 +3814,46 @@ TEST_CASE("a tool's turn failure ends the turn the same way, carrying the reason
     CHECK_FALSE(result.turn_result.has_value());
     REQUIRE(result.turn_failure.has_value());
     CHECK(*result.turn_failure == "the text has no grand total");
+}
+
+TEST_CASE("a result submitted on the last round is flagged as at the ceiling",
+          "[agent_loop][turn_result][subagent]") {
+    // The last round's notice asks for whatever the node has: a value
+    // submitted then may be partial, and exit 0 made it indistinguishable
+    // from one submitted with budget to spare.
+    Harness h;
+    h.AddTool("read");
+    auto& submit = h.AddTool("submit");
+    submit.set_turn_result(nlohmann::json{{"answer", 1}});
+    h.provider.PushResponse(ToolUseResponse("t0", "read"));
+    h.provider.PushResponse(ToolUseResponse("t1", "submit"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Required;
+    preset.steps = 2;
+    h.Build(preset, agent::LoopConfig{});
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    REQUIRE(result.turn_result.has_value());
+    CHECK(result.hit_max_turns);
+}
+
+TEST_CASE("a result submitted with rounds to spare is not flagged",
+          "[agent_loop][turn_result][subagent]") {
+    Harness h;
+    auto& submit = h.AddTool("submit");
+    submit.set_turn_result(nlohmann::json{{"answer", 1}});
+    h.provider.PushResponse(ToolUseResponse("t0", "submit"));
+    agent::AgentPreset preset;
+    preset.tool_choice = agent::PresetToolChoice::Required;
+    preset.steps = 2;
+    h.Build(preset, agent::LoopConfig{});
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(result.turn_result.has_value());
+    CHECK_FALSE(result.hit_max_turns);
 }
 
 TEST_CASE("an error result never finishes the turn, whatever turn_result it carries",

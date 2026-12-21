@@ -306,3 +306,27 @@ TEST_CASE("ParseSettingsConfig: context_contributors", "[settings_config][contex
     CHECK_THROWS(
         ParseSettingsConfig({{"context_contributors", {{"max_bytes_per_section", -1}}}}));
 }
+
+TEST_CASE("ParseSettingsConfig: provider_retry defaults ride out a short outage",
+          "[settings_config]") {
+    const auto config = ParseSettingsConfig(nlohmann::json::object());
+    CHECK(config.provider_retry.max_retries == 8);
+    CHECK(config.provider_retry.base_delay_ms == 1000);
+    CHECK(config.provider_retry.max_delay_ms == 60000);
+}
+
+TEST_CASE("ParseSettingsConfig: provider_retry overridable, ceiling not below base",
+          "[settings_config]") {
+    const auto config = ParseSettingsConfig(
+        {{"provider_retry", {{"max_retries", 0}, {"base_delay_ms", 0}, {"max_delay_ms", 0}}}});
+    CHECK(config.provider_retry.max_retries == 0);
+    CHECK(config.provider_retry.base_delay_ms == 0);
+    CHECK(config.provider_retry.max_delay_ms == 0);
+
+    CHECK_THROWS_WITH(
+        ParseSettingsConfig({{"provider_retry", {{"base_delay_ms", 5000}, {"max_delay_ms", 100}}}}),
+        Catch::Matchers::ContainsSubstring("max_delay_ms"));
+    CHECK_THROWS(ParseSettingsConfig({{"provider_retry", {{"max_retries", -1}}}}));
+    CHECK_THROWS(ParseSettingsConfig({{"provider_retry", {{"max_retries", 101}}}}));
+    CHECK_THROWS(ParseSettingsConfig({{"provider_retry", {{"retries", 3}}}}));
+}

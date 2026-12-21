@@ -13,7 +13,12 @@ jq -n --arg t "$text" '{text: $t}' \
 stdout is the result, one JSON line. Exit codes: 0 result · 7 the node
 refused, reason on stderr (do not retry unchanged) · 65 input not JSON or
 fails `input_schema` · 6 no result (preset lacks `tool_choice: required`) ·
-2 turn ceiling · 3 model error · 69 no server.
+2 turn ceiling (a result on stdout was submitted on the last round: maybe
+partial) · 3 model error · 69 no server.
+
+After 2 or 3, `minimal --resume "$id" -p "continue" --output-format result`
+gives the node another `steps` budget on the same task; a follow-up is not
+checked against `input_schema`.
 
 **Preset** (`agents/<name>.md`; see `examples/agents/node-extract.md`):
 

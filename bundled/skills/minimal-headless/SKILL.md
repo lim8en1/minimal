@@ -24,6 +24,11 @@ object per line with `type` and `session_id`: `session_created` first,
 `text_delta` (`text`), `error`, `turn_completed` per turn; `session_idle` last
 when the agent started detached work.
 
+**Model errors.** A failed request (network, 429, 5xx) is retried with
+backoff (`settings.json` `provider_retry`; a `notice` per retry). Exit 3 means
+retries ran out: the session keeps everything done so far, and `--resume`
+continues it.
+
 **Exit codes.** 0 done · 2 truncated (max tokens or turn ceiling) · 3 error or
 refusal · 4 cancelled · 7 the agent reported failure (stderr) · 64 usage ·
 65 prompt rejected · 69 no server/session ended · 70 internal. Check the code

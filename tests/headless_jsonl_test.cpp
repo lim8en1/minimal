@@ -148,6 +148,32 @@ TEST_CASE("a notice is its own line type, not an error", "[headless_jsonl]") {
     CHECK(line.at("message") == "content ignored");
 }
 
+TEST_CASE("a retry notice carries the retry in band", "[headless_jsonl]") {
+    v1::ServerEvent event;
+    auto* notice = event.mutable_notice();
+    notice->set_message("model request failed -- retry 1/8 in 1s");
+    auto* retry = notice->mutable_retry();
+    retry->set_attempt(1);
+    retry->set_max_retries(8);
+    retry->set_delay_ms(1000);
+    retry->mutable_error()->set_category(v1::LLM_ERROR_CATEGORY_RATE_LIMIT);
+    retry->mutable_error()->set_message("slow down");
+    retry->mutable_error()->set_http_status(429);
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "notice");
+    const auto& fields = line.at("retry");
+    CHECK(fields.at("attempt") == 1);
+    CHECK(fields.at("max_retries") == 8);
+    CHECK(fields.at("delay_ms") == 1000);
+    CHECK(fields.at("category") == "LLM_ERROR_CATEGORY_RATE_LIMIT");
+    CHECK(fields.at("error") == "slow down");
+    CHECK(fields.at("http_status") == 429);
+
+    v1::ServerEvent plain;
+    plain.mutable_notice()->set_message("content ignored");
+    CHECK_FALSE(ServerEventToJsonLine(plain).contains("retry"));
+}
+
 TEST_CASE("error says whether it is retryable and what kind it is", "[headless_jsonl]") {
     v1::ServerEvent event;
     auto* error = event.mutable_error();
