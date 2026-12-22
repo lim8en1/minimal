@@ -37,7 +37,8 @@ and the model's way to wait for them inside its turn. The client half is
     would have carried, under a line naming the task. It is taken out of the
     session's injection queue (`ToolContext::claim_task_result`), so it is
     delivered once and, with `background_wake` on, wakes no turn afterwards.
-  - `timeout_s` defaults to 10 minutes, at most 1 hour (policy.hpp); `0`
+  - `timeout_s` (seconds, fractions allowed) defaults to 10 minutes, at most
+    1 hour (policy.hpp); `0`
     returns what has finished without waiting. On timeout the call returns
     what finished and names what still runs; the tasks keep running and
     report on their own. With nothing pending it returns at once.
@@ -47,8 +48,10 @@ and the model's way to wait for them inside its turn. The client half is
   This is how a preset whose turn may only end through a tool call -- a
   node's `tool_choice: final`/`required` -- waits for work it detached,
   instead of polling or submitting early. The tool's description tells the
-  model to use `any`, `task:<id>` or a short timeout when something that
-  never ends (a server, a watcher) runs in the background.
+  model that something that never ends (a server, a watcher) never finishes
+  a wait: `all` -- and `any` when nothing else finishes -- would wait out the
+  timeout, so it waits on another task with `task:<id>` or passes a short
+  timeout.
 
 ## How it works
 
