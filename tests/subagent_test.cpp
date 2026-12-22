@@ -411,8 +411,10 @@ TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagent]
     });
     tools::ToolContext ctx{common::DefaultLogger()};
     const auto disclosure = tool.Disclose({{"task", "refactor the parser\nand the tests"}}, ctx);
-    CHECK(disclosure.summary.find("refactor the parser") != std::string::npos);
-    CHECK(disclosure.summary.find('\n') == std::string::npos);
+    CHECK(disclosure.summary == "spawn subagent: refactor the parser...");
+    // A single-line task (trailing newline aside) is shown whole, unmarked.
+    CHECK(tool.Disclose({{"task", "fix the build\n"}}, ctx).summary ==
+          "spawn subagent: fix the build");
 }
 
 // --- per-turn model/agent overrides ---------------------------------------------
