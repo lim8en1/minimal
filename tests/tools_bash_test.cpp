@@ -946,7 +946,14 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     const auto shell = f.settings.shell;
     f.settings.shell = "minimal-no-such-shell";
     const auto spawn_failed = f.Run({{"command", "true"}});
-    CHECK(spawn_failed.result.content_text.find("failed to start shell") != std::string::npos);
+    // Where the failure shows depends on how the child starts: a direct
+    // spawn refuses the missing shell up front ("failed to start shell");
+    // the Linux sidecar starts the child first, so exec fails inside it and
+    // the result is an ordinary non-zero exit. Either way no state was
+    // adopted, and the note is what this case pins.
+    const auto& spawn_text = spawn_failed.result.content_text;
+    CHECK((spawn_text.find("failed to start shell") != std::string::npos ||
+           spawn_text.find("exit") != std::string::npos));
     CHECK(has_note(spawn_failed));
     f.settings.shell = shell;
 
