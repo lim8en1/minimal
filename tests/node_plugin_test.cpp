@@ -208,8 +208,10 @@ TEST_CASE("node: submit_result's description always names report_failure", "[nod
         auto preset = NodePreset();
         preset.tools = tools;
         const auto description = Build(preset, schemas).description;
+        // The definition as declared: core renders the reference per request.
         CHECK(description.find("If the input does not support a valid result, call "
-                               "report_failure with the reason instead.") != std::string::npos);
+                               "{tool:report_failure} with the reason instead.") !=
+              std::string::npos);
         CHECK(description.find("part") == std::string::npos);
     }
 }
