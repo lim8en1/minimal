@@ -451,6 +451,22 @@ TEST_CASE("the Claude-compatible overlay directories load", "[skill_registry]") 
     CHECK(registry.LoadBodyFor(project_root, "from-claude").has_value());
 }
 
+TEST_CASE("the trust prompt counts the skills the overlay would load, each name once",
+          "[skill_registry]") {
+    // The count describes what trust enables, so it follows the overlay's own
+    // rules rather than counting SKILL.md files.
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/skills/dupe/SKILL.md", "---\ndescription: m.\n---\nM.\n");
+    config.Write("proj/.claude/skills/dupe/SKILL.md", "---\ndescription: c.\n---\nC.\n");
+    config.Write("proj/.agents/skills/other/SKILL.md", "---\ndescription: o.\n---\nO.\n");
+    config.Write("proj/.claude/skills/broken/SKILL.md", "no frontmatter\n");
+    config.Write("proj/.claude/skills/.hidden/SKILL.md", "---\ndescription: h.\n---\nH.\n");
+
+    CHECK(CountProjectSkills(config.dir / "proj") == 2);
+    CHECK(CountProjectSkills(config.dir / "elsewhere") == 0);
+}
+
 TEST_CASE("within a project the nearest directory wins on a name collision",
           "[skill_registry]") {
     TempConfigDir config;

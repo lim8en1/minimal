@@ -22,7 +22,6 @@
 
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/config/project_dirs.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
@@ -65,20 +64,6 @@ SkillRegistry& EnsureRegistry(const minimal::plugins::PluginRegistrationContext&
     return *registry;
 }
 
-std::size_t CountSkills(const std::filesystem::path& dir) {
-    std::error_code ec;
-    std::size_t count = 0;
-    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
-         it.increment(ec)) {
-        std::error_code entry_ec;
-        if (it->is_directory(entry_ec) &&
-            std::filesystem::exists(it->path() / "SKILL.md", entry_ec)) {
-            ++count;
-        }
-    }
-    return count;
-}
-
 }  // namespace
 
 extern "C" {
@@ -108,15 +93,7 @@ void minimal_plugin_register_preset_extensions(
 void minimal_plugin_describe_project_content(
     const std::filesystem::path& project_root,
     std::vector<minimal::config::ProjectContentCount>& out) {
-    std::size_t count = 0;
-    // Named: dirs() returns a reference into the ProjectDirs, which a
-    // temporary in the range-for would not keep alive.
-    const minimal::config::ProjectDirs project(project_root);
-    for (const auto& dir : project.dirs()) {
-        for (const char* sub : {".minimal/skills", ".claude/skills", ".agents/skills"}) {
-            count += CountSkills(dir / sub);
-        }
-    }
+    const std::size_t count = minimal::skills::CountProjectSkills(project_root);
     out.push_back({"skill", "skills", count});
 }
 

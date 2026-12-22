@@ -6,9 +6,11 @@ preset's system prompt.
 ## What it adds
 
 - **`skill` tool** — `{name}` → the skill's `SKILL.md` body, prefixed with a
-  `skill directory: <dir>` header telling the model to read sibling files
-  with the read tool by absolute path (a global skill's directory is outside
-  the project, so that read asks the user).
+  `skill directory: <dir>` header telling the model to open sibling files by
+  absolute path (a global skill's directory is outside the project, so the
+  `out_of_workdir` policy decides that access). Besides the listed skills, a
+  skill saved during the session (the memory plugin's `memory_save`) loads
+  by name.
 - **Permission model `skills`** — the gate on that tool, per skill name
   (see Permissions below). Core's pipeline still applies around it: the
   subagent ceiling, run modes, and the `skill:<name>` grant ("always" covers
@@ -21,7 +23,9 @@ preset's system prompt.
   too, so a `preload` on either side stays `preload` against `allow` and
   becomes `deny` against `ask`.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
-  `.agents/skills/` are counted in what `/trust-directory` would enable.
+  `.agents/skills/` are counted in what `/trust-directory` would enable: the
+  loadable skills trust would add, by the same scan sessions use (a shadowed
+  duplicate counts once; a broken candidate or a dot-entry does not count).
 
 ## Where skills come from
 
