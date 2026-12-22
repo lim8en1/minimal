@@ -14,10 +14,13 @@ session-lifecycle observer.
 - **Tool**: `python_output` — check on running work without blocking: task
   listing (running/queued/finished) and byte-offset slices of a running
   task's live output (or a finished task's final stdout capture), with an
-  optional post-scope line regex. Category ReadOnly: polling runs nothing.
+  optional post-scope line regex (RE2, matched per line; each match carries
+  its stream offset). Category ReadOnly: polling runs nothing.
 - **Tool**: `python_input` — feed the stdin channel of the running code; a
-  blocking `input()` parks the interpreter until this is called.
-- **Tool**: `python_interrupt` — sends SIGINT (or `kill=true` for the group).
+  blocking `input()` parks the interpreter until this is called. The channel
+  never reaches EOF, so `sys.stdin.read()` never returns.
+- **Tool**: `python_interrupt` — sends SIGINT (or, with `kill=true`, SIGTERM
+  then SIGKILL to the group).
 - **Command**: `/python` — inspect or restart the session's interpreter.
 - **Lifetime contract**: unlike background bash, nothing SYNCHRONOUS ever
   kills the interpreter — it is shared session state. A sync wait reaching
@@ -36,8 +39,9 @@ session-lifecycle observer.
   importable), spec conflicts are reported once instead of silently
   re-versioning the shared environment under code that already imported it.
   A package nobody declared is the model's to add: `python_exec` tells it to
-  install into `.venv` (uv, else pip; creating the venv first if needed) and
-  rerun with `clean=true`, which restarts the interpreter into the venv.
+  install into `.venv` (uv, else pip; creating the venv first if needed). An
+  interpreter already running `.venv/bin/python` imports it at once; one
+  started on system python needs `clean=true`, which restarts it into the venv.
 - **Output**: `print`/`sys.stdout` is captured per request and streamed live;
   process-level output (fd 1/2 — `subprocess`, `os.system`, C extensions) is
   attributed to the running request and reported as its own section. A

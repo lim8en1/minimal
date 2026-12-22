@@ -781,6 +781,13 @@ TEST_CASE("StreamRing: head+tail retention, offsets, gap markers, clamping",
         CHECK(x.lost == 12);
         CHECK(r.Read(16, 4).text == "6789");
         CHECK(r.Read(0, 4).text == "0123");
+        // A text position past the marker maps to the stream, not to the
+        // read's offset plus marker bytes: '7' is stream byte 17.
+        CHECK(x.StreamOffsetAt(0, x.text.find('7')) == 17);
+        CHECK(x.StreamOffsetAt(0, x.text.find('2')) == 2);
+        const auto from_two = r.Read(2, 18);
+        CHECK(from_two.StreamOffsetAt(2, from_two.text.find('3')) == 3);
+        CHECK(from_two.StreamOffsetAt(2, from_two.text.find('6')) == 16);
     }
     // Read past total / empty ring / clamping.
     {
@@ -1753,6 +1760,12 @@ TEST_CASE("python_output lists tasks, slices output, and greps",
     // A bad regex is an error, not a crash.
     auto bad = f.Output(nlohmann::json{{"task_id", id}, {"grep", "(unclosed"}});
     CHECK(bad.result.is_error);
+
+    // 'all' lists tasks; with a task_id the error must not offer it back.
+    auto all = f.Output(nlohmann::json{{"task_id", id}, {"scope", "all"}});
+    CHECK(all.result.is_error);
+    CHECK(all.result.content_text.find("omit task_id") != std::string::npos);
+    CHECK(all.result.content_text.find("expected 'all'") == std::string::npos);
 
     f.Interrupt(nlohmann::json{{"kill", true}});
 }
