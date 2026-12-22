@@ -10,7 +10,8 @@
 // Layout: <project_root>/.minimal/tool-output/<session_id>/<name>. The
 // tool-output dir carries its own `.gitignore` ("*"), scoped to it alone so
 // a project that tracks other .minimal/ content is untouched. Each session
-// dir keeps only its newest kSpillKeepPerSession files.
+// dir keeps only its newest kSpillKeepPerSession files, plus any a spill
+// still has open (a background task's, written for as long as it runs).
 
 #include <cstddef>
 #include <cstdio>

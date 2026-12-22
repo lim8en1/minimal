@@ -110,3 +110,28 @@ TEST_CASE("a session dir keeps only the newest spills", "[tool_output_spill]") {
     CHECK_FALSE(std::filesystem::exists(session_dir / "f0.txt"));  // oldest went first
     CHECK(std::filesystem::exists(session_dir / ("f" + std::to_string(tools::kSpillKeepPerSession + 4) + ".txt")));
 }
+
+TEST_CASE("finishing a spill never prunes the file just finished", "[tool_output_spill]") {
+    // A background task's spill can be the session dir's oldest file by the
+    // time the task ends; its own prune deleted it, and the result named a
+    // file that was gone.
+    TempDir dir;
+    const auto session_dir = tools::ToolOutputDir(dir.path(), "s1");
+    tools::ToolOutputSpill old_task(dir.path(), "s1", "old-task.txt");
+    old_task.Append("x");
+    for (std::size_t i = 0; i < tools::kSpillKeepPerSession + 5; ++i) {
+        tools::ToolOutputSpill spill(dir.path(), "s1", "f" + std::to_string(i) + ".txt");
+        spill.Append("x");
+        spill.Finish();
+        // All newer than the still-open spill, whatever the clock resolution.
+        std::filesystem::last_write_time(
+            session_dir / ("f" + std::to_string(i) + ".txt"),
+            std::filesystem::file_time_type::clock::now() + std::chrono::hours(1));
+    }
+    old_task.Finish();
+
+    CHECK(std::filesystem::exists(session_dir / "old-task.txt"));
+    std::size_t count = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(session_dir)) ++count;
+    CHECK(count == tools::kSpillKeepPerSession);
+}

@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <mutex>
+#include <set>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -52,20 +54,41 @@ std::string SafeName(std::string name) {
     return name;
 }
 
-// Keeps the newest kSpillKeepPerSession regular files. Best effort: a racing
-// prune or an unreadable entry costs nothing but a stale file.
-void Prune(const fs::path& dir) {
+// Spill files a writer still has open, process-wide: a background task's
+// spill stays open for as long as the task runs, and is often the oldest
+// file in its session dir by far. Never destroyed: a detached watcher may
+// finish its spill while the process exits.
+struct OpenSpills {
+    std::mutex mu;
+    std::set<fs::path> paths;
+};
+OpenSpills& OpenSpillFiles() {
+    static auto* const spills = new OpenSpills;
+    return *spills;
+}
+
+// Keeps the newest kSpillKeepPerSession regular files, and always `keep` --
+// the file just finished, which its result is about to name -- and every
+// file still open: by mtime alone, a long task's spill was deleted by its own
+// Finish or another spill's, and its result named a file that was gone. Best
+// effort: a racing prune or an unreadable entry costs nothing but a stale file.
+void Prune(const fs::path& dir, const std::string& keep) {
     std::error_code ec;
     std::vector<std::pair<fs::file_time_type, fs::path>> files;
+    OpenSpills& open_spills = OpenSpillFiles();
+    std::lock_guard<std::mutex> lock(open_spills.mu);
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
         if (!it->is_regular_file(entry_ec)) continue;
+        if (it->path().filename() == keep || open_spills.paths.count(it->path()) != 0) continue;
         files.emplace_back(it->last_write_time(entry_ec), it->path());
     }
-    if (files.size() <= kSpillKeepPerSession) return;
+    // `keep` takes one of the kept places.
+    const std::size_t keep_others = kSpillKeepPerSession - 1;
+    if (files.size() <= keep_others) return;
     std::sort(files.begin(), files.end(),
               [](const auto& a, const auto& b) { return a.first > b.first; });
-    for (std::size_t i = kSpillKeepPerSession; i < files.size(); ++i) {
+    for (std::size_t i = keep_others; i < files.size(); ++i) {
         fs::remove(files[i].second, ec);
     }
 }
@@ -146,6 +169,9 @@ bool ToolOutputSpill::Open() {
         ::close(fd);
         return false;
     }
+    OpenSpills& open_spills = OpenSpillFiles();
+    std::lock_guard<std::mutex> lock(open_spills.mu);
+    open_spills.paths.insert(path);
     return true;
 }
 
@@ -169,8 +195,11 @@ void ToolOutputSpill::Finish() {
             error_ = std::string("close failed: ") + std::strerror(errno);
         }
         file_ = nullptr;
+        OpenSpills& open_spills = OpenSpillFiles();
+        std::lock_guard<std::mutex> lock(open_spills.mu);
+        open_spills.paths.erase(ToolOutputDir(project_root_, session_id_) / name_);
     }
-    if (started_) Prune(ToolOutputDir(project_root_, session_id_));
+    if (started_) Prune(ToolOutputDir(project_root_, session_id_), name_);
 }
 
 bool ToolOutputSpill::AdoptExisting() {
