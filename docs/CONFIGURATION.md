@@ -306,9 +306,12 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 
 How a model request that fails retryably is retried before the turn fails.
 Retryable: network failures, a stream cut off before its end, HTTP 408, 429
-and 5xx (Anthropic's `overloaded_error` included). Never retried: 401/403 and
-other 4xx, which fail the turn at once. A request too large for the model's
-window is compacted and resent once, without spending a retry.
+and 5xx except 501 (Anthropic's `overloaded_error` included), and an error a
+backend reports inside a stream or a 200 response (OpenRouter's mid-stream
+errors) unless it names an auth, quota or request problem. Never retried:
+401/403 and other 4xx, which fail the turn at once, and an exhausted quota
+(OpenAI's `insufficient_quota`, sent as a 429). A request too large for the
+model's window is compacted and resent once, without spending a retry.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
@@ -378,7 +381,7 @@ is a commented starting point.
 | `discover` | no | bool | `false` | `true`: models are listed lazily from the backend (`GET <url>/models`) instead of a `models` object; never written back; failures fall back to any static entries; the cache is warmed in the background at server start (`server.discovery_warmup_timeout_seconds`), and the `/model` picker's refresh (ctrl+r) re-fetches |
 | `model_info` | no | bool | `false` | `openai` backend, with `discover`: also fetch `GET <url>/model/info` (a LiteLLM proxy's endpoint) for each listed model's reasoning-effort flags, so its `@effort` variants are autodetected. A failed or absent endpoint leaves discovery as `/models` alone |
 | `models` | yes (unless `discover`) | object | — | keyed by model name |
-| `parameters` | no | object | `{}` | arbitrary sampling/generation knobs passed through to the backend (e.g. `temperature`, `top_p`, `cache_ttl` for anthropic: `"5m"` or `"1h"`). Model-level `parameters` **replaces** (does not merge) the provider's. Two consumed keys steer routing/caching instead of passing through: `session_id` (below) and, for the `openai` backend, `cache_control: true` (opt-in Anthropic-style content-part caching) with `cache_ttl: "5m"`/`"1h"` |
+| `parameters` | no | object | `{}` | arbitrary sampling/generation knobs passed through to the backend (e.g. `temperature`, `top_p`, `cache_ttl` for anthropic: `"5m"` or `"1h"`). Model-level `parameters` **replaces** (does not merge) the provider's. Two consumed keys steer routing/caching instead of passing through: `session_id` (below) and, for the `openai` backend, `cache_control: true` (opt-in Anthropic-style content-part caching) with `cache_ttl: "5m"`/`"1h"` (any other `cache_ttl` fails the request naming it, when `cache_control` is on) |
 | `session_id` (inside `parameters`) | no | bool/string | `true` | default **on**: each request (turns, subagents, compaction) carries the harness session id for provider sticky routing — OpenRouter routes the session to the endpoint whose prompt cache is warm and groups the requests in its Logs "Sessions" view. `openai` backend: top-level body field; `anthropic` backend: `x-session-id` header (the real API rejects unknown body fields but ignores custom headers). `false` opts out — use it for OpenAI-compatible backends that reject unknown body fields. A **string** value passes through the body verbatim as a static routing key |
 | `headers` | no | object or list | `{}` | extra HTTP headers sent on every request to this provider — chat *and* `GET <url>/models` discovery (e.g. `{"X-OpenRouter-Title": "my-app"}`, or `[["X-OpenRouter-Title", "my-app"]]`). Values must be scalars (numbers/bools are sent as text); a name duplicating one the backend already sets (Content-Type, Authorization) is yours to avoid |
 | `openrouter_app_id` | no | bool | `false` | `true`: every request carries OpenRouter's app-attribution headers (`HTTP-Referer: https://lim8en1.github.io/minimal/`, `X-OpenRouter-Title: minimal`, `X-OpenRouter-Categories: cli-agent,personal-agent`) so usage is credited to the project on OpenRouter's app rankings. A `headers` entry of the same name (case-insensitive) wins per name, and the legacy `X-Title` counts as the title; any other type is a parse error |
@@ -457,6 +460,13 @@ same list-or-map convention the skills plugin's slice uses):
   overrides the ladder — an explicit empty one (`"variants": []`) opts out of
   autodetection — and a static model on a discover entry that declares
   no variants of its own picks the ladder up too (its parameters ride along).
+  A backend plugin may read its own shape first: `provider-openai` reads a
+  LiteLLM proxy's `/model/info` row (`model_info: true`) —
+  `supports_reasoning: true` grants `low`/`medium`/`high`,
+  `supports_<name>_reasoning_effort` flags add or withdraw single rungs, and
+  an advertised rung is sent verbatim (`reasoning_effort: "xhigh"`) instead
+  of the generic fold; `supports_reasoning: false` means no ladder, and a row
+  without it leaves the model to the catalogs above.
 - **Filtering** — `whitelist`/`blacklist` match the BASE model id: hiding a
   model hides its variants.
 - **`/think`** — switches the current session: bare `/think` lists the active

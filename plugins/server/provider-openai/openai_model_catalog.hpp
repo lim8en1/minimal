@@ -17,8 +17,9 @@
 //
 // MODEL/INFO (opt-in per provider entry, "model_info": true): a second GET on
 // <base_url>/model/info -- the LiteLLM-proxy endpoint -- attaches each listed
-// model's info row as metadata["model_info"], where llm::AdvertisedEfforts
-// reads its reasoning-effort flags. A failed or absent /model/info degrades
+// model's info row as metadata["model_info"], where this plugin's
+// OpenAiVariantParams::AdvertisedEfforts reads its reasoning-effort flags
+// (core's llm::AdvertisedEfforts reads only the cross-provider shapes). A failed or absent /model/info degrades
 // to the /models-only result.
 
 #include <map>
@@ -32,14 +33,16 @@
 namespace minimal::provider_openai {
 
 // Pure: parses an OpenAI-shaped /models response body. Throws std::runtime_error
-// on a body that is not an object with a "data" array, or an entry without a
-// usable "id" -- the caller negative-caches the failure rather than serving a
-// partial list as if it were complete.
+// on a body that is not JSON or not an object with a "data" array -- the
+// caller negative-caches the failure. A malformed ROW (not an object, no
+// usable "id") is skipped: it cannot be addressed as <provider>/<model>, and
+// failing the whole list over it would take every good model down with it.
 std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body);
 
 // Pure: parses a LiteLLM-shaped /model/info body into each row's `model_info`
 // object, keyed by `model_name` (the id the listing serves). Rows without a
-// usable name or info object are skipped. Throws std::runtime_error on a body
+// usable name or info object are skipped; of several rows for one name (a
+// LiteLLM alias load-balanced over deployments) the first stands. Throws std::runtime_error on a body
 // that is not an object with a "data" array -- the caller degrades, but must
 // know the enrichment failed rather than mistake it for "nothing advertised".
 std::map<std::string, nlohmann::json> ParseModelInfo(const std::string& body);
