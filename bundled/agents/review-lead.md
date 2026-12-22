@@ -64,8 +64,9 @@ write is the review itself.
    ```
 
    Write each brief as an agent task (the prompt-writing checklist in your instructions):
-   the `intent` says what the change is for and what to judge it against; a
-   unit with prompts in it (presets, skills, tool descriptions) gets the topic
+   the `intent` says what the change is for and what to judge it against --
+   code it names to judge against goes in `paths` too, or the unit will not
+   read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
    "prompt quality".
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
