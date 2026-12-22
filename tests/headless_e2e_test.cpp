@@ -941,6 +941,16 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
     while (fixture.provider_attempts->load(std::memory_order_acquire) < 1) {
         std::this_thread::sleep_for(2ms);
     }
+    // The attempt counter is a server-side edge; the handle is published on
+    // the client's worker, and nothing orders the two -- on a loaded CI
+    // runner the provider was reached before the callback ran, the REQUIRE
+    // failed with the worker still joinable, and the process aborted. Wait
+    // for the handle too: the retry backoff (500 ms base) leaves the room.
+    const auto handle_deadline = std::chrono::steady_clock::now() + 5s;
+    while (!handle_ready.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < handle_deadline) {
+        std::this_thread::sleep_for(2ms);
+    }
     REQUIRE(handle_ready.load(std::memory_order_acquire));
     handle->Cancel();
 
