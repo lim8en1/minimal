@@ -696,15 +696,17 @@ lists the keys.
 | `tools-search` | `grep` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
+| | `bash_redirect` | bash's answer | path | a rule, not a tool: judges each file a command writes with `>`, `>>` or `&>` ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask) folds in. Denies `**/.env`, `**/.env.*` as for `write` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_input` | ask | — | |
 | | `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
 | | `memory_save`, `memory_forget` | ask | — | allow when the plugin's `writes_prompt` is off: a save steers every later turn only while it is written into the prompt |
 | `checklist` | `checklist` | allow | — | |
 | `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
-| `node` | `submit_result`, `report_failure` | allow | — | |
+| `node` | `submit_result`, `report_failure` | allow | — | a node preset (one with `tool_config.node.output_schema`) gets both without listing them in `tools:`; a `deny` still refuses the calls |
 | `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | ask | — | the message lands in another session's conversation |
+| | `search_sessions` | allow | — | listing sessions changes nothing |
 | core | `spawn_subagent` | allow | — | a child is clamped to its parent; `allowed_subagents` limits who may be spawned |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
