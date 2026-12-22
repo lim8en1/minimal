@@ -163,7 +163,7 @@ struct SubagentFixture {
                                     .commands = commands,
                                     .observers = observers.get(),
                                     .stream_guards = stream_guards},
-            *db, agent::LoopConfig{}, common::DefaultLogger(), 60s);
+            *db, loop_config, common::DefaultLogger(), 60s);
         manager = std::make_unique<agent::SubagentManager>(*sessions, *db, *presets,
                                                            /*max_concurrent_subagents=*/4,
                                                            std::move(default_subagent_model),
@@ -182,6 +182,9 @@ struct SubagentFixture {
     commands::CommandRegistry* commands = nullptr;
     hooks::HookDispatcher* hooks = nullptr;
     agent::StreamGuardRegistry* stream_guards = nullptr;
+    // Every session's loop settings (a test that fails a provider call drops
+    // the retries' backoff).
+    agent::LoopConfig loop_config;
 
     void BuildWithLimit(std::int64_t max_concurrent) {
         presets = std::make_unique<agent::AgentPresetRegistry>(
@@ -657,6 +660,72 @@ TEST_CASE("a subagent cut off by a stream guard is an error result for its paren
         }
     }
     CHECK(said);
+}
+
+TEST_CASE("a blocking subagent's failure reaches its parent with the reason",
+          "[subagent][blocking][failed_turn]") {
+    // The parent used to read "subagent failed to produce a result" whatever
+    // went wrong, and could not tell a backend blip from a refused request.
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* script = fixture.scripts["parent-script"].get();
+    script->Push(testing::ToolUseResponse("call-spawn", "spawn_subagent", {{"task", "do it"}}));
+    script->Push(llm::LlmError(llm::LlmErrorCategory::RequestError, "prompt is too long", 400));
+    script->Push(testing::TextResponse("parent done"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    const auto& stored = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    REQUIRE(stored.messages.size() == 4);
+    const auto& block =
+        std::get<llm::ToolResultBlock>(stored.messages[1].message.content.front());
+    CHECK(block.is_error);
+    const std::string text = TextOf(block);
+    CHECK(text.find("subagent failed: prompt is too long") != std::string::npos);
+    CHECK(text.find("not transient") != std::string::npos);
+}
+
+TEST_CASE("a non-blocking subagent's transient failure says a later spawn may succeed",
+          "[subagent][nonblocking][failed_turn]") {
+    SubagentFixture fixture;
+    fixture.loop_config.max_retries = 0;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "work in the background"}, {"blocking", false}, {"agent_preset", "child"}}));
+    parent_script->Push(testing::TextResponse("parent continues"));
+    child_script->Push(llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(child->WaitForIdleForTesting(10s));
+
+    // The staged result, read by the parent's next turn.
+    parent_script->Push(testing::TextResponse("turn two"));
+    parent->SubmitTurn("next");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    bool saw_result = false;
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 100);
+    for (const auto& stored : page.messages) {
+        for (const auto& content : stored.message.content) {
+            const auto* text = std::get_if<llm::TextBlock>(&content);
+            if (text == nullptr || !text->text.starts_with(llm::kTaskResultTag)) continue;
+            saw_result = true;
+            CHECK(text->text.find("status=\"error\"") != std::string::npos);
+            CHECK(text->text.find("subagent failed: overloaded") != std::string::npos);
+            CHECK(text->text.find("may succeed if you spawn it again later") != std::string::npos);
+        }
+    }
+    CHECK(saw_result);
 }
 
 TEST_CASE("core.subagent_completed classifies a submitted result as the parent does",
