@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <span>
+#include <stdexcept>
+#include <string>
 
+#include "minimal/llm/provider.hpp"
 #include "openai_request.hpp"
 
 using namespace minimal;
@@ -590,4 +593,70 @@ TEST_CASE("BuildRequestBody: a strict tool carries function.strict:true", "[open
     REQUIRE(tools.size() == 2);
     CHECK_FALSE(tools[0]["function"].contains("strict"));
     CHECK(tools[1]["function"]["strict"] == true);
+}
+
+TEST_CASE("BuildRequestBody: parallel sampling n > 1 is refused; n == 1 and odd n pass through",
+          "[openai_request]") {
+    // Only choices[0] is read: n > 1 would generate and bill choices that are
+    // silently dropped.
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"n", 2}};
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), llm::LlmError);
+    fixture.request.parameters = {{"n", 1.5}};
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), llm::LlmError);
+
+    fixture.request.parameters = {{"n", 1}};
+    CHECK(ParseBody(fixture.request)["n"] == 1);
+    fixture.request.parameters = {{"n", "3"}};  // not a number: the backend's to judge
+    CHECK(ParseBody(fixture.request)["n"] == "3");
+}
+
+TEST_CASE("BuildRequestBody: a cache_ttl other than 5m/1h fails naming it, when caching is on",
+          "[openai_request][cache]") {
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"cache_control", true}, {"cache_ttl", "1hr"}};
+    try {
+        BuildRequestBody(fixture.request, false);
+        FAIL("expected std::invalid_argument");
+    } catch (const std::invalid_argument& error) {
+        CHECK(std::string(error.what()).find("\"1hr\"") != std::string::npos);
+    }
+    // Caching off: the key is consumed and sent nowhere, so it cannot matter.
+    fixture.request.parameters = {{"cache_ttl", "1hr"}};
+    CHECK_NOTHROW(BuildRequestBody(fixture.request, false));
+}
+
+TEST_CASE("BuildRequestBody: a request with nothing to send fails naming why",
+          "[openai_request]") {
+    // "messages": [] is a generic 400 from every OpenAI-compatible server.
+    Fixture blank({llm::Message{llm::Role::User, {llm::TextBlock{" \n"}}}});
+    blank.request.model = "m";
+    CHECK_THROWS_AS(BuildRequestBody(blank.request, false), std::invalid_argument);
+    // A system prompt alone is something to send.
+    blank.request.system = "sys";
+    CHECK(ParseBody(blank.request)["messages"].size() == 1);
+}
+
+TEST_CASE("BuildRequestBody: invalid UTF-8 in parameters, tool arguments and schemas is replaced",
+          "[openai_request][invariant]") {
+    // Every dump in the builder, not only message text: one bad byte in a
+    // parameter value, a replayed call's input or a tool's schema threw
+    // type_error.316 and failed every turn as a RequestError.
+    const std::string bad = "x\xff";
+    Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"go"}}},
+                     llm::Message{llm::Role::Assistant,
+                                  {llm::ToolUseBlock{"call_1", "read", nlohmann::json{{"path", bad}}}}},
+                     llm::Message{llm::Role::User, {llm::ToolResultBlock{"call_1", {llm::TextBlock{"ok"}}}}}});
+    fixture.request.model = "m";
+    fixture.request.parameters = {{"stop", bad}};
+    fixture.request.tools.push_back(
+        llm::ToolDefinition{"read", "reads", nlohmann::json{{"description", bad}}});
+
+    nlohmann::json body;
+    REQUIRE_NOTHROW(body = ParseBody(fixture.request));
+    const std::string replaced = "x\xEF\xBF\xBD";
+    CHECK(body["stop"] == replaced);
+    CHECK(body["tools"][0]["function"]["parameters"]["description"] == replaced);
+    CHECK(nlohmann::json::parse(body["messages"][1]["tool_calls"][0]["function"]["arguments"]
+                                    .get<std::string>())["path"] == replaced);
 }
