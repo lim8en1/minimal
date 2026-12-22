@@ -81,8 +81,10 @@ public:
             "list up front with op=set, then mark items in_progress before starting and "
             "completed as soon as each finishes. Never mark completed what was not done: if an "
             "item is dropped or blocked, rewrite its text to say so (e.g. 'BLOCKED: needs API "
-            "key') and leave it pending. The list is visible to the user and kept across "
-            "context compaction; after a compaction, call op=view to see it again.";
+            "key') and set it to pending. Every op returns the whole list, one numbered line "
+            "per item (the number is the id op=update takes) and a done count. The user can "
+            "open the list. It is kept across context compaction; after a compaction, call "
+            "op=view to see it again.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -90,10 +92,12 @@ public:
                {{"type", "string"},
                 {"enum", {"set", "update", "view"}},
                 {"description", "set: replace the whole list. update: change one item's "
-                                "status or text. view: read the current list."}}},
+                                "status, text, or both. view: read the current list."}}},
               {"items",
                {{"type", "array"},
-                {"description", "op=set only. Full replacement list in execution order."},
+                {"description", "op=set only. Full replacement list in execution order, at "
+                                "most " + std::to_string(kMaxItems) +
+                                    " items; an empty array clears the list."},
                 {"items",
                  {{"type", "object"},
                   {"properties",
@@ -112,7 +116,7 @@ public:
                {{"type", "string"},
                 {"enum", {"pending", "in_progress", "completed"}},
                 {"description", "op=update: new status"}}},
-              {"text", {{"type", "string"}, {"description", "op=update: new text"}}}}},
+              {"text", {{"type", "string"}, {"description", "op=update: new text (one line)"}}}}},
             {"required", nlohmann::json::array({"op"})}};
     }
 
