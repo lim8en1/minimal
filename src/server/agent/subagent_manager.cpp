@@ -81,8 +81,8 @@ ChildResult ResultOf(const TurnResult& result) {
         return {true, "subagent was stopped by plugin " +
                           result.guard_stop.value_or(std::string("(no reason given)"))};
     }
-    // A child that used its whole budget answered on a final round with tools
-    // off (agent_loop.cpp); the loop clears narration that rode a call it
+    // A child that used its whole budget answered on a final round -- with
+    // tools off, or for a tool_choice preset with them on (agent_loop.cpp); the loop clears narration that rode a call it
     // refused to run, so text here is that wrap-up report. It is delivered,
     // not discarded -- a partial result is still a result -- but labelled, so
     // the parent does not take it for a finished task. No text is an error.
@@ -92,7 +92,7 @@ ChildResult ResultOf(const TurnResult& result) {
         }
         return {false,
                 "[The subagent used all of its tool rounds (max_turns) and wrote this on its "
-                "final round with tools disabled; the work may be incomplete.]\n\n" +
+                "final round; the work may be incomplete.]\n\n" +
                     result.final_text};
     }
     if (result.final_text.empty()) {

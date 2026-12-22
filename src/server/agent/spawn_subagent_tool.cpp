@@ -27,7 +27,8 @@ tools::ToolSpec MakeSpec() {
             {"description",
              "The child's whole brief; it sees nothing else of yours. Cover: GOAL -- why "
              "you need this and what you will do with the result. TASK -- one deliverable, "
-             "what is in and out of scope, whether it may change files. CONTEXT -- the "
+             "what is in and out of scope, any limit on what it may change (its preset "
+             "sets its tools; the brief can only narrow their use). CONTEXT -- the "
              "paths, names and facts it needs, and what you already know or ruled out; "
              "point to files rather than pasting them. OUTPUT -- the exact shape of its "
              "final message (e.g. file:line list, verified kept apart from inferred). "
@@ -37,7 +38,7 @@ tools::ToolSpec MakeSpec() {
            {{"type", "string"},
             {"description",
              "Agent preset for the child: the narrowest one that can do the task (a "
-             "read-only one for searching). Defaults to your own."}}},
+             "read-only one for searching). Omitted: your own preset."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",
@@ -45,21 +46,23 @@ tools::ToolSpec MakeSpec() {
              "result. false: return at once; the result arrives later as a separate "
              "<task-result> message, not as this call's result -- at your next turn if "
              "this one has ended by then; if wait_tasks is among your tools, calling it "
-             "returns the result inside this turn instead."}}},
+             "with mode \"task:<id>\", the id this call returns, returns the result inside "
+             "this turn instead."}}},
           {"max_turns",
             {{"type", "integer"},
              {"description",
               "Bound on the child's rounds. It can lower the preset's own bound, never "
-              "raise it; 0 (default) keeps the preset's bound, or none. The last round "
-              "runs without tools so the child writes its answer; a report cut short "
-              "by the bound is labelled as possibly incomplete."}}},
+              "raise it; 0 (default) keeps the preset's bound, or none. On its last round "
+              "the child is told to answer from what it has; a report cut short by the "
+              "bound is labelled as possibly incomplete."}}},
            {"model",
             {{"type", "string"},
              {"description",
-              "Model for the child as \"<provider>/<model>\". Defaults to the "
-              "parent's own model (unless the child's preset declares one). A "
-              "child starts with a fresh context, so this switches models "
-              "without re-reading your whole history."}}}}},
+              "Model for the child as \"<provider>/<model>\". Omitted: the subagent "
+              "model the user set for this session, else the child preset's own model, "
+              "else the configured default subagent model, else your model. A child "
+              "starts with a fresh context, so this switches models without re-reading "
+              "your whole history."}}}}},
          {"required", nlohmann::json::array({"task"})},
     };
     return spec;
@@ -101,6 +104,15 @@ PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder() {
                            (ctx.preset.description.empty()
                                 ? ""
                                 : " (" + ctx.preset.description + ")");
+        } else {
+            // No default exists: an omitted agent_preset means the parent's
+            // own, which the manager refuses. Required, so the schema says so
+            // before the call does.
+            auto& property = def.input_schema["properties"]["agent_preset"];
+            property["description"] =
+                "Agent preset for the child, one of those listed: the narrowest one that "
+                "can do the task (a read-only one for searching).";
+            def.input_schema["required"].push_back("agent_preset");
         }
         if (!allowed.empty()) {
             description += "\n\nAvailable presets:";
@@ -201,10 +213,16 @@ tools::PermissionDisclosure SpawnSubagentTool::Disclose(const nlohmann::json& in
     }
     // One line of the task: enough to judge the spawn, and a prompt cannot
     // carry the whole thing anyway.
+    // Either cut is marked: an approval of a task that reads complete but is
+    // not would be an approval of something else.
     const auto newline = task.find_first_of("\r\n");
+    const bool more_lines = newline != std::string::npos &&
+                            task.find_first_not_of(" \t\r\n", newline) != std::string::npos;
     if (newline != std::string::npos) task.resize(newline);
     if (task.size() > kPermissionPreviewChars) {
         task = common::TruncateCodePoints(task, kPermissionPreviewChars) + "...";
+    } else if (more_lines) {
+        task += "...";
     }
 
     disclosure.summary = std::string("spawn subagent") + (task.empty() ? "" : ": " + task);

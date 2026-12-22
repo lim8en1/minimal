@@ -902,6 +902,8 @@ TEST_CASE("AgentPresetRegistry: the spawn definition builder names the default, 
     REQUIRE(def.input_schema["properties"]["agent_preset"].contains("enum"));
     CHECK(def.input_schema["properties"]["agent_preset"]["enum"] ==
           nlohmann::json::array({"build", "researcher", "secret"}));
+    // Its own preset is the default, so agent_preset stays optional.
+    CHECK(def.input_schema["required"] == nlohmann::json::array({"task"}));
 }
 
 TEST_CASE("AgentPresetRegistry: the spawn builder filters by allowed_subagents and omits "
@@ -937,6 +939,11 @@ TEST_CASE("AgentPresetRegistry: the spawn builder filters by allowed_subagents a
         const auto def = registry.Resolve("build").tool_definition_overrides.at("spawn_subagent");
         CHECK(def.description.find("Default subagent preset") == std::string::npos);
         CHECK(def.description.find("- `researcher` (Deep research.)") != std::string::npos);
+        // Omitting agent_preset would name the refused default, so the schema
+        // requires it and its text no longer offers the omission.
+        CHECK(def.input_schema["required"] == nlohmann::json::array({"task", "agent_preset"}));
+        const std::string text = def.input_schema["properties"]["agent_preset"]["description"];
+        CHECK(text.find("Omitted") == std::string::npos);
     }
 
     SECTION("an empty allowlist yields no listing and no enum") {
