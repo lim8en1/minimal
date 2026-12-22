@@ -37,16 +37,19 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Find files by glob pattern (supports *, ?, [...], {a,b} and **); matching "
-            "directories are listed too, ending in `/`. Returns paths newest first (by "
-            "modification time), capped at head_limit with a footer stating the total when more "
-            "exist. Paths are relative to the project root, not to `path`.";
+            "directories are listed too, ending in `/`. Returns one path per line, newest first "
+            "by modification time (for a directory: when an entry in it was last added or "
+            "removed), capped at head_limit with a footer stating the total when more exist. "
+            "Paths are relative to the project root, not to `path`; absolute when `path` is "
+            "outside the project. Gitignored paths, symlinks and .git/.hg are skipped and not "
+            "counted.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"pattern",
                {{"type", "string"},
                 {"description",
-                 "Anchored at `path`: `*.md` matches only files directly in it; use `**/*.md` "
+                 "Anchored at `path`: `*.md` matches only names directly in it; use `**/*.md` "
                  "for every depth, `src/**/*.{hpp,cpp}` for one subtree"}}},
               {"path",
                {{"type", "string"},
@@ -56,7 +59,7 @@ public:
               {"head_limit",
                {{"type", "integer"},
                 {"description", "Maximum paths to return. Omitted or <= 0: a default applies; "
-                                "over the cap: clipped (the footer says so)."}}}}},
+                                "over the cap: clipped (the footer says so when paths are listed)."}}}}},
             {"required", nlohmann::json::array({"pattern"})}};
     }
 
@@ -116,13 +119,13 @@ public:
             tools::confine(ctx.project_root, search_root, /*must_exist=*/true);
         if (!resolved.ok) return Error(resolved.error);
         // Output paths are project-root-relative -- read's own coordinate
-        // system -- so a returned path is a literal read argument whatever the
-        // search root was. The walker keeps matching gitignore rules and glob
+        // system -- (absolute outside the project) so a returned path is a
+        // literal read argument whatever the search root was. The walker keeps matching gitignore rules and glob
         // patterns against walk-root-relative rel_paths; the prefix joins at
         // emission only. (A file-valued `path` with a literal pattern names a
         // file, so the prefix is that file's parent directory.)
         const bool root_is_dir = std::filesystem::is_directory(resolved.absolute_path);
-        const std::string path_prefix = tools::ProjectRelativePrefix(resolved, root_is_dir);
+        const std::string path_prefix = OutputPathPrefix(resolved, root_is_dir);
 
         if (input.contains("head_limit") && !input.at("head_limit").is_number_integer()) {
             return Error("head_limit must be an integer");
@@ -240,9 +243,10 @@ public:
                     return true;
                 }
                 total += 1;
-                // Directories carry mtime 0 (the walker stats them for type
-                // only): they sort after files, as they always have.
-                MatchedPath m{entry.rel_path, entry.is_dir, entry.is_dir ? 0 : entry.mtime_ns};
+                // A directory sorts by its own mtime like a file: the
+                // description promises newest first, and a directory created
+                // a second ago must not trail a file from last year.
+                MatchedPath m{entry.rel_path, entry.is_dir, entry.mtime_ns};
                 if (static_cast<int>(kept.size()) < head_limit) {
                     kept.push_back(std::move(m));
                     std::push_heap(kept.begin(), kept.end(), newer);

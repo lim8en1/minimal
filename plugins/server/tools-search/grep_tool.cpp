@@ -134,9 +134,9 @@ struct GrepRun {
     int offset;       // matches withheld from the top
     ToolContext& ctx;
     // Prepended to every emitted path: project-root-relative -- read's own
-    // coordinate system -- so a result line is a literal read argument
-    // whatever the search root was. "" when the search root IS the project
-    // root (or a file directly in it).
+    // coordinate system -- or the absolute walk root outside the project, so
+    // a result line is a literal read argument whatever the search root was.
+    // "" when the search root IS the project root (or a file directly in it).
     std::string path_prefix;
 
     int total_matches = 0;  // every match seen in scanned files (files count 1x in
@@ -255,12 +255,16 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Search file contents with a regex (RE2 syntax: no backreferences or "
-            "lookarounds). Respects .gitignore and skips binary files. output_mode: "
-            "files_with_matches (default; one path per line), content (`path:N:text` per "
-            "matching line, `path-N:text` per context line, `--` between separate blocks) or "
-            "count (`path:matches`). Paths are relative to the project root, not to `path`. "
-            "Results are capped and the footer states what was withheld; if it shows many more, "
-            "narrow pattern, path or glob rather than paging through them all.";
+            "lookarounds). Each line is matched on its own: a pattern cannot span lines, and "
+            "`^`/`$` anchor at each line's start and end. output_mode: files_with_matches "
+            "(default; one path per line), content (`path:N:text` per matching line, "
+            "`path-N:text` per context line, `--` between separate blocks) or count (`path:N`, "
+            "N = matching lines in that file). Paths are relative to the project root, not to "
+            "`path`; absolute when `path` is outside the project. Gitignored paths, binary "
+            "files, symlinks and .git/.hg are skipped and not counted; the footer reports other "
+            "skipped files, an early stop, and a cut by head_limit with the offset of the next "
+            "page. If the total is far more than you need, narrow pattern, path or glob instead "
+            "of paging.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -292,12 +296,15 @@ public:
                {{"type", "integer"},
                 {"description", "Maximum files (files_with_matches, count) or matching lines "
                                 "(content) to report. Omitted or <= 0: a default applies; over "
-                                "the cap: clipped (the footer says so)."}}},
+                                "the cap: clipped (the footer says so when matches are listed). "
+                                "content mode: a first block (matches plus context) bigger than "
+                                "the limit is still shown whole."}}},
               {"offset",
                {{"type", "integer"},
                 {"description", "Skip this many results first: files in files_with_matches and "
-                                "count mode, matching lines in content mode. When results are "
-                                "cut off, the footer gives the next value."}}}}},
+                                "count mode, matching lines in content mode (an offset inside a "
+                                "block shows that whole block). When head_limit cut the "
+                                "results, the footer gives the next value."}}}}},
             {"required", nlohmann::json::array({"pattern"})}};
     }
 
@@ -475,10 +482,10 @@ public:
 
         // The search root may be a file (WalkTree reports it under its bare
         // filename), so the prefix is the file's PARENT directory in that
-        // case -- ProjectRelativePrefix's file branch.
+        // case -- OutputPathPrefix's file branch.
         const bool root_is_dir = std::filesystem::is_directory(resolved.absolute_path);
         GrepRun run(mode, context_before, context_after, head_limit, offset, ctx,
-                    tools::ProjectRelativePrefix(resolved, root_is_dir));
+                    OutputPathPrefix(resolved, root_is_dir));
 
         WalkOptions options;
         options.timeout = std::chrono::steady_clock::duration{
