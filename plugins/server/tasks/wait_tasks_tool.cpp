@@ -39,23 +39,26 @@ tools::ToolSpec MakeSpec() {
     spec.definition.name = kWaitToolName;
     spec.definition.description =
         "Wait for this session's background tasks -- bash commands run with detach (or moved to "
-        "the background), async python_exec requests, non-blocking subagents -- and get their "
-        "results here, in this call, instead of as a <task-result> message at a later turn. A "
-        "result returned here is not delivered again. mode \"all\" (default) returns when none "
-        "is left running; \"any\" when the first one finishes; \"task:<id>\" (e.g. task:bg-1) "
-        "waits for that task -- if it already finished, you get its result, or are told it was "
-        "already delivered. On timeout you get what finished and the ids still running; they "
-        "keep running and report on their own. When a task that never ends by itself (a server, "
-        "a watcher, tail -f) is running in the background, use \"any\", \"task:<id>\" or a "
-        "short timeout_s: \"all\" would wait out the whole timeout. With nothing pending it "
-        "returns at once.";
+        "the background), python_exec requests run async or moved to the background, "
+        "non-blocking subagents -- and get each finished one's <task-result> block in this "
+        "call's result instead of as a separate message at a later turn. A result returned "
+        "here is not delivered again. mode \"all\" (default) returns when none is left "
+        "running; \"any\" when the first one finishes; \"task:<id>\" (e.g. task:bg-1) waits "
+        "for that task -- if it already finished, you get its result, or are told where it "
+        "was delivered. On timeout you get what finished and the ids still running; they "
+        "keep running and report on their own. A task that never ends by itself (a server, a "
+        "watcher, tail -f) never finishes a wait: while one runs, \"all\" -- and \"any\" when "
+        "nothing else finishes -- waits out the whole timeout, so wait with \"task:<id>\" for "
+        "another task or pass a short timeout_s. With nothing pending it returns at once.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["mode"]["type"] = "string";
     schema["properties"]["mode"]["description"] =
         "\"all\" (default), \"any\", or \"task:<id>\" with the id the launch reported: "
-        "bg-<n> for bash, py-<n> for python_exec, a subagent's session id for spawn_subagent.";
-    schema["properties"]["timeout_s"]["type"] = "integer";
+        "bg-<n> for bash, py-<n> for python_exec, a subagent's session id for spawn_subagent. "
+        "An id that is not one of this session's tasks is an error listing the running ones.";
+    // "number", as parsed: a fractional value is accepted and rounded to ms.
+    schema["properties"]["timeout_s"]["type"] = "number";
     schema["properties"]["timeout_s"]["description"] =
         "Seconds to wait at most. Default " + Seconds(kDefaultWaitTimeout) + ", at most " +
         Seconds(kMaxWaitTimeout) + "; 0 returns what has finished without waiting.";
@@ -198,15 +201,17 @@ public:
                     // staged the result, and the index may have seen the end
                     // first. Retried until the grace after the end the index
                     // saw (bounded by the deadline below); past it, a result
-                    // that is not staged was delivered at a turn boundary.
+                    // that is not staged was almost surely delivered at a turn
+                    // boundary -- an inference from the grace, so the note
+                    // names the message rather than vouching it is above.
                     if (now < *task.ended_at + kResultStagingGrace) {
                         awaiting_result = true;
                         continue;
                     }
                     target_note = Describe(task) +
-                                  " finished earlier; its result was already delivered (the "
-                                  "<task-result tool_use_id=\"" +
-                                  task.tool_use_id + "\"> message above).";
+                                  " finished earlier; its result is not held here: it comes as "
+                                  "the <task-result tool_use_id=\"" +
+                                  task.tool_use_id + "\"> message (normally already above).";
                 } else {
                     target_note = Describe(task) +
                                   " has finished; its result arrives as a <task-result> message.";

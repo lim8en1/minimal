@@ -452,7 +452,8 @@ TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tas
     const auto result = fixture.Wait({{"mode", "task:bg-1"}});
     CHECK(std::chrono::steady_clock::now() - started < 200ms);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("already delivered (the <task-result tool_use_id=\"call-bg-1\">") !=
+    CHECK(result.content_text.find(
+              "it comes as the <task-result tool_use_id=\"call-bg-1\"> message") !=
           std::string::npos);
     // Under all/any such a task is simply not pending.
     CHECK(fixture.Wait({{"mode", "all"}}).content_text.starts_with("Nothing pending"));
