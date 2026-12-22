@@ -196,6 +196,10 @@ void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool resu
 // How a turn ended, as its events report it: the exit code's inputs.
 struct TurnOutcome {
     int exit_code = kOk;
+    // An ErrorEvent arrived during the LAST turn (or outside any turn). A
+    // detached run spans several turns, and its outcome is the last one's:
+    // a wake turn that failed and a later one that recovered is a run that
+    // succeeded.
     bool saw_error = false;
     // Set when the server kills the session (SessionEndedEvent): the turn
     // never completed, so the run reports as unavailable rather than hanging
@@ -207,6 +211,9 @@ struct TurnOutcome {
     std::optional<std::string> failure;
 
     void Observe(const minimal::v1::ServerEvent& event) {
+        // A turn's errors arrive after its TurnStartedEvent: a new turn
+        // starts with a clean slate.
+        if (event.has_turn_started()) saw_error = false;
         if (event.has_stream_event() && event.stream_event().has_message_delta()) {
             exit_code = ExitCodeFor(event.stream_event().message_delta().stop_reason());
         }
@@ -490,19 +497,24 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             return kUnavailable;
         }
         if (interrupted.load(std::memory_order_acquire)) return kCancelled;
-        if (const auto verdict = outcome.Verdict(options.jsonl)) return *verdict;
+        const auto verdict = outcome.Verdict(options.jsonl);
         if (options.result_only) {
-            // The result is the whole output, and its absence is a failure of
-            // the run's contract even when the turn itself ended cleanly (a
-            // preset without tool_choice: required that answered in prose).
-            if (!outcome.result) {
+            // The result is the whole output -- printed even when the run
+            // then failed (a later wake turn's provider error): the result
+            // was produced, and the exit code says what came after it.
+            if (outcome.result) {
+                const std::string line = *outcome.result + "\n";
+                std::fwrite(line.data(), 1, line.size(), stdout);
+                std::fflush(stdout);
+            } else if (!verdict) {
+                // Its absence is a failure of the run's contract even when
+                // the turn itself ended cleanly (a preset without
+                // tool_choice: required that answered in prose).
                 std::fprintf(stderr, "the turn produced no structured result\n");
                 return outcome.exit_code == kOk ? kNoResult : outcome.exit_code;
             }
-            const std::string line = *outcome.result + "\n";
-            std::fwrite(line.data(), 1, line.size(), stdout);
-            std::fflush(stdout);
         }
+        if (verdict) return *verdict;
         return outcome.exit_code;
     };
 
