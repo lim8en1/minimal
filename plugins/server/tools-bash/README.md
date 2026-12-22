@@ -33,20 +33,27 @@ boundary as a separate `<task-result>` message (not the call's tool result).
 The model is told not to poll for it. Inside a detached task, redirect output
 to a file to follow it mid-run. A detached task starts in the session's cwd
 and env, but its own `cd`/`export` are not adopted (it reports after later
-foreground calls may have changed them). A bare
-`nohup cmd &` in a FOREGROUND call is the one trap: the grandchild inherits
-the output pipe, which would hold the call to its deadline. The drain fails fast on
-that shape — once the shell exits, a pipe still open with no data for
-`kIdleAfterReap` (tools-bash/policy.hpp) ends the run and the result
-carries a note pointing at `detach` or full redirection
-(`cmd > log 2>&1 < /dev/null &`, the deliberate escape hatch that releases
-the pipe and outlives the session).
+foreground calls may have changed them); nor are those of a command the
+user moved to the background (alt+b). A bare `nohup cmd &` in a FOREGROUND
+call is the one trap: the grandchild inherits
+the output pipe, which would hold the call to its deadline. The drain fails
+fast only when the grandchild is quiet — once the shell exits, a pipe still
+open with no data for `kIdleAfterReap` (tools-bash/policy.hpp) ends the run,
+kills the group, and the result carries a note pointing at `detach` or full
+redirection (`cmd > log 2>&1 < /dev/null &`, the deliberate escape hatch that
+releases the pipe and outlives the session). A grandchild that keeps writing
+resets that countdown and still holds the call to its deadline, where the
+group is killed as timed out; the tool description says both.
 - **Where the shell is**: cwd and env persist across calls. While the cwd is
   anywhere but the project root (and on the call that returns to it), every
-  result ends with `[cwd: <path>; project_root: <path>]` -- a rejected,
-  timed-out, cancelled or detached call's too -- so a `cd` many calls back
-  never leaves the model running commands somewhere it forgot about, and no
-  note reliably means "at the project root".
+  result the tool returns ends with `[cwd: <path>; project_root: <path>]` --
+  a rejected, hook-blocked, timed-out, cancelled, detached or alt+b-moved
+  call's too -- so a `cd` many calls back never leaves the model running
+  commands somewhere it forgot about. A call core refuses before the tool
+  runs (a permission denial, a `core.pre_tool_use` block, a cancel before
+  execution) carries no line, and a detached task's `<task-result>` none
+  either; the description says a missing line means "at the project root"
+  except on a call denied or cancelled before it ran.
 - **Commands**: `/restart-shell` (resets the session's cwd/env). Background
   tasks are listed by the [tasks](../tasks/) plugin's `/tasks`.
 - **Hook point**: `tools-bash.before_command` — a veto-capable point fired
@@ -82,7 +89,7 @@ outside 0-100) is a config error.
 | `max_timeout_s` | `600` | Ceiling on the model-supplied `timeout`. A model may ask for longer than the default (a build is not `ls`) but not without bound. |
 | `background_max_timeout_s` | `21600` (6 h) | Detached tasks' own ceiling — generous, because long-running work (a build, a test suite, a headless agent run) is the point of the mode. A task with no `timeout` gets this ceiling itself. |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
-| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; an alt+b-moved command's background part goes to `<tool_use_id>-background.txt`). Live streaming is uncapped (lossy by design). |
+| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; an alt+b-moved command's background part goes to `<tool_use_id>-background.txt`, and its result says the file starts at the move). A foreground command the user tried to move while the task limit was full keeps one file for its whole output. Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
 | `memory_max_percent` | `50` | Per-command memory ceiling, percent of RAM, enforced through a systemd scope on Linux; `0` = none. |
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |

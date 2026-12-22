@@ -15,7 +15,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include <sys/types.h>
 
@@ -52,9 +54,16 @@ struct ShellState {
 // corrupt, hang, or leak) while `cd`/`export` still chain across calls.
 std::string WrapCommand(const std::string& command);
 
-// The absolute path of `env` the trailer runs: /usr/bin/env, or -- on a host
-// without it (Termux, some minimal images) -- the first `env` on the server's
-// PATH, resolved once. Absolute because the command may replace PATH.
+// The first `<dir>/env` in the colon-separated `dirs` that is an executable
+// regular file, for an absolute `dir` without a single quote; nullopt if none.
+std::optional<std::string> FindEnvProgram(std::string_view dirs);
+
+// The absolute path of `env` the trailer runs, resolved once: /usr/bin/env,
+// or -- on a host without it (Termux, some minimal images) -- the first `env`
+// on the server's PATH (FindEnvProgram). Absolute because the command may
+// replace PATH. With no executable env anywhere it is still /usr/bin/env:
+// the trailer then reports no environment, ParseStatePayload rejects the
+// payload, and no cd/export persists on that host.
 const std::string& EnvProgram();
 
 // Joins captured output with a status footer and, when non-empty, a

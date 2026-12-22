@@ -17,6 +17,8 @@
 #include <cerrno>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -203,6 +205,21 @@ bool ReachedTerminal(BackgroundTaskEvent::State state) {
     return state != BackgroundTaskEvent::State::kStarted;
 }
 
+// The spill file a result's note names ("The full output is saved at <path>
+// -- ..."), resolved under the project root; empty when no note names one.
+std::filesystem::path SpillNamedIn(Harness& h, const std::string& text) {
+    constexpr std::string_view kSavedAt = "The full output is saved at ";
+    const auto at = text.find(kSavedAt);
+    if (at == std::string::npos) return {};
+    const auto start = at + kSavedAt.size();
+    return h.dir.path() / text.substr(start, text.find(" --", start) - start);
+}
+
+std::string ReadFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
 }  // namespace
 
 TEST_CASE("a background task acks immediately and injects its result at completion",
@@ -263,8 +280,7 @@ TEST_CASE("a background task streams output live and persists only the capped re
     // And the whole output is saved where the result says, as for a
     // foreground command: the capped record alone hid the middle of the log.
     // Fails with the fix reverted (no note, no file).
-    CHECK(completion.text.find("The full output is saved at") != std::string::npos);
-    const auto spilled = tools::ToolOutputDir(h.dir.path(), "s1") / "tu-bg.txt";
+    const auto spilled = SpillNamedIn(h, completion.text);
     REQUIRE(std::filesystem::is_regular_file(spilled));
     CHECK(std::filesystem::file_size(spilled) == 100000);
 }
@@ -575,4 +591,85 @@ TEST_CASE("a background request from before the call started does not move it",
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("ran-in-foreground") != std::string::npos);
     CHECK(h.background.CountRunning("s1") == 0);
+}
+
+TEST_CASE("alt+b's acknowledgment says where the shell is", "[tools_bash][background][handoff]") {
+    // A result that adopts no state still carries the standing cwd note: the
+    // description reads a missing line as "at the project root".
+    Harness h;
+    std::filesystem::create_directories(h.dir.path() / "sub");
+    const auto seeded = h.store.Snapshot("s1", h.dir.path());
+    const auto sub = std::filesystem::canonical(h.dir.path() / "sub");
+    h.store.SetState("s1", sub, seeded.env);
+
+    const auto ack = RunForegroundAndPress(h, "echo before-press; sleep 1", "before-press");
+    INFO(ack.content_text);
+    CHECK(ack.content_text.find("moved to the background by the user") != std::string::npos);
+    const std::string note =
+        "[cwd: " + sub.string() + "; project_root: " + h.dir.path().string() + "]";
+    const auto at = ack.content_text.find(note);
+    CHECK(at != std::string::npos);
+    CHECK(ack.content_text.find("[cwd: ", at + 1) == std::string::npos);  // once
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+}
+
+TEST_CASE("a refused alt+b keeps one spill file with the whole output",
+          "[tools_bash][background][handoff]") {
+    // The retried drain opened a second spill under the same tool_use_id:
+    // O_TRUNC wiped the part the first drain had saved, while the result
+    // still said the file held the full output. One spill now spans every
+    // drain of the call.
+    Harness h;
+    h.settings.max_output_bytes = 1024;
+    h.settings.max_background_tasks = 1;
+    const auto blocker = h.Start("sleep 30");
+    REQUIRE(h.background.CountRunning("s1") == 1);
+
+    SECTION("the part before the press was cut too") {
+        // 5000 bytes of each: the order and the sizes prove both parts are in.
+        const auto result = RunForegroundAndPress(
+            h, "yes first-half | head -c 5000; sleep 0.3; yes second-half | head -c 5000",
+            "first-half");
+        INFO(result.content_text);
+        CHECK(result.content_text.find("of 10000 bytes") != std::string::npos);
+        const auto spilled = SpillNamedIn(h, result.content_text);
+        REQUIRE(std::filesystem::is_regular_file(spilled));
+        const auto saved = ReadFile(spilled);
+        CHECK(saved.size() == 10000);
+        CHECK(saved.starts_with("first-half\n"));
+        CHECK(saved.substr(5000).starts_with("second-half\n"));
+    }
+    SECTION("only the part after the press was cut") {
+        const auto result = RunForegroundAndPress(
+            h, "echo first-half; sleep 0.3; yes second-half | head -c 5000", "first-half");
+        INFO(result.content_text);
+        CHECK(result.content_text.find("of 5011 bytes") != std::string::npos);
+        const auto saved = ReadFile(SpillNamedIn(h, result.content_text));
+        CHECK(saved.size() == 5011);
+        CHECK(saved.starts_with("first-half\nsecond-half\n"));
+    }
+
+    h.lifetime.reset();
+    REQUIRE(WaitFor([&] { return h.background.CountRunning("s1") == 0; },
+                    std::chrono::seconds(10)));
+    (void)blocker;
+}
+
+TEST_CASE("an alt+b-moved command's own spill says where it starts",
+          "[tools_bash][background][handoff]") {
+    // Its background part spills to <tool_use_id>-background.txt, whose note
+    // says "the full output" while it holds only the part after the move.
+    Harness h;
+    h.settings.max_output_bytes = 1024;
+    const auto ack = RunForegroundAndPress(
+        h, "echo before-press; sleep 0.3; yes after-press | head -c 5000", "before-press");
+    CHECK(ack.content_text.find("moved to the background by the user") != std::string::npos);
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    const auto completion = SingleCompletion(h);
+    INFO(completion.text);
+    const auto spilled = SpillNamedIn(h, completion.text);
+    CHECK(spilled.filename() == "tu-bg-background.txt");
+    CHECK(std::filesystem::file_size(spilled) == 5000);
+    CHECK(completion.text.find("[the saved file starts where the command moved to the "
+                               "background") != std::string::npos);
 }

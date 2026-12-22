@@ -55,7 +55,8 @@ public:
     // on refusal: the per-session task limit, or a spawn failure. Runs on the
     // session worker (it is a tool call); the fork is the same machinery the
     // synchronous path uses. `spill` receives the whole output once it passes
-    // max_output_bytes, as for a foreground command (opened only then).
+    // max_output_bytes, as for a foreground command (opened only then, so on
+    // a refusal it is destroyed unopened).
     std::optional<StartedTask> Start(const std::string& session_id, const std::string& command,
                                      const SessionShellState& state, const BashSettings& settings,
                                      std::int64_t timeout_ms, WatchHandles handles,
@@ -67,6 +68,12 @@ public:
     // task limit, or no watcher thread) nullopt with *error set and
     // `launched` left untouched -- never killed: the caller resumes waiting
     // on it in the foreground.
+    //
+    // `spill`: as for Start, but it gets only the output from here on, and
+    // opening it truncates whatever file it names -- so it must name a file
+    // no earlier spill of this tool_use_id uses (ToolOutputSpill::For(ctx)
+    // is the foreground part's, which the call's result may already name).
+    // The task's result says the file starts at the move.
     std::optional<StartedTask> Adopt(const std::string& session_id, const std::string& command,
                                      minimal::sidecar::Launched& launched,
                                      const BashSettings& settings, std::int64_t timeout_ms,
@@ -97,7 +104,9 @@ private:
     // Start and Adopt's shared tail: register the task and hand the process
     // to its watcher. `give_back` = a refusal must not kill the process (it
     // stays in *box for the caller); otherwise refusal kills it, as a task
-    // that never started must not leave a live group behind.
+    // that never started must not leave a live group behind. `spill` is moved
+    // into the watcher (Start's and Adopt's contract) and destroyed unopened
+    // if the body never runs.
     std::optional<StartedTask> Watch(const std::string& session_id, const std::string& command,
                                      std::shared_ptr<minimal::sidecar::Launched> box,
                                      const BashSettings& settings, std::int64_t timeout_ms,

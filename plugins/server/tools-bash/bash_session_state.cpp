@@ -74,6 +74,14 @@ SessionShellState BashSessionStateStore::Snapshot(const std::string& session_id,
     return it->second;
 }
 
+std::optional<std::filesystem::path> BashSessionStateStore::Cwd(
+    const std::string& session_id) const {
+    std::lock_guard lock(mutex_);
+    const auto it = states_.find(session_id);
+    if (it == states_.end()) return std::nullopt;
+    return it->second.cwd;
+}
+
 void BashSessionStateStore::SetState(const std::string& session_id, std::filesystem::path cwd,
                                      std::map<std::string, std::string> env) {
     std::lock_guard lock(mutex_);
