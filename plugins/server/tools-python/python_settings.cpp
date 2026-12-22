@@ -17,7 +17,9 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
                                             config::ApplyPolicy::kLive});
     reader.Describe("startup_timeout_s", {"Spawn + handshake window for a new interpreter."});
     reader.Describe("install_timeout_s", {"Bound on venv creation / package installation."});
-    reader.Describe("grace_s", {"How long an interrupt waits before escalating to a kill."});
+    reader.Describe("grace_s", {"How long python_interrupt waits for the code to react, and "
+                                "how long a max_runtime expiry waits after its interrupt "
+                                "before the hard kill."});
     reader.Describe("background_max_runtime_s",
                     {"Default max_runtime kill deadline for a request that passes none, sync "
                      "or async. 0 = off.",

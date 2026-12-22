@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace minimal::tools_python {
 
@@ -96,6 +98,24 @@ public:
         std::uint64_t total = 0;  // bytes ever appended (clamping reference)
         std::uint64_t next = 0;   // where the next Read should continue
         std::uint64_t lost = 0;   // bytes inside [offset, offset+len) not retained
+        // Where retained bytes resume after each gap marker: (position in
+        // `text`, stream offset). Marker bytes are not stream bytes, so a
+        // text position past a marker is offset from its resume point, not
+        // from the read's start.
+        std::vector<std::pair<std::size_t, std::uint64_t>> resumes;
+
+        // The stream offset of `text[text_pos]` for a read that started at
+        // `read_offset` (what python_output's grep reports as a read: offset).
+        std::uint64_t StreamOffsetAt(std::uint64_t read_offset, std::size_t text_pos) const {
+            std::size_t base_text = 0;
+            std::uint64_t base_stream = read_offset;
+            for (const auto& [at, stream] : resumes) {
+                if (at > text_pos) break;
+                base_text = at;
+                base_stream = stream;
+            }
+            return base_stream + (text_pos - base_text);
+        }
     };
 
     // Reads [offset, offset + length) of the LOGICAL stream. Offsets are
@@ -132,6 +152,7 @@ public:
                 const auto hole = begin - cursor;
                 out.lost += hole;
                 out.text += "\n[..., " + std::to_string(hole) + " bytes lost ...]\n";
+                out.resumes.emplace_back(out.text.size(), begin);
             }
             out.text += Piece(begin, stop);
             cursor = stop;

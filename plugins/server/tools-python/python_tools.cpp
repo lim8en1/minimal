@@ -83,10 +83,12 @@ std::string ResultDelivery(const std::string& tool_use_id) {
 
 // A model with nothing else to do burns rounds polling a task whose result is
 // delivered anyway. Names no wait_tasks: it always follows ResultDelivery,
-// which offers it only to a model that has it.
+// which offers it only to a model that has it. The other companions are
+// conditional too: a preset may grant python_exec without them.
 constexpr char kNoPolling[] =
-    "Do not poll in a loop: do other work or end your turn; check progress (python_output) "
-    "only when you need a mid-run value.";
+    "Do not poll in a loop: do other work or end your turn; check progress with "
+    "python_output, if you have it, only when you need a mid-run value.";
+constexpr char kInterruptHint[] = " python_interrupt, if you have it, stops it.";
 
 }  // namespace
 
@@ -102,15 +104,20 @@ public:
         spec_.definition.name = "python_exec";
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
-            "imports, live connections) survives across calls and turns. Companions: "
-            "python_output (check on running work), python_interrupt (stop one), "
-            "python_input (feed stdin). Environment is shared per-project: "
-            "<project_root>/.venv, created on demand when the agent preset declares "
-            "packages. A missing package (ModuleNotFoundError): install it into that venv "
-            "-- `uv pip install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m "
-            "pip install <pkg>` without uv; create the venv first (`uv venv` or `python3 -m "
-            "venv .venv`) if it does not exist -- then rerun with clean=true, which restarts "
-            "the interpreter into it (state is lost). All times are SECONDS.";
+            "imports, live connections) survives across calls and turns. Companion tools, "
+            "where you have them: python_output (check on running work), python_interrupt "
+            "(stop it), python_input (feed stdin). The environment is shared per project: "
+            "<project_root>/.venv, created on demand when the agent preset declares packages. "
+            "The interpreter runs .venv/bin/python when .venv existed at its start, system "
+            "python otherwise; its [started ...] note names the binary. A missing package "
+            "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
+            "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
+            "<pkg>` without uv -- with a shell tool, or subprocess inside python_exec; create "
+            "the venv first (`uv venv`, or `python3 -m venv .venv`) if it does not exist. An "
+            "interpreter on .venv/bin/python imports the package at once (call "
+            "importlib.invalidate_caches() if the import still fails); one on system python "
+            "needs clean=true, which restarts it into the venv (state is lost). All times are "
+            "SECONDS.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -235,7 +242,7 @@ public:
 
         if (async) {
             std::string ack = *id + " started. " + ResultDelivery(ctx.tool_use_id) + " " +
-                              kNoPolling + " python_interrupt stops it." + queued;
+                              kNoPolling + kInterruptHint + queued;
             if (max_runtime > 0) ack += " Deadline: " + std::to_string(max_runtime) + "s.";
             return Ok(ack + advisory);
         }
@@ -259,12 +266,12 @@ public:
             case Interpreter::WaitOutcome::kDemoted:
                 return Ok(*id + " is still running after " + std::to_string(wait) + "s. " +
                           ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
-                          " python_interrupt stops it." + queued + advisory);
+                          kInterruptHint + queued + advisory);
             case Interpreter::WaitOutcome::kBackgrounded:
                 return Ok(*id + " was moved to the background by the user; it continues in the "
                                 "interpreter. " +
                           ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
-                          " python_interrupt stops it." + advisory);
+                          kInterruptHint + advisory);
             case Interpreter::WaitOutcome::kCancelled:
                 return Ok(*id + " was cancelled while waiting; it continues in the "
                                 "interpreter. " +
@@ -410,9 +417,10 @@ public:
             "KeyboardInterrupt and the interpreter SURVIVES with all its state. Queued requests "
             "then run. Reports whether the interrupt landed (a non-interruptible C extension "
             "may not react).\n"
-            "kill = true: SIGKILL the whole interpreter. All state is lost (explicit choice); "
-            "pending requests fail; the next python_exec starts fresh. This is the only stop "
-            "for a request stuck inside a non-interruptible C call.";
+            "kill = true: terminate the whole interpreter process group (SIGTERM, then SIGKILL "
+            "if it lingers). All state is lost (explicit choice); pending requests fail; the "
+            "next python_exec starts fresh. Use it when the interrupt does not land, e.g. a "
+            "request stuck inside a non-interruptible C call.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -504,8 +512,9 @@ public:
             "task's live ring; a finished task's final stdout capture). Responses carry the "
             "stream total and the next read for paging; output that fell out of a running "
             "task's ring comes back as an explicit '[..., N bytes lost ...]' marker.\n"
-            "grep (optional regex): filters the sliced text line-by-line; each match is "
-            "prefixed with its byte offset in the stream (usable as a read: offset).";
+            "grep (optional): an RE2 regex (no lookarounds or backreferences) matched against "
+            "each line of the sliced text separately; each matching line is prefixed with "
+            "[its byte offset in the stream], usable as a read: OFFSET.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -519,8 +528,8 @@ public:
                                 "(default: tail:8192), 'read:OFFSET,LENGTH'."}}},
               {"grep",
                {{"type", "string"},
-                {"description", "Regex applied to the sliced output's lines after scoping; "
-                                "matches report their stream byte offsets."}}}}}};
+                {"description", "RE2 regex matched against each line of the sliced output; "
+                                "matching lines carry their stream byte offsets."}}}}}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -607,8 +616,11 @@ public:
             length = static_cast<std::size_t>(ParseCount(scope.substr(sep + 1), 0));
             scope_note = "read " + std::to_string(offset) + "+" + std::to_string(length);
         } else {
+            // 'all' lands here only with a task_id: it lists tasks, so the
+            // error does not offer it as a slice.
             return Error("unknown scope '" + scope +
-                         "' (expected 'all', 'top:N', 'tail:N', or 'read:N,M')");
+                         "' for a task_id (expected 'top:N', 'tail:N', or 'read:OFFSET,LENGTH'; "
+                         "omit task_id to list tasks)");
         }
 
         const auto read = interp->ReadTaskOutput(task_id, offset, length);
@@ -669,8 +681,10 @@ public:
                 const std::string_view line(body.data() + pos, line_end - pos);
                 if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), matcher)) {
                     // Stream offsets, not slice offsets: directly usable as
-                    // a read: offset (exact unless a gap marker precedes).
-                    filtered += "[" + std::to_string(offset + pos) + "] " + std::string(line);
+                    // a read: offset, also past a gap marker (whose bytes
+                    // are not stream bytes).
+                    filtered += "[" + std::to_string(read.slice.StreamOffsetAt(offset, pos)) +
+                                "] " + std::string(line);
                     if (filtered.back() != '\n') filtered += "\n";
                 }
                 pos = line_end;
@@ -738,9 +752,10 @@ public:
         spec_.definition.name = "python_input";
         spec_.definition.description =
             "Feed stdin of the code running in this session's Python interpreter. A blocking "
-            "input() (or sys.stdin read) parks the interpreter until you call this; a newline "
-            "is appended when the text lacks one. The write is non-blocking: a full pipe (the "
-            "code is not consuming) is reported, never parked on.";
+            "input() or sys.stdin.readline() parks the interpreter until you call this; a "
+            "newline is appended when the text lacks one. stdin never reaches end of file, so "
+            "sys.stdin.read() or a `for line in sys.stdin` loop never finishes. The write is non-blocking: a full pipe (the code is not consuming) is "
+            "reported, never parked on.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",

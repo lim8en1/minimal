@@ -201,7 +201,7 @@ plugin.
 | `sync_wait_ceiling_s` | int | `300` — ceiling on a model-supplied sync `timeout`; `0` = unlimited; expiring DEMOTES to async, never kills |
 | `startup_timeout_s` | int | `10` — spawn + ready-handshake window (a broken venv is caught here) |
 | `install_timeout_s` | int | `300` — venv creation / package installation |
-| `grace_s` | int | `2` — how long `python_interrupt` waits for evidence the SIGINT landed |
+| `grace_s` | int | `2` — how long `python_interrupt` waits for evidence the SIGINT landed, and how long a `max_runtime` expiry waits after its interrupt before the hard kill |
 | `background_max_runtime_s` | int | `0` (= unlimited) — kill deadline for a request that passes no `max_runtime` (an explicit `max_runtime: 0` is unlimited) |
 | `rlimit_cpu_s` | int | `0` (= disabled) — RLIMIT_CPU backstop for the interpreter process |
 | `max_output_bytes` | int | `65536` (64 KiB) — persisted result cap per request (start and end kept; the whole text is spilled) |
