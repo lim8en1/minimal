@@ -371,12 +371,17 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
 }
 
 TEST_CASE("McpClientManager: server names that cannot be namespaced are refused", "[mcp_manager]") {
-    Fixture fixture(nlohmann::json::array({StdioEntry("bad__name", "normal")}));
+    // Refused from the name alone: nothing reaches the server, so nothing
+    // can be registered either.
+    FakeHttpMcpServer server;
+    nlohmann::json entry = {
+        {"name", "bad__name"}, {"transport", "http"}, {"url", server.url()}, {"enabled", true}};
+    Fixture fixture(nlohmann::json::array({entry}));
 
     std::string error = "untouched";
     CHECK_FALSE(fixture.manager->EnsureAlive("bad__name", error));
     CHECK(error.find("cannot be namespaced") != std::string::npos);
-    CHECK(fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("broken")}).empty());
+    CHECK(server.requests() == 0);
 }
 
 TEST_CASE("McpClientManager: tool names providers would reject are skipped, the rest kept",
@@ -399,13 +404,31 @@ TEST_CASE("McpClientManager: tool names providers would reject are skipped, the 
     CHECK(names == std::vector<std::string>{"mcp__srv__a_b", "mcp__srv__fine-name"});
 }
 
+TEST_CASE("McpClientManager: a server whose every tool is refused still connects",
+          "[mcp_manager]") {
+    // The refusal is per tool: the server itself is healthy, so it is alive
+    // with nothing registered, not a failed connect that restarts.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{.tool_names = {"a.b", "get/file"}});
+    nlohmann::json entry = {
+        {"name", "srv"}, {"transport", "http"}, {"url", server.url()}, {"enabled", true}};
+    Fixture fixture(nlohmann::json::array({entry}));
+
+    std::string error;
+    CHECK(fixture.manager->EnsureAlive("srv", error));
+    CHECK(fixture.manager->StatusOf("srv").alive);
+    CHECK(fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("srv")}).empty());
+}
+
 TEST_CASE("McpClientManager: a server name providers would reject is refused", "[mcp_manager]") {
-    Fixture fixture(nlohmann::json::array({StdioEntry("my.server", "normal")}));
+    FakeHttpMcpServer server;
+    nlohmann::json entry = {
+        {"name", "my.server"}, {"transport", "http"}, {"url", server.url()}, {"enabled", true}};
+    Fixture fixture(nlohmann::json::array({entry}));
 
     std::string error = "untouched";
     CHECK_FALSE(fixture.manager->EnsureAlive("my.server", error));
     CHECK(error.find("cannot prefix tool names") != std::string::npos);
-    CHECK(fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("my.server")}).empty());
+    CHECK(server.requests() == 0);
 }
 
 TEST_CASE("McpClientManager: a fresh verdict skips the wire ping", "[mcp_manager]") {

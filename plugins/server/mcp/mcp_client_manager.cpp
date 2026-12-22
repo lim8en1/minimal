@@ -306,7 +306,7 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
     RetireConnection(handle);
 
     // A connection that opened successfully but fails a LATER check (missing
-    // capability, tool-discovery error, an unnamespaceable server name) must
+    // capability, a tool-discovery error) must
     // not have its ~McpConnection run inline here: teardown blocks (worker
     // join, then a SIGTERM-grace-then-SIGKILL reap), same as RetireConnection
     // above, and StartHandle runs on session/subagent worker threads (via
@@ -317,6 +317,20 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
         graveyard_.push_back(std::shared_ptr<McpConnection>(std::move(failed)));
         graveyard_cv_.notify_one();
     };
+
+    // The name first, before anything is spawned or dialled: a server name
+    // that would make mcp__<server>__<tool> ambiguous, or that no provider
+    // accepts as a prefix, is refused with a named reason rather than
+    // corrupting the wire namespace -- and it is a fact of the config, so
+    // connecting first would only spawn a process to throw away, again at
+    // every restart. A channel publishes no tools, so neither rule applies to
+    // it; core's signal router holds channel names to [a-z0-9._-].
+    if (!handle.is_channel) {
+        if (const std::string problem = McpServerNameProblem(entry.name); !problem.empty()) {
+            error = "MCP server name '" + entry.name + "' " + problem;
+            return false;
+        }
+    }
 
     const auto resolved = ResolveEndpoint(entry, error, logger_);
     if (!resolved) return false;
@@ -382,26 +396,6 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
             return false;
         }
         listings = std::move(*listed);
-    }
-
-    // Validate the namespace BEFORE registering: a server (or config) name
-    // that would make mcp__<server>__<tool> ambiguous skips registration with
-    // a named reason rather than corrupting the wire namespace.
-    if (!IsValidMcpServerName(entry.name)) {
-        error = "MCP server name '" + entry.name +
-                "' cannot be namespaced (contains '__', ends with '_', or contains whitespace "
-                "or control characters)";
-        retire_failed_connection(std::move(connection));
-        return false;
-    }
-    // A channel publishes no tools, so its name never reaches a provider.
-    if (!handle.is_channel && !IsProviderSafeServerName(entry.name)) {
-        error = "MCP server name '" + entry.name +
-                "' cannot prefix tool names: providers accept only ASCII letters, digits, '_' "
-                "and '-', and at most " + std::to_string(kMaxToolNameBytes) +
-                " characters in mcp__<server>__<tool>";
-        retire_failed_connection(std::move(connection));
-        return false;
     }
 
     auto invoker = handle.invoker;

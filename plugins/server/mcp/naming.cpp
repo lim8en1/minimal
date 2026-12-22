@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string>
 
 #include "policy.hpp"
 
@@ -27,6 +28,12 @@ bool ProviderSafeCharacters(std::string_view name) {
     });
 }
 
+// The longest server name that leaves `mcp__<server>__` room for a
+// one-character tool name within kMaxToolNameBytes.
+std::size_t MaxProviderSafeServerNameBytes() {
+    return kMaxToolNameBytes - McpGroup("").size() - 1;
+}
+
 }  // namespace
 
 bool IsProviderSafeToolName(std::string_view namespaced_name) {
@@ -35,8 +42,23 @@ bool IsProviderSafeToolName(std::string_view namespaced_name) {
 }
 
 bool IsProviderSafeServerName(std::string_view server_name) {
-    return ProviderSafeCharacters(server_name) &&
-           McpGroup(server_name).size() < kMaxToolNameBytes;
+    return !server_name.empty() && server_name.size() <= MaxProviderSafeServerNameBytes() &&
+           ProviderSafeCharacters(server_name);
+}
+
+std::string McpServerNameProblem(std::string_view server_name) {
+    if (!IsValidMcpServerName(server_name)) {
+        return "cannot be namespaced (contains '__', ends with '_', or contains whitespace "
+               "or control characters)";
+    }
+    if (!IsProviderSafeServerName(server_name)) {
+        return "cannot prefix tool names: providers accept only ASCII letters, digits, '_' "
+               "and '-', and at most " +
+               std::to_string(MaxProviderSafeServerNameBytes()) +
+               " characters for the server, so that mcp__<server>__<tool> fits in " +
+               std::to_string(kMaxToolNameBytes);
+    }
+    return {};
 }
 
 bool IsValidMcpServerName(std::string_view server_name) {

@@ -8,12 +8,16 @@
 
 #include "minimal/mcp/env_interpolation.hpp"
 #include "minimal/mcp/naming.hpp"
+#include "../plugins/server/mcp/policy.hpp"
 
 using minimal::mcp::InterpolateEnv;
 using minimal::mcp::IsValidMcpServerName;
 using minimal::mcp::IsProviderSafeServerName;
 using minimal::mcp::IsProviderSafeToolName;
 using minimal::mcp::IsValidMcpToolName;
+using minimal::mcp::kMaxToolNameBytes;
+using minimal::mcp::McpGroup;
+using minimal::mcp::McpServerNameProblem;
 using minimal::mcp::McpToolName;
 
 namespace {
@@ -59,15 +63,34 @@ TEST_CASE("provider-safe names: ASCII letters, digits, '_' and '-', at most 64",
     CHECK_FALSE(IsProviderSafeToolName("mcp__a__get/file"));
     CHECK_FALSE(IsProviderSafeToolName("mcp__a__f(x)"));
     CHECK_FALSE(IsProviderSafeToolName("mcp__a__caf\xc3\xa9"));  // non-ASCII
-    CHECK(IsProviderSafeToolName(std::string(64, 'a')));
-    CHECK_FALSE(IsProviderSafeToolName(std::string(65, 'a')));
+    CHECK(IsProviderSafeToolName(std::string(kMaxToolNameBytes, 'a')));
+    CHECK_FALSE(IsProviderSafeToolName(std::string(kMaxToolNameBytes + 1, 'a')));
     CHECK_FALSE(IsProviderSafeToolName(""));
 
     CHECK(IsProviderSafeServerName("github"));
     CHECK_FALSE(IsProviderSafeServerName("my.server"));
+    CHECK_FALSE(IsProviderSafeServerName(""));
     // mcp__ + server + __ must leave room for a one-character tool.
-    CHECK(IsProviderSafeServerName(std::string(64 - 7 - 1, 's')));
-    CHECK_FALSE(IsProviderSafeServerName(std::string(64 - 7, 's')));
+    const std::size_t longest_server = kMaxToolNameBytes - McpGroup("").size() - 1;
+    CHECK(IsProviderSafeServerName(std::string(longest_server, 's')));
+    CHECK_FALSE(IsProviderSafeServerName(std::string(longest_server + 1, 's')));
+    // naming.hpp states both bounds as numbers: a changed constant must
+    // change that text too.
+    CHECK(kMaxToolNameBytes == 64);
+    CHECK(longest_server == 56);
+    // Characters and length only: the structural rule is separate, and a
+    // caller checks both (McpServerNameProblem).
+    CHECK(IsProviderSafeServerName("a__b"));
+    CHECK_FALSE(IsValidMcpServerName("a__b"));
+}
+
+TEST_CASE("McpServerNameProblem names the rule a server name breaks", "[mcp_naming]") {
+    CHECK(McpServerNameProblem("github").empty());
+    CHECK(McpServerNameProblem("a__b").starts_with("cannot be namespaced"));
+    CHECK(McpServerNameProblem("a_").starts_with("cannot be namespaced"));
+    CHECK(McpServerNameProblem("my.server").starts_with("cannot prefix tool names"));
+    CHECK(McpServerNameProblem(std::string(57, 's')).find("at most 56 characters") !=
+          std::string::npos);
 }
 
 TEST_CASE("InterpolateEnv resolves markers and passes everything else through", "[mcp_naming]") {

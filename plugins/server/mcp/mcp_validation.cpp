@@ -8,7 +8,6 @@
 
 #include "minimal/common/env.hpp"
 #include "minimal/mcp/naming.hpp"
-#include "policy.hpp"
 
 namespace minimal::mcp {
 namespace {
@@ -65,12 +64,10 @@ std::vector<std::string> ValidateMcpConfig(const config::McpsConfig& servers,
     for (const auto& error : channels.errors) out.push_back("channels.json: " + error);
     for (const auto& entry : servers.entries) {
         if (!entry.enabled) continue;  // a disabled entry is not going to spawn
-        // The connect refuses it too; said here, at startup, it names the file.
-        if (!IsValidMcpServerName(entry.name) || !IsProviderSafeServerName(entry.name)) {
-            out.push_back("mcps.json entry '" + entry.name +
-                          "': name cannot prefix tool names -- mcp__<server>__<tool> takes "
-                          "ASCII letters, digits, '_' and '-' (no '__', no trailing '_'), at most " +
-                          std::to_string(kMaxToolNameBytes) + " characters");
+        // The connect refuses it too, in the same words; said here, at
+        // startup, it names the file.
+        if (const std::string problem = McpServerNameProblem(entry.name); !problem.empty()) {
+            out.push_back("mcps.json entry '" + entry.name + "': name " + problem);
         }
         if (entry.transport == config::McpTransport::Stdio) {
             if (!CommandResolves(entry.command)) {
