@@ -693,6 +693,21 @@ TEST_CASE("web_search: a request over the cap says so", "[tools_web][search]") {
     CHECK(result.content_text.find("[asked for 50 results; capped at 3]") != std::string::npos);
 }
 
+TEST_CASE("web_search: a capped request with no results still says it was capped",
+          "[tools_web][search]") {
+    // The description promises the note; the empty path returned a bare
+    // "no results", hiding that the count asked for was not the one used.
+    LoopbackServer server({HttpResponseOf(200, "OK", "application/json", R"({"results":[]})")});
+    WebSettings settings;
+    settings.search_api_url = server.url();
+    settings.search_max_results = 3;
+    auto tool = MakeWebSearchTool(settings, net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"query", "q"}, {"max_results", 50}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "no results\n[asked for 50 results; capped at 3]\n");
+}
+
 TEST_CASE("web_search: a swapped live config applies from the next call", "[tools_web][search]") {
     // What minimal_plugin_reconfigure does: Set on the cell both tools read.
     LoopbackServer server({HttpResponseOf(
@@ -857,6 +872,11 @@ TEST_CASE("ParseWebSettings: a search.max_results below the default is refused",
                     {"default_max_results", 3},
                     {"max_results", 3}}}};
     CHECK(ParseWebSettings(equal).search_max_results == 3);
+    // Without a backend there is no web_search: the pair is not checked, so
+    // a config that sets them ahead of an api_url still loads.
+    const nlohmann::json no_backend = {
+        {"search", {{"default_max_results", 10}, {"max_results", 3}}}};
+    CHECK(ParseWebSettings(no_backend).search_max_results == 3);
 }
 
 TEST_CASE("ParseWebSettings: reads fetch.* and search.*", "[tools_web][settings]") {
