@@ -22,7 +22,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `before_command`; per-session cwd/env retention |
 | `tools-web` | Tools `web_fetch`, `web_search`; a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
 | `mcp` | The MCP client: `mcps.json` servers as tool source `mcp` (`mcp__<server>__<tool>` tools), their per-server permission model, `/mcp`, the `mcp.endpoint` the `mcp-view` picker reads, and `channels.json` channels as external signal channels. Limits in its `config` (`connect_timeout_ms`, `request_timeout_ms`, `max_list_pages`, `restart_cooldown_ms`). Disabled, nothing MCP remains |
-| `provider-openai` | Provider kind `openai` (chat-completions shape) + model catalog for it |
+| `provider-openai` | Provider kind `openai` (chat-completions shape) + model catalog for it, and its `@effort` variant params (a LiteLLM proxy's `/model/info` ladder, advertised rungs sent verbatim) |
 | `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`) — `/mcp` is the `mcp` plugin's |
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir, project, and `.opencode/commands/`; opencode-syntax desugaring — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |

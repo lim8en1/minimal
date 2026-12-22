@@ -185,7 +185,10 @@ std::map<std::string, json> ParseModelInfo(const std::string& body) {
             continue;
         }
         if (!entry.contains("model_info") || !entry.at("model_info").is_object()) continue;
-        // MOVED, not copied: a gateway's info body runs to megabytes.
+        // MOVED, not copied: a gateway's info body runs to megabytes. A
+        // repeated name is one alias over several deployments of the same
+        // model; the first row stands rather than a merge that would have to
+        // invent which deployment's flags win.
         out.emplace(entry.at("model_name").get<std::string>(), std::move(entry.at("model_info")));
     }
     return out;
