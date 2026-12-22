@@ -107,8 +107,8 @@ public:
                  // No configured numbers: the definition must not change
                  // with the config. A capped request says so in the result.
                  {"description",
-                  "How many results to return, at least 1; a default applies when omitted, and "
-                  "a larger request is capped (the result says so)."}}}}},
+                  "How many results to return. Omitted: a default. 0 or negative: an error. "
+                  "Over the configured ceiling: capped, and the result says so."}}}}},
             {"required", nlohmann::json::array({"query"})}};
     }
 
@@ -222,9 +222,14 @@ public:
         }
         const std::string degraded = DegradedEngines(body);
         if (count == 0) {
-            if (degraded.empty()) return ToolResult{false, "no results"};
-            return ToolResult{false, "no results -- search backend degraded: " + degraded +
-                                         "; results may be missing, retry later"};
+            // The capped note too: the description promises it, and the
+            // model should not retry the same oversized count as a remedy.
+            std::string none = degraded.empty()
+                                   ? "no results"
+                                   : "no results -- search backend degraded: " + degraded +
+                                         "; results may be missing, retry later";
+            if (!capped_note.empty()) none += "\n" + capped_note;
+            return ToolResult{false, std::move(none)};
         }
         const std::string degraded_note =
             degraded.empty() ? "" : "[degraded: " + degraded + "]\n";

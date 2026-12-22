@@ -83,11 +83,13 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
-            "to readable text; other text types are returned as-is; binary types (images, "
-            "audio, video, PDF, archives) are refused with an error. Redirects to the same host "
+            "to readable text; images, audio, video, fonts, PDF, zip/gzip and other "
+            "application/x-* types are refused with an error; anything else is returned as-is. "
+            "Redirects to the same host "
             "are followed; a redirect to another host is an error naming the target URL, which "
             "you may fetch with its own call. Hosts that resolve to a non-public address "
-            "(loopback, private, link-local and other reserved ranges) are refused. Text longer "
+            "(loopback, private, link-local and other reserved ranges) are refused unless the "
+            "operator has allowed private hosts. Text longer "
             "than max_bytes is cut, and the last line names a file holding the full text (or "
             "says saving it failed). A body too large to download is an error.";
         spec_.definition.input_schema = {

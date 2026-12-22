@@ -109,8 +109,11 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     positive_int(search, "timeout_ms", settings.search_timeout_ms);
     search.Finish();
     // Same contradiction as fetch's pair: every search that supplied no
-    // max_results would be capped, and told it had asked for more.
-    if (settings.search_max_results < settings.search_default_max_results) {
+    // max_results would be capped, and told it had asked for more. Only with
+    // a backend: without api_url there is no web_search tool, and the block
+    // declares these fields irrelevant -- they must not fail a load either.
+    if (!settings.search_api_url.empty() &&
+        settings.search_max_results < settings.search_default_max_results) {
         root.Fail("search.max_results", "must not be below search.default_max_results");
     }
     root.Finish();
