@@ -82,10 +82,12 @@ ChildResult ResultOf(const TurnResult& result) {
                           result.guard_stop.value_or(std::string("(no reason given)"))};
     }
     // A child that used its whole budget answered on a final round -- with
-    // tools off, or for a tool_choice preset with them on (agent_loop.cpp); the loop clears narration that rode a call it
-    // refused to run, so text here is that wrap-up report. It is delivered,
-    // not discarded -- a partial result is still a result -- but labelled, so
-    // the parent does not take it for a finished task. No text is an error.
+    // tools off, or for a tool_choice preset with them on (agent_loop.cpp).
+    // Text that rode a tool call on that round is narration, not an answer,
+    // and the loop clears it, so text here is the wrap-up report. It is
+    // delivered, not discarded -- a partial result is still a result -- but
+    // labelled, so the parent does not take it for a finished task. No text
+    // is an error.
     if (result.hit_max_turns) {
         if (result.final_text.empty()) {
             return {true, "subagent reached its max_turns limit without producing a result"};
@@ -479,6 +481,9 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
 
     std::shared_ptr<Session> child;
     std::optional<int> child_turns;
+    // The same test the loop runs (agent_loop.cpp): a preset that answers
+    // through a tool keeps its tools on the last round.
+    const bool answers_through_tool = child_preset.tool_choice != PresetToolChoice::Auto;
     try {
         // The preset's `steps` is a ceiling on the child's tool rounds: a spawn
         // request may lower it, never raise it (and an unbounded request under
@@ -544,12 +549,17 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     }
 
     // The child's budget rides its first message: a child that cannot see its
-    // limit cannot pace itself, and reaches its tool-less final round
-    // (agent_loop.cpp) with half the task unexplored.
+    // limit cannot pace itself, and reaches its final round (agent_loop.cpp)
+    // with half the task unexplored. The line says what that round allows: a
+    // child told its last round has no tools would answer in prose where its
+    // preset can only answer through the tool that submits.
     child->SubmitTurn(child_turns.has_value()
                           ? request.task + "\n\n(Budget: " + std::to_string(*child_turns) +
                                 (*child_turns == 1 ? " round" : " rounds") +
-                                ". The last one runs without tools, for your answer.)"
+                                (answers_through_tool
+                                     ? ". On the last one, give your answer through the tool "
+                                       "that submits it.)"
+                                     : ". The last one runs without tools, for your answer.)")
                           : request.task);
     logger_.info("session {}: spawned {} subagent {} (preset '{}')", parent_id,
                  blocking ? "blocking" : "non-blocking", child_id, preset_name);

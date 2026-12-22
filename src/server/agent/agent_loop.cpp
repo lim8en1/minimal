@@ -562,8 +562,12 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         const int max_turns =
             config_.max_turns > 0 ? config_.max_turns : std::max(0, preset_.steps.value_or(0));
         // Reached only by a preset whose last round ran tools (see below).
+        // Text that rode those calls was narration ("let me check one more
+        // thing"), not the answer the notice asked for -- the same rule as a
+        // tool-less final round's refused call -- so it is not reported as one.
         if (max_turns > 0 && turns >= max_turns) {
             result.hit_max_turns = true;
+            result.final_text.clear();
             break;
         }
         // THE ROUND GATES, before anything this round would spend or write --
