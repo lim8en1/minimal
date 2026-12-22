@@ -13,6 +13,11 @@
 // the update command refreshes -- three surfaces, one state, which is the
 // tools-bash/checklist "a plugin owns the commands that touch its state"
 // shape, minus the tool.
+//
+// The session's own report merges the running turn's finished provider
+// rounds (in_flight.hpp), as the totals RPC does: the store is written once
+// per turn, and a headless `-p` run is ONE turn -- store-only, /cost said
+// "no recorded cost yet" for the whole run.
 
 #include <string>
 #include <utility>
@@ -20,6 +25,7 @@
 
 #include "cost_model.hpp"
 #include "cost_store.hpp"
+#include "in_flight.hpp"
 #include "project_scope.hpp"
 #include "spend.hpp"
 #include "minimal/commands/command.hpp"
@@ -34,9 +40,9 @@ std::string FormatSpend(const SpendReport& report);
 
 class CostCommand : public commands::Command {
 public:
-    CostCommand(CostStore& store, RateTable& rates, SpendClock clock = SpendClock::System(),
-                StoredProjects stored_projects = {})
-        : store_(store), rates_(rates), clock_(std::move(clock)),
+    CostCommand(CostStore& store, RateTable& rates, const InFlightUsage& in_flight,
+                SpendClock clock = SpendClock::System(), StoredProjects stored_projects = {})
+        : store_(store), rates_(rates), in_flight_(in_flight), clock_(std::move(clock)),
           stored_projects_(std::move(stored_projects)) {}
 
     std::string_view Name() const override { return "cost"; }
@@ -61,6 +67,7 @@ private:
 
     CostStore& store_;
     RateTable& rates_;
+    const InFlightUsage& in_flight_;
     SpendClock clock_;
     StoredProjects stored_projects_;  // old blobs' projects
 };

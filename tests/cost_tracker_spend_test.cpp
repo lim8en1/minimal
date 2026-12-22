@@ -339,7 +339,7 @@ TEST_CASE("/cost by renders the period table, the window by model, and refuses b
     harness.store.AppendTurn("s1", "", "", TurnAt(Utc(2026, 12, 18, 9), "mystery", 5, 5));
     testing::CommandFixture fixture;
     fixture.registry.Register(
-        std::make_unique<CostCommand>(harness.store, harness.rates, FixedClock(kNow)));
+        std::make_unique<CostCommand>(harness.store, harness.rates, harness.in_flight, FixedClock(kNow)));
 
     const auto result = fixture.Run("cost", {"by", "day", "3"});
     REQUIRE(result.status == Status::kOk);

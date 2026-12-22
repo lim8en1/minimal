@@ -292,7 +292,7 @@ TEST_CASE("/cost project sums this session's project tree, all time or by period
     harness.store.AppendTurn("b", "", root + "/pkg", Turn(2));       // $4
     harness.store.AppendTurn("c", "", root + "-other", Turn(10));    // not in it
     fixture.registry.Register(
-        std::make_unique<CostCommand>(harness.store, harness.rates, FixedClock()));
+        std::make_unique<CostCommand>(harness.store, harness.rates, harness.in_flight, FixedClock()));
     const std::string shown = ResolveProjectRoot(root);   // reports name the physical path
 
     const auto all_time = fixture.Run("cost", {"project"});
@@ -317,7 +317,7 @@ TEST_CASE("/cost project with nothing recorded under the project says so",
     harness.store.AppendTurn("x", "", "/somewhere/else", Turn(1));
     testing::CommandFixture fixture;
     fixture.registry.Register(
-        std::make_unique<CostCommand>(harness.store, harness.rates, FixedClock()));
+        std::make_unique<CostCommand>(harness.store, harness.rates, harness.in_flight, FixedClock()));
     const auto result = fixture.Run("cost", {"project"});
     REQUIRE(result.status == Status::kOk);
     CHECK(result.message.find("no recorded cost yet under") != std::string::npos);
@@ -526,7 +526,7 @@ TEST_CASE("/cost project does not say 'nothing yet' when histories were missed",
     testing::CommandFixture fixture;
     StoreLegacyBlob(harness, "legacy", 1);
     fixture.registry.Register(std::make_unique<CostCommand>(
-        harness.store, harness.rates, FixedClock(),
+        harness.store, harness.rates, harness.in_flight, FixedClock(),
         []() -> std::shared_ptr<const ProjectMap> { return nullptr; }));
     const auto result = fixture.Run("cost", {"project"});
     REQUIRE(result.status == Status::kOk);
