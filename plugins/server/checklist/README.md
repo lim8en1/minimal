@@ -27,7 +27,7 @@ serving the same state to UI consumers, pushed as it changes.
 - One list per session, in the plugin's storage namespace, keyed by session id.
 - Statuses are `pending`, `in_progress` and `completed` only. The tool tells
   the model to mark a dropped or blocked item by rewriting its text
-  ("BLOCKED: ...") and leaving it pending, never by completing it.
+  ("BLOCKED: ...") and setting it to pending, never by completing it.
 - Survives context compaction, but nothing puts it back into the context: the
   tool description tells the model to `view` it after a compaction.
 - Survives session termination: a resumed session keeps its list, and rows are
