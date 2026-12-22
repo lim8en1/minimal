@@ -79,6 +79,7 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
         {{"name", "bad-http"}, {"transport", "http"}, {"url", "ftp://nope"}},
         {{"name", "off"}, {"transport", "stdio"}, {"command", "definitely-not-a-binary"},
          {"enabled", false}},
+        {{"name", "my.server"}, {"transport", "stdio"}, {"command", "/bin/echo"}},
     }));
     const auto channels = config::ParseChannelsConfig(nlohmann::json{
         {"good-stdio", {{"mode", "extended"}, {"command", "/bin/echo"}}},
@@ -91,6 +92,8 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
     CHECK_FALSE(Mentions(warnings, "'good-stdio': command"));
     CHECK_FALSE(Mentions(warnings, "'good-http'"));
     CHECK_FALSE(Mentions(warnings, "'off'"));  // disabled: never spawns
+    CHECK(Mentions(warnings, "'my.server': name cannot prefix tool names"));
+    CHECK_FALSE(Mentions(warnings, "'good-stdio': name"));
     CHECK(Mentions(warnings, "channel 'ci': command"));
     CHECK(Mentions(warnings, "also an mcps.json server name"));
 }

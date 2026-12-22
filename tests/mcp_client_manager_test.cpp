@@ -379,6 +379,35 @@ TEST_CASE("McpClientManager: server names that cannot be namespaced are refused"
     CHECK(fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("broken")}).empty());
 }
 
+TEST_CASE("McpClientManager: tool names providers would reject are skipped, the rest kept",
+          "[mcp_manager]") {
+    // mcp__<server>__<tool> goes to the provider verbatim; one name outside
+    // [A-Za-z0-9_-]{1,64} would fail every request, so it is refused alone --
+    // not rewritten, where "a.b" -> "a_b" could land on the sibling "a_b".
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{
+        .tool_names = {"a_b", "a.b", "get/file", std::string(60, 'x'), "fine-name"}});
+    nlohmann::json entry = {
+        {"name", "srv"}, {"transport", "http"}, {"url", server.url()}, {"enabled", true}};
+    Fixture fixture(nlohmann::json::array({entry}));
+
+    std::string error;
+    REQUIRE(fixture.manager->EnsureAlive("srv", error));
+    std::vector<std::string> names;
+    for (const auto& def : fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("srv")})) {
+        names.push_back(def.name);
+    }
+    CHECK(names == std::vector<std::string>{"mcp__srv__a_b", "mcp__srv__fine-name"});
+}
+
+TEST_CASE("McpClientManager: a server name providers would reject is refused", "[mcp_manager]") {
+    Fixture fixture(nlohmann::json::array({StdioEntry("my.server", "normal")}));
+
+    std::string error = "untouched";
+    CHECK_FALSE(fixture.manager->EnsureAlive("my.server", error));
+    CHECK(error.find("cannot prefix tool names") != std::string::npos);
+    CHECK(fixture.registry.DefinitionsForGroups({minimal::mcp::McpGroup("my.server")}).empty());
+}
+
 TEST_CASE("McpClientManager: a fresh verdict skips the wire ping", "[mcp_manager]") {
     // The request count is the witness: connect+discover cost 3 requests
     // (initialize, initialized, tools/list); a follow-up EnsureAlive inside

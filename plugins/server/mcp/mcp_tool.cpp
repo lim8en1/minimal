@@ -4,6 +4,7 @@
 
 #include "minimal/mcp/naming.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "policy.hpp"
 
 namespace minimal::mcp {
@@ -61,22 +62,41 @@ tools::ToolResult McpResultToToolResult(const nlohmann::json& call_result) {
     // hostile response from forcing a huge transient allocation/copy before
     // that ceiling ever gets a chance to apply.
     std::string text;
+    bool truncated = false;
     for (const auto& item : call_result.at("content")) {
-        if (text.size() >= kMaxToolResultText) break;
+        // At the cap with items still to come: they are dropped, and the
+        // marker below must say so even though the text is not over the cap.
+        if (text.size() >= kMaxToolResultText) {
+            truncated = true;
+            break;
+        }
         if (!item.is_object() || !item.contains("type") || !item.at("type").is_string()) {
             text += "[malformed content item omitted]";
             continue;
         }
         const std::string type = item.at("type").get<std::string>();
-        if (type == "text" && item.contains("text") && item.at("text").is_string()) {
-            text += item.at("text").get<std::string>();
+        if (type == "text") {
+            // A known type with a bad payload is malformed, not unsupported.
+            if (item.contains("text") && item.at("text").is_string()) {
+                text += item.at("text").get<std::string>();
+            } else {
+                text += "[malformed content item omitted]";
+            }
         } else {
             text += PlaceholderFor(type);
         }
     }
     if (text.size() > kMaxToolResultText) {
-        text.resize(kMaxToolResultText);
-        text += " …[truncated]";
+        text = common::TruncateUtf8Bytes(text, kMaxToolResultText);
+        truncated = true;
+    }
+    // The agent's own result cap may spill this text to a file afterwards;
+    // the marker travels with it, so the file does not pass for the whole
+    // result either.
+    static_assert(kMaxToolResultText % common::kMiB == 0, "the marker states the cap in MiB");
+    if (truncated) {
+        text += "\n[MCP result truncated at " + std::to_string(kMaxToolResultText / common::kMiB) +
+                " MiB; the rest was discarded]";
     }
     result.content_text = std::move(text);
     return result;

@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -32,6 +33,8 @@ public:
         // >0: tools/call answers a plain application/json body this many
         // bytes long (not valid JSON -- only its size matters).
         std::size_t oversized_call_bytes = 0;
+        // Non-empty: tools/list answers these names (one page) instead of "echo".
+        std::vector<std::string> tool_names;
     };
 
     FakeHttpMcpServer() : FakeHttpMcpServer(Options{}) {}
@@ -71,6 +74,16 @@ public:
             }
             if (method == "ping") {
                 Reply(res, body, nlohmann::json::object());
+                return;
+            }
+            if (method == "tools/list" && !options_.tool_names.empty()) {
+                nlohmann::json tools = nlohmann::json::array();
+                for (const auto& name : options_.tool_names) {
+                    tools.push_back({{"name", name},
+                                     {"description", "Listed"},
+                                     {"inputSchema", nlohmann::json{{"type", "object"}}}});
+                }
+                Reply(res, body, nlohmann::json{{"tools", std::move(tools)}});
                 return;
             }
             if (method == "tools/list") {

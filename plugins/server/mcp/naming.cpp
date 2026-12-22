@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 
+#include "policy.hpp"
+
 namespace minimal::mcp {
 
 namespace {
@@ -16,7 +18,26 @@ bool HasDisallowedCharacter(std::string_view name) {
     });
 }
 
+bool ProviderSafeCharacters(std::string_view name) {
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        const auto u = static_cast<unsigned char>(c);
+        // Not isalnum: that is locale-dependent, and the provider rule is ASCII.
+        return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') ||
+               u == '_' || u == '-';
+    });
+}
+
 }  // namespace
+
+bool IsProviderSafeToolName(std::string_view namespaced_name) {
+    return !namespaced_name.empty() && namespaced_name.size() <= kMaxToolNameBytes &&
+           ProviderSafeCharacters(namespaced_name);
+}
+
+bool IsProviderSafeServerName(std::string_view server_name) {
+    return ProviderSafeCharacters(server_name) &&
+           McpGroup(server_name).size() < kMaxToolNameBytes;
+}
 
 bool IsValidMcpServerName(std::string_view server_name) {
     // Trailing '_' is rejected too: McpServerOf splits at the FIRST "__", so

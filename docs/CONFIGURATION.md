@@ -862,7 +862,7 @@ not an array; per-entry problems become warnings and the good entries survive.
 
 | Field | Required | Notes |
 |---|---|---|
-| `name` | **yes** | non-empty, unique (duplicate → error for that entry) |
+| `name` | **yes** | non-empty, unique (duplicate → error for that entry); ASCII letters, digits, `_` and `-`, no `__`, no trailing `_`, short enough that `mcp__<name>__` leaves room within 64 characters (else warning, the server is refused at connect) |
 | `transport` | **yes** | `"stdio"` or `"http"` |
 | `command` | stdio: **yes** | non-empty |
 | `args` | no | array of strings (stdio) |
@@ -873,7 +873,11 @@ not an array; per-entry problems become warnings and the good entries survive.
 
 Owned by the `mcp` plugin, which validates it and reports problems as startup
 warnings under its own name: stdio `command` not on PATH, http `url` not
-well-formed. With the plugin disabled the file is ignored.
+well-formed, a `name` that cannot prefix tool names. A tool the server lists is
+skipped (logged) when `mcp__<server>__<tool>` is not a name providers accept --
+ASCII letters, digits, `_` and `-`, at most 64 characters -- or its name
+contains `__` or ends with `_`; it is never renamed, so two tools cannot
+collide. With the plugin disabled the file is ignored.
 
 ## channels.json
 
