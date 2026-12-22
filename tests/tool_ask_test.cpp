@@ -13,6 +13,7 @@
 
 #include "ask_tool.hpp"
 #include "tool-ask/permission.hpp"
+#include "tool-ask/policy.hpp"
 
 using namespace minimal;
 
@@ -205,23 +206,47 @@ TEST_CASE("ask_user's length caps count characters, not bytes", "[tool_ask]") {
     // Regression: the caps were checked as bytes while the schema and the
     // error said characters, so a 15-character CJK header (45 bytes) was
     // refused as "longer than 40 characters".
+    // Each cap is pinned at its exact boundary in a 3-byte character, so an
+    // off-by-one or a byte count fails one side of it.
     auto tool = tool_ask::MakeAskTool();
     tools::ToolContext ctx = Context();
-    std::string cjk;
-    for (int i = 0; i < 15; ++i) cjk += "\xE6\xBC\xA2";  // U+6F22, 3 bytes
+    const auto cjk = [](std::size_t n) {
+        std::string text;
+        for (std::size_t i = 0; i < n; ++i) text += "\xE6\xBC\xA2";  // U+6F22, 3 bytes
+        return text;
+    };
 
-    nlohmann::json input = OneQuestion();
-    input["questions"][0]["header"] = cjk;
-    input["questions"][0]["options"][0]["label"] = cjk;
-    const auto accepted = tool->execute(input, ctx);
-    CHECK_FALSE(accepted.is_error);
+    struct Field {
+        const char* name;
+        std::size_t cap;
+        void (*set)(nlohmann::json&, const std::string&);
+    };
+    const Field fields[] = {
+        {"header", tool_ask::kMaxHeaderChars,
+         [](nlohmann::json& in, const std::string& v) { in["questions"][0]["header"] = v; }},
+        {"question", tool_ask::kMaxQuestionChars,
+         [](nlohmann::json& in, const std::string& v) { in["questions"][0]["question"] = v; }},
+        {"label", tool_ask::kMaxLabelChars,
+         [](nlohmann::json& in, const std::string& v) {
+             in["questions"][0]["options"][0]["label"] = v;
+         }},
+        {"description", tool_ask::kMaxDescriptionChars,
+         [](nlohmann::json& in, const std::string& v) {
+             in["questions"][0]["options"][0]["description"] = v;
+         }},
+    };
+    for (const auto& field : fields) {
+        INFO(field.name);
+        nlohmann::json input = OneQuestion();
+        field.set(input, cjk(field.cap));
+        CHECK_FALSE(tool->execute(input, ctx).is_error);
 
-    std::string over;
-    for (int i = 0; i < 41; ++i) over += "\xE6\xBC\xA2";
-    input["questions"][0]["header"] = over;
-    const auto refused = tool->execute(input, ctx);
-    CHECK(refused.is_error);
-    CHECK(refused.content_text.find("longer than 40 characters") != std::string::npos);
+        field.set(input, cjk(field.cap + 1));
+        const auto refused = tool->execute(input, ctx);
+        CHECK(refused.is_error);
+        CHECK(refused.content_text.find("longer than " + std::to_string(field.cap) +
+                                        " characters") != std::string::npos);
+    }
 }
 
 TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
@@ -281,6 +306,23 @@ TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
         const auto result = tool->execute(input, ctx);
         CHECK_FALSE(result.is_error);
         CHECK(result.content_text == "1. \"Which approach?\": the user selected: patch");
+    }
+
+    SECTION("a long headerless question is cut by characters, never mid-character") {
+        // A byte cut landed inside a 3-byte character and the quoting turned
+        // the dangling bytes into U+FFFD.
+        std::string question, echoed;
+        for (std::size_t i = 0; i < tool_ask::kMaxQuestionEchoChars + 10; ++i) {
+            question += "\xE6\xBC\xA2";  // U+6F22, 3 bytes
+            if (i < tool_ask::kMaxQuestionEchoChars) echoed += "\xE6\xBC\xA2";
+        }
+        nlohmann::json input = OneQuestion();
+        input["questions"][0].erase("header");
+        input["questions"][0]["question"] = question;
+        tools::ToolContext ctx = Answering({Slot({"patch"})});
+        const auto result = tool->execute(input, ctx);
+        CHECK_FALSE(result.is_error);
+        CHECK(result.content_text == "1. \"" + echoed + "...\": the user selected: patch");
     }
 }
 

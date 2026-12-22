@@ -29,8 +29,9 @@ tools::ToolSpec MakeSpec() {
         "-- not for facts you can look up or choices you can reasonably "
         "make yourself. Each question offers 1-5 labeled options; unless "
         "allow_other is false, the user may type an answer instead. Returns "
-        "one line per question, numbered and named by its header (or the "
-        "start of the question): `N. <name>: the user selected: <label>, "
+        "one line per question, numbered and named by its header as written "
+        "(or, without one, the start of the question in quotes): `N. <name>: "
+        "the user selected: <label>, "
         "<label>`, `N. <name>: the user answered: \"<typed text>\"` or "
         "`N. <name>: the user did not answer`. If the user dismissed the "
         "questions, did not answer in time, or no user can answer here, the "
@@ -46,7 +47,8 @@ tools::ToolSpec MakeSpec() {
     option_schema["type"] = "object";
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
-        "The choice, short; unique within the question. Returned to you verbatim if picked.";
+        "The choice, short and on one line; unique within the question. Returned to you "
+        "verbatim if picked.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
@@ -59,7 +61,8 @@ tools::ToolSpec MakeSpec() {
         "The question, one or two sentences, phrased so its answers are the options below.";
     question_schema["properties"]["header"]["type"] = "string";
     question_schema["properties"]["header"]["description"] =
-        "Short label for the question (1-6 words, at most " + std::to_string(kMaxHeaderChars) +
+        "Short one-line label for the question (1-6 words, at most " +
+        std::to_string(kMaxHeaderChars) +
         " characters), shown as its title and naming it in the result.";
     question_schema["properties"]["options"]["type"] = "array";
     question_schema["properties"]["options"]["items"] = option_schema;
@@ -190,15 +193,18 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
 
 // Prose result, one line per question. The 1-based index always leads, so
 // duplicate or missing headers stay unambiguous; the header (or, without one,
-// the start of the question) names it. Labels are echoed verbatim, since they
-// were the model's own strings. Free text is JSON-quoted so a newline in it
-// cannot break the one-line-per-question shape.
+// the start of the question) names it. The header and labels are echoed
+// verbatim, since they were the model's own strings and the schema asks for
+// them on one line. The question and free text are JSON-quoted so a newline in
+// them cannot break the one-line-per-question shape.
 std::string FormatAnswer(std::size_t index, const AskQuestion& question,
                          const AskSlot& slot) {
     std::string name = question.header;
     if (name.empty()) {
-        name = question.question.size() > kMaxQuestionEcho
-                   ? question.question.substr(0, kMaxQuestionEcho) + "..."
+        // Cut by characters, not bytes: a byte cut through a multi-byte
+        // character left a dangling sequence the dump below turned into U+FFFD.
+        name = common::CountCodePoints(question.question) > kMaxQuestionEchoChars
+                   ? common::TruncateCodePoints(question.question, kMaxQuestionEchoChars) + "..."
                    : question.question;
         name = nlohmann::json(name).dump(-1, ' ', false,
                                          nlohmann::json::error_handler_t::replace);
@@ -349,7 +355,7 @@ public:
             const auto it = question.find("question");
             if (it != question.end() && it->is_string()) first = it->get<std::string>();
         }
-        if (first.size() > agent::kPermissionPreviewChars) {
+        if (common::CountCodePoints(first) > agent::kPermissionPreviewChars) {
             first = common::TruncateCodePoints(first, agent::kPermissionPreviewChars) + "...";
         }
         disclosure.summary =
