@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -30,7 +33,42 @@ struct ThinkingBlock {
 struct ToolUseBlock {
     std::string id, name;
     nlohmann::json input;
+    // Set by the provider when the call's arguments were not valid JSON (an
+    // output limit cut them off, or the model wrote them broken): where the
+    // parse stopped, how much arrived, and why (ParseToolArguments). `input`
+    // is then an empty object, which replays on both wire formats. The loop
+    // answers such a call with an error result instead of running it, so a
+    // broken call costs one round, not the whole response. Live state only:
+    // the session store keeps `input` and the answer, which say the same.
+    std::optional<std::string> malformed_input = std::nullopt;
 };
+
+// A tool call's raw arguments into `block.input`: empty text is an empty
+// object; text that is not valid JSON is an empty object plus
+// malformed_input. Shared by every provider so the marker reads the same
+// whichever backend produced the call.
+inline void ParseToolArguments(ToolUseBlock& block, std::string_view arguments) {
+    block.input = nlohmann::json::object();
+    block.malformed_input.reset();
+    if (arguments.empty()) return;
+    try {
+        block.input = nlohmann::json::parse(arguments);
+    } catch (const nlohmann::json::parse_error& error) {
+        // nlohmann's message leads with its own error id and a line/column
+        // the byte offset below states better; the reason follows ": ".
+        std::string_view reason = error.what();
+        if (const auto column = reason.find("column "); column != std::string_view::npos) {
+            if (const auto colon = reason.find(": ", column); colon != std::string_view::npos) {
+                reason.remove_prefix(colon + 2);
+            }
+        }
+        // `byte` counts from 1 and may point one past the end at a cut.
+        const std::size_t at = std::min<std::size_t>(error.byte, arguments.size());
+        block.malformed_input = "parsing stopped at byte " + std::to_string(at) + " of " +
+                                std::to_string(arguments.size()) + " received: " +
+                                std::string(reason);
+    }
+}
 
 // Tool-result content is deliberately NOT the full recursive ContentBlock: a
 // tool_result never itself carries a nested tool_use/tool_result on either the

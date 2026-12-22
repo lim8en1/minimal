@@ -10,8 +10,29 @@
 
 namespace minimal::agent {
 
+namespace {
+
+// The answer to a call whose arguments were not valid JSON. Read by the model
+// that made the call: what happened to it, why, and what to send instead.
+std::string MalformedCallAnswer(const llm::ToolUseBlock& use, bool output_limit_reached) {
+    std::string text = "The call to `" + use.name +
+                       "` was not run: its arguments were not valid JSON (" +
+                       *use.malformed_input + ").";
+    if (output_limit_reached) {
+        text += " Your response reached its output token limit while writing them, which cut "
+                "the call off. Send the call again with smaller arguments: split large content "
+                "across several calls.";
+    } else {
+        text += " Send the call again with its arguments as one complete JSON object.";
+    }
+    return text;
+}
+
+}  // namespace
+
 ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& tool_uses,
-                                  std::vector<std::string>& tool_names_invoked) {
+                                  std::vector<std::string>& tool_names_invoked,
+                                  bool output_limit_reached) {
     // Parallel dispatch (ARCHITECTURE.md "Tool dispatch"), in two phases.
     //
     // Phase 1 -- GATE. Every call's permission decision resolves here,
@@ -141,6 +162,13 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // Not prompted, not run: see stop_requested above. Takes the
             // same skip-Prepare path as an oversized input.
             prepared.denial = stopped_by_user(use->id);
+            denied_for_input = true;
+        } else if (use->malformed_input) {
+            // Arguments that did not parse: the provider kept the call with
+            // an empty input, which no tool may run as if the model had sent
+            // it. Answered before any gate -- there is nothing to ask about.
+            prepared.denial = llm::ToolResultBlock{
+                use->id, {llm::TextBlock{MalformedCallAnswer(*use, output_limit_reached)}}, true};
             denied_for_input = true;
         } else if (const auto reply = config_.strategy_tool_replies.find(use->name);
                    reply != config_.strategy_tool_replies.end()) {

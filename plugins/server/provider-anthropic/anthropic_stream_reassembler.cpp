@@ -243,22 +243,18 @@ llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_t
             llm::ToolUseBlock tool_use;
             tool_use.id = block.id;
             tool_use.name = block.name;
-            try {
-                if (!block.input_json.empty() &&
-                    !llm::JsonDepthWithinLimit(block.input_json)) {
-                    throw AnthropicParseError("tool-use input exceeds the JSON nesting limit");
-                }
-                tool_use.input = block.input_json.empty() ? nlohmann::json::object()
-                                                          : nlohmann::json::parse(block.input_json);
-            } catch (const nlohmann::json::exception& error) {
-                // Cancellation tolerance, same posture as provider-openai:
-                // a stream the SINK cut mid-arguments reports Cancelled, not
-                // a parse failure -- the truncated call carries no decision
-                // the transcript needed, and dropping it orphans nothing
-                // (no tool_use lands in history for it).
-                if (tolerate_malformed_tool_calls) continue;
-                throw AnthropicParseError(std::string("malformed tool-use input: ") + error.what());
+            if (!block.input_json.empty() && !llm::JsonDepthWithinLimit(block.input_json)) {
+                throw AnthropicParseError("tool-use input exceeds the JSON nesting limit");
             }
+            // Input that is not valid JSON (cut by max_tokens, or written
+            // broken) keeps the call, marked, for the loop to answer with
+            // an error -- same posture as provider-openai.
+            llm::ParseToolArguments(tool_use, block.input_json);
+            // Cancellation tolerance: a stream the SINK cut mid-arguments
+            // reports Cancelled, and the truncated call carries no decision
+            // the transcript needs; dropping it orphans nothing (no
+            // tool_use lands in history for it).
+            if (tool_use.malformed_input && tolerate_malformed_tool_calls) continue;
             response.content.push_back(std::move(tool_use));
         } else if (block.kind == Block::Kind::Thinking) {
             // Thinking is captured faithfully -- signed blocks with their

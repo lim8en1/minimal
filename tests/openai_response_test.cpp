@@ -140,14 +140,25 @@ TEST_CASE("ParseNonStreamingResponse: missing choices throws OpenAiParseError", 
     CHECK_THROWS_AS(ParseNonStreamingResponse(body), OpenAiParseError);
 }
 
-TEST_CASE("ParseNonStreamingResponse: unparsable tool-call arguments throws OpenAiParseError", "[openai_response]") {
+TEST_CASE("ParseNonStreamingResponse: unparsable tool-call arguments keep the call, marked",
+          "[openai_response][malformed_tool_call]") {
+    // Thrown, the parse error failed the whole response and no retry fixed
+    // it; kept, the loop answers the call with an error the model acts on.
     auto body = nlohmann::json::parse(R"({
         "id": "chatcmpl-4", "model": "m",
         "choices": [{"finish_reason": "tool_calls", "message": {"role": "assistant", "content": null,
             "tool_calls": [{"id": "call_1", "type": "function",
                              "function": {"name": "read", "arguments": "not json"}}]}}]
     })");
-    CHECK_THROWS_AS(ParseNonStreamingResponse(body), OpenAiParseError);
+    const llm::ChatResponse response = ParseNonStreamingResponse(body);
+    REQUIRE(response.content.size() == 1);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.id == "call_1");
+    CHECK(block.name == "read");
+    CHECK(block.input == nlohmann::json::object());
+    REQUIRE(block.malformed_input.has_value());
+    CHECK(block.malformed_input->find("of 8 received") != std::string::npos);
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
 }
 
 TEST_CASE("finish_reason: refusal maps to StopReason::Refusal, not Unknown",

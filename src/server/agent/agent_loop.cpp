@@ -686,9 +686,19 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // results -- not across a cancel, a throw, a store fault or a crash --
         // and nothing (a steer, a rewind, a resume) can ever land between them.
         // There is nothing to repair afterwards because nothing is ever torn.
-        const bool tool_round = !final_round &&
-                                response.stop_reason == llm::StopReason::ToolUse &&
-                                !tool_uses.empty();
+        //
+        // A response cut by its output limit while writing a call is a tool
+        // round too: the provider kept the cut call, marked (ToolUseBlock::
+        // malformed_input), and answering it is how the model learns to send
+        // smaller arguments -- dropped, it would only see its call vanish.
+        const bool output_limit_cut_call =
+            response.stop_reason == llm::StopReason::MaxTokens &&
+            std::any_of(tool_uses.begin(), tool_uses.end(),
+                        [](const llm::ToolUseBlock* use) { return use->malformed_input.has_value(); });
+        const bool tool_round =
+            !final_round &&
+            (response.stop_reason == llm::StopReason::ToolUse || output_limit_cut_call) &&
+            !tool_uses.empty();
         // A backend that ignored the disabled tools still gets no call run --
         // and the text around that call is narration ("let me check one more
         // thing"), not the answer the notice asked for, so it is not reported
@@ -752,7 +762,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
 
         // Gate every call, then run them (parallel-safe ones on the pool). The commit
         // below stays here: it needs the held assistant message and the store.
-        ToolRound::Outcome round = tool_round_.Run(tool_uses, result.tool_names_invoked);
+        ToolRound::Outcome round = tool_round_.Run(
+            tool_uses, result.tool_names_invoked,
+            response.stop_reason == llm::StopReason::MaxTokens);
         std::vector<llm::ContentBlock>& results = round.results;
         const bool stop_requested = round.stop_requested;
 
