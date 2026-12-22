@@ -32,16 +32,20 @@ and the model's way to wait for them inside its turn. The client half is
   - `all` (the default) returns when none is left running; `any` when the
     first one finishes; `task:bg-1` waits for that task (an unknown id is an
     error naming the running ones; one that already finished returns its
-    result, or says it was already delivered).
+    result, or a note that it is not held here: an earlier `wait_tasks`
+    returned it, or it comes as the `<task-result>` message -- normally
+    already delivered, see How it works).
   - Each finished task's result is the `<task-result>` text the injection
     would have carried, under a line naming the task. It is taken out of the
     session's injection queue (`ToolContext::claim_task_result`), so it is
     delivered once and, with `background_wake` on, wakes no turn afterwards.
-  - `timeout_s` (seconds, fractions allowed) defaults to 10 minutes, at most
-    1 hour (policy.hpp); `0`
-    returns what has finished without waiting. On timeout the call returns
-    what finished and names what still runs; the tasks keep running and
-    report on their own. With nothing pending it returns at once.
+  - `timeout_s` (seconds, fractions allowed, rounded to milliseconds)
+    defaults to 10 minutes; a larger value than 1 hour waits 1 hour
+    (policy.hpp); `0` returns what has finished without waiting. On timeout
+    the call returns what finished and names what still runs; the tasks keep
+    running and report on their own. With nothing pending it returns at once.
+  - `task:<id>` matches the id alone: each producer's ids carry their own
+    prefix, so an id names one task.
   - A turn cancel or the session's end ends the wait at once (it waits on
     the turn's cancel token), so it never holds up a shutdown.
 
@@ -72,8 +76,12 @@ the observer also notifies after every change. Two timing gaps are covered
 pending" or "no such task" first waits `kIndexSettle` (250 ms) for it to catch
 up; and a producer reports a task's end before it stages the result, so a
 finished task whose result is not staged yet is retried for
-`kResultStagingGrace` (500 ms) after the index saw it end -- past that, a
-result that is not staged was already delivered at a turn boundary. A
+`kResultStagingGrace` (500 ms) after the index saw it end. Past that, a
+result that is not staged is taken to have been delivered at a turn boundary
+-- an inference: it may instead have been dropped (the injection queue
+refused it, or the task was killed with its session, whose result is never
+staged), so the note for `task:<id>` names the `<task-result>` message
+without vouching that it is above. A
 notification the observer dispatch dropped under load leaves a task out of
 the index; its result then simply arrives as a `<task-result>` message.
 

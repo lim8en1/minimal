@@ -533,6 +533,23 @@ TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks
     CHECK(fixture.Staged().empty());
 }
 
+TEST_CASE("wait_tasks with no time left names no running task when none runs",
+          "[tasks][wait]") {
+    // A task seen ending a moment ago, its result not staged yet: timeout_s 0
+    // ran out on the staging grace, and the reply said "Still running:" over
+    // an empty list and that the tasks keep running.
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
+    const auto result = fixture.Wait({{"timeout_s", 0}});
+    INFO(result.content_text);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.starts_with("Timed out after 0s."));
+    CHECK(result.content_text.find("Still running") == std::string::npos);
+    CHECK(result.content_text.find("keep running") == std::string::npos);
+    CHECK(result.content_text.find("had no result ready yet") != std::string::npos);
+}
+
 TEST_CASE("wait_tasks ends promptly on turn cancel", "[tasks][wait]") {
     WaitFixture fixture;
     fixture.Start("bg-1");

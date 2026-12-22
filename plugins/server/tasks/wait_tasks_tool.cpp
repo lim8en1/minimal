@@ -44,8 +44,9 @@ tools::ToolSpec MakeSpec() {
         "call's result instead of as a separate message at a later turn. A result returned "
         "here is not delivered again. mode \"all\" (default) returns when none is left "
         "running; \"any\" when the first one finishes; \"task:<id>\" (e.g. task:bg-1) waits "
-        "for that task -- if it already finished, you get its result, or are told where it "
-        "was delivered. On timeout you get what finished and the ids still running; they "
+        "for that task -- if it already finished, you get its result, or a note that it is not "
+        "held here (an earlier wait_tasks returned it, or it comes as a <task-result> "
+        "message). On timeout you get what finished and the ids still running; they "
         "keep running and report on their own. A task that never ends by itself (a server, a "
         "watcher, tail -f) never finishes a wait: while one runs, \"all\" -- and \"any\" when "
         "nothing else finishes -- waits out the whole timeout, so wait with \"task:<id>\" for "
@@ -57,11 +58,13 @@ tools::ToolSpec MakeSpec() {
         "\"all\" (default), \"any\", or \"task:<id>\" with the id the launch reported: "
         "bg-<n> for bash, py-<n> for python_exec, a subagent's session id for spawn_subagent. "
         "An id that is not one of this session's tasks is an error listing the running ones.";
-    // "number", as parsed: a fractional value is accepted and rounded to ms.
+    // "number", as parsed (ParseRequest): a fraction is rounded to ms, and a
+    // value past the maximum is cut to it rather than rejected.
     schema["properties"]["timeout_s"]["type"] = "number";
     schema["properties"]["timeout_s"]["description"] =
-        "Seconds to wait at most. Default " + Seconds(kDefaultWaitTimeout) + ", at most " +
-        Seconds(kMaxWaitTimeout) + "; 0 returns what has finished without waiting.";
+        "Seconds to wait at most, fractions allowed (rounded to milliseconds). Default " +
+        Seconds(kDefaultWaitTimeout) + "; a larger value than " + Seconds(kMaxWaitTimeout) +
+        " waits " + Seconds(kMaxWaitTimeout) + "; 0 returns what has finished without waiting.";
     spec.definition.input_schema = std::move(schema);
     return spec;
 }
@@ -175,6 +178,10 @@ public:
 
             for (const auto& task : index_.List(ctx.session_id)) {
                 if (!task.ended_at) pending_ids.push_back(task);
+                // By id alone, though the index keys (tool, id): each
+                // producer's ids carry its own prefix (bg-, py-, a subagent's
+                // session id), so an id names one task. Were two to collide,
+                // the first listed would be the one waited on and claimed.
                 if (request.mode == Mode::kTask) {
                     if (task.id != request.task_id || target) continue;
                     target = task;
@@ -306,10 +313,18 @@ private:
         const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(waited);
         switch (outcome) {
             case Outcome::kTimedOut:
-                text += "\nTimed out after " + Seconds(waited_ms) + ". Still running:" +
-                        ListRunning(running) +
-                        "\nThey keep running; each result arrives on its own when it finishes, "
-                        "or call wait_tasks again.";
+                text += "\nTimed out after " + Seconds(waited_ms) + ".";
+                if (running.empty()) {
+                    // Only a result still being staged held the wait (a
+                    // task that ended inside kResultStagingGrace): nothing
+                    // runs on, so no "keep running" for it.
+                    text += " A task that has finished had no result ready yet; it arrives on "
+                            "its own, or call wait_tasks again.";
+                } else {
+                    text += " Still running:" + ListRunning(running) +
+                            "\nThey keep running; each result arrives on its own when it "
+                            "finishes, or call wait_tasks again.";
+                }
                 break;
             case Outcome::kCancelled:
                 text += "\nWait cancelled.";
