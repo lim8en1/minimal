@@ -29,7 +29,8 @@ std::string StringField(const nlohmann::json& input, const char* key) {
     return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
-// `pinned` as given: absent is false, a non-boolean is nullopt. Never
+// `pinned` as given: absent or null is false (null is how a model spells an
+// omitted optional field), any other non-boolean is nullopt. Never
 // json::value("pinned", false), which throws type_error on a non-boolean: a
 // gated save is disclosed before execute validates it, so the throw replaced
 // the tool's own error with a generic "tool failed".
@@ -152,9 +153,9 @@ public:
             "preference the user stated, a non-obvious fact about the environment, a workflow "
             "that took several attempts to get right. Do not save task progress, a summary of "
             "this session, or anything the project's files, docs or git history already "
-            "record. A name identifies one entry across types and scopes: saving under an "
-            "existing entry's name replaces it when type and scope match, and is refused "
-            "otherwise. If the entry does not fit the budget, nothing is saved and the error "
+            "record. Among the entries this session can see, a name identifies one entry "
+            "across types and scopes: saving under an existing entry's name replaces it when "
+            "type and scope match, and is refused otherwise. If the entry does not fit the budget, nothing is saved and the error "
             "says what to shorten or lists the costliest saved entries: make room or tell the "
             "user.";
         spec_.definition.input_schema = {
@@ -187,11 +188,12 @@ public:
               {"description",
                {{"type", "string"},
                 {"description",
-                 "One line, the part future sessions see of an unpinned fact or a skill. For "
-                 "a fact: the fact itself, so the line alone is usually enough (\"staging "
-                 "deploys run `make deploy-stg`, never kubectl apply\"). For a skill: what it "
-                 "does and when to load it. Required for a pinned fact too, though sessions "
-                 "see its body instead."}}},
+                 "One line of at most " + std::to_string(kMaxDescriptionChars) +
+                     " characters, the part future sessions see of an unpinned fact or a "
+                     "skill. For a fact: the fact itself, so the line alone is usually enough "
+                     "(\"staging deploys run `make deploy-stg`, never kubectl apply\"). For a "
+                     "skill: what it does and when to load it. Required for a pinned fact too, "
+                     "though sessions see its body instead."}}},
               {"body",
                {{"type", "string"},
                 {"description",
