@@ -295,13 +295,16 @@ std::string TimeoutLimits(const BashSettings& settings, bool timeout_supplied,
 // (llm::MakeTaskResultMessage), never a second tool_result, so a model told
 // "tool result" waits for something that never comes. When the session is
 // idle it lands in the next turn -- the one background_wake starts, or the
-// next user prompt. `tool_use_id` empty = the description's placeholder.
+// next user prompt. `tool_use_id` empty = the description's placeholder. It
+// holds a tool reference: the description's is rendered with every
+// definition, the ack's through ToolContext::ResolveToolReferences.
 std::string ResultDelivery(const std::string& tool_use_id) {
     return "When it finishes, the result arrives as a separate <task-result tool_use_id=\"" +
            (tool_use_id.empty() ? std::string("...") : tool_use_id) +
            "\" status=\"ok|error\"> message -- not a user message, and not this call's "
-           "result; if you end your turn first, it arrives in the next turn. If wait_tasks is "
-           "among your tools, calling it returns the result inside this turn instead.";
+           "result; if you end your turn first, it arrives in the next turn. If "
+           "{tool:wait_tasks} is among your tools, calling it returns the result inside this "
+           "turn instead.";
 }
 
 // A model with nothing else to do burns rounds re-checking a task whose
@@ -339,13 +342,13 @@ public:
             "is truncated in the middle; a non-zero exit status is an error. Everything "
             "returned enters the context: pipe to a filter (`| tail -50`, `| grep -i error`) "
             "rather than returning a huge log. To read, search or edit files, prefer dedicated "
-            "file tools when you have them over cat/grep/find/sed/echo-redirects; use bash to "
-            "run programs. The working directory and environment PERSIST across calls (except "
-            "the cd/export of a command run in the background: detach=true, or moved there by "
-            "the user): use `cd` and `export` normally; restart=true resets both. While the "
-            "shell is anywhere but the project root (and on the call that moves it back), the "
-            "result ends with `[cwd: ...; project_root: ...]`; no such line means you are at "
-            "the project root, unless the call was denied or cancelled before it ran. "
+            "file tools when you have them over cat/grep/find/sed/echo-redirects; use "
+            "{tool:bash} to run programs. The working directory and environment PERSIST across "
+            "calls (except the cd/export of a command run in the background: detach=true, or "
+            "moved there by the user): use `cd` and `export` normally; restart=true resets both. "
+            "While the shell is anywhere but the project root (and on the call that moves it "
+            "back), the result ends with `[cwd: ...; project_root: ...]`; no such line means you "
+            "are at the project root, unless the call was denied or cancelled before it ran. "
             "For long-running commands (servers, builds, watchers) pass detach=true -- never "
             "nohup/&: a backgrounded child left holding the output is killed with the whole "
             "process group, shortly after the shell exits if it is quiet; if it keeps writing, "
@@ -901,7 +904,8 @@ private:
                 (timeout_supplied && timeout_ms > bg_timeout
                      ? " -- capped: the ceiling for detached tasks"
                      : "") +
-                "). " + ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
+                "). " +
+                ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling) +
                 " Mid-run output is readable only if the command redirects it to a file. The "
                 "task is killed when this session ends; to stop it sooner: kill -- -" +
                 std::to_string(started_task->pid)};

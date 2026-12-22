@@ -35,10 +35,10 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Send a message to another live session on this server: your parent, a child you "
-            "spawned, or any session search_sessions lists. It arrives between the "
+            "spawned, or any session {tool:search_sessions} lists. It arrives between the "
             "recipient's model rounds, or wakes it if idle; its reply comes back the same way, "
             "addressed from its id. target_session is a session id (a spawn returns its "
-            "child's; search_sessions lists the rest), or \"parent\" for the session that "
+            "child's; {tool:search_sessions} lists the rest), or \"parent\" for the session that "
             "spawned you. A subagent that has finished its task does not wake for it.";
         spec_.definition.input_schema = {
             {"type", "object"},

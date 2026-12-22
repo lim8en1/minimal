@@ -22,7 +22,7 @@ llm::ToolDefinition MakeSkillToolDefinition() {
     def.name = kSkillToolName;
     def.description =
         "Load a skill's full instructions by name. The result starts with the skill's "
-        "directory: read any file the skill references with the read tool, by its "
+        "directory: read any file the skill references with the {tool:read} tool, by its "
         "absolute path in that directory.";
     def.input_schema = {
         {"type", "object"},
@@ -79,8 +79,10 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     std::error_code ec;
     const std::filesystem::path dir = std::filesystem::weakly_canonical(meta->body_path.parent_path(), ec);
     const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() +
-                               "\nRead files this skill references with the read tool, by absolute path "
-                               "in this directory; a path outside the project needs the user's approval.\n\n";
+                               ctx.ResolveToolReferences(
+                                   "\nRead files this skill references with the {tool:read} tool, "
+                                   "by absolute path in this directory; a path outside the project "
+                                   "needs the user's approval.\n\n");
     return ToolResult{false, header + *body, nlohmann::json{{"kind", "markdown"}}};
 }
 

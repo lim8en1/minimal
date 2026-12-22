@@ -38,14 +38,14 @@ tools::ToolSpec MakeSpec() {
     spec.name = kWaitToolName;
     spec.definition.name = kWaitToolName;
     spec.definition.description =
-        "Wait for this session's background tasks -- bash commands run with detach (or moved to "
-        "the background), python_exec requests run async or moved to the background, "
-        "non-blocking subagents -- and get each finished one's <task-result> block in this "
-        "call's result instead of as a separate message at a later turn. A result returned "
-        "here is not delivered again. mode \"all\" (default) returns when none is left "
+        "Wait for this session's background tasks -- {tool:bash} commands run with detach (or "
+        "moved to the background), {tool:python_exec} requests run async or moved to the "
+        "background, non-blocking subagents -- and get each finished one's <task-result> block "
+        "in this call's result instead of as a separate message at a later turn. A result "
+        "returned here is not delivered again. mode \"all\" (default) returns when none is left "
         "running; \"any\" when the first one finishes; \"task:<id>\" (e.g. task:bg-1) waits "
         "for that task -- if it already finished, you get its result, or a note that it is not "
-        "held here (an earlier wait_tasks returned it, or it comes as a <task-result> "
+        "held here (an earlier {tool:wait_tasks} returned it, or it comes as a <task-result> "
         "message). On timeout you get what finished and the ids still running; they "
         "keep running and report on their own. A task that never ends by itself (a server, a "
         "watcher, tail -f) never finishes a wait: while one runs, \"all\" -- and \"any\" when "
@@ -56,8 +56,9 @@ tools::ToolSpec MakeSpec() {
     schema["properties"]["mode"]["type"] = "string";
     schema["properties"]["mode"]["description"] =
         "\"all\" (default), \"any\", or \"task:<id>\" with the id the launch reported: "
-        "bg-<n> for bash, py-<n> for python_exec, a subagent's session id for spawn_subagent. "
-        "An id that is not one of this session's tasks is an error listing the running ones.";
+        "bg-<n> for {tool:bash}, py-<n> for {tool:python_exec}, a subagent's session id for "
+        "{tool:spawn_subagent}. An id that is not one of this session's tasks is an error "
+        "listing the running ones.";
     // "number", as parsed (ParseRequest): a fraction is rounded to ms, and a
     // value past the maximum is cut to it rather than rejected.
     schema["properties"]["timeout_s"]["type"] = "number";
@@ -192,8 +193,10 @@ public:
                 }
                 if (task.result_claimed) {
                     // Handed to the model by an earlier wait_tasks call.
-                    target_note = Describe(task) + " finished earlier; its result was already "
-                                                   "delivered by a previous wait_tasks call.";
+                    target_note = Describe(task) +
+                                  ctx.ResolveToolReferences(
+                                      " finished earlier; its result was already delivered by a "
+                                      "previous {tool:wait_tasks} call.");
                     target_done = true;
                     continue;
                 }
@@ -273,7 +276,7 @@ public:
         }
 
         return Compose(request, outcome, claimed, running, pending_ids, target_note,
-                       Clock::now() - started);
+                       Clock::now() - started, ctx);
     }
 
 private:
@@ -281,7 +284,8 @@ private:
                                      const std::vector<Claimed>& claimed,
                                      const std::vector<TaskView>& running,
                                      const std::vector<TaskView>& pending_ids,
-                                     const std::string& target_note, Clock::duration waited) {
+                                     const std::string& target_note, Clock::duration waited,
+                                     const tools::ToolContext& ctx) {
         if (outcome == Outcome::kUnknownTask) {
             std::string text = "no background task \"" + request.task_id + "\" in this session.";
             if (pending_ids.empty()) {
@@ -318,12 +322,14 @@ private:
                     // Only a result still being staged held the wait (a
                     // task that ended inside kResultStagingGrace): nothing
                     // runs on, so no "keep running" for it.
-                    text += " A task that has finished had no result ready yet; it arrives on "
-                            "its own, or call wait_tasks again.";
+                    text += ctx.ResolveToolReferences(
+                        " A task that has finished had no result ready yet; it arrives on its "
+                        "own, or call {tool:wait_tasks} again.");
                 } else {
                     text += " Still running:" + ListRunning(running) +
-                            "\nThey keep running; each result arrives on its own when it "
-                            "finishes, or call wait_tasks again.";
+                            ctx.ResolveToolReferences(
+                                "\nThey keep running; each result arrives on its own when it "
+                                "finishes, or call {tool:wait_tasks} again.");
                 }
                 break;
             case Outcome::kCancelled:

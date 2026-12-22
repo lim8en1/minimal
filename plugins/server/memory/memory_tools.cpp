@@ -166,7 +166,7 @@ public:
                 {"enum", {"fact", "skill"}},
                 {"description",
                  "fact: something to know. skill: step-by-step instructions for a task, loaded "
-                 "on demand with the skill tool."}}},
+                 "on demand with the {tool:skill} tool."}}},
               {"scope",
                {{"type", "string"},
                 {"enum", {"project", "global"}},
@@ -183,8 +183,8 @@ public:
                 {"description",
                  "Lowercase letters and digits in words joined by single hyphens, e.g. "
                  "deploy-staging; at most " + std::to_string(kMaxNameChars) +
-                     " characters. The entry's id for memory_read, memory_forget and the "
-                     "skill tool."}}},
+                     " characters. The entry's id for {tool:memory_read}, {tool:memory_forget} "
+                     "and the {tool:skill} tool."}}},
               {"description",
                {{"type", "string"},
                 {"description",
@@ -317,8 +317,9 @@ public:
         if (replaced) result["replaced"] = true;
         if (entry.type == EntryType::kSkill) {
             // The skill tool's listing is fixed when the session starts.
-            result["note"] = "loadable now with the skill tool; it appears in the skill list "
-                             "from the next session";
+            result["note"] = ctx.ResolveToolReferences(
+                "loadable now with the {tool:skill} tool; it appears in the skill list from the "
+                "next session");
         }
         return Ok(result);
     }
