@@ -151,7 +151,8 @@ the core ceiling above) keeps its start and its end, and the whole output is
 saved to `<project>/.minimal/tool-output/<session>/<tool_use_id>.txt`; the
 result's note names the file, so the model reads or greps the part it needs
 instead of re-running the command. That directory carries its own
-`.gitignore` (`*`), and each session keeps only its newest 50 spills.
+`.gitignore` (`*`), and each session keeps only its newest 50 spills, plus
+any still being written (a running background task's).
 
 **Tool output never takes the room compaction needs.** With the model's
 context window known, a tool round's results together may only use what is
