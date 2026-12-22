@@ -274,7 +274,8 @@ std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
 // warnings are once per change, not once per call. Every candidate directory
 // is stamped, present or not: the first saved skill CREATES .minimal/skills/.
 std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
-                                    std::vector<SkillRegistry::Stamp>& stamps) {
+                                    std::vector<SkillRegistry::Stamp>& stamps,
+                                    bool log_shadowed = true) {
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
     for (const auto& dir : dirs.dirs()) {
@@ -297,7 +298,7 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                 auto [it, inserted] = index.try_emplace(meta.name, overlay.size());
                 if (inserted) {
                     overlay.push_back(std::move(meta));
-                } else {
+                } else if (log_shadowed) {
                     common::DefaultLogger().warn(
                         "project skill '{}' from {} is shadowed by a nearer directory",
                         meta.name, meta.body_path.string());
@@ -310,6 +311,17 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
 }
 
 }  // namespace
+
+std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
+    // The overlay's own scan, so the count can never drift from what trust
+    // enables. Shadow warnings stay with the session-time scan: the trust
+    // prompt is not where an operator debugs a collision.
+    std::vector<SkillRegistry::Stamp> stamps;
+    const std::vector<SkillMeta> overlay =
+        BuildOverlay(config::ProjectDirs(project_root), stamps, /*log_shadowed=*/false);
+    return static_cast<std::size_t>(std::count_if(
+        overlay.begin(), overlay.end(), [](const SkillMeta& meta) { return meta.loaded; }));
+}
 
 SkillRegistry SkillRegistry::Load(std::filesystem::path config_dir) {
     SkillRegistry registry;

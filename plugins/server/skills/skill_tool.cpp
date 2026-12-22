@@ -20,15 +20,17 @@ ToolResult Error(std::string message) { return ToolResult{true, std::move(messag
 llm::ToolDefinition MakeSkillToolDefinition() {
     llm::ToolDefinition def;
     def.name = kSkillToolName;
+    // How to open the skill's sibling files is said once, in the result
+    // header next to the directory it applies to.
     def.description =
-        "Load a skill's full instructions by name. The result starts with the skill's "
-        "directory: read any file the skill references with the {tool:read} tool, by its "
-        "absolute path in that directory.";
+        "Load a skill's full instructions by name. The result names the skill's "
+        "directory, then gives the instructions.";
     def.input_schema = {
         {"type", "object"},
         {"properties",
          {{"name", {{"type", "string"},
-                    {"description", "Skill name, exactly as listed in this tool's description"}}}}},
+                    {"description", "A skill name listed in this tool's description; a skill "
+                                    "saved during this session loads by its name too"}}}}},
         {"required", nlohmann::json::array({"name"})}};
     return def;
 }
@@ -45,13 +47,12 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     }
     const std::string name = input.at("name").get<std::string>();
 
-    // Unknown first, then load status BEFORE the allowed check: a skill that
-    // failed to load is unusable by every preset, and its reason (a config
-    // problem) is what the operator needs to see -- "not available in this
-    // session" would misattribute the failure to the preset. The session's
-    // project root scopes the lookup: a project's skills/ (and its
-    // Claude-compatible overlays) shadow and extend the global library, the
-    // same view the preset's system-prompt listing was built from.
+    // Unknown first, then load status: a skill that failed to load is
+    // unusable by every preset, and its reason (a config problem) is what the
+    // operator needs to see. The session's project root scopes the lookup: a
+    // project's skills/ (and its Claude-compatible overlays) shadow and extend
+    // the global library, the same view the preset's listing in this tool's
+    // description was built from.
     const auto meta = registry_.FindFor(ctx.project_root, name);
     if (!meta) {
         return Error("unknown skill: " + name);
@@ -67,22 +68,22 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
         return Error("failed to read skill body: " + name);
     }
     // Surface the skill's directory so the body can point at sibling files
-    // ("in that case load additional.md") and the model can resolve them with
-    // the read tool. Most skills are single-file; the line is unconditional so
-    // the model never has to guess whether the directory exists. A global
-    // skill's directory lies outside the project, where the read tool asks the
-    // user first -- said here so the model expects the prompt instead of
-    // assuming the read is forbidden. Canonicalized so global and
+    // ("in that case load additional.md") and the model can open them. Most
+    // skills are single-file; the line is unconditional so the model never has
+    // to guess whether the directory exists. No file tool is named: the preset
+    // may grant none, or another. A global skill's directory lies outside the
+    // project, where file access is the operator's out-of-workdir policy --
+    // said here so the model expects an ask or a refusal instead of assuming
+    // the path is forbidden or free. Canonicalized so global and
     // project-overlay skills report the same form (the global scan keeps the
     // config dir as given; the overlay canonicalizes its root), and the read
     // tool's confinement canonicalizes too.
     std::error_code ec;
     const std::filesystem::path dir = std::filesystem::weakly_canonical(meta->body_path.parent_path(), ec);
     const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() +
-                               ctx.ResolveToolReferences(
-                                   "\nRead files this skill references with the {tool:read} tool, "
-                                   "by absolute path in this directory; a path outside the project "
-                                   "needs the user's approval.\n\n");
+                               "\nFiles this skill references are in this directory; open one by its "
+                               "absolute path. A path outside the project needs permission and may be "
+                               "refused.\n\n";
     return ToolResult{false, header + *body, nlohmann::json{{"kind", "markdown"}}};
 }
 

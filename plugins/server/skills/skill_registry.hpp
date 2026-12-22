@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -140,5 +141,11 @@ private:
     const config::ProjectTrustQuery* trust_ = nullptr;
     mutable std::unique_ptr<Cache> cache_ = std::make_unique<Cache>();
 };
+
+// How many skills trusting `project_root` would bring in: its overlay scanned
+// by the overlay's own rules (dotfiles skipped, the nearest directory wins a
+// name), loaded entries only. Ignores trust -- it is what the trust prompt
+// counts before trust is given -- and is not cached.
+std::size_t CountProjectSkills(const std::filesystem::path& project_root);
 
 }  // namespace minimal::skills

@@ -105,8 +105,9 @@ TEST_CASE("SkillTool returns the SKILL.md body verbatim, frontmatter stripped, w
     CHECK(result.content_text ==
           "skill directory: " +
               std::filesystem::weakly_canonical(fixture.config.dir / "skills" / "alpha").string() +
-              "\nRead files this skill references with the read tool, by absolute path in this "
-              "directory; a path outside the project needs the user's approval.\n\nAlpha body.\n");
+              "\nFiles this skill references are in this directory; open one by its absolute "
+              "path. A path outside the project needs permission and may be refused.\n\n"
+              "Alpha body.\n");
 }
 
 TEST_CASE("SkillTool's header names the global skill directory when the project has no overlay",
@@ -124,8 +125,9 @@ TEST_CASE("SkillTool's header names the global skill directory when the project 
     CHECK(result.content_text ==
           "skill directory: " +
               std::filesystem::weakly_canonical(fixture.config.dir / "skills" / "alpha").string() +
-              "\nRead files this skill references with the read tool, by absolute path in this "
-              "directory; a path outside the project needs the user's approval.\n\nAlpha body.\n");
+              "\nFiles this skill references are in this directory; open one by its absolute "
+              "path. A path outside the project needs permission and may be refused.\n\n"
+              "Alpha body.\n");
 }
 
 TEST_CASE("SkillTool rejects a missing, non-string, or empty name", "[skill_tool]") {
