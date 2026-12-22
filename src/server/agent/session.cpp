@@ -841,6 +841,7 @@ void Session::RunOneRewind(const QueuedRewind& request) {
         // missed its turn: the steering sweep must not answer it with a
         // provider call nobody asked for (the next prompt does that).
         last_turn_natural_ = false;
+        transient_failures_in_a_row_ = 0;
         observers_.NotifySessionRewound(InfoSnapshot(), outcome.truncated_to_seq);
         EmitSessionRewound(outcome.truncated_to_seq, outcome.active_last_seq);
     } catch (const std::exception& e) {
@@ -1353,9 +1354,14 @@ WakeInputs Session::WakeSnapshot() const {
     in.worker_idle = worker_activity_ == WorkerActivity::kIdle;
     in.injections_pending = !channels_->injections.empty();
     in.injections_have_user_text = channels_->injections.HasUserText();
-    const UnansweredTail tail = last_turn_natural_ ? HistoryUnanswered() : UnansweredTail::kNone;
-    in.unanswered_after_natural_turn = tail == UnansweredTail::kUserText;
-    in.notice_unanswered_after_natural_turn = tail == UnansweredTail::kNotice;
+    const bool rewake_owed = transient_failures_in_a_row_ > 0 &&
+                             transient_failures_in_a_row_ <= kMaxFailedTurnRewakes;
+    const UnansweredTail tail =
+        last_turn_natural_ || rewake_owed ? HistoryUnanswered() : UnansweredTail::kNone;
+    in.unanswered_after_natural_turn = last_turn_natural_ && tail == UnansweredTail::kUserText;
+    in.notice_unanswered_after_natural_turn =
+        last_turn_natural_ && tail == UnansweredTail::kNotice;
+    in.notice_unanswered_after_failed_turn = rewake_owed && tail == UnansweredTail::kNotice;
     in.continuation_pending = pause_.continuation_pending();
     return in;
 }
@@ -1525,10 +1531,12 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
         // can retry. What the turn billed before it failed is reported, not
         // dropped (TakeFailedTurn); every catch below does the same.
         result = loop_->TakeFailedTurn();
+        result.error = TurnError{error.what(), error.is_retryable()};
         failure.emplace(SessionEvent{error});
         logger_.warn("session {}: turn failed: {}", params_.session_id, error.what());
     } catch (const std::exception& e) {
         result = loop_->TakeFailedTurn();
+        result.error = TurnError{e.what(), false};
         failure.emplace(SessionEvent{SessionError{e.what()}});
         logger_.warn("session {}: turn threw: {}", params_.session_id, e.what());
     } catch (...) {
@@ -1538,7 +1546,8 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& f
         // std::terminate through WorkerMain. Same treatment: one degraded turn,
         // a live session.
         result = loop_->TakeFailedTurn();
-        failure.emplace(SessionEvent{SessionError{"the turn threw an unrecognized exception"}});
+        result.error = TurnError{"the turn threw an unrecognized exception", false};
+        failure.emplace(SessionEvent{SessionError{result.error->message}});
         logger_.warn("session {}: turn threw a non-standard exception", params_.session_id);
     }
     // Emitted OUTSIDE the catches and guarded, as FinishTurn guards its own
@@ -1574,6 +1583,15 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
                          result.stop_reason == llm::StopReason::StopSequence ||
                          result.stop_reason == llm::StopReason::ContentFilter ||
                          result.stop_reason == llm::StopReason::Refusal;
+    // THE FAILED-TURN REWAKE'S GATE, recorded beside it. A turn that failed
+    // on a transient error may have flushed task results into the history
+    // (the wake turn's own content, or a tool round's boundary flush) that
+    // no reply ever answered. A lead waiting on its tasks would otherwise
+    // settle with them unread, and a -p run exit on them. Only transient
+    // failures: a refused request fails the same way when resent. Counted,
+    // because a dead backend fails every rewake too (kMaxFailedTurnRewakes).
+    transient_failures_in_a_row_ =
+        result.error && result.error->transient ? transient_failures_in_a_row_ + 1 : 0;
     // BOTH endings run through here, and that is the point. A failed turn's
     // `result` is default-constructed but for its billing fields
     // (AgentLoop::TakeFailedTurn): StopReason::Unknown, as a failure should

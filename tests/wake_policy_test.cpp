@@ -43,6 +43,7 @@ TEST_CASE("a paused idle session wakes for nothing", "[session][wake_policy]") {
     in.injections_have_user_text = true;
     in.unanswered_after_natural_turn = true;
     in.notice_unanswered_after_natural_turn = true;
+    in.notice_unanswered_after_failed_turn = true;
     in.continuation_pending = true;
     CHECK_FALSE(WorkerShouldProceed(in));
 }
@@ -77,6 +78,20 @@ TEST_CASE("a result the final flush left unanswered wakes like a queued one",
     in.worker_idle = false;
     CHECK_FALSE(WorkerShouldProceed(in));
     in.worker_idle = true;
+    in.paused = true;
+    CHECK_FALSE(WorkerShouldProceed(in));
+    in.paused = false;
+    in.subagent_finished = true;
+    CHECK_FALSE(WorkerShouldProceed(in));
+}
+
+TEST_CASE("a result a failed turn left unanswered wakes like one a natural turn left",
+          "[session][wake_policy][failed_turn]") {
+    WakeInputs in;
+    in.notice_unanswered_after_failed_turn = true;
+    CHECK_FALSE(WorkerShouldProceed(in));  // the setting is off: it waits for a user turn
+    in.wake_on_injection = true;
+    CHECK(WorkerShouldProceed(in));
     in.paused = true;
     CHECK_FALSE(WorkerShouldProceed(in));
     in.paused = false;

@@ -74,6 +74,16 @@ inline constexpr std::chrono::seconds kToolSourceStartupBudget{5};
 inline constexpr int kReapTicksPerAttachGuard = 4;
 inline constexpr std::chrono::milliseconds kMinReapInterval{250};
 
+// --- failed turns ------------------------------------------------------------
+
+// How many times in a row a turn that failed on a transient provider error is
+// followed by a wake turn of its own, when it left task results or notices
+// unanswered in the history. Each wake turn already runs the provider retry
+// policy in full (settings.json provider_retry: minutes of backoff), so a
+// backend still down after it is likely down for good; two more rounds ride
+// out one longer outage without turning a dead backend into a loop.
+inline constexpr int kMaxFailedTurnRewakes = 2;
+
 // --- tool results and output budget ------------------------------------------
 
 // FitOutputCap: the request's max_tokens leaves the window this margin for

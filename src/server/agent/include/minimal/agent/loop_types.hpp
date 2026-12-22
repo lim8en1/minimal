@@ -379,6 +379,15 @@ struct SessionContext {
     const session::HistoryWindow* history = nullptr;
 };
 
+// Why a turn failed. `transient`: a provider error the loop retries
+// (transport, rate limit, server error) that outlasted its retries -- the
+// same request may succeed later. Anything else (a refused request, an
+// unusable response, an internal fault) is not: resending fails the same way.
+struct TurnError {
+    std::string message;
+    bool transient = false;
+};
+
 struct TurnResult {
     llm::StopReason stop_reason = llm::StopReason::Unknown;
     // Final assistant text. A subagent's whole result is this string, handed
@@ -424,6 +433,9 @@ struct TurnResult {
     // guard, a round guard or a round gate: "'<plugin>': <reason>", for the
     // error the client sees and a subagent's parent.
     std::optional<std::string> guard_stop;
+    // Set when the turn FAILED: it threw out of the loop (Session::ExecuteTurn
+    // catches it), and the rest of this result is only what it billed.
+    std::optional<TurnError> error;
 };
 
 // RESUME: the stored transcript, loaded without being re-appended -- the

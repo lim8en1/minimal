@@ -17,6 +17,7 @@
 #include "fakes.hpp"
 #include "session_events.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/provider_resolver.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
@@ -1994,6 +1995,136 @@ TEST_CASE("a background result landing during the last reply waits when the sett
     std::this_thread::sleep_for(100ms);
     CHECK(fixture.provider->call_count() == 1);
     CHECK(fixture.session->WaitForIdleForTesting(100ms));
+}
+
+namespace {
+
+// A session whose first turn ends naturally and whose task result then lands
+// while it is idle: the wake turn that answers it is the provider's 2nd call.
+// `wake_steps` script that call and every one after it.
+void RunUntilTaskResultWake(SessionFixture& fixture,
+                            const std::function<void(testing::FakeLlmProvider&)>& wake_steps) {
+    fixture.wake_on_injection = true;
+    fixture.loop_config.max_retries = 0;
+    fixture.Start();
+    fixture.provider->PushResponse(testing::TextResponse("waiting for the tasks"));
+    wake_steps(*fixture.provider);
+    fixture.session->SubmitTurn("start the tasks, then wait");
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.session->QueueInjectedMessage(
+        llm::MakeTaskResultMessage("tu-bg", /*is_error=*/true, "boom\n[exit status: 3]")));
+}
+
+llm::LlmError TransientError() {
+    return llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529);
+}
+
+}  // namespace
+
+TEST_CASE("a task result a failed turn left unanswered wakes another turn for it",
+          "[session][background][failed_turn]") {
+    // The reported bug: a lead's tasks finished, their results woke it, and
+    // the provider call answering them failed. The results were already in
+    // the history, the failed turn was not a natural stop, so nothing woke
+    // the session again: it settled, and a -p run exited without them.
+    SessionFixture fixture;
+    RunUntilTaskResultWake(fixture, [](testing::FakeLlmProvider& provider) {
+        provider.PushError(TransientError());
+        provider.PushResponse(testing::TextResponse("the task failed with status 3"));
+    });
+
+    REQUIRE(WaitForCallCount(*fixture.provider, 3));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    // The retry carried the result the failed turn had flushed.
+    const auto& request = fixture.provider->requests()[2];
+    const auto* text = std::get_if<llm::TextBlock>(&request.messages.back().content.front());
+    REQUIRE(text != nullptr);
+    CHECK(text->text.starts_with(llm::kTaskResultTag));
+    const auto stored = fixture.store->Snapshot();
+    REQUIRE(stored.size() == 4);  // seed, reply, the result, its answer
+    CHECK(stored.back().role == llm::Role::Assistant);
+}
+
+TEST_CASE("failed-turn rewakes stop at the bound on a backend that stays down",
+          "[session][background][failed_turn]") {
+    SessionFixture fixture;
+    RunUntilTaskResultWake(fixture, [](testing::FakeLlmProvider& provider) {
+        // More failures than the bound allows turns for: the wake turn, then
+        // one per rewake, and one spare nothing may reach.
+        for (int i = 0; i < agent::kMaxFailedTurnRewakes + 2; ++i) {
+            provider.PushError(TransientError());
+        }
+    });
+
+    const std::size_t failed_turns = 1 + agent::kMaxFailedTurnRewakes;
+    REQUIRE(WaitForCallCount(*fixture.provider, 1 + failed_turns));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    std::this_thread::sleep_for(200ms);
+    CHECK(fixture.provider->call_count() == 1 + failed_turns);
+    CHECK(fixture.session->settled());
+}
+
+TEST_CASE("a turn that failed on a refused request does not wake again",
+          "[session][background][failed_turn]") {
+    // Not transient: the same history would be refused the same way.
+    SessionFixture fixture;
+    RunUntilTaskResultWake(fixture, [](testing::FakeLlmProvider& provider) {
+        provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
+        provider.PushResponse(testing::TextResponse("never sent"));
+    });
+
+    REQUIRE(WaitForCallCount(*fixture.provider, 2));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    std::this_thread::sleep_for(200ms);
+    CHECK(fixture.provider->call_count() == 2);
+}
+
+TEST_CASE("a failed user turn is not retried by the failed-turn rewake",
+          "[session][background][failed_turn]") {
+    // The failed turn's own prompt is the unanswered tail: that is the
+    // user's to resend, even when a task result landed in front of it.
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    fixture.loop_config.max_retries = 0;
+    fixture.Start();
+    fixture.provider->PushError(TransientError());
+    fixture.provider->PushResponse(testing::TextResponse("never sent"));
+    fixture.session->SubmitTurn("hello");
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    std::this_thread::sleep_for(200ms);
+    CHECK(fixture.provider->call_count() == 1);
+}
+
+TEST_CASE("a task result flushed at a tool boundary of a turn that then failed is answered",
+          "[session][background][failed_turn]") {
+    // The other way in: the result landed mid-turn, the tool round's boundary
+    // flush appended it, and the next provider call failed. background_wake
+    // governs the rewake as it governs the wake.
+    const bool wake = GENERATE(true, false);
+    SessionFixture fixture;
+    fixture.wake_on_injection = wake;
+    fixture.loop_config.max_retries = 0;
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read", "ok"));
+    fixture.Start();
+    std::atomic<bool> queued{false};
+    fixture.provider->PushResponseDuring(testing::ToolUseResponse("call-1", "read"), [&] {
+        queued = fixture.session->QueueInjectedMessage(
+            llm::MakeTaskResultMessage("tu-bg", /*is_error=*/false, "ok"));
+    });
+    fixture.provider->PushError(TransientError());
+    fixture.provider->PushResponse(testing::TextResponse("the task is done"));
+    fixture.session->SubmitTurn("read, then wait for the task");
+    REQUIRE(WaitForCallCount(*fixture.provider, wake ? 3 : 2));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(queued.load());
+    if (wake) {
+        CHECK(fixture.store->Snapshot().back().role == llm::Role::Assistant);
+    } else {
+        std::this_thread::sleep_for(200ms);
+        CHECK(fixture.provider->call_count() == 2);
+    }
 }
 
 TEST_CASE("the injection queue is bounded; over the limit is a refusal, not a queue",
