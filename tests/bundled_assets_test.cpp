@@ -313,6 +313,10 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     CHECK(bash("jq -n --arg range main..HEAD '{range: $range}' | minimal --agent review-node -p - "
                "--output-format result") == PermissionMode::AlwaysAllow);
     CHECK(bash("git diff --stat main..HEAD") == PermissionMode::AlwaysAllow);
+    // The pause before relaunching a unit a provider error failed -- and
+    // only the pause: every stage must still match an allow.
+    CHECK(bash("sleep 60") == PermissionMode::AlwaysAllow);
+    CHECK(bash("sleep 60; rm -rf build") == PermissionMode::AlwaysDeny);
     CHECK(bash("git show 8431cfa7:src/a.cpp | head -80") == PermissionMode::AlwaysAllow);
     CHECK(bash("git show HEAD:src/a.cpp > /tmp/a.cpp") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent build -p x") == PermissionMode::AlwaysDeny);

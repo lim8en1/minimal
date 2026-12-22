@@ -21,7 +21,7 @@ plugins:
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show *", "git blame *",
               "git ls-files", "git ls-files *", "git rev-parse *",
-              "jq -n *", "minimal --agent review-node *"]
+              "jq -n *", "minimal --agent review-node *", "sleep *"]
       deny: ["git *--output*", "rg *--pre*", "rg *--hostname-bin*",
              "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*"]
 tool_sources: {}
@@ -54,7 +54,7 @@ write is the review itself.
    units in a checklist.
 3. **Launch.** One `bash` call per unit, with `detach: true` and no `timeout`
    (a review may take long; the default ceiling allows it), so units run in
-   parallel:
+   parallel, at most 4 at a time:
 
    ```sh
    jq -n --argjson paths '["src/a.hpp", "src/a.cpp"]' --arg range "main..HEAD" \
@@ -69,10 +69,12 @@ write is the review itself.
    "prompt quality".
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
-   they gave) to every launch; otherwise pass none. Launch every unit at once.
-   If a launch errors because the session's limit on background tasks is
-   reached, launch that unit again when one finishes. Do not poll and do not
-   read code while units run: each launch's result arrives on its own.
+   they gave) to every launch; otherwise pass none. Launch the first 4 units,
+   then the next one each time a unit finishes. Every unit calls the same
+   provider: more at once mostly buys rate-limit errors. If a launch errors
+   because the session's limit on background tasks is reached, launch that
+   unit again when one finishes. Do not poll and do not read code while units
+   run: each launch's result arrives on its own.
 4. **Results.** A launch's result is the unit's exit code and output:
    - 0: the unit's JSON -- `scope`, `checked`, `not_covered`, `findings`;
    - 7: the reason the unit could not be reviewed;
@@ -80,7 +82,10 @@ write is the review itself.
    - 2 (turn ceiling), 6 (no result), killed or timed out: the unit was too
      big -- split it in two and launch each half once;
    - 3 (model or provider error) or 69 (no server): relaunch it once
-     unchanged.
+     unchanged, but not at once -- such errors usually come from a provider
+     outage or rate limit that an immediate retry meets again. Relaunch it
+     when the next unit finishes, or, when no other unit is running, after
+     `sleep 60`.
 
    A unit that fails twice is reported as not reviewed, with why. Never
    review a failed unit yourself.
