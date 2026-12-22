@@ -217,6 +217,10 @@ TEST_CASE("memory_save validates name, description, body and pinned", "[memory]"
     auto stringly = Fact("stringly-pinned", "x");
     stringly["pinned"] = "yes";
     CHECK_THAT(f.Run(*save, stringly).content_text, ContainsSubstring("pinned must be"));
+    // null is an omitted optional field, not a malformed one: saved unpinned.
+    auto null_pinned = Fact("null-pinned", "x");
+    null_pinned["pinned"] = nullptr;
+    CHECK_FALSE(f.Run(*save, null_pinned).is_error);
 }
 
 TEST_CASE("memory_save's permission disclosure never throws on a non-boolean pinned",
