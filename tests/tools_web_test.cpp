@@ -840,6 +840,25 @@ TEST_CASE("ParseWebSettings: a fetch.max_bytes below the default is refused",
                           "fetch.max_bytes: must not be below fetch.default_max_bytes"));
 }
 
+TEST_CASE("ParseWebSettings: a search.max_results below the default is refused",
+          "[tools_web][settings]") {
+    // Accepted, it capped every search that supplied no max_results and told
+    // the model it had asked for more than it was given.
+    const nlohmann::json config = {
+        {"search", {{"api_url", "http://example.com/search"},
+                    {"default_max_results", 10},
+                    {"max_results", 3}}}};
+    CHECK_THROWS_WITH(ParseWebSettings(config),
+                      Catch::Matchers::ContainsSubstring(
+                          "search.max_results: must not be below search.default_max_results"));
+    // Equal is consistent: the default is the ceiling.
+    const nlohmann::json equal = {
+        {"search", {{"api_url", "http://example.com/search"},
+                    {"default_max_results", 3},
+                    {"max_results", 3}}}};
+    CHECK(ParseWebSettings(equal).search_max_results == 3);
+}
+
 TEST_CASE("ParseWebSettings: reads fetch.* and search.*", "[tools_web][settings]") {
     const nlohmann::json config = {
         {"fetch", {{"timeout_ms", 5000}, {"max_redirects", 2}, {"allow_private_hosts", true}}},

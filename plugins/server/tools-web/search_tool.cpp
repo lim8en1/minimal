@@ -107,8 +107,8 @@ public:
                  // No configured numbers: the definition must not change
                  // with the config. A capped request says so in the result.
                  {"description",
-                  "How many results to return; a default applies when omitted, and a larger "
-                  "request is capped (the result says so)."}}}}},
+                  "How many results to return, at least 1; a default applies when omitted, and "
+                  "a larger request is capped (the result says so)."}}}}},
             {"required", nlohmann::json::array({"query"})}};
     }
 

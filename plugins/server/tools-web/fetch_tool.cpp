@@ -83,9 +83,13 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
-            "to readable text; other content types are returned as-is. Loopback, private, and "
-            "link-local addresses are refused by default. Oversized responses are truncated "
-            "and the full text is saved to a file the result footer names.";
+            "to readable text; other text types are returned as-is; binary types (images, "
+            "audio, video, PDF, archives) are refused with an error. Redirects to the same host "
+            "are followed; a redirect to another host is an error naming the target URL, which "
+            "you may fetch with its own call. Hosts that resolve to a non-public address "
+            "(loopback, private, link-local and other reserved ranges) are refused. Text longer "
+            "than max_bytes is cut, and the last line names a file holding the full text (or "
+            "says saving it failed). A body too large to download is an error.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -95,8 +99,8 @@ public:
                 // No configured numbers: the definition must not change with
                 // the config. The truncation footer states the limit applied.
                 {"description",
-                 "Maximum bytes of text to return; a default applies when omitted, and a "
-                 "larger request is capped (0 = the cap). The footer of a truncated result "
+                 "Maximum bytes of text to return. Omitted: a default. 0 or more than the "
+                 "configured ceiling: the ceiling. Negative: an error. A cut result's last line "
                  "states the limit applied."}}}}},
             {"required", nlohmann::json::array({"url"})}};
     }
@@ -243,7 +247,7 @@ private:
                               std::move(text) + "\n[Showing the first " +
                                   std::to_string(max_bytes) + " of " + std::to_string(total) +
                                   " bytes" + limit_note +
-                                  ". The full response is saved at " + spill.RelativePath() +
+                                  ". The full text is saved at " + spill.RelativePath() +
                                   " -- grep it for what you need, or read (offset/limit) "
                                   "the part you need.]"};
         }
@@ -253,7 +257,7 @@ private:
         return ToolResult{false,
                           std::move(text) + "\n[Truncated to the first " +
                               std::to_string(max_bytes) + " of " + std::to_string(total) +
-                              " bytes" + limit_note + "; saving the full response failed (" +
+                              " bytes" + limit_note + "; saving the full text failed (" +
                               spill.error() +
                               ") -- re-fetch with a larger max_bytes if you need more.]"};
     }
