@@ -201,6 +201,7 @@ void ToolRegistry::ApplyAliases(const std::map<std::string, std::string>& aliase
             continue;
         }
         tools_.emplace(alias->second, std::make_unique<AliasedTool>(std::move(detached), alias->second));
+        original_names_.emplace(alias->second, attr.tool_name);
     }
     aliases_applied_ = true;
 }
@@ -347,6 +348,12 @@ void ToolRegistry::SetPermissionKeys(std::unordered_map<std::string, std::string
 std::string_view ToolRegistry::PermissionKeyFor(std::string_view surface_name) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     return PermissionKeyForUnlocked(surface_name);
+}
+
+std::string ToolRegistry::OriginalNameFor(std::string_view surface_name) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto it = original_names_.find(std::string(surface_name));
+    return it == original_names_.end() ? std::string(surface_name) : it->second;
 }
 
 void ToolRegistry::ReplaceGroupTools(const std::string& group,

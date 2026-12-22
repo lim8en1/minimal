@@ -3148,6 +3148,65 @@ TEST_CASE("an empty-named per-preset definition withholds the tool from the requ
     CHECK(has(h.provider.requests().front().tools, "kept"));
 }
 
+TEST_CASE("a preset-scoped definition follows its tool to an alias", "[agent_loop][preset]") {
+    // Builders key the override by the DECLARED name; after ApplyAliases the
+    // registry lists the tool under its surface name. The override must still
+    // land -- keeping the surface name the model calls -- and the renamed tool
+    // says once what other descriptions call it.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("node");
+    registry.Register(std::make_unique<testing::FakeTool>("submit_result"));
+    registry.Register(std::make_unique<testing::FakeTool>("report_failure"));
+    registry.ClearAttribution();
+    registry.SetAttribution("tasks");
+    registry.Register(std::make_unique<testing::FakeTool>("wait_tasks"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"node.submit_result", "done"}, {"node.report_failure", "fail"}});
+
+    agent::AgentPreset preset;
+    preset.tools = {"*"};
+    llm::ToolDefinition scoped;
+    scoped.name = "submit_result";
+    scoped.description = "PRESET-SCOPED";
+    scoped.input_schema = nlohmann::json{{"type", "object"}, {"required", {"answer"}}};
+    preset.tool_definition_overrides["submit_result"] = scoped;
+    preset.tool_definition_overrides["report_failure"] = llm::ToolDefinition{};  // withheld
+
+    const auto offered = agent::OfferedToolDefinitions(preset, registry);
+    REQUIRE(offered.size() == 2);
+    const auto done = std::find_if(offered.begin(), offered.end(),
+                                   [](const llm::ToolDefinition& d) { return d.name == "done"; });
+    REQUIRE(done != offered.end());
+    CHECK(done->description.starts_with("PRESET-SCOPED"));
+    CHECK(done->description.ends_with(
+        "Tool descriptions may call this tool `submit_result`; call it as `done`."));
+    CHECK(done->input_schema == scoped.input_schema);
+    // Withheld under its alias too; the unaliased tool gains no note.
+    for (const auto& def : offered) {
+        CHECK(def.name != "fail");
+        if (def.name == "wait_tasks") CHECK(def.description == "fake tool");
+    }
+}
+
+TEST_CASE("an alias that resolved a collision gets no original-name note", "[agent_loop][preset]") {
+    // Two plugins provide `bash`; one is renamed. A note saying "`bash` means
+    // ssh_bash" would point the model away from the bash that still exists.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("tools-bash");
+    registry.Register(std::make_unique<testing::FakeTool>("bash"));
+    registry.ClearAttribution();
+    registry.SetAttribution("bash_over_ssh");
+    registry.Register(std::make_unique<testing::FakeTool>("bash"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"bash_over_ssh.bash", "ssh_bash"}});
+
+    agent::AgentPreset preset;
+    preset.tools = {"*"};
+    const auto offered = agent::OfferedToolDefinitions(preset, registry);
+    REQUIRE(offered.size() == 2);
+    for (const auto& def : offered) CHECK(def.description == "fake tool");
+}
+
 TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",
           "[agent_loop]") {
     // ContextRequest::tool_keys is built from the same function, so what a
