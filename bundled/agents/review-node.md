@@ -5,9 +5,10 @@ description: Read-only review of one bounded scope; JSON brief in, findings out.
 mode: subagent
 steps: 30
 # Every round must call a tool, so the turn ends only through a valid
-# submit_result, a report_failure, or the round ceiling.
+# submit_result, a report_failure, or the round ceiling. Both come with
+# tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
-tools: [read, grep, glob, wait_tasks, submit_result, report_failure]
+tools: [read, grep, glob, wait_tasks]
 plugins:
   - skills:
       # In the system prompt: a change to a prompt is reviewed by its checklist.

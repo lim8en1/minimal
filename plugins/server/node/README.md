@@ -26,9 +26,12 @@ echo '{"text":"Total 12.50 EUR"}' \
   reason, and `minimal -p` exits 7 with it on stderr (jsonl: `failure` on the
   `turn_completed` line). A task the input does not support is a failure,
   reported as one -- never a value invented or shaped to pass the schema.
-  `submit_result`'s description points at it only when the preset grants it
-  (for a subagent: when its parent's tools grant it too, since the child's
-  tools are intersected with the parent's).
+  `submit_result`'s description names it as that exit.
+- **Both tools come with `output_schema`**: the plugin implies them (a preset
+  extension), so a node preset gets them whatever its `tools:` says. A node
+  without either cannot end its task. A node spawned as a subagent keeps them
+  too, although a child's tools are otherwise clamped to its parent's: they
+  end the child's own turn and reach nothing outside it.
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted
@@ -45,12 +48,13 @@ Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 
 ```yaml
 tool_choice: final             # core: the turn ends only through a tool call
-tools: [submit_result, report_failure] # plus whatever the node may use first
+tools: [...]                   # only what the node uses before it submits
 context_contributors: {enable: [permissions-brief]} # core: no AGENTS.md, memory, ...
 tool_config:
   node:
     input_schema:  {...}       # optional: the prompt's contract
-    output_schema: {...}       # optional: the result's contract (enables submit_result)
+    output_schema: {...}       # optional: the result's contract (brings
+                               # submit_result and report_failure)
     description: "..."         # optional: appended to submit_result's description
 ```
 
@@ -87,15 +91,14 @@ too, and have the prompt say to call it before `submit_result`: it waits
 inside the turn and returns the results inline.
 
 ```yaml
-tools: [bash, wait_tasks, submit_result, report_failure]
+tools: [bash, wait_tasks]
 ```
 
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
 field to carry failure: the contract would then pass a "failed" value as a
-result. Grant `report_failure` instead; `submit_result` tells the model never
-to invent a value and, when granted, to report failure through it. Without
-it, the description tells the model to submit the part of the result the
-input supports, which a schema with required fields may then reject.
+result. Failure is `report_failure`'s job: `submit_result` tells the model
+never to invent a value, and to report failure through `report_failure`
+when the input does not support a valid result.
 
 The input gate applies to top-level turns, i.e. headless runs and TUI turns,
 except a turn that continues the node's own task: the session has a history
@@ -109,8 +112,9 @@ Its `submit_result` contract still holds.
 ## Permissions
 
 `submit_result` and `report_failure` default to `allow`: ending the turn
-with a result, or a failure, changes nothing outside it. Neither takes
-patterns, so each tool's rule is a mode only:
+with a result, or a failure, changes nothing outside it, and a headless node
+(allow-only: an `ask` is denied) must be able to take either exit. Neither
+takes patterns, so each tool's rule is a mode only:
 
 | Key | Default |
 |---|---|
@@ -119,12 +123,13 @@ patterns, so each tool's rule is a mode only:
 | `report_failure` | `allow` |
 
 Set by the operator in `plugins.d/node.json` `"permissions"`, or per preset
-(`plugins: - node: {...}`, or `tools: - submit_result: ask`). Defaults:
+(`plugins: - node: {...}`, or `tools: - submit_result: ask`). Implying a tool
+offers it, never permits it: a `deny` still refuses every call, and so does a
+spawning parent's `deny` for its child. Defaults:
 [permission.hpp](permission.hpp); layering and the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Disabled
 
-`submit_result`, `report_failure` and the gate are gone. A node preset that
-lists them in `tools:` simply doesn't get them, and
-`--output-format result` exits 6.
+`submit_result`, `report_failure` and the gate are gone, and a node preset
+gets neither tool: `--output-format result` exits 6.

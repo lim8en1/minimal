@@ -11,10 +11,14 @@
 //           against it, and a valid call finishes the turn with the input as
 //           the turn's structured result (ToolResult::turn_result --
 //           `minimal --output-format result` prints it alone).
+//           `report_failure` ends it as failed instead. A preset with an
+//           output_schema gets both whatever its `tools:` says (implied
+//           tools): a node missing either has no way to end its task.
 //
-// Pair it with `tool_choice: required` in the preset so the model cannot end
-// the turn in prose: the only way out is a valid submit_result (or the turn
-// ceiling). Core knows nothing about schemas; every contract decision is here.
+// Pair it with `tool_choice: final` or `required` in the preset so the model
+// cannot end the turn in prose: the only way out is submit_result,
+// report_failure or the turn ceiling. Core knows nothing about schemas; every
+// contract decision is here.
 
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_model.hpp"
@@ -63,6 +67,9 @@ void minimal_plugin_register_preset_extensions(
                                   [](const minimal::agent::PresetToolContext& preset) {
                                       return minimal::node::BuildReportFailureDefinition(preset);
                                   });
+    registry.AddImpliedTools([](const minimal::agent::PresetToolContext& preset) {
+        return minimal::node::ImpliedTools(preset.preset.tool_config);
+    });
 }
 
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& registry,

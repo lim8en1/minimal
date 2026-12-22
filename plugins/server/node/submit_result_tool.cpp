@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "node_config.hpp"
-#include "report_failure_tool.hpp"
 
 namespace minimal::node {
 namespace {
@@ -16,27 +15,20 @@ namespace {
 // only the task's input (a node's prompt is an input document); the call's
 // own payload is its "arguments". The schema decides which properties are
 // required -- a strict one requires all of them -- so the text says "validate",
-// not "match exactly". The exit for an unsupported task depends on what the
-// preset grants: report_failure where it does, otherwise the partial result
-// (the move the loop's final-round notice also names).
+// not "match exactly". The exit for an unsupported task is report_failure,
+// which every preset offered this tool gets too (the plugin implies both): a
+// partial result is no exit, since a strict schema rejects it.
 constexpr const char* kBaseDescription =
     "Submit the final result of this task. Your arguments to this call are the result; "
     "a text reply is not. They must validate against this tool's schema. A valid call "
     "ends the task -- make it once, when the result is complete. An invalid call "
     "submits nothing and returns the schema violations to fix. Never invent a value, "
     "or shape one only to pass validation: a property the schema does not require may "
-    "be left out when the task's input lacks it.";
+    "be left out when the task's input lacks it. If the input does not support a valid "
+    "result, call {tool:report_failure} with the reason instead.";
 
-constexpr const char* kFailureExit =
-    " If the input does not support a valid result, call {tool:report_failure} with the "
-    "reason instead.";
-
-constexpr const char* kPartialExit =
-    " If the input does not support a complete result, submit the part it does support.";
-
-std::string Description(const std::string& extra, bool failure_exit) {
-    std::string text = std::string(kBaseDescription) + (failure_exit ? kFailureExit : kPartialExit);
-    return extra.empty() ? text : text + "\n\n" + extra;
+std::string Description(const std::string& extra) {
+    return extra.empty() ? kBaseDescription : std::string(kBaseDescription) + "\n\n" + extra;
 }
 
 tools::ToolSpec MakeSpec() {
@@ -46,7 +38,7 @@ tools::ToolSpec MakeSpec() {
     // a value. ReadOnly is pre-allowed, which a headless node (ALLOW_ONLY, no
     // human to ask) needs -- an Ask would auto-deny the node's only exit.
     spec.definition.name = kSubmitToolName;
-    spec.definition.description = Description("", /*failure_exit=*/false);
+    spec.definition.description = Description("");
     // Placeholder: a preset without an output schema never sees the tool (the
     // builder withholds it), and one with a schema gets that schema instead.
     nlohmann::json schema = nlohmann::json::object();
@@ -149,8 +141,7 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
 
     llm::ToolDefinition definition;
     definition.name = kSubmitToolName;
-    definition.description =
-        Description(config.description, GrantsReportFailure(context));
+    definition.description = Description(config.description);
     definition.input_schema = *config.output_schema;
     // Constrained decoding where the provider can do it; submit_result's own
     // validation enforces the contract either way.
