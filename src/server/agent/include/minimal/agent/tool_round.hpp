@@ -72,9 +72,15 @@ public:
     // `output_limit_reached`: the response stopped at its output token limit,
     // which is then what cut a malformed call (ToolUseBlock::malformed_input)
     // off -- its answer says so.
+    // `refuse_unless_ends_turn`, when set: a call to a registered tool that
+    // cannot end the turn (tools::Tool::ends_turn) is not run but answered,
+    // as an error, with this text; an unknown name gets its usual answer.
+    // Set on both tiers of a tool_choice required/final preset's last round
+    // when a tool that ends the turn is offered (agent_loop.cpp).
     Outcome Run(const std::vector<const llm::ToolUseBlock*>& tool_uses,
                 std::vector<std::string>& tool_names_invoked,
-                bool output_limit_reached = false);
+                bool output_limit_reached = false,
+                const std::optional<std::string>& refuse_unless_ends_turn = std::nullopt);
 
 private:
     bool Cancelled() const { return is_cancelled_ && is_cancelled_(); }

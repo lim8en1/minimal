@@ -38,6 +38,7 @@ public:
     std::string_view config_namespace() const override;
     bool parallel_safe() const override;
     bool backgroundable() const override { return inner_->backgroundable(); }
+    bool ends_turn() const override { return inner_->ends_turn(); }
     std::optional<std::string> rule_key_for(const nlohmann::json& input) const override;
     std::optional<PermissionMode> mode_override_for(const nlohmann::json& input,
                                                     const ToolContext& ctx) const override;

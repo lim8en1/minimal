@@ -72,16 +72,26 @@ for it. See `examples/agents/node-extract.md`.
   structured result").
 - With `tool_choice: final`, the model works freely, and the turn ends only
   through a valid `submit_result`, a `report_failure`, or the turn ceiling.
-  The last round the preset's `steps` allow asks for the call that submits
-  what the node has: a result submitted then is flagged
-  (`TurnCompletedEvent.hit_max_turns`), `minimal -p --output-format result`
-  prints it and exits 2, and a parent sees it labelled as possibly partial. A
-  reply that ends the turn in prose costs one more request: a reminder, with a
-  tool call demanded. A backend that ignores the demand ends the turn there.
-- `tool_choice: required` demands a call on every request instead. Anthropic
-  refuses a forced call together with extended thinking, so the Anthropic
-  provider sends a forcing request without `thinking`: under `required` that
-  is every request, under `final` only the reminder.
+  With `steps` set, the last round they allow asks for the call that
+  submits what the node has, naming the tools that end the turn
+  (`Tool::ends_turn()`: `submit_result` and `report_failure`), and runs only
+  calls to them: any other call is answered unrun. If that round still does
+  not end the turn, one more request offers only those two tools, with a call
+  demanded -- unless the round was itself answering a reminder and made no
+  call, which ends the turn. A turn that reached its last round is flagged
+  (`TurnCompletedEvent.hit_max_turns`; in jsonl, on the `turn_completed`
+  line): `minimal -p --output-format result` still prints a result submitted
+  there, and exits 2, and a parent sees it labelled as possibly partial. A
+  reply that ends the turn in prose earlier costs one more request: a
+  reminder, with a tool call demanded. A backend that ignores the demand ends
+  the turn there.
+- `tool_choice: required` demands a call on every request instead; its last
+  round works the same way, and a reply that makes no call anyway (thinking
+  alone) before the last round gets the same one reminder. Anthropic refuses
+  a forced call together with extended thinking, so the Anthropic provider
+  sends a forcing request without `thinking`: under `required` that is every
+  request, under `final` the requests that demand a call (the reminder's, the
+  last round's and its fallback).
 
 A node that starts background work (`bash` with `detach: true`, an async
 `python_exec`, a non-blocking subagent) cannot end its turn to wait for the

@@ -154,27 +154,38 @@ inline constexpr std::string_view kFinalRoundTag = "<final-round>";
 // carry over: the submitting tool's schema may be strict, with no room for
 // a gap but an invented value, so the notice names the failure exit instead
 // (conditionally -- core does not know the preset grants one).
-inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
-    std::string body =
-        std::string(kFinalRoundTag) +
-        (tools_available
-             ? "\nThis turn's tool-round budget is used up: this is its last round. Give your final "
-               "answer now, through the tool that submits it, from what you already have; where "
-               "its schema has room for what you did not get to or could not verify, say so "
-               "there. Never invent a value to fill it: if what you have cannot honestly fill "
-               "the schema, report that the task could not be finished through the tool for it, "
-               "if you have one.\n"
-             : "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
-               "are disabled for it. Write your final answer now from what you already "
-               "have -- what you found, what you did not get to, and what is "
-               "unverified. A partial answer is a valid result; an empty one is not.\n") +
-        "</final-round>";
+// `ending_tools`: the offered tools that end the turn, already listed ("`a`
+// or `b`"). The round runs only calls to tools that end the turn
+// (agent_loop.cpp) and these are the ones the model can see, so the notice
+// names them. Empty: none is offered, and no call is refused.
+inline llm::Message MakeFinalRoundMessage(bool tools_available = false,
+                                          std::string_view ending_tools = {}) {
+    std::string body = std::string(kFinalRoundTag);
+    if (!tools_available) {
+        body += "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
+                "are disabled for it. Write your final answer now from what you already "
+                "have -- what you found, what you did not get to, and what is "
+                "unverified. A partial answer is a valid result; an empty one is not.\n";
+    } else {
+        body += "\nThis turn's tool-round budget is used up: this is its last round";
+        if (!ending_tools.empty()) {
+            body += ", and only a call to " + std::string(ending_tools) + " runs in it";
+        }
+        body += ". Give your final answer now, through the tool that submits it, from what you "
+                "already have; where its schema has room for what you did not get to or could "
+                "not verify, say so there. Never invent a value to fill it: if what you have "
+                "cannot honestly fill the schema, report that the task could not be finished "
+                "through the tool for it, if you have one.\n";
+    }
+    body += "</final-round>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 
-// A `tool_choice: final` turn the model ended in prose: the turn's contract is
-// that it ends through a tool call (the node plugin's submit_result), so one
-// more request follows, with this notice and a call required. Tagged, like the
+// A `tool_choice: final` or `required` turn the model ended without a call
+// (in prose, or in thinking alone): the turn's contract is that it ends
+// through a tool call (the node plugin's submit_result), so one more request
+// follows, with this notice and a call required -- on a last round, the
+// narrowed second-tier request (agent_loop.cpp). Tagged, like the
 // final-round notice, so it is never mistaken for something the user typed.
 inline constexpr std::string_view kTurnEndTag = "<turn-end>";
 

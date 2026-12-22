@@ -331,6 +331,8 @@ public:
     void set_display(nlohmann::json display) { display_ = std::move(display); }
     void set_turn_result(nlohmann::json value) { turn_result_ = std::move(value); }
     void set_turn_failure(std::string reason) { turn_failure_ = std::move(reason); }
+    // Declared like a real turn-ending tool: whenever it can end the turn.
+    bool ends_turn() const override { return turn_result_.has_value() || turn_failure_.has_value(); }
     void set_disclosure(tools::PermissionDisclosure disclosure) {
         disclosure_ = std::move(disclosure);
     }

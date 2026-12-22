@@ -42,6 +42,7 @@ public:
     ReportFailureTool() : spec_(MakeSpec()) {}
 
     const tools::ToolSpec& spec() const override { return spec_; }
+    bool ends_turn() const override { return true; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         (void)ctx;

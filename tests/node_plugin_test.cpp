@@ -344,6 +344,13 @@ TEST_CASE("node: a preset's deny still refuses an implied tool", "[node][agent_p
 
 // --- report_failure: execution ------------------------------------------------
 
+TEST_CASE("node: both exits declare that they end the turn", "[node]") {
+    // A node's last round runs only calls to the tools that declare it: an
+    // undeclared submit_result would be refused there.
+    CHECK(node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>())->ends_turn());
+    CHECK(node::MakeReportFailureTool()->ends_turn());
+}
+
 TEST_CASE("node: report_failure ends the turn as failed with its reason", "[node]") {
     auto tool = node::MakeReportFailureTool();
     tools::ToolContext ctx(common::DefaultLogger());

@@ -324,6 +324,28 @@ std::vector<RoundCall> RoundCallsOf(const std::vector<const llm::ToolUseBlock*>&
     return calls;
 }
 
+// Whether `name` (a surface name) is a tool that can end the turn.
+bool EndsTurn(const tools::ToolRegistry& registry, const std::string& name) {
+    const auto tool = registry.Find(name);
+    return tool != nullptr && tool->ends_turn();
+}
+
+// The offered tools that can end the turn (Tool::ends_turn), as "`a` or `b`"
+// under the surface names the model calls; empty when none is offered.
+std::string TurnEndingToolsListed(const std::vector<llm::ToolDefinition>& offered,
+                                  const tools::ToolRegistry& registry) {
+    std::vector<std::string> names;
+    for (const auto& definition : offered) {
+        if (EndsTurn(registry, definition.name)) names.push_back("`" + definition.name + "`");
+    }
+    std::string listed;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) listed += i + 1 == names.size() ? " or " : ", ";
+        listed += names[i];
+    }
+    return listed;
+}
+
 }  // namespace
 
 TurnResult AgentLoop::RunTurn(llm::Message seed_message) {
@@ -450,9 +472,19 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                     "compacting and retrying once",
                     session_.session_id, error.what());
                 if (Compact("overflow").has_value()) {
-                    const llm::ToolChoiceSpec tool_choice = chat_request.tool_choice;
-                    chat_request = BuildChatRequest();
-                    chat_request.tool_choice = tool_choice;  // a final round stays tool-less
+                    // Rebuilt from the registry as it is now, but the round
+                    // keeps its own shape: its tool_choice (a final round
+                    // stays tool-less) and the subset of tools it offered (a
+                    // second-tier request stays narrowed; RunTurnLoop).
+                    llm::ChatRequest rebuilt = BuildChatRequest();
+                    std::erase_if(rebuilt.tools, [&](const llm::ToolDefinition& fresh) {
+                        return std::none_of(chat_request.tools.begin(), chat_request.tools.end(),
+                                            [&](const llm::ToolDefinition& sent) {
+                                                return sent.name == fresh.name;
+                                            });
+                    });
+                    rebuilt.tool_choice = chat_request.tool_choice;
+                    chat_request = std::move(rebuilt);
                     --attempt;  // the recovery does not spend a retry
                     continue;
                 }
@@ -525,9 +557,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     RoundGuardSet round_guards = config_.round_guards != nullptr
                                      ? config_.round_guards->Begin({session_.session_id})
                                      : RoundGuardSet{};
-    // Set by a tool_choice final round the model ended in prose: the next
-    // request carries the reminder's demand for a call (see below).
+    // Set by a round of a tool_choice final or required preset that the
+    // model ended without a call: the next request carries the reminder's
+    // demand for one (see below).
     bool remind_turn_end = false;
+    // Set by a last round that did not end the turn although a tool that
+    // ends it was offered: one more request past the ceiling, narrowed to
+    // those tools (the second tier, see below).
+    bool budget_grace = false;
     // This turn's provider rounds, for the round gates: authoritative where
     // an observer's view of them may lag (round_gate.hpp).
     std::vector<RoundUsage> turn_rounds;
@@ -565,7 +602,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // Text that rode those calls was narration ("let me check one more
         // thing"), not the answer the notice asked for -- the same rule as a
         // tool-less final round's refused call -- so it is not reported as one.
-        if (max_turns > 0 && turns >= max_turns) {
+        if (max_turns > 0 && turns >= max_turns && !budget_grace) {
             result.hit_max_turns = true;
             result.final_text.clear();
             break;
@@ -590,19 +627,46 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // (tool_choice required or final: a node's submit_result): tools off
         // would take its one way to answer, so its last round keeps them --
         // and demands a call -- and the notice asks for that call instead.
+        //
+        // Given every tool there, models spent the round on one more search
+        // and ended with no result. So, when a tool that ends the turn
+        // (Tool::ends_turn) is offered, the round comes in two tiers:
+        //  1. The last round keeps the tools array whole -- it leads the
+        //     prefix every backend caches, and a changed one re-sends the
+        //     whole context uncached (a llama-server reprocesses all of it)
+        //     on exactly the runs that are longest. The notice names the
+        //     tools that end the turn; a call to any other is answered
+        //     unrun. Refusing only appends to the history: the cache holds.
+        //  2. Only when that round did not end the turn, one grace request
+        //     past the ceiling offers just those tools, with a call demanded:
+        //     a guaranteed call for the price of one cache miss, paid
+        //     rarely. A backend that ignores it ends the turn at the ceiling.
+        //     (An overflow on it pays a second miss: the summarizer request
+        //     reuses the whole cached array, not the narrowed one.)
         const bool ends_through_tool = preset_.tool_choice != PresetToolChoice::Auto;
-        const bool last_round = max_turns > 0 && turns == max_turns;
+        const bool grace_round = std::exchange(budget_grace, false);
+        const bool last_round = max_turns > 0 && turns >= max_turns;
         const bool final_round = last_round && !ends_through_tool;
-        // The turn-end reminder (below) already asks for the call; a last
-        // round right after it does not stack a second notice.
-        if (last_round && !remind_turn_end) {
-            AppendAndPersist(llm::MakeFinalRoundMessage(/*tools_available=*/!final_round));
+        // Read from the cached tools array the request is built from below.
+        const std::string ending_tools =
+            last_round && ends_through_tool
+                ? TurnEndingToolsListed(request_.CachedSystemAndTools().tools, registry_)
+                : std::string();
+        // The last round gets its notice even right after a turn-end
+        // reminder: the reminder asked for a call, but only the notice says
+        // the budget is spent and which calls still run. The second-tier
+        // request gets none: it follows the first tier's own answer.
+        const bool after_reminder = remind_turn_end;
+        remind_turn_end = false;
+        if (last_round && !grace_round) {
+            AppendAndPersist(
+                llm::MakeFinalRoundMessage(/*tools_available=*/!final_round, ending_tools));
         }
         // This request demands a call: it follows a turn-end reminder, or it
-        // is a tool_choice final preset's last round.
-        const bool forced_call = preset_.tool_choice == PresetToolChoice::Final &&
-                                 (remind_turn_end || last_round);
-        remind_turn_end = false;
+        // is a tool_choice final preset's last round. (Under required, every
+        // request does.)
+        const bool forced_call =
+            preset_.tool_choice == PresetToolChoice::Final && (after_reminder || last_round);
 
         MaybeCompact();
 
@@ -611,6 +675,17 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // and rebuilding it re-serialized the whole history on every retry.
         llm::ChatRequest chat_request = BuildChatRequest();
         if (final_round) chat_request.tool_choice.kind = llm::ToolChoiceKind::None;
+        if (grace_round) {
+            std::erase_if(chat_request.tools, [this](const llm::ToolDefinition& definition) {
+                return !EndsTurn(registry_, definition.name);
+            });
+        }
+        // Either tier answers a call that cannot end the turn unrun.
+        const std::optional<std::string> refuse_unless_ends_turn =
+            ending_tools.empty()
+                ? std::nullopt
+                : std::optional<std::string>("Not run: this turn's tool-round budget is spent. "
+                                             "Finish now with " + ending_tools + ".");
         if (forced_call && !chat_request.tools.empty()) {
             chat_request.tool_choice.kind = llm::ToolChoiceKind::Required;
         }
@@ -745,17 +820,35 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
                                                         std::numeric_limits<int>::max()));
         }
 
-        // A tool_choice final turn the model ended in prose: its contract is
-        // to end through a tool call, so one reminder and one request that
-        // demands the call follow. Only a clean EndTurn (a cut, a refusal or
-        // a cancel ends as itself), and never after a request that already
-        // demanded one -- a backend that ignores tool_choice ends the turn
-        // here rather than looping.
-        if (!tool_round && !forced_call && preset_.tool_choice == PresetToolChoice::Final &&
+        // A turn that must end through a tool call (tool_choice final or
+        // required) and that the model ended without one -- in prose, or in
+        // thinking alone: one reminder and one request that demands the call
+        // follow. Only a clean EndTurn (a cut, a refusal or a cancel ends as
+        // itself), never right after a reminder -- a backend that ignores
+        // tool_choice ends the turn here rather than looping -- and never on
+        // the last round: no round of the budget is left to answer it there,
+        // and the last round's second tier (below) is what follows it.
+        if (!tool_round && ends_through_tool && !after_reminder && !last_round &&
             response.stop_reason == llm::StopReason::EndTurn && tool_uses.empty() &&
             !chat_request.tools.empty()) {
             AppendAndPersist(llm::MakeTurnEndReminderMessage());
             remind_turn_end = true;
+            continue;
+        }
+        // The first tier of a last round (see THE LAST ROUND REPORTS) did
+        // not end the turn: the second tier follows, once. After a reply
+        // with no call the same reminder opens it -- unless the last round
+        // itself answered a reminder: then two requests that demanded a call
+        // went unanswered in a row, and the turn ends here like any other
+        // reminder's ignored answer. The ceiling flag set above waits for
+        // the second tier's own answer: a cancel or a guard stop there ends
+        // the turn as itself, not as "hit the ceiling".
+        const bool second_tier_due = last_round && !grace_round && !ending_tools.empty();
+        if (!tool_round && second_tier_due && !after_reminder &&
+            response.stop_reason == llm::StopReason::EndTurn && tool_uses.empty()) {
+            AppendAndPersist(llm::MakeTurnEndReminderMessage());
+            result.hit_max_turns = false;
+            budget_grace = true;
             continue;
         }
 
@@ -768,7 +861,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // below stays here: it needs the held assistant message and the store.
         ToolRound::Outcome round = tool_round_.Run(
             tool_uses, result.tool_names_invoked,
-            response.stop_reason == llm::StopReason::MaxTokens);
+            response.stop_reason == llm::StopReason::MaxTokens, refuse_unless_ends_turn);
         std::vector<llm::ContentBlock>& results = round.results;
         const bool stop_requested = round.stop_requested;
 
@@ -846,6 +939,14 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             session_.logger.warn("session {}: turn stopped by round guard {}",
                                  session_.session_id, *result.guard_stop);
             break;
+        }
+
+        // A first tier whose calls did not end the turn -- refused, or an
+        // ending call that failed (a submission its schema rejected) --
+        // opens the second tier; the results already say why.
+        if (second_tier_due) {
+            result.hit_max_turns = false;
+            budget_grace = true;
         }
 
         // Turn boundary: safe to splice in anything a background subagent

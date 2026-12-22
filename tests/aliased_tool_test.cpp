@@ -49,6 +49,9 @@ TEST_CASE("AliasedTool forwards the declarative virtuals", "[aliased_tool]") {
             return "sibling";
         }
         bool parallel_safe() const override { return false; }
+        // An aliased submit_result that lost this would not be offered on a
+        // node's last round, its one chance to submit.
+        bool ends_turn() const override { return true; }
         // Every default below is the PERMISSIVE direction, so a missing
         // forward is a silent widening: an aliased bash would let allow rules
         // ride `cmd > file`.
@@ -68,6 +71,7 @@ TEST_CASE("AliasedTool forwards the declarative virtuals", "[aliased_tool]") {
 
     CHECK(wrapped.rule_key_for(nlohmann::json::object()) == "sibling");
     CHECK_FALSE(wrapped.parallel_safe());
+    CHECK(wrapped.ends_turn());
     CHECK_FALSE(wrapped.PatternAllowEligible(nlohmann::json::object()));
     CHECK(wrapped.PatternRestrictSubjects(nlohmann::json::object()) ==
           std::vector<std::string>{"rm x"});

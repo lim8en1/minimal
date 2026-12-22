@@ -32,7 +32,8 @@ std::string MalformedCallAnswer(const llm::ToolUseBlock& use, bool output_limit_
 
 ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& tool_uses,
                                   std::vector<std::string>& tool_names_invoked,
-                                  bool output_limit_reached) {
+                                  bool output_limit_reached,
+                                  const std::optional<std::string>& refuse_unless_ends_turn) {
     // Parallel dispatch (ARCHITECTURE.md "Tool dispatch"), in two phases.
     //
     // Phase 1 -- GATE. Every call's permission decision resolves here,
@@ -162,6 +163,15 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // Not prompted, not run: see stop_requested above. Takes the
             // same skip-Prepare path as an oversized input.
             prepared.denial = stopped_by_user(use->id);
+            denied_for_input = true;
+        } else if (const auto tool = refuse_unless_ends_turn ? registry_.Find(use->name) : nullptr;
+                   tool != nullptr && !tool->ends_turn()) {
+            // Not gated, not run: the turn's budget is spent, and only a
+            // call that ends it may still run. Before the malformed-call
+            // check, whose "send it again" would be false advice here. An
+            // unknown name is not refused: "unknown tool" says more.
+            prepared.denial =
+                llm::ToolResultBlock{use->id, {llm::TextBlock{*refuse_unless_ends_turn}}, true};
             denied_for_input = true;
         } else if (use->malformed_input) {
             // Arguments that did not parse: the provider kept the call with

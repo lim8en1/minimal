@@ -1213,7 +1213,10 @@ shows through.
   tab; a spawn request may lower it, never raise it, and a child is told its
   budget and how its last round takes the answer. The last round is for the answer: it runs without tools, or -- for a
   `tool_choice: required` or `final` preset, which can only answer through a
-  tool -- with a notice to submit now and a call demanded. A subagent's parent receives such an answer labelled
+  tool -- with a notice to submit now through the tools that end the turn, a
+  call demanded, and calls to other tools refused unrun; a round that still
+  ends without such a call gets one more request that offers only those
+  tools. A subagent's parent receives such an answer labelled
   as possibly incomplete; a headless run that ends there exits 2). opencode's `permission:` block is refused (a load error naming
   the replacement): its keys are opencode's categories, which minimal's
   plugins do not share — write the rules as slices on the `tools:`/`plugins:`
