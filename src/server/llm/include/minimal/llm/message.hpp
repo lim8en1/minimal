@@ -150,15 +150,20 @@ inline constexpr std::string_view kFinalRoundTag = "<final-round>";
 //
 // `tools_available`: the round keeps its tools, because the preset can only
 // answer through one (a node's submit_result) -- then the notice asks for
-// that call rather than for prose.
+// that call rather than for prose. "A partial answer is valid" does not
+// carry over: the submitting tool's schema may be strict, with no room for
+// a gap but an invented value, so the notice names the failure exit instead
+// (conditionally -- core does not know the preset grants one).
 inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
     std::string body =
         std::string(kFinalRoundTag) +
         (tools_available
              ? "\nThis turn's tool-round budget is used up: this is its last round. Give your final "
-               "answer now, through the tool that submits it, from what you already have -- "
-               "with what you did not get to and what is unverified. A partial answer is a "
-               "valid result; none is not.\n"
+               "answer now, through the tool that submits it, from what you already have; where "
+               "its schema has room for what you did not get to or could not verify, say so "
+               "there. Never invent a value to fill it: if what you have cannot honestly fill "
+               "the schema, report that the task could not be finished through the tool for it, "
+               "if you have one.\n"
              : "\nThis turn's tool-round budget is used up: this is its last reply, and tools "
                "are disabled for it. Write your final answer now from what you already "
                "have -- what you found, what you did not get to, and what is "

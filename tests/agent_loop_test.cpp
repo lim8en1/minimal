@@ -1928,6 +1928,11 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
     const std::string notice = llm::TextOf(requests.back().messages.back());
     CHECK(notice.starts_with(llm::kFinalRoundTag));
     CHECK(notice.find("through the tool that submits it") != std::string::npos);
+    // A strict schema has no room for a gap: no "partial is valid", and the
+    // failure exit is named instead of an invented value.
+    CHECK(notice.find("partial answer") == std::string::npos);
+    CHECK(notice.find("Never invent a value") != std::string::npos);
+    CHECK(notice.find("if you have one") != std::string::npos);
 }
 
 TEST_CASE("narration riding a tool_choice preset's last-round call is not its answer",
