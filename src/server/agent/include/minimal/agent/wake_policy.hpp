@@ -30,6 +30,10 @@ struct WakeInputs {
     // completions) after a natural model stop: they landed during the turn's
     // last provider call, and its final flush appended them unanswered.
     bool notice_unanswered_after_natural_turn = false;
+    // The same tail after a turn that FAILED on a transient error, within the
+    // rewake bound (kMaxFailedTurnRewakes): results the failed turn flushed
+    // into the history before its provider call gave up.
+    bool notice_unanswered_after_failed_turn = false;
     bool continuation_pending = false;
 };
 
@@ -56,6 +60,15 @@ inline bool WorkerShouldProceed(const WakeInputs& in) {
     // user turn -- and a headless run, told the session is idle, exits
     // without the result it was waiting for.
     if (in.wake_on_injection && in.worker_idle && in.notice_unanswered_after_natural_turn) {
+        return true;
+    }
+    // The same message, flushed into a turn that then failed: no reply ever
+    // answered it, and nothing else will start a turn that does -- a lead
+    // waiting on its last task would settle with the result unread. Bounded
+    // by the session (it stops reporting this past kMaxFailedTurnRewakes),
+    // so a dead backend costs a few more failed turns, not a loop. User text
+    // left by a failed turn stays the user's to resend (the sweep below).
+    if (in.wake_on_injection && in.worker_idle && in.notice_unanswered_after_failed_turn) {
         return true;
     }
     // Real-time steering sweep: a steering message that missed its turn's flush

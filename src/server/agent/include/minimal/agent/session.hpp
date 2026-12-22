@@ -873,6 +873,12 @@ private:
     // history's end too, and answering any of them automatically would
     // retry a dead backend, resurrect a halted turn, or bypass a hook.
     bool last_turn_natural_ = false;
+    // Worker-only, recorded beside last_turn_natural_: how many turns in a
+    // row have FAILED on a transient error (TurnError::transient). While it
+    // is between 1 and kMaxFailedTurnRewakes, task results and notices the
+    // failed turn left unanswered wake the worker again; past it they wait
+    // for the next turn something else starts. Any other ending resets it.
+    int transient_failures_in_a_row_ = 0;
     // A subagent's life is one seeded turn; once its completion hook has fired,
     // a stray client-submitted turn would fire it a second time, so SubmitTurn
     // stops accepting. Only ever set when on_turn_finished exists.
