@@ -7,6 +7,7 @@
 
 #include <unistd.h>
 
+#include "minimal/common/policy.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "skill_registry.hpp"
 #include "temp_dir.hpp"
@@ -451,19 +452,32 @@ TEST_CASE("the Claude-compatible overlay directories load", "[skill_registry]") 
     CHECK(registry.LoadBodyFor(project_root, "from-claude").has_value());
 }
 
-TEST_CASE("the trust prompt counts the skills the overlay would load, each name once",
+TEST_CASE("the trust prompt counts project skills by their shape, each name once",
           "[skill_registry]") {
-    // The count describes what trust enables, so it follows the overlay's own
-    // rules rather than counting SKILL.md files.
+    // The count runs before trust, so it stats and never reads: it follows
+    // the overlay's walk and name rules, and counts a name whose nearest
+    // entry looks like a skill.
     TempConfigDir config;
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
     config.Write("proj/.minimal/skills/dupe/SKILL.md", "---\ndescription: m.\n---\nM.\n");
     config.Write("proj/.claude/skills/dupe/SKILL.md", "---\ndescription: c.\n---\nC.\n");
     config.Write("proj/.agents/skills/other/SKILL.md", "---\ndescription: o.\n---\nO.\n");
-    config.Write("proj/.claude/skills/broken/SKILL.md", "no frontmatter\n");
     config.Write("proj/.claude/skills/.hidden/SKILL.md", "---\ndescription: h.\n---\nH.\n");
-
+    config.Write("proj/.claude/skills/stray.md", "not a skill directory\n");
+    config.Write("proj/.claude/skills/no-skill-file/README.md", "nothing to load\n");
+    config.Write("proj/.claude/skills/huge/SKILL.md",
+                 std::string(common::kMaxConfigFileBytes + 1, 'x'));
+    // A nearer entry that is no skill takes the name, as it does for a
+    // session: the farther valid skill is hidden and not counted.
+    config.Write("proj/.minimal/skills/hidden-by-near/README.md", "no SKILL.md\n");
+    config.Write("proj/.claude/skills/hidden-by-near/SKILL.md", "---\ndescription: x.\n---\nX.\n");
     CHECK(CountProjectSkills(config.dir / "proj") == 2);
+
+    // The trade-off of not parsing: frontmatter that would fail to load
+    // still counts.
+    config.Write("proj/.claude/skills/broken/SKILL.md", "no frontmatter\n");
+    CHECK(CountProjectSkills(config.dir / "proj") == 3);
+
     CHECK(CountProjectSkills(config.dir / "elsewhere") == 0);
 }
 

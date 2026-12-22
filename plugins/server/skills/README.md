@@ -6,11 +6,13 @@ preset's system prompt.
 ## What it adds
 
 - **`skill` tool** — `{name}` → the skill's `SKILL.md` body, prefixed with a
-  `skill directory: <dir>` header telling the model to open sibling files by
-  absolute path (a global skill's directory is outside the project, so the
-  `out_of_workdir` policy decides that access). Besides the listed skills, a
-  skill saved during the session (the memory plugin's `memory_save`) loads
-  by name.
+  `skill directory: <dir>` header. The header tells the model that, if it has
+  a tool that reads files, it opens sibling files by absolute path (a global
+  skill's directory is outside the project, so the `out_of_workdir` policy
+  decides that access). A skill saved during the session (the memory
+  plugin's `memory_save`) is not listed until the next session, but loads by
+  name. The `name` parameter says so only when the preset's `@learned` (or
+  `*`) access lets such a skill load, and for a subagent its parent's too.
 - **Permission model `skills`** — the gate on that tool, per skill name
   (see Permissions below). Core's pipeline still applies around it: the
   subagent ceiling, run modes, and the `skill:<name>` grant ("always" covers
@@ -23,9 +25,13 @@ preset's system prompt.
   too, so a `preload` on either side stays `preload` against `allow` and
   becomes `deny` against `ask`.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
-  `.agents/skills/` are counted in what `/trust-directory` would enable: the
-  loadable skills trust would add, by the same scan sessions use (a shadowed
-  duplicate counts once; a broken candidate or a dot-entry does not count).
+  `.agents/skills/` are counted in what `/trust-directory` would enable. The
+  count runs before trust, so it only stats the files and never reads one.
+  It walks the directories in the same order as a session's scan, and a name
+  counts once, when its nearest entry is a directory holding a `SKILL.md`
+  within the size cap. Dot entries don't count, and neither does a farther
+  skill hidden by a nearer entry that is no skill. A `SKILL.md` whose
+  frontmatter would fail to load still counts.
 
 ## Where skills come from
 

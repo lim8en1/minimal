@@ -1,16 +1,20 @@
 #pragma once
 
 #include "minimal/tools/tool.hpp"
+#include "skill_access.hpp"
 #include "skill_registry.hpp"
 
 namespace minimal::skills {
 
 inline constexpr const char* kSkillToolName = "skill";
 
-// The tool's static base definition, shared by the SkillTool constructor and
-// the per-preset definition builder (plugin.cpp), which appends the preset's
-// own skill listing -- so the schema lives in exactly one place.
-llm::ToolDefinition MakeSkillToolDefinition();
+// The tool's base definition, shared by the SkillTool constructor and the
+// per-preset definition builder (skills_preset.cpp), which appends the
+// preset's own skill listing -- so the schema lives in exactly one place.
+// `saved_skills` is how a skill saved after the preset resolved would load
+// (Allow, Ask, or Deny for neither): the `name` parameter offers such names
+// only when the gate would let one through.
+llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills = SkillMode::Deny);
 
 // The lazy-load trigger: returns a skill's SKILL.md body on invocation. A
 // skill's resident cost is its frontmatter, rendered into the tool's

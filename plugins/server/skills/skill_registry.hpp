@@ -142,10 +142,14 @@ private:
     mutable std::unique_ptr<Cache> cache_ = std::make_unique<Cache>();
 };
 
-// How many skills trusting `project_root` would bring in: its overlay scanned
-// by the overlay's own rules (dotfiles skipped, the nearest directory wins a
-// name), loaded entries only. Ignores trust -- it is what the trust prompt
-// counts before trust is given -- and is not cached.
+// How many project skills trusting `project_root` would load, for the trust
+// prompt (so it ignores trust, and is not cached): the overlay's walk and
+// name rules (dot entries skipped, the first entry seen takes a name), each
+// name counted when its entry is a directory with a regular SKILL.md within
+// the config-file size cap. Stats only, never a read or a parse: a SKILL.md
+// whose frontmatter would fail to load still counts. A project skill that
+// shadows a global one counts, though trust replaces that skill rather than
+// adding one.
 std::size_t CountProjectSkills(const std::filesystem::path& project_root);
 
 }  // namespace minimal::skills

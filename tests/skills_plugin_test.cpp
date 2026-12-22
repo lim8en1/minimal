@@ -8,9 +8,12 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/common/plugin_config.hpp"
 #include "minimal/config/project_trust.hpp"
+#include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
@@ -157,4 +160,76 @@ TEST_CASE("a preset resolved for a trusted project advertises that project's ski
           std::string::npos);
     // Without project scope the project's skill is not advertised.
     CHECK(h.Listing(h.registry->Resolve("build")).find("gamma") == std::string::npos);
+}
+
+namespace {
+
+std::string NameDoc(const agent::AgentPreset& preset) {
+    const auto it = preset.tool_definition_overrides.find("skill");
+    if (it == preset.tool_definition_overrides.end()) return "<none>";
+    return it->second.input_schema["properties"]["name"]["description"].get<std::string>();
+}
+
+}  // namespace
+
+TEST_CASE("the name parameter offers skills saved mid-session only where the gate loads them",
+          "[skills_plugin]") {
+    // A skill saved after the preset resolved is not in the listing; the
+    // parameter is where the model learns it may still load one by name --
+    // and a promise the gate refuses sends it calling into a denial.
+    SkillsHarness h;
+    h.Preset("build", "plugins:\n  - skills: [alpha]\n");  // @learned: allow by default
+    h.Preset("asks", "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": ask\n");
+    h.Preset("denies", "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": deny\n");
+    h.Preset("preloads",
+             "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": preload\n");
+    h.Build();
+    const std::string saved = "a skill saved during this session";
+
+    const auto build = h.registry->Resolve("build");
+    CHECK(NameDoc(build).find(saved) != std::string::npos);
+    CHECK(NameDoc(build).find("asks") == std::string::npos);
+    CHECK(NameDoc(h.registry->Resolve("asks")).find(saved + " (it asks before loading)") !=
+          std::string::npos);
+    CHECK(NameDoc(h.registry->Resolve("denies")).find(saved) == std::string::npos);
+    CHECK(NameDoc(h.registry->Resolve("preloads")).find(saved) == std::string::npos);
+
+    // A subagent's load passes its parent's gate too.
+    const auto denying_parent = h.registry->Resolve("denies");
+    CHECK(NameDoc(h.registry->Resolve("build", {}, &denying_parent)).find(saved) ==
+          std::string::npos);
+    const auto asking_parent = h.registry->Resolve("asks");
+    CHECK(NameDoc(h.registry->Resolve("build", {}, &asking_parent)).find("asks before loading") !=
+          std::string::npos);
+    CHECK(NameDoc(h.registry->Resolve("preloads", {}, &build)).find(saved) == std::string::npos);
+}
+
+TEST_CASE("the built plugin reports a project's skills to the trust prompt", "[skills_plugin]") {
+    // The ABI entry the trust prompt calls, through the loader that calls it.
+    testing::TempDir tempdir;
+    const auto root = tempdir.path() / "proj";
+    for (const char* skill : {".minimal/skills/one", ".claude/skills/two"}) {
+        std::filesystem::create_directories(root / skill);
+        std::ofstream(root / skill / "SKILL.md") << "---\ndescription: d.\n---\nBody.\n";
+    }
+    std::filesystem::create_directories(root / ".git");
+    std::ofstream(root / ".git" / "HEAD") << "ref: refs/heads/main\n";
+
+    plugins::PluginLoader loader{plugins::HostRegistries{}};
+    common::PluginFileCandidate candidate;
+    candidate.file =
+        std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / "skills" / "skills.so";
+    candidate.provenance = common::PluginProvenance::Bundled;
+    candidate.enabled = true;
+    const auto records = loader.LoadAll({candidate});
+    REQUIRE(records.size() == 1);
+    INFO(records.front().error);
+    REQUIRE(records.front().error.empty());
+
+    std::vector<config::ProjectContentCount> out;
+    loader.DescribeProjectContent(root, out);
+    REQUIRE(out.size() == 1);
+    CHECK(out.front().singular == "skill");
+    CHECK(out.front().plural == "skills");
+    CHECK(out.front().count == 2);
 }
