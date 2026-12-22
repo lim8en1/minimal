@@ -250,8 +250,37 @@ TEST_CASE("cancellation tolerance: a tool call cut mid-arguments is dropped, not
     CHECK(kept.id == "call1");
     CHECK(kept.input == nlohmann::json{{"cmd", "ls"}});
 
-    // Strict mode -- a non-cancel exit -- still refuses the malformed call.
-    CHECK_THROWS_AS(reassembler.Finalize(), OpenAiParseError);
+    // Strict mode -- a non-cancel exit -- keeps the malformed call, marked,
+    // for the loop to answer with an error.
+    const llm::ChatResponse strict = reassembler.Finalize();
+    REQUIRE(strict.content.size() == 2);
+    const auto& cut = std::get<llm::ToolUseBlock>(strict.content[1]);
+    CHECK(cut.id == "call2");
+    CHECK(cut.input == nlohmann::json::object());
+    CHECK(cut.malformed_input.has_value());
+    CHECK_FALSE(std::get<llm::ToolUseBlock>(strict.content[0]).malformed_input.has_value());
+}
+
+TEST_CASE("a tool call cut by the output limit is kept, marked with where it was cut",
+          "[openai_stream][malformed_tool_call]") {
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call1","function":{"name":"write","arguments":"{\"path\":\"a.cpp\",\"content\":\"int ma"}}]},"finish_reason":null}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{},"finish_reason":"length"}]})", sink));
+
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::MaxTokens);
+    REQUIRE(response.content.size() == 1);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.name == "write");
+    CHECK(block.input == nlohmann::json::object());
+    REQUIRE(block.malformed_input.has_value());
+    // The arguments were 33 bytes, cut inside a string.
+    CHECK(block.malformed_input->starts_with("parsing stopped at byte 33 of 33 received: "));
 }
 
 TEST_CASE("completed(): finish_reason and [DONE] mark completion; a bare cut does not",

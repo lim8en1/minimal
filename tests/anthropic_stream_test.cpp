@@ -270,6 +270,37 @@ TEST_CASE("AnthropicStreamReassembler: an unknown event type is a forward-compat
     CHECK(events.empty());
 }
 
+TEST_CASE("AnthropicStreamReassembler: tool_use input cut by max_tokens is kept, marked",
+          "[anthropic_stream][malformed_tool_call]") {
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"message_start","message":{"id":"msg_3","model":"m","usage":{}}})", sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,)"
+        R"("content_block":{"type":"tool_use","id":"toolu_1","name":"write","input":{}}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_delta","index":0,)"
+        R"("delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.t"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"message_delta","delta":{"stop_reason":"max_tokens"}})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"message_stop"})", sink));
+
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::MaxTokens);
+    REQUIRE(response.content.size() == 1);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.id == "toolu_1");
+    CHECK(block.input == nlohmann::json::object());
+    REQUIRE(block.malformed_input.has_value());
+    CHECK(block.malformed_input->starts_with("parsing stopped at byte 12 of 12 received: "));
+    // A cancelled stream drops it instead: there is no next round to answer it.
+    CHECK(reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true).content.empty());
+}
+
 TEST_CASE("AnthropicStreamReassembler: malformed JSON throws AnthropicParseError",
          "[anthropic_stream]") {
     AnthropicStreamReassembler reassembler;

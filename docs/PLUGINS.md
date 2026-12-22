@@ -311,7 +311,11 @@ object code.
 - `minimal_plugin_register_tools` — tools (with `tools.*` settings and
   per-plugin `config`)
 - `minimal_plugin_register_provider_factories` — new `backend` kinds for
-  providers.json
+  providers.json. A provider parses a tool call's arguments with
+  `llm::ParseToolArguments` (`minimal/llm/message.hpp`): arguments that are
+  not valid JSON leave the call in the response with an empty `input` and
+  `malformed_input` set, and the loop answers it with an error instead of
+  running it -- not a `ParseError` that loses the whole response
 - `minimal_plugin_register_session_observer` — fire-and-forget session events
 - `minimal_plugin_register_commands` — `/`-commands. A command that runs
   something slow before it answers (commands-md's source scripts) reports it

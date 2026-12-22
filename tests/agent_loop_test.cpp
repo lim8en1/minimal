@@ -3624,6 +3624,98 @@ TEST_CASE("a max_tokens cut with complete tool calls repairs the same way",
     AssertAllToolUsesAnswered(h.provider.requests()[2].messages, "post-max-tokens request");
 }
 
+namespace {
+
+// What a provider hands back for a call whose arguments did not parse.
+llm::ToolUseBlock MalformedUse(std::string id, std::string name) {
+    llm::ToolUseBlock use{std::move(id), std::move(name), nlohmann::json::object()};
+    use.malformed_input = "parsing stopped at byte 40 of 40 received: unexpected end of input";
+    return use;
+}
+
+std::string TextOfResult(const llm::ToolResultBlock& result) {
+    std::string text;
+    for (const auto& block : result.content) text += std::get<llm::TextBlock>(block).text;
+    return text;
+}
+
+}  // namespace
+
+TEST_CASE("a call whose arguments did not parse is answered with an error, never run",
+          "[agent_loop][malformed_tool_call]") {
+    // A malformed call used to fail the whole response as a ParseError --
+    // the round's other calls and its text lost, and no retry fixed it.
+    Harness h;
+    FakeTool& write = h.AddTool("write");
+    FakeTool& read = h.AddTool("read");
+    h.Build();
+
+    llm::ChatResponse round;
+    round.content.push_back(llm::TextBlock{"writing it now"});
+    round.content.push_back(llm::ToolUseBlock{"u1", "read", {{"path", "a"}}});
+    round.content.push_back(MalformedUse("u2", "write"));
+    round.stop_reason = llm::StopReason::ToolUse;
+    h.provider.PushResponse(std::move(round));
+    h.provider.PushResponse(TextResponse("resent"));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(write.calls.empty());
+    CHECK(read.calls.size() == 1);
+    REQUIRE(h.store.messages.size() == 4);
+    const auto& answer = ResultOf(h.store.messages[2], 1);
+    CHECK(answer.tool_use_id == "u2");
+    CHECK(answer.is_error);
+    const std::string text = TextOfResult(answer);
+    CHECK(text.find("`write` was not run") != std::string::npos);
+    CHECK(text.find("not valid JSON") != std::string::npos);
+    CHECK(text.find("byte 40 of 40") != std::string::npos);
+    CHECK(text.find("output token limit") == std::string::npos);
+    // The call stays in the history with an empty object: it replays on
+    // both wire formats.
+    const auto& stored_use = std::get<llm::ToolUseBlock>(h.store.messages[1].content[2]);
+    CHECK(stored_use.input == nlohmann::json::object());
+    // A client that saw the call start sees it finish, as an error.
+    std::lock_guard lock(h.sink_mu);
+    int started = 0, finished_with_error = 0;
+    for (const auto& event : h.lifecycle_events) {
+        if (event.tool_use_id != "u2") continue;
+        if (event.started) ++started;
+        if (!event.started && event.is_error) ++finished_with_error;
+    }
+    CHECK(started == 1);
+    CHECK(finished_with_error == 1);
+}
+
+TEST_CASE("a call the output limit cut off is answered, and the turn goes on",
+          "[agent_loop][malformed_tool_call]") {
+    // Before, a max_tokens response's calls were dropped and the turn ended
+    // MaxTokens: the model never learned why its call vanished.
+    Harness h;
+    FakeTool& write = h.AddTool("write");
+    h.Build();
+
+    llm::ChatResponse cut;
+    cut.content.push_back(MalformedUse("u1", "write"));
+    cut.stop_reason = llm::StopReason::MaxTokens;
+    h.provider.PushResponse(std::move(cut));
+    h.provider.PushResponse(TextResponse("split it up"));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(write.calls.empty());
+    REQUIRE(h.provider.requests().size() == 2);
+    AssertAllToolUsesAnswered(h.provider.requests()[1].messages, "after the cut call");
+    const auto& answer = ResultOf(h.store.messages[2], 0);
+    CHECK(answer.is_error);
+    const std::string text = TextOfResult(answer);
+    CHECK(text.find("`write` was not run") != std::string::npos);
+    CHECK(text.find("output token limit") != std::string::npos);
+    CHECK(text.find("smaller arguments") != std::string::npos);
+}
+
 TEST_CASE("a throwing lifecycle sink costs the event, never the tool result",
           "[agent_loop][invariant]") {
     // execute_one's sink calls are the one seam on the §12.2 path that ran

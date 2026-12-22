@@ -37,6 +37,10 @@ public:
     // Idempotent with the normal message_stop path.
     void CloseOpenBlocks(const llm::StreamEventSink& sink);
 
+    // The response assembled so far. A tool call whose input is not valid
+    // JSON is kept and marked (llm::ToolUseBlock::malformed_input) -- unless
+    // tolerate_malformed_tool_calls, the CANCELLATION mode, which drops it:
+    // a cancelled turn has no next round to answer it in.
     llm::ChatResponse Finalize(bool tolerate_malformed_tool_calls = false) const;
 
     // A stop_reason was processed (message_delta) OR message_stop arrived.

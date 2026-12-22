@@ -295,23 +295,21 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
             llm::ToolUseBlock tool_use;
             tool_use.id = block.id;
             tool_use.name = block.name;
-            try {
-                if (!block.arguments_json.empty() &&
-                    !llm::JsonDepthWithinLimit(block.arguments_json)) {
-                    throw OpenAiParseError("tool-call arguments exceed the JSON nesting limit");
-                }
-                tool_use.input =
-                    block.arguments_json.empty() ? nlohmann::json::object() : nlohmann::json::parse(block.arguments_json);
-            } catch (const nlohmann::json::exception& error) {
-                // Cancellation tolerance: a stream the SINK cut (the user hit
-                // cancel while tool-call arguments were mid-JSON) must report
-                // Cancelled, not a parse failure -- the §11.4 exit-code fix is
-                // defeated otherwise, and the truncated call carries no
-                // decision the transcript needed. Same posture as the empty-id
-                // drop above: not there is more honest than half-there.
-                if (tolerate_malformed_tool_calls) continue;
-                throw OpenAiParseError(std::string("malformed tool-call arguments: ") + error.what());
+            if (!block.arguments_json.empty() &&
+                !llm::JsonDepthWithinLimit(block.arguments_json)) {
+                throw OpenAiParseError("tool-call arguments exceed the JSON nesting limit");
             }
+            // Arguments that are not valid JSON (cut by the output limit,
+            // or written broken) keep the call, marked: the loop answers it
+            // with an error the model can act on, instead of the whole
+            // response failing as a parse error no retry fixes.
+            llm::ParseToolArguments(tool_use, block.arguments_json);
+            // Cancellation tolerance: a stream the SINK cut (the user hit
+            // cancel while tool-call arguments were mid-JSON) must report
+            // Cancelled, and the truncated call carries no decision the
+            // transcript needs -- there is no next round to answer it in.
+            // Same posture as the empty-id drop above.
+            if (tool_use.malformed_input && tolerate_malformed_tool_calls) continue;
             response.content.push_back(std::move(tool_use));
         }
     }

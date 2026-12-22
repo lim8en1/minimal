@@ -69,8 +69,12 @@ public:
     // outlive the call). Appends each call's name to `tool_names_invoked` at gate
     // time, in block order. Throws only for failures the round cannot absorb; a
     // tool's own failure is an error result, never an exception.
+    // `output_limit_reached`: the response stopped at its output token limit,
+    // which is then what cut a malformed call (ToolUseBlock::malformed_input)
+    // off -- its answer says so.
     Outcome Run(const std::vector<const llm::ToolUseBlock*>& tool_uses,
-                std::vector<std::string>& tool_names_invoked);
+                std::vector<std::string>& tool_names_invoked,
+                bool output_limit_reached = false);
 
 private:
     bool Cancelled() const { return is_cancelled_ && is_cancelled_(); }

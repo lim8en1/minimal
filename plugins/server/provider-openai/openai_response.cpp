@@ -106,8 +106,11 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body) {
                 llm::ToolUseBlock block;
                 block.id = tool_call.at("id").get<std::string>();
                 block.name = tool_call.at("function").at("name").get<std::string>();
-                std::string arguments = tool_call.at("function").at("arguments").get<std::string>();
-                block.input = arguments.empty() ? nlohmann::json::object() : nlohmann::json::parse(arguments);
+                const std::string arguments =
+                    tool_call.at("function").at("arguments").get<std::string>();
+                // Not valid JSON: kept, marked, answered with an error by the
+                // loop (llm::ToolUseBlock::malformed_input), as when streamed.
+                llm::ParseToolArguments(block, arguments);
                 response.content.push_back(std::move(block));
             }
         }
