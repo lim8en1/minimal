@@ -788,6 +788,16 @@ TEST_CASE("StreamRing: head+tail retention, offsets, gap markers, clamping",
         const auto from_two = r.Read(2, 18);
         CHECK(from_two.StreamOffsetAt(2, from_two.text.find('3')) == 3);
         CHECK(from_two.StreamOffsetAt(2, from_two.text.find('6')) == 16);
+        // The marker, leading newline included, is synthetic; the bytes
+        // around it are not.
+        const auto marker = x.text.find('\n');
+        CHECK_FALSE(x.InMarker(marker - 1));
+        CHECK(x.InMarker(marker));
+        CHECK(x.InMarker(x.text.find("bytes lost")));
+        CHECK_FALSE(x.InMarker(x.text.find('6')));
+        // A read ending inside the gap ends on a marker too.
+        const auto trailing = r.Read(2, 4);
+        CHECK(trailing.InMarker(trailing.text.size() - 1));
     }
     // Read past total / empty ring / clamping.
     {
@@ -1796,6 +1806,46 @@ TEST_CASE("python_output's grep is RE2, immune to catastrophic backtracking",
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK_FALSE(grep.result.is_error);
     CHECK(elapsed < std::chrono::seconds(5));
+}
+
+TEST_CASE("python_output's grep never matches a gap marker",
+          "[tools_python][tool][output]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    f.settings.stream_head_bytes = 16;
+    f.settings.stream_tail_bytes = 16;
+    CtxBuilder builder(f.dir.path());
+
+    // Twenty 8-byte lines: the head keeps line-00/01, the tail line-18/19,
+    // and the 128 bytes between come back as a marker.
+    const auto run = f.Exec(
+        builder, nlohmann::json{{"code", "for i in range(20): print(f'line-{i:02}')\n"
+                                         "import time; time.sleep(30)"}});
+    REQUIRE_FALSE(run.result.is_error);
+    const std::string ack = run.result.content_text;
+    const auto id = ack.substr(0, ack.find(' '));
+    REQUIRE(id.rfind("py-", 0) == 0);
+    auto interp = f.store.Find("s1");
+    REQUIRE(interp != nullptr);
+    WaitFor([&] { return interp->ReadTaskOutput(id, 0, 0).slice.total >= 160; },
+            std::chrono::seconds(10));
+
+    // Every line matches '.': the retained ones at their stream offsets,
+    // the marker not at all (its offset would point into the dropped range).
+    auto all = f.Output(nlohmann::json{{"task_id", id}, {"scope", "read:0,160"}, {"grep", "."}});
+    REQUIRE_FALSE(all.result.is_error);
+    const auto& text = all.result.content_text;
+    CHECK(text.find("[0] line-00") != std::string::npos);
+    CHECK(text.find("[8] line-01") != std::string::npos);
+    CHECK(text.find("[144] line-18") != std::string::npos);
+    CHECK(text.find("[152] line-19") != std::string::npos);
+    CHECK(text.find("bytes lost ...]") == std::string::npos);
+
+    auto lost = f.Output(nlohmann::json{{"task_id", id}, {"scope", "read:0,160"}, {"grep", "lost"}});
+    REQUIRE_FALSE(lost.result.is_error);
+    CHECK(lost.result.content_text.find("(no matches)") != std::string::npos);
+
+    f.Interrupt(nlohmann::json{{"kill", true}});
 }
 
 TEST_CASE("python_input feeds a parked input() and the result arrives",

@@ -15,7 +15,8 @@ session-lifecycle observer.
   listing (running/queued/finished) and byte-offset slices of a running
   task's live output (or a finished task's final stdout capture), with an
   optional post-scope line regex (RE2, matched per line; each match carries
-  its stream offset). Category ReadOnly: polling runs nothing.
+  its stream offset, and lost-bytes markers never match). Category ReadOnly:
+  polling runs nothing.
 - **Tool**: `python_input` — feed the stdin channel of the running code; a
   blocking `input()` parks the interpreter until this is called. The channel
   never reaches EOF, so `sys.stdin.read()` never returns.
