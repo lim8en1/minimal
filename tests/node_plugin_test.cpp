@@ -200,12 +200,32 @@ TEST_CASE("node: submit_result names report_failure only when the preset grants 
     granted.tools = {"submit_result", "report_failure"};
     CHECK(Build(granted, schemas).description.find("report_failure") != std::string::npos);
 
+    // A contested name is granted by its qualified permission key.
+    auto qualified = NodePreset();
+    qualified.tools = {"submit_result", "node.report_failure"};
+    CHECK(Build(qualified, schemas).description.find("report_failure") != std::string::npos);
+
     auto withheld = NodePreset();
     withheld.tools = {"submit_result"};
     const auto description = Build(withheld, schemas).description;
     CHECK(description.find("report_failure") == std::string::npos);
     // Without the failure exit the model still gets a defined move.
     CHECK(description.find("submit the part it does support") != std::string::npos);
+}
+
+TEST_CASE("node: submit_result's description separates the call's arguments from the task's input",
+          "[node]") {
+    // "Input" is the task's input document; the call's payload is its
+    // arguments. The schema decides what is required, so the call must
+    // validate against it -- and an invalid call is not a partial submission.
+    node::SchemaCache schemas;
+    const auto description = Build(NodePreset(), schemas).description;
+    CHECK(description.find("Your arguments to this call are the result; a text reply is not.") !=
+          std::string::npos);
+    CHECK(description.find("They must validate against this tool's schema.") != std::string::npos);
+    CHECK(description.find("An invalid call submits nothing and returns the schema violations "
+                           "to fix.") != std::string::npos);
+    CHECK(description.find("match") == std::string::npos);
 }
 
 TEST_CASE("node: a subagent's submit_result names report_failure only when its parent grants it",
@@ -221,23 +241,26 @@ TEST_CASE("node: a subagent's submit_result names report_failure only when its p
         return node::BuildSubmitResultDefinition(
             agent::PresetToolContext{child, key, env, root, &parent}, schemas);
     };
-    auto child = NodePreset();
-    child.tools = {"submit_result", "report_failure"};
+    // Every parent below grants submit_result: a child that loses it to the
+    // intersection never sees the description at all.
+    const auto names_failure = [&](const std::vector<std::string>& child_tools,
+                                   const std::vector<std::string>& parent_tools) {
+        auto child = NodePreset();
+        child.tools = child_tools;
+        agent::AgentPreset parent;
+        parent.tools = parent_tools;
+        return build_under(child, parent).description.find("report_failure") != std::string::npos;
+    };
+    const std::vector<std::string> both = {"submit_result", "report_failure"};
 
-    agent::AgentPreset parent;
-    parent.tools = {"bash", "submit_result"};
-    CHECK(build_under(child, parent).description.find("report_failure") == std::string::npos);
-
-    parent.tools = {"bash", "report_failure"};
-    CHECK(build_under(child, parent).description.find("report_failure") != std::string::npos);
-
-    parent.tools = {"*"};
-    CHECK(build_under(child, parent).description.find("report_failure") != std::string::npos);
-
+    CHECK_FALSE(names_failure(both, {"bash", "submit_result"}));
+    CHECK(names_failure(both, {"bash", "submit_result", "report_failure"}));
+    CHECK(names_failure(both, {"*"}));
+    // "*" on the parent side keeps the child's own list.
+    CHECK_FALSE(names_failure({"submit_result"}, {"*"}));
     // "*" on the child side yields the parent's list.
-    child.tools = {"*"};
-    parent.tools = {"bash"};
-    CHECK(build_under(child, parent).description.find("report_failure") == std::string::npos);
+    CHECK_FALSE(names_failure({"*"}, {"bash", "submit_result"}));
+    CHECK(names_failure({"*"}, {"submit_result", "report_failure"}));
 }
 
 // --- report_failure: execution ------------------------------------------------
