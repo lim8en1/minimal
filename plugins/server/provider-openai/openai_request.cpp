@@ -35,15 +35,21 @@ void AppendKey(std::string& out, std::string_view key) {
     out += "\":";
 }
 
+// The replace error handler is load-bearing: dump()'s default handler throws
+// type_error.316 on invalid UTF-8 -- one binary tool result bricked every
+// subsequent turn (and the compaction call). Invalid sequences become U+FFFD
+// instead. Every dump in this builder goes through here: parameter values,
+// replayed tool arguments and tool schemas are strings from configs, plugins
+// and MCP servers, and one bad byte in any of them is the same wedge.
+std::string Dump(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 void AppendStringValue(std::string& out, std::string_view value) {
     // nlohmann for the escaping, not the structure: a string's serialized form
-    // is O(its own length), never O(the history). The replace error handler is
-    // load-bearing: tool output reaches message text unsanitized, and dump()'s
-    // default handler throws type_error.316 on invalid UTF-8 -- one binary
-    // tool result bricked every subsequent turn (and the compaction call).
-    // Invalid sequences become U+FFFD instead.
-    out += nlohmann::json(value).dump(-1, ' ', false,
-                                      nlohmann::json::error_handler_t::replace);
+    // is O(its own length), never O(the history). Tool output reaches message
+    // text unsanitized -- see Dump.
+    out += Dump(nlohmann::json(value));
 }
 
 // OpenRouter routes OpenAI-shaped requests to backends that cache the way
@@ -60,11 +66,20 @@ bool CacheControlEnabled(const nlohmann::json& parameters) {
 }
 
 // Same key provider-anthropic consumes, for parity: "5m" (the default, key
-// omitted) or "1h". Only meaningful when CacheControlEnabled is true.
+// omitted) or "1h". Only read when CacheControlEnabled is true -- off, the key
+// is consumed and sent nowhere, so its value cannot matter.
 std::string CacheTtl(const nlohmann::json& parameters) {
     if (parameters.is_object() && parameters.contains("cache_ttl") &&
         parameters.at("cache_ttl").is_string()) {
-        return parameters.at("cache_ttl").get<std::string>();
+        std::string ttl = parameters.at("cache_ttl").get<std::string>();
+        // Anthropic takes exactly these two; anything else reached the wire
+        // verbatim and failed there as an opaque 400, or was silently
+        // ignored by a proxy. Fail here with a name instead, as
+        // provider-anthropic does.
+        if (ttl != "5m" && ttl != "1h") {
+            throw std::invalid_argument("cache_ttl must be \"5m\" or \"1h\" (got \"" + ttl + "\")");
+        }
+        return ttl;
     }
     return "";
 }
@@ -200,7 +215,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             first_key = false;
             AppendStringValue(out, key);
             out += ':';
-            out += value.dump();
+            out += Dump(value);
         }
     }
 
@@ -226,7 +241,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     // the flag-off body and the flag-on prefix stay byte-stable -- the cached
     // prefix is never disturbed turn to turn.
     const bool caching = CacheControlEnabled(request.parameters);
-    const std::string ttl = CacheTtl(request.parameters);
+    const std::string ttl = caching ? CacheTtl(request.parameters) : std::string();
 
     const auto write_message = [&](const WireMessage& message, bool tail_breakpoint) {
         out += message.head;
@@ -236,7 +251,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             out += R"(,"cache_control":{"type":"ephemeral")";
             if (!ttl.empty()) {
                 out += R"(,"ttl":)";
-                out += nlohmann::json(ttl).dump();
+                AppendStringValue(out, ttl);
             }
             out += "}}]";
         } else {
@@ -271,7 +286,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             system.head += R"(,"cache_control":{"type":"ephemeral")";
             if (!ttl.empty()) {
                 system.head += R"(,"ttl":)";
-                system.head += nlohmann::json(ttl).dump();
+                AppendStringValue(system.head, ttl);
             }
             system.head += "}}]";
         } else {
@@ -314,7 +329,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                 // OpenAI's contract: arguments is a STRING containing JSON,
                 // not a nested object. Escape the dump accordingly.
                 tool_calls += R"(,"arguments":)";
-                AppendStringValue(tool_calls, tool_use->input.dump());
+                AppendStringValue(tool_calls, Dump(tool_use->input));
                 tool_calls += "}}";
             } else if (const auto* tool_result = std::get_if<llm::ToolResultBlock>(&block)) {
                 flush_user_text();
@@ -364,11 +379,15 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     // The held message is the last wire message: the tail breakpoint lands on
     // it when caching is on (and on nothing when it is a pre-marked system
     // message or a content-less assistant tool_call message).
-    if (have_held) {
-        if (!first_message) out += ',';
-        first_message = false;
-        write_message(held, caching);
+    // Nothing to send (every message blank, no system prompt): "messages":
+    // [] is rejected by every OpenAI-compatible server with a generic 400;
+    // say what is wrong instead.
+    if (!have_held) {
+        throw std::invalid_argument("the request has no messages with content to send");
     }
+    if (!first_message) out += ',';
+    first_message = false;
+    write_message(held, caching);
     out += ']';
 
     out += R"(,"stream":)";
@@ -376,14 +395,17 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
 
     if (!request.tools.empty()) {
         out += R"(,"tools":)";
-        out += ToOpenAiTools(request.tools).dump();
+        out += Dump(ToOpenAiTools(request.tools));
         out += R"(,"tool_choice":)";
-        out += ToOpenAiToolChoice(request.tool_choice).dump();
+        out += Dump(ToOpenAiToolChoice(request.tool_choice));
     }
 
     if (request.max_tokens) {
         out += ',';
-        AppendKey(out, cap_field);
+        // Escaped, not spliced: the config layer admits only the two
+        // spellings, but this is public API and a key is still a string.
+        AppendStringValue(out, cap_field);
+        out += ':';
         out += std::to_string(*request.max_tokens);
     }
 
