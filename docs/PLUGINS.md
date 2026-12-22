@@ -624,6 +624,12 @@ Aliases live in the `"aliases"` map of `plugins.json` (client: the same map in
 - **Permission keys are never aliased.** A preset's `tools:` entries,
   every permission slice, and Ask-disclosures always use the *original* name,
   no matter what surface name the model sees.
+- **Descriptions are not rewritten.** Tool descriptions are free text that
+  may name the original (bash's names `wait_tasks`). A renamed tool's
+  description gains one sentence naming its original name -- unless another
+  tool still answers to that name. A preset-scoped definition (the skill
+  listing, `submit_result`'s schema, the spawn preset list) follows its tool
+  to the alias.
 - Dangling alias keys (matching nothing) produce startup warnings.
 - **No aliases exist for models** (always `<provider>/<model>`) or agent
   presets (always the `agents/<name>.md` file stem).

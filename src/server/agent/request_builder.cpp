@@ -31,9 +31,31 @@ std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& prese
     // were built once at preset resolve and frozen on the preset, so this is
     // one map lookup per tool and the request prefix -- which the provider's
     // prompt cache keys on -- never shifts mid-session.
+    //
+    // Builders key their definition by the name the tool DECLARED; an aliased
+    // tool is listed under its surface name. The lookup goes through the
+    // original, and the replacement keeps the surface name: a miss here once
+    // left an aliased submit_result advertising a property-less schema while
+    // it validated against the preset's real one.
     for (auto& def : out) {
-        const auto it = preset.tool_definition_overrides.find(def.name);
-        if (it != preset.tool_definition_overrides.end()) def = it->second;
+        const std::string original = registry.OriginalNameFor(def.name);
+        if (const auto it = preset.tool_definition_overrides.find(original);
+            it != preset.tool_definition_overrides.end()) {
+            std::string surface = std::move(def.name);
+            def = it->second;
+            if (!def.name.empty()) def.name = std::move(surface);  // empty: withheld, below
+        }
+        // Descriptions are free text written against original names -- bash's
+        // names wait_tasks, python_exec's names python_output -- and are not
+        // rewritten: "read" or "message" is also an English word. The renamed
+        // tool says once what it used to be called instead. Not when another
+        // tool still answers to that name (an alias that resolved a
+        // collision): there the sentence would point the model away from a
+        // live tool.
+        if (!def.name.empty() && original != def.name && registry.Find(original) == nullptr) {
+            def.description += "\n\nTool descriptions may call this tool `" + original +
+                               "`; call it as `" + def.name + "`.";
+        }
     }
     // A builder that withholds its tool from this preset answers an
     // EMPTY-named definition (the skill tool with no skill allowed): the tool

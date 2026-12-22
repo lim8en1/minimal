@@ -194,6 +194,11 @@ public:
     // tool, the key IS the name -- so the fallback is correct, not accidental.
     std::string_view PermissionKeyFor(std::string_view surface_name) const;
 
+    // The name the tool declared itself under, for a tool ApplyAliases renamed;
+    // `surface_name` itself otherwise. What a plugin-side key on the tool --
+    // a preset definition builder's tool name -- is written against.
+    std::string OriginalNameFor(std::string_view surface_name) const;
+
     // Registers or replaces the tool set of one GROUP -- a name prefix inside
     // a reserved namespace ("mcp__<server>__") -- atomically from the
     // readers' point of view: after this returns, Find/DefinitionsForGroups
@@ -246,6 +251,8 @@ private:
     // only group-owned names, none of which are attributed).
     std::vector<Tool*> owners_;
     std::unordered_map<std::string, std::string> permission_keys_;
+    // Surface name -> declared name, one entry per tool ApplyAliases renamed.
+    std::unordered_map<std::string, std::string> original_names_;
     // Tool name -> the group that published it. The authority for
     // ReplaceGroupTools retirement and DefinitionsForGroups: parsed names are
     // ambiguous ("a_" vs "a" + "_x" tool), prefixes wipe superset groups, but
