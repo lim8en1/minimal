@@ -266,7 +266,7 @@ struct State {
 
             const auto path = frame.children[frame.next++];
             // ONE lstat per entry: it types the entry (without following a
-            // symlink) and carries the size and mtime a file needs -- the old
+            // symlink) and carries the size and mtime an entry needs -- the old
             // symlink_status + file_size (+ the glob tool's last_write_time)
             // was up to three syscalls per file on the hot path of every walk.
             struct stat st {};
@@ -299,7 +299,7 @@ struct State {
             if (ignore_stack.IsIgnored(child_rel, is_dir)) continue;
 
             if (is_dir) {
-                if (!Report(WalkEntry{path, child_rel, true, 0})) return;
+                if (!Report(WalkEntry{path, child_rel, true, 0, MtimeNs(st)})) return;
                 stats_.dirs_seen += 1;
                 if (static_cast<int>(stack.size()) >= kMaxWalkDepth) {
                     stats_.skipped_deep += 1;
@@ -376,6 +376,16 @@ WalkStats WalkTree(const std::filesystem::path& root, const WalkOptions& options
     }
 
     return std::move(state).Finish();
+}
+
+std::string OutputPathPrefix(const tools::ConfineResult& resolved, bool root_is_dir) {
+    if (!resolved.ok || !resolved.outside_project_root) {
+        return tools::ProjectRelativePrefix(resolved, root_is_dir);
+    }
+    const auto dir = root_is_dir ? resolved.absolute_path : resolved.absolute_path.parent_path();
+    std::string prefix = dir.generic_string();
+    if (prefix.empty() || prefix.back() != '/') prefix += '/';
+    return prefix;
 }
 
 }  // namespace minimal::tools_search

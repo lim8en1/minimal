@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "ignore_rules.hpp"
+#include "minimal/tools/path_confinement.hpp"
 
 namespace minimal::tools_search {
 
@@ -70,8 +71,8 @@ struct WalkEntry {
     std::string rel_path;  // POSIX separators, relative to the walk root
     bool is_dir = false;
     std::uintmax_t size = 0;  // files only
-    // Files only; 0 when unknown. From the same lstat that typed the entry --
-    // a consumer ordering by recency needs no extra syscall per file.
+    // Files and directories; 0 when unknown. From the same lstat that typed
+    // the entry -- a consumer ordering by recency needs no extra syscall.
     std::int64_t mtime_ns = 0;
 };
 
@@ -99,5 +100,12 @@ struct WalkStats {
 // its filename.
 WalkStats WalkTree(const std::filesystem::path& root, const WalkOptions& options,
                    const std::function<bool(const WalkEntry&)>& cb);
+
+// What both tools prepend to a walk-root-relative path so the emitted path is
+// a literal read argument: the project-root-relative prefix inside the
+// project, and the walk root's absolute directory outside it -- a bare
+// walk-relative name there would resolve against the project root and name
+// a different file. A file-valued root contributes its parent directory.
+std::string OutputPathPrefix(const tools::ConfineResult& resolved, bool root_is_dir);
 
 }  // namespace minimal::tools_search

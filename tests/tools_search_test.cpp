@@ -548,6 +548,61 @@ TEST_CASE("glob: literal fast path with a sub-root search root is prefixed too",
     CHECK(result.content_text == "src/new.cpp\n");
 }
 
+TEST_CASE("glob: a directory sorts by its own mtime, not after every file",
+          "[tools_search][glob_tool]") {
+    // Regression: directories were recorded with mtime 0, so a directory
+    // created a second ago was listed below a file from last year while the
+    // description promised newest first.
+    Fixture f;
+    const auto old_file = f.Write("old.txt", "x");
+    std::filesystem::create_directories(f.dir.path() / "fresh");
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::filesystem::last_write_time(old_file, now - std::chrono::hours(24 * 365));
+    std::filesystem::last_write_time(f.dir.path() / "fresh", now);
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto newer_dir = tool->execute({{"pattern", "*"}}, ctx);
+    CHECK_FALSE(newer_dir.is_error);
+    CHECK(newer_dir.content_text == "fresh/\nold.txt\n");
+
+    // And an older directory still sorts below a newer file.
+    std::filesystem::last_write_time(f.dir.path() / "fresh", now - std::chrono::hours(24 * 730));
+    const auto older_dir = tool->execute({{"pattern", "*"}}, ctx);
+    CHECK(older_dir.content_text == "old.txt\nfresh/\n");
+}
+
+TEST_CASE("glob/grep: a search root outside the project emits absolute paths",
+          "[tools_search][glob_tool][grep_tool]") {
+    // Regression: outside the project the prefix was empty, so a hit came
+    // back walk-root-relative -- a bare `a.txt` that read resolves against
+    // the project root, naming a different file (or none).
+    Fixture f;
+    TempDir outside;
+    {
+        std::ofstream(outside.path() / "a.txt") << "needle\n";
+    }
+    f.Write("a.txt", "other\n");
+    const auto abs_root = std::filesystem::canonical(outside.path()).generic_string();
+    auto ctx = f.Context();
+
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    const auto listed = glob->execute({{"pattern", "*.txt"}, {"path", abs_root}}, ctx);
+    CHECK_FALSE(listed.is_error);
+    CHECK(listed.content_text == abs_root + "/a.txt\n");
+
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    const auto found = grep->execute(
+        {{"pattern", "needle"}, {"path", abs_root}, {"output_mode", "content"}}, ctx);
+    CHECK_FALSE(found.is_error);
+    CHECK(found.content_text == abs_root + "/a.txt:1:needle\n");
+
+    // A file-valued outside root: its parent directory is the prefix.
+    const auto file_root =
+        grep->execute({{"pattern", "needle"}, {"path", abs_root + "/a.txt"}}, ctx);
+    CHECK(file_root.content_text == abs_root + "/a.txt\n");
+}
+
 // --- grep tool -----------------------------------------------------------------
 
 TEST_CASE("grep: files_with_matches default mode with gitignore respected",
