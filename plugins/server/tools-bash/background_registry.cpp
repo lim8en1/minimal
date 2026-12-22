@@ -34,7 +34,7 @@ using tools::BackgroundTaskEvent;
 void WatchBackgroundTask(TaskRegistry::TaskState& task,
                          minimal::sidecar::Launched launched, const BashSettings& settings,
                          std::int64_t timeout_ms, const TaskRegistry::WatchHandles& handles,
-                         std::atomic<bool>& reaped) {
+                         tools::ToolOutputSpill& spill, std::atomic<bool>& reaped) {
     common::Logger& logger = handles.logger ? *handles.logger : common::DefaultLogger();
 
     std::vector<PipeSink> sinks(2);
@@ -43,6 +43,10 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
     // Live channel to the operator, keyed to the original tool_use_id; lossy
     // by design, the capped record lives in the sink.
     sinks[0].emit = handles.emit_output;
+    // Past the cap the whole stream goes to a project-local file, exactly as
+    // for a foreground command: the capped record alone would leave the
+    // model no way to see the middle of a long build log.
+    sinks[0].spill = [&spill](std::string_view chunk) { spill.Append(chunk); };
     sinks[1].mode = PipeSink::Mode::kDiscard;
     // Same exemption as the synchronous path (bash_tool.cpp): the state
     // channel is internal bookkeeping a daemon inherits by accident, never
@@ -109,7 +113,12 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
             break;
     }
 
-    const std::string output = outcome.sinks[0].text;
+    std::string output = outcome.sinks[0].text;
+    if (outcome.sinks[0].total > static_cast<std::size_t>(settings.max_output_bytes)) {
+        spill.Finish();
+        output += "\n" + spill.Note(static_cast<std::size_t>(settings.max_output_bytes),
+                                    outcome.sinks[0].total);
+    }
     // Same advisory as the synchronous path, on top of the shell's own status
     // (state stays kCompleted/kFailed per the shell's real exit). With no
     // note, the text is returned verbatim.
@@ -161,7 +170,7 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
 std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start(
     const std::string& session_id, const std::string& command, const SessionShellState& state,
     const BashSettings& settings, std::int64_t timeout_ms, WatchHandles handles,
-    std::string* error) {
+    tools::ToolOutputSpill spill, std::string* error) {
     // Cheap pre-check: the AUTHORITATIVE limit check happens inside
     // TaskRegistry::Start, but only after the fork+exec below has already
     // happened -- a session already at the limit paid for a spawn (and any
@@ -201,16 +210,16 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
     }
     return Watch(session_id, command,
                  std::make_shared<minimal::sidecar::Launched>(std::move(launched)), settings,
-                 timeout_ms, std::move(handles), /*give_back=*/false, error);
+                 timeout_ms, std::move(handles), std::move(spill), /*give_back=*/false, error);
 }
 
 std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Adopt(
     const std::string& session_id, const std::string& command,
     minimal::sidecar::Launched& launched, const BashSettings& settings, std::int64_t timeout_ms,
-    WatchHandles handles, std::string* error) {
+    WatchHandles handles, tools::ToolOutputSpill spill, std::string* error) {
     auto box = std::make_shared<minimal::sidecar::Launched>(std::move(launched));
     auto started = Watch(session_id, command, box, settings, timeout_ms, std::move(handles),
-                         /*give_back=*/true, error);
+                         std::move(spill), /*give_back=*/true, error);
     // Refused: the body never ran, so the process is still in the box.
     if (!started) launched = std::move(*box);
     return started;
@@ -219,7 +228,8 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Adopt
 std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Watch(
     const std::string& session_id, const std::string& command,
     std::shared_ptr<minimal::sidecar::Launched> box, const BashSettings& settings,
-    std::int64_t timeout_ms, WatchHandles handles, bool give_back, std::string* error) {
+    std::int64_t timeout_ms, WatchHandles handles, tools::ToolOutputSpill spill, bool give_back,
+    std::string* error) {
     const int pid = box->pid;
     TaskRegistry::StartArgs args;
     args.session_id = session_id;
@@ -233,12 +243,14 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Watch
     // same lifetime story the registry uses for its TaskState.
     auto reaped = std::make_shared<std::atomic<bool>>(false);
     auto body_ran = std::make_shared<std::atomic<bool>>(false);
-    args.body = [box, settings, timeout_ms, reaped, body_ran](
+    // Boxed for the same reason as the process handles: the spill is move-only.
+    auto spill_box = std::make_shared<tools::ToolOutputSpill>(std::move(spill));
+    args.body = [box, settings, timeout_ms, reaped, body_ran, spill_box](
                     TaskRegistry::TaskState& task,
                     const TaskRegistry::WatchHandles& watch_handles) {
         body_ran->store(true, std::memory_order_release);
         WatchBackgroundTask(task, std::move(*box), settings, timeout_ms, watch_handles,
-                            *reaped);
+                            *spill_box, *reaped);
     };
     // Covers two teardown paths that never reach the body: a REFUSAL, where
     // `args` is destroyed with its body never run (nobody drains, kills,

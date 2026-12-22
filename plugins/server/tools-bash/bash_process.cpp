@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
+#include <string_view>
 
 #include <unistd.h>
 
@@ -10,6 +12,30 @@
 namespace minimal::tools_bash {
 
 // --- The state trailer -------------------------------------------------------------
+
+const std::string& EnvProgram() {
+    static const std::string path = [] {
+        const std::string standard = "/usr/bin/env";
+        if (::access(standard.c_str(), X_OK) == 0) return standard;
+        // A relative PATH entry would resolve against the session's cwd at
+        // run time, not here: absolute entries only.
+        const char* server_path = std::getenv("PATH");
+        std::string_view dirs = server_path != nullptr ? server_path : "";
+        while (!dirs.empty()) {
+            const auto colon = dirs.find(':');
+            const std::string dir(dirs.substr(0, colon));
+            // Single-quoted into the trailer: a quote in the path cannot be.
+            if (!dir.empty() && dir.front() == '/' && dir.find('\'') == std::string::npos) {
+                const std::string candidate = dir + "/env";
+                if (::access(candidate.c_str(), X_OK) == 0) return candidate;
+            }
+            if (colon == std::string_view::npos) break;
+            dirs.remove_prefix(colon + 1);
+        }
+        return standard;  // nothing better: the trailer fails as it always would
+    }();
+    return path;
+}
 
 std::string WrapCommand(const std::string& command) {
     // A command ending in a backslash is a line continuation: backslash-newline
@@ -30,9 +56,11 @@ std::string WrapCommand(const std::string& command) {
     // environment, and on this shell it is -- `env -0`'s report of PATH
     // itself came back as the fixed default, not the session's real one,
     // which is exactly the state this trailer exists to capture correctly.
+    // The path itself is resolved once (EnvProgram): hardcoding /usr/bin/env
+    // dropped every cd/export on a host that keeps env elsewhere.
     const bool trailing_backslash = !command.empty() && command.back() == '\\';
     return command + (trailing_backslash ? "\n\n" : "\n") +
-           "__minimal_rc=$?\n{ pwd -P; printf '\\0'; /usr/bin/env -0; } >&" +
+           "__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() + "' -0; } >&" +
            std::to_string(kStateFd) + "\nexit $__minimal_rc\n";
 }
 

@@ -63,6 +63,19 @@ std::string CwdNote(const std::filesystem::path& before, const std::filesystem::
     return "[cwd: " + after.string() + "; project_root: " + project_root.string() + "]";
 }
 
+// Bracketed one-line notes appended after the output, one per line; either
+// may be empty.
+std::string JoinNotes(const std::string& first, const std::string& second) {
+    if (first.empty()) return second;
+    return second.empty() ? first : first + "\n" + second;
+}
+
+void AppendNote(ToolResult& result, const std::string& note) {
+    if (note.empty()) return;
+    result.content_text =
+        result.content_text.empty() ? note : result.content_text + "\n" + note;
+}
+
 nlohmann::json ProcessDisplay(const std::string& command, const std::filesystem::path& cwd,
                               std::int64_t duration_ms, const std::string& output) {
     const std::size_t start = common::Utf8CeilToBoundary(
@@ -291,41 +304,54 @@ public:
         // The file-tool steer names no tools: a preset may grant bash without
         // them (explore has read/grep/glob but no edit/write), and tools-fs
         // can be disabled.
+        //
+        // The shell is named but not quoted from the config: `shell` is an
+        // operator choice of POSIX shell, and the default /bin/sh is dash on
+        // Debian/Ubuntu -- a model that writes bash-only syntax for a tool
+        // named `bash` gets a syntax error it cannot attribute.
         spec_.definition.description =
-            "Run a shell command. stdout and stderr are returned together; very long output "
+            "Run a shell command through a POSIX shell (`/bin/sh -c` by default), not bash: "
+            "bash-only syntax ([[ ]], arrays, `set -o pipefail`, {a,b} brace expansion) may "
+            "fail. stdout and stderr are returned together; very long output "
             "is truncated in the middle; a non-zero exit status is an error. Everything "
             "returned enters the context: pipe to a filter (`| tail -50`, `| grep -i error`) "
             "rather than returning a huge log. To read, search or edit files, prefer dedicated "
             "file tools when you have them over cat/grep/find/sed/echo-redirects; use bash to "
-            "run programs. The working directory and environment PERSIST across calls: use "
-            "`cd` and `export` normally; restart=true resets both. While the shell is anywhere "
+            "run programs. The working directory and environment PERSIST across calls (except "
+            "a detach=true command's own cd/export): use `cd` and `export` normally; "
+            "restart=true resets both. While the shell is anywhere "
             "but the project root (and on the call that moves it back), the result ends with "
             "`[cwd: ...; project_root: ...]`; no such line means you are at the project root. "
-            "For long-running commands "
-            "(servers, builds, watchers) pass detach=true -- never nohup/&: a backgrounded "
-            "child that keeps stdout open wedges the call until its deadline, then the whole "
-            "group is killed.";
+            "For long-running commands (servers, builds, watchers) pass detach=true -- never "
+            "nohup/&: a backgrounded child still holding the output open is killed with its "
+            "process group shortly after the shell exits.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
-             {{"command", {{"type", "string"}, {"description", "The shell command to run"}}},
+             {{"command",
+               {{"type", "string"}, {"description", "The command line, in POSIX sh syntax"}}},
               {"timeout",
                {{"type", "integer"},
                 // No configured numbers here: the definition must not change
                 // with the config (a live change, and the prompt cache). A
-                // timed-out result states the limit that applied and the
-                // ceiling -- the moment the model needs them.
+                // timed-out foreground result states the limit that applied
+                // and the ceiling -- the moment the model needs them; the
+                // detach ack states the deadline a task got.
                 {"description",
-                 "Kill deadline in seconds: at it the command's process group is killed. "
-                 "Omitted, a default applies; a longer request is capped. A timed-out result "
-                 "states both."}}},
+                 "Kill deadline in seconds, a positive integer: at it the command's process "
+                 "group is killed. Omitted, a default applies; a longer request is capped at a "
+                 "ceiling. A timed-out foreground result states both. Detached commands have "
+                 "their own, much higher ceiling, which is also their default; the detach "
+                 "acknowledgment states the deadline the task got."}}},
               {"restart",
                {{"type", "boolean"},
                 {"description", "Reset cwd and environment to their defaults before running"}}},
               {"detach",
                {{"type", "boolean"},
                 {"description",
-                 "Run in the background: returns a task id and pid at once. " +
+                 "Run in the background: returns a task id and pid at once. It starts in the "
+                 "shell's current directory and environment; its own cd/export do not carry "
+                 "over to later calls. " +
                      ResultDelivery("") + " " + kNoPolling +
                      " For mid-run output, redirect it to a file in the command and read that "
                      "file. The task is killed when the session ends; stop it sooner with "
@@ -588,7 +614,7 @@ public:
                 if (auto blocked = before_command_.Emit(std::move(payload), ctx.is_cancelled)) {
                     ctx.logger.warn("bash[{}] before_command hook blocked '{}': {}",
                                     ctx.session_id, command, *blocked);
-                    return Error("blocked by hook: " + *blocked);
+                    return WithStandingCwdNote(Error("blocked by hook: " + *blocked), ctx);
                 }
             }
         }
@@ -598,12 +624,22 @@ public:
         if (restart) store_.Reset(ctx.session_id, ctx.project_root);
 
         if (background) {
-            return ExecuteBackground(ctx, *settings, command, timeout_ms, timeout_supplied);
+            return WithStandingCwdNote(
+                ExecuteBackground(ctx, *settings, command, timeout_ms, timeout_supplied), ctx);
         }
 
         const std::int64_t requested_ms = timeout_ms;
         timeout_ms = std::min(timeout_ms, settings->max_timeout_ms);
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        // For every result that adopts no state (spawn failure, io error,
+        // cancel, timeout, alt+b): the shell stays where `state` put it, and
+        // the description promises the note whenever that is away from the
+        // root -- its absence is read as "at the project root".
+        const std::string standing_note = CwdNote(state.cwd, state.cwd, ctx.project_root);
+        const auto with_standing_note = [&standing_note](ToolResult result) {
+            AppendNote(result, standing_note);
+            return result;
+        };
 
         // The RLIMIT_CPU backstop is fixed at launch and cannot be raised on
         // a running process portably, so a command that may still move to the
@@ -620,7 +656,7 @@ public:
             const auto duration_ms = ElapsedMs(started);
             ctx.logger.warn("bash[{}] spawn failed: {} ({} ms)", ctx.session_id, proc.spawn_error,
                             duration_ms);
-            return Error("failed to start shell: " + proc.spawn_error);
+            return with_standing_note(Error("failed to start shell: " + proc.spawn_error));
         }
         // Degraded backstops (host caps RLIMIT_* below the request) still run:
         // say so, or a capped host's commands run silently weaker than asked.
@@ -640,7 +676,7 @@ public:
         auto outcome = RunProcess(std::move(proc), *settings, timeout_ms, ctx, handoff);
         while (outcome.handed_off) {
             if (auto ack = HandOff(ctx, *settings, command, state, started, outcome)) {
-                return std::move(*ack);
+                return with_standing_note(std::move(*ack));
             }
             // Refused: the process is back in outcome.proc, untouched. Keep
             // waiting in the foreground on the remaining budget; what was
@@ -658,7 +694,8 @@ public:
         if (outcome.io_error) {
             ctx.logger.warn("bash[{}] io error running '{}': {} ({} ms)", ctx.session_id, command,
                             outcome.io_error_message, duration_ms);
-            return Error("failed reading command output: " + outcome.io_error_message);
+            return with_standing_note(
+                Error("failed reading command output: " + outcome.io_error_message));
         }
 
         // A grandchild held the output pipe past the shell's exit and was
@@ -674,8 +711,9 @@ public:
         // The captured output leads every failure result: it is usually the most
         // useful thing the model can see (the error message, the partial log).
         // With no note, the output is returned verbatim -- no separator churn.
+        // Only the cancel and timeout returns use it: they adopt no state.
         const auto with_output = [&](const std::string& footer) {
-            return ComposeResult(outcome.output, footer, grandchild_note);
+            return ComposeResult(outcome.output, footer, JoinNotes(grandchild_note, standing_note));
         };
         // The run's facts as fields -- a client shows the status as a badge
         // instead of parsing the footer text the model gets.
@@ -730,10 +768,7 @@ public:
         // Combines the grandchild teaching note with the cwd note: both are
         // bracketed one-liners appended after the output, same join rule
         // ComposeResult already uses for footer+note.
-        const std::string notes = grandchild_note.empty()
-                                      ? cwd_note
-                                      : (cwd_note.empty() ? grandchild_note
-                                                           : grandchild_note + "\n" + cwd_note);
+        const std::string notes = JoinNotes(grandchild_note, cwd_note);
         const auto with_notes = [&](const std::string& footer) {
             return ComposeResult(outcome.output, footer, notes);
         };
@@ -809,7 +844,7 @@ private:
         std::string error;
         auto started_task =
             background_.Start(ctx.session_id, command, state, settings, bg_timeout,
-                              std::move(handles), &error);
+                              std::move(handles), tools::ToolOutputSpill::For(ctx), &error);
         if (!started_task) {
             ctx.logger.warn("bash[{}] background start rejected: {} ({})", ctx.session_id, error,
                             command);
@@ -876,9 +911,15 @@ private:
         handles.tool_use_id = ctx.tool_use_id;
         handles.logger = &ctx.logger;
 
+        // Its own file: the foreground part may already have spilled under
+        // the call's tool_use_id, and the result above names that file.
+        tools::ToolOutputSpill spill(
+            ctx.project_root, ctx.session_id,
+            ctx.tool_use_id.empty() ? std::string() : ctx.tool_use_id + "-background.txt");
         std::string error;
         const auto task = background_.Adopt(ctx.session_id, command, outcome.proc, settings,
-                                            remaining, std::move(handles), &error);
+                                            remaining, std::move(handles), std::move(spill),
+                                            &error);
         if (!task) return refuse(error);
         ctx.logger.info("bash[{}] moved to background as {} after {} ms: '{}' (pid {}, {} ms left)",
                         ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
@@ -916,7 +957,15 @@ private:
                       const std::string& reason, const std::string& command) {
         ctx.logger.info("bash[{}] rejected: {} (command: '{}', {} ms)", ctx.session_id, reason,
                         command, ElapsedMs(started));
-        return Error(reason);
+        return WithStandingCwdNote(Error(reason), ctx);
+    }
+
+    // The cwd note for a result that ran nothing in the foreground (rejected,
+    // blocked, detached): the shell stays where the session state has it.
+    ToolResult WithStandingCwdNote(ToolResult result, const ToolContext& ctx) {
+        const auto cwd = store_.Snapshot(ctx.session_id, ctx.project_root).cwd;
+        AppendNote(result, CwdNote(cwd, cwd, ctx.project_root));
+        return result;
     }
 
     ToolSpec spec_;
