@@ -22,6 +22,8 @@
 namespace minimal::node {
 
 inline constexpr const char* kNamespace = "node";
+// The plugin's name: the prefix of its tools' qualified permission keys.
+inline constexpr const char* kPluginName = "node";
 inline constexpr const char* kSubmitToolName = "submit_result";
 
 struct NodeConfig {

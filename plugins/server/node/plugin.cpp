@@ -41,7 +41,7 @@ std::shared_ptr<minimal::node::SchemaCache> Schemas() {
 
 extern "C" {
 
-MINIMAL_PLUGIN_ABI_SYMBOLS("node")
+MINIMAL_PLUGIN_ABI_SYMBOLS(minimal::node::kPluginName)
 
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {

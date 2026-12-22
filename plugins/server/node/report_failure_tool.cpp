@@ -25,7 +25,7 @@ nlohmann::json Schema() {
            {{"type", "string"},
             {"description",
              "What is missing or wrong, specifically enough to act on (e.g. \"the text "
-             "has line items but no grand total\"). Must not be empty."}}}}}};
+             "has line items but no grand total\"). Must contain text, not only whitespace."}}}}}};
 }
 
 tools::ToolSpec MakeSpec() {
@@ -52,7 +52,8 @@ public:
         if (!input.is_object() || reason == input.end() || !reason->is_string() ||
             reason->get<std::string>().find_first_not_of(" \t\r\n") == std::string::npos) {
             result.is_error = true;
-            result.content_text = "report_failure needs a non-empty \"reason\" string.";
+            result.content_text =
+                "report_failure needs a \"reason\" string with text, not only whitespace.";
             return result;
         }
         result.content_text = "Failure reported.";
@@ -87,9 +88,12 @@ llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext&
 }
 
 bool GrantsReportFailure(const agent::PresetToolContext& context) {
-    const auto grants = [](const std::vector<std::string>& allowed) {
-        return std::find_if(allowed.begin(), allowed.end(), [](const std::string& name) {
-                   return name == "*" || name == kFailureToolName;
+    // A preset names a tool by its permission key: the bare name, or
+    // "node.report_failure" when another plugin registers the name too.
+    const std::string qualified = std::string(kPluginName) + "." + kFailureToolName;
+    const auto grants = [&qualified](const std::vector<std::string>& allowed) {
+        return std::find_if(allowed.begin(), allowed.end(), [&qualified](const std::string& name) {
+                   return name == "*" || name == kFailureToolName || name == qualified;
                }) != allowed.end();
     };
     // On the spawn path the builder runs before the subagent manager

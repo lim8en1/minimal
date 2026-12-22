@@ -19,8 +19,8 @@ echo '{"text":"Total 12.50 EUR"}' \
   - Every call is validated against the same schema. Violations come back to
     the model as an error result listing each JSON-pointer path, and it
     retries.
-  - A valid call finishes the turn: its input becomes the turn's structured
-    result (`TurnCompletedEvent.result_json`).
+  - A valid call finishes the turn: its arguments become the turn's
+    structured result (`TurnCompletedEvent.result_json`).
 - **`report_failure` tool**: offered wherever `submit_result` is. `{reason}`
   ends the turn as FAILED: `TurnCompletedEvent.result_failure` carries the
   reason, and `minimal -p` exits 7 with it on stderr (jsonl: `failure` on the
