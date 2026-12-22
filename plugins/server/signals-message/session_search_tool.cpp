@@ -32,25 +32,37 @@ public:
     explicit SearchSessionsTool(const plugins::ServiceRegistry* services) : services_(services) {
         spec_.name = "search_sessions";
         spec_.definition.name = spec_.name;
+        // The caps are part of the contract: a pattern that finds nothing may
+        // only mean the match is older than the stored scan reached, and the
+        // result says so when it does.
         spec_.definition.description =
-            "List sessions on this server with their ids, newest activity first: your parent, "
-            "your children, and other work. Each line: id, relation to you (self, parent, "
-            "child, sibling, other), live or stored, agent preset, name. Message a live one "
-            "with {tool:message_session}; a stored one is not running and cannot receive.";
+            "List sessions on this server with their ids, newest activity first. By default "
+            "only live sessions in your project. One line per session: id, relation to you "
+            "(self, parent, child, sibling, other), live or stored, agent preset, name -- and, "
+            "when project is false, the session's project root in parentheses. At most " +
+            std::to_string(kMaxSessionsListed) +
+            " lines; a footer counts the rest. {tool:message_session} needs a live session other "
+            "than yourself; a stored one is not running.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"pattern",
                {{"type", "string"},
-                {"description", "Case-insensitive regex matched against each session's name "
-                                "and id. Omit to list everything."}}},
+                {"description", "Case-insensitive regex (ECMAScript) matched against each "
+                                "session's name and id. Omit to keep every session the other "
+                                "filters keep."}}},
               {"project",
                {{"type", "boolean"},
-                {"description", "Only sessions in your project (default true)."}}},
+                {"description", "true (default): only sessions in your project. false: every "
+                                "project."}}},
               {"active",
                {{"type", "boolean"},
-                {"description", "Only live sessions, the ones that can receive a message "
-                                "(default true). false also lists stored ones."}}}}}};
+                {"description",
+                 "true (default): only live (open) sessions. false: stored ones too, but only "
+                 "the " +
+                     std::to_string(kStoredSessionScanLimit) +
+                     " most recently active are searched, before pattern applies; the result "
+                     "says when older ones went unchecked."}}}}}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -90,9 +102,20 @@ public:
         if (*project) query.project_root = self->project_root;
         if (!*active) query.limit = kStoredSessionScanLimit;
 
+        const auto sessions = support->ListSessions(query);
+        // A full scan window means older stored sessions may exist that the
+        // pattern never saw -- an empty result must not read as "none exist".
+        const bool scan_capped =
+            !*active && sessions.size() >= static_cast<std::size_t>(kStoredSessionScanLimit);
+        const std::string scan_note =
+            scan_capped ? "(only the " + std::to_string(kStoredSessionScanLimit) +
+                              " most recently active sessions were searched; older ones were "
+                              "not)\n"
+                        : std::string();
+
         std::vector<std::string> lines;
         std::size_t matched = 0;
-        for (const auto& session : support->ListSessions(query)) {
+        for (const auto& session : sessions) {
             if (pattern && !std::regex_search(session.name, *pattern) &&
                 !std::regex_search(session.session_id, *pattern)) {
                 continue;
@@ -109,7 +132,8 @@ public:
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
                                                 "sessions match" +
-                                                (*project ? " in this project" : "")};
+                                                (*project ? " in this project" : "") +
+                                                (scan_capped ? "\n" + scan_note : "")};
         }
         std::string out;
         for (const auto& line : lines) out += line + "\n";
@@ -117,6 +141,7 @@ public:
             out += "(" + std::to_string(matched - lines.size()) +
                    " more not shown; narrow with a pattern)\n";
         }
+        out += scan_note;
         return tools::ToolResult{false, out};
     }
 

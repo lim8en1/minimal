@@ -26,6 +26,7 @@
 // tool's BEHAVIOR is the subject).
 #include "message_tool.hpp"
 #include "session_search_tool.hpp"
+#include "signals_message_policy.hpp"
 
 using namespace minimal;
 
@@ -198,6 +199,7 @@ public:
         for (const auto& s : sessions) {
             if (query.live_only && !s.live) continue;
             if (query.project_root && s.project_root != *query.project_root) continue;
+            if (query.limit > 0 && out.size() >= static_cast<std::size_t>(query.limit)) break;
             out.push_back(s);
         }
         return out;
@@ -300,6 +302,33 @@ TEST_CASE("search_sessions: a long listing is capped, a name stays on one line",
     CHECK(HasLine(result.content_text, "more not shown"));
     CHECK_FALSE(HasLine(result.content_text, "line\nbreak"));
     CHECK(HasLine(result.content_text, "line break"));
+}
+
+TEST_CASE("search_sessions: a stored search cut by the scan window says older ones went unchecked",
+          "[signals][search_sessions]") {
+    // The pattern runs over the scanned window only: "no match" must not read
+    // as "no such session" when older stored rows were never looked at.
+    DirectoryFixture f;
+    const auto small = f.Search({{"active", false}, {"pattern", "parser"}});
+    CHECK_FALSE(HasLine(small.content_text, "were searched"));
+
+    std::vector<agent::SessionListing> newest;
+    for (int i = 0; i < signals_message::kStoredSessionScanLimit; ++i) {
+        newest.push_back(Listing("recent-" + std::to_string(i), "", "chore", false));
+    }
+    f.support.sessions.insert(f.support.sessions.begin(), newest.begin(), newest.end());
+
+    const auto none = f.Search({{"active", false}, {"pattern", "last week"}});
+    CHECK_FALSE(none.is_error);
+    CHECK(HasLine(none.content_text, "no sessions match"));
+    CHECK(HasLine(none.content_text, "older ones were not"));
+
+    const auto some = f.Search({{"active", false}, {"pattern", "recent-1$"}});
+    CHECK(HasLine(some.content_text, "recent-1  other  stored"));
+    CHECK(HasLine(some.content_text, "older ones were not"));
+
+    // A live listing is the open set, never a window.
+    CHECK_FALSE(HasLine(f.Search(nlohmann::json::object()).content_text, "were searched"));
 }
 
 TEST_CASE("search_sessions: a host that cannot list says so", "[signals][search_sessions]") {
