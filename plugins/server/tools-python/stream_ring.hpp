@@ -103,6 +103,17 @@ public:
         // text position past a marker is offset from its resume point, not
         // from the read's start.
         std::vector<std::pair<std::size_t, std::uint64_t>> resumes;
+        // [begin, end) of each gap marker in `text`, its leading newline
+        // included: lines starting inside one are synthetic, not stream
+        // bytes, so python_output's grep never reports them as matches.
+        std::vector<std::pair<std::size_t, std::size_t>> markers;
+
+        bool InMarker(std::size_t text_pos) const {
+            for (const auto& [begin, end] : markers) {
+                if (text_pos >= begin && text_pos < end) return true;
+            }
+            return false;
+        }
 
         // The stream offset of `text[text_pos]` for a read that started at
         // `read_offset` (what python_output's grep reports as a read: offset).
@@ -151,7 +162,9 @@ public:
             if (begin > cursor) {
                 const auto hole = begin - cursor;
                 out.lost += hole;
+                const auto marker_begin = out.text.size();
                 out.text += "\n[..., " + std::to_string(hole) + " bytes lost ...]\n";
+                out.markers.emplace_back(marker_begin, out.text.size());
                 out.resumes.emplace_back(out.text.size(), begin);
             }
             out.text += Piece(begin, stop);
@@ -162,7 +175,9 @@ public:
             // window's start, or past the head when the tail has not arrived).
             const auto hole = end - cursor;
             out.lost += hole;
+            const auto marker_begin = out.text.size();
             out.text += "\n[..., " + std::to_string(hole) + " bytes lost ...]\n";
+            out.markers.emplace_back(marker_begin, out.text.size());
             cursor = end;
         }
         out.next = end;

@@ -108,8 +108,9 @@ public:
             "where you have them: python_output (check on running work), python_interrupt "
             "(stop it), python_input (feed stdin). The environment is shared per project: "
             "<project_root>/.venv, created on demand when the agent preset declares packages. "
-            "The interpreter runs .venv/bin/python when .venv existed at its start, system "
-            "python otherwise; its [started ...] note names the binary. A missing package "
+            "The interpreter starts on .venv/bin/python when .venv exists or the preset "
+            "declares packages, on system python otherwise; its [started ...] note names the "
+            "binary. A missing package "
             "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
             "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
             "<pkg>` without uv -- with a shell tool, or subprocess inside python_exec; create "
@@ -514,7 +515,8 @@ public:
             "task's ring comes back as an explicit '[..., N bytes lost ...]' marker.\n"
             "grep (optional): an RE2 regex (no lookarounds or backreferences) matched against "
             "each line of the sliced text separately; each matching line is prefixed with "
-            "[its byte offset in the stream], usable as a read: OFFSET.";
+            "[its byte offset in the stream], usable as a read: OFFSET. Lost-bytes markers "
+            "are never matched.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -679,7 +681,10 @@ public:
                 const auto nl = body.find('\n', pos);
                 const auto line_end = nl == std::string::npos ? body.size() : nl + 1;
                 const std::string_view line(body.data() + pos, line_end - pos);
-                if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), matcher)) {
+                if (read.slice.InMarker(pos)) {
+                    // A gap marker is not output: its "offset" would point
+                    // into the dropped range, which no read: can return.
+                } else if (re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), matcher)) {
                     // Stream offsets, not slice offsets: directly usable as
                     // a read: offset, also past a gap marker (whose bytes
                     // are not stream bytes).
