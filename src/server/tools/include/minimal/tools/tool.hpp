@@ -316,6 +316,15 @@ public:
     // started event so a client offers alt+b only where it does something.
     virtual bool backgroundable() const { return false; }
 
+    // True = a successful call may finish the turn (ToolResult::turn_result
+    // or turn_failure; the node plugin's submit_result and report_failure).
+    // When a tool_choice required/final preset's bounded turn reaches its
+    // last round and at least one offered tool says so, that round runs only
+    // calls to such tools, and its fallback request offers only them
+    // (agent_loop.cpp): a tool that sets either field must declare it here,
+    // or its call is refused there.
+    virtual bool ends_turn() const { return false; }
+
     // The permission key whose rule governs THIS input, when it is not the
     // tool's own: one tool spanning two kinds of call routes the milder one
     // to the sibling that does only that (edit's `view` is governed by

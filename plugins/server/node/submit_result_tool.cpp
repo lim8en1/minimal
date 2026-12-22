@@ -54,6 +54,7 @@ public:
 
     const tools::ToolSpec& spec() const override { return spec_; }
     std::string_view config_namespace() const override { return kNamespace; }
+    bool ends_turn() const override { return true; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         tools::ToolResult result;
