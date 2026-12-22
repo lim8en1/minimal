@@ -243,8 +243,8 @@ void minimal_plugin_register_commands(
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
     registry.Register(std::make_unique<minimal::cost_tracker::CostCommand>(
-        *SharedStore(), *SharedRates(), minimal::cost_tracker::SpendClock::System(),
-        SharedStoredProjects()));
+        *SharedStore(), *SharedRates(), *SharedInFlight(),
+        minimal::cost_tracker::SpendClock::System(), SharedStoredProjects()));
 }
 
 void minimal_plugin_register_session_observer(

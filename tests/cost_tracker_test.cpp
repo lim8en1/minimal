@@ -814,7 +814,7 @@ TEST_CASE("/cost reports a session's totals and its unpriced turns",
 
     testing::CommandFixture fixture;
     fixture.registry.Register(
-        std::make_unique<CostCommand>(harness.store, rates));
+        std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
 
     const auto result = fixture.Run("cost");
     REQUIRE(result.status == Status::kOk);
@@ -823,6 +823,37 @@ TEST_CASE("/cost reports a session's totals and its unpriced turns",
     CHECK(result.message.find("$6.0000") != std::string::npos);
     CHECK(result.message.find("mystery") != std::string::npos);
     CHECK(result.message.find("unpriced") != std::string::npos);
+}
+
+TEST_CASE("/cost includes the running turn's rounds before the turn is recorded",
+          "[cost_tracker][commands]") {
+    // A headless -p run is one turn: store-only, /cost said "no recorded cost
+    // yet" for the whole run while the totals RPC already showed spend.
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
+    RateTable rates(sources, &harness.storage);
+    testing::CommandFixture fixture;
+    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
+
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage.input_tokens = 1000000;  // $2
+    harness.in_flight.RecordRound("s1", round);
+    auto result = fixture.Run("cost");
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message.find("$2.0000") != std::string::npos);
+    CHECK(result.message.find("running turn") != std::string::npos);
+
+    // Recorded turns and the running one sum; once the turn commits (store
+    // append + Clear) it is counted once, and the note goes.
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 500000));  // $6
+    result = fixture.Run("cost");
+    CHECK(result.message.find("$8.0000") != std::string::npos);
+    harness.in_flight.Clear("s1");
+    result = fixture.Run("cost");
+    CHECK(result.message.find("$6.0000") != std::string::npos);
+    CHECK(result.message.find("running turn") == std::string::npos);
 }
 
 TEST_CASE("the /cost table sizes columns to content and never fakes a price",
@@ -936,7 +967,7 @@ TEST_CASE("/cost handles the empty and degraded cases", "[cost_tracker][commands
     Harness harness;
     RateTable rates(RateSources{}, &harness.storage);
     testing::CommandFixture fixture;
-    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates));
+    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
 
     CHECK(fixture.Run("cost").message.find("no recorded cost") != std::string::npos);
 
@@ -944,7 +975,7 @@ TEST_CASE("/cost handles the empty and degraded cases", "[cost_tracker][commands
     // collision, the failure mode the startup check exists to catch.
     CostStore orphan(nullptr);
     testing::CommandFixture degraded_fixture;
-    degraded_fixture.registry.Register(std::make_unique<CostCommand>(orphan, rates));
+    degraded_fixture.registry.Register(std::make_unique<CostCommand>(orphan, rates, harness.in_flight));
     const auto degraded = degraded_fixture.Run("cost");
     CHECK(degraded.status == Status::kError);
     CHECK(degraded.message.find("storage") != std::string::npos);
@@ -961,7 +992,7 @@ TEST_CASE("/cost all lists every session with subagents adjacent to their parent
     harness.store.AppendTurn("root2", "", "", Turn("m1", 3000000, 0));
 
     testing::CommandFixture fixture;
-    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates));
+    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
     const auto result = fixture.Run("cost", {"all"});
     REQUIRE(result.status == Status::kOk);
 
@@ -997,7 +1028,7 @@ TEST_CASE("/cost all interleaves subagents with MULTIPLE roots, not grouped by p
     harness.store.AppendTurn("achild", "aroot", "", Turn("m1", 500000, 0));  // $1
 
     testing::CommandFixture fixture;
-    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates));
+    fixture.registry.Register(std::make_unique<CostCommand>(harness.store, rates, harness.in_flight));
     const auto result = fixture.Run("cost", {"all"});
     REQUIRE(result.status == Status::kOk);
 

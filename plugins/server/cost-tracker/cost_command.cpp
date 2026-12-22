@@ -5,8 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
+#include <iterator>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "minimal/commands/command_context.hpp"
@@ -426,17 +428,33 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
 
     const std::string& session_id = context.session().session_id();
     SessionTotals totals;
+    bool running = false;
     try {
-        const auto history = store_.Load(session_id);
-        if (history.turns.empty()) {
+        std::vector<TurnRecord> live;
+        SessionHistory history;
+        {
+            // Held across both reads: a turn committing between them would
+            // be counted twice (store + rounds) or not at all.
+            const auto commit = in_flight_.LockCommits();
+            history = store_.Load(session_id);
+            live = in_flight_.Records(session_id);
+        }
+        running = !live.empty();
+        if (history.turns.empty() && !running) {
             return commands::CommandResult::Ok("no recorded cost yet in this session");
         }
+        history.turns.insert(history.turns.end(), std::make_move_iterator(live.begin()),
+                             std::make_move_iterator(live.end()));
         totals = Aggregate(session_id, history.parent_session_id, history.turns,
                            [this](const std::string& model) { return rates_.Resolve(model); });
     } catch (const std::exception& error) {
         return commands::CommandResult::Error(error.what());
     }
-    return commands::CommandResult::Ok(FormatSessionTotals(totals));
+    std::string report = FormatSessionTotals(totals);
+    // The running turn's rows count each of its models once; the round still
+    // streaming has no usage yet, so this moves until the turn ends.
+    if (running) report += "  (includes the running turn's rounds so far)\n";
+    return commands::CommandResult::Ok(std::move(report));
 }
 
 }  // namespace minimal::cost_tracker

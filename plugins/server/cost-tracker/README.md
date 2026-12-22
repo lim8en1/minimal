@@ -15,7 +15,10 @@ only writer).
   session's) totals as text; `/cost by hour|day|week|month [N]` renders
   every session's spend by period (below); `/cost project` (all time, by
   model) and `/cost project by hour|day|week|month [N]` report only this
-  session's project tree (below). Read-only.
+  session's project tree (below). Read-only. The session's own report
+  includes its running turn's finished rounds, as `totals` does (noted
+  under the table), so it moves during a long turn -- a headless `-p` run
+  is one.
 - **Startup auto-refresh**: when any cached pricing snapshot is older than
   `rates_refresh_days` (default 7), the plugin fetches fresh prices from every
   `rate_sources` entry on a bounded background thread as the server boots. No
