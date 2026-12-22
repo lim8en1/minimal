@@ -116,24 +116,19 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
     return std::nullopt;
 }
 
-std::string RenderProjectContextSection(const ProjectContext& context) {
-    if (context.body.empty()) return {};
-    std::string out;
-    out.reserve(context.body.size());
-    out += "## Project context\n\n";
-    // In the root, the plain wording; found higher up (search_ancestors), the
-    // path says where -- "in the project root" would be false.
-    out += context.relative_path == context.file_name
-               ? "Instructions from " + context.file_name + " in the project root:\n\n"
-               : "Instructions from " + context.relative_path +
-                     " (relative to the project root):\n\n";
-    out += context.body;
+agent::ContextSection ProjectContextSection(const ProjectContext& context) {
+    agent::ContextSection section{"Project instructions", {}, {}};
+    if (context.body.empty()) return section;
+    // The path relative to the project root, so a file found higher up
+    // (search_ancestors) reads `../AGENTS.md`, never as if it sat in the root.
+    section.source = context.relative_path.empty() ? context.file_name : context.relative_path;
+    section.body = context.body;
     if (context.truncated) {
-        out += "\n\n[... " + context.file_name + " truncated: showing the first " +
-               std::to_string(context.body.size()) + " of " +
-               std::to_string(context.total_bytes) + " bytes]";
+        section.body += "\n\n[... " + context.file_name + " truncated: showing the first " +
+                        std::to_string(context.body.size()) + " of " +
+                        std::to_string(context.total_bytes) + " bytes]";
     }
-    return out;
+    return section;
 }
 
 ProjectContextSettings ParseProjectContextSettings(const nlohmann::json& config) {
@@ -189,9 +184,8 @@ public:
         }
         minimal::common::DefaultLogger().info("session {}: loaded project context from {}",
                                               request.session_id, context->source_path.string());
-        // Pre-rendered with its own heading and truncation marker.
-        return minimal::agent::ContextSection{
-            "", RenderProjectContextSection(*context)};
+        // Its own truncation marker, sized by max_bytes below; core frames it.
+        return ProjectContextSection(*context);
     }
 
     // Operator-authored framing of the project: ahead of everything else.

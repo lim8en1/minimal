@@ -27,7 +27,7 @@ public:
         std::string body =
             RenderMemorySection(*runtime_, request.project_root, OfferedFrom(request.tool_keys));
         if (body.empty()) return std::nullopt;
-        return agent::ContextSection{"Memory", std::move(body)};
+        return agent::ContextSection{"Memory", std::move(body), ""};
     }
 
 private:

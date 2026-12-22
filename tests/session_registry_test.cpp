@@ -906,7 +906,7 @@ TEST_CASE("a session's context states its permission rules",
     };
 
     const std::string allow_only = system_of("s1", tools::PermissionRunMode::AllowOnly);
-    CHECK(allow_only.find("## Permissions") != std::string::npos);
+    CHECK(allow_only.find("<context-section title=\"Permissions\">") != std::string::npos);
     CHECK(allow_only.find("- `read`: allowed, except paths matching `**/.env`") !=
           std::string::npos);
     CHECK(allow_only.find("- `write`: denied") != std::string::npos);
@@ -915,7 +915,7 @@ TEST_CASE("a session's context states its permission rules",
     // Any other run mode: only what is denied outright -- the default
     // .env patterns, not the whole rule set.
     const std::string normal = system_of("s2", tools::PermissionRunMode::Normal);
-    CHECK(normal.find("## Permissions") != std::string::npos);
+    CHECK(normal.find("<context-section title=\"Permissions\">") != std::string::npos);
     CHECK(normal.find("- `read`: paths matching `**/.env`") != std::string::npos);
     CHECK(normal.find("allowed, except") == std::string::npos);
     CHECK(normal.find("`edit`") == std::string::npos);
@@ -985,7 +985,8 @@ TEST_CASE("project context is loaded from the session's project_root into the sy
     REQUIRE(session->WaitForIdleForTesting(5s));
     const auto request = session->loop().BuildChatRequest();
     REQUIRE(request.system.has_value());
-    CHECK(request.system->find("Instructions from AGENTS.md in the project root:") !=
+    CHECK(request.system->find(
+              "<context-section title=\"Project instructions\" source=\"AGENTS.md\">") !=
           std::string::npos);
     CHECK(request.system->find("Always run the tests.") != std::string::npos);
     // Appended after the preset body, which stays at the front.
@@ -1014,7 +1015,8 @@ TEST_CASE("project context falls back to CLAUDE.md and skips empty files",
     REQUIRE(session->WaitForIdleForTesting(5s));
     const auto request = session->loop().BuildChatRequest();
     REQUIRE(request.system.has_value());
-    CHECK(request.system->find("Instructions from CLAUDE.md in the project root:") !=
+    CHECK(request.system->find(
+              "<context-section title=\"Project instructions\" source=\"CLAUDE.md\">") !=
           std::string::npos);
     CHECK(request.system->find("Claude-side instructions.") != std::string::npos);
 }
@@ -1032,7 +1034,7 @@ TEST_CASE("project context is absent without the plugin or when no candidate fil
     REQUIRE(session->WaitForIdleForTesting(5s));
     const auto request = session->loop().BuildChatRequest();
         REQUIRE(request.system.has_value());
-        CHECK(request.system->find("## Project context") == std::string::npos);
+        CHECK(request.system->find("title=\"Project instructions\"") == std::string::npos);
     }
     SECTION("the plugin is there, but the project has neither file") {
         agent::ContextContributorRegistry contributors(common::DefaultLogger());
@@ -1045,7 +1047,7 @@ TEST_CASE("project context is absent without the plugin or when no candidate fil
     REQUIRE(session->WaitForIdleForTesting(5s));
     const auto request = session->loop().BuildChatRequest();
         REQUIRE(request.system.has_value());
-        CHECK(request.system->find("## Project context") == std::string::npos);
+        CHECK(request.system->find("title=\"Project instructions\"") == std::string::npos);
     }
 }
 
@@ -1105,7 +1107,7 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     struct Contributor final : agent::ContextContributor {
         std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
             seen = request;
-            return agent::ContextSection{"Memory", "remembered fact"};
+            return agent::ContextSection{"Memory", "remembered fact", ""};
         }
         std::optional<agent::ContextRequest> seen;
     };
@@ -1145,7 +1147,7 @@ TEST_CASE("plugin context contributors land in the system prompt, after project 
     REQUIRE(requests[0].system.has_value());
     const std::string& system = *requests[0].system;
     CHECK(system.rfind("You are a build agent.", 0) == 0);
-    CHECK(system.find("## Memory\nremembered fact") != std::string::npos);
+    CHECK(system.find("<context-section title=\"Memory\">\nremembered fact\n</context-section>") != std::string::npos);
 }
 
 TEST_CASE("a preset's context_contributors narrows the sections its session gets",
@@ -1155,7 +1157,7 @@ TEST_CASE("a preset's context_contributors narrows the sections its session gets
     struct Contributor final : agent::ContextContributor {
         std::optional<agent::ContextSection> Contribute(const agent::ContextRequest&) override {
             asked = true;
-            return agent::ContextSection{"Memory", "remembered fact"};
+            return agent::ContextSection{"Memory", "remembered fact", ""};
         }
         bool asked = false;
     };

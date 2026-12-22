@@ -84,10 +84,11 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
                                                  const ProjectContextSettings& settings,
                                                  std::string* error = nullptr);
 
-// The system-prompt section for a loaded context: a header naming the file
-// (relative_path), then the body. The caller supplies any blank-line separation -- the section
-// itself starts at "##". Empty for an empty body (which the loader already
-// refuses, so this only guards direct calls).
-std::string RenderProjectContextSection(const ProjectContext& context);
+// The context section for a loaded file: titled as the project's
+// instructions, its source the file's path relative to the project root
+// (relative_path), its body the file's text with a marker when it was cut.
+// Core frames it. An empty body (which the loader already refuses) gives an
+// empty section, which contributes nothing.
+agent::ContextSection ProjectContextSection(const ProjectContext& context);
 
 }  // namespace minimal::project_context

@@ -168,7 +168,8 @@ TEST_CASE("the loader dlsyms the context-contributor seam, attributed to the plu
 
     REQUIRE(records.size() == 1);
     CHECK(!records.front().Registered("context").empty());
-    CHECK(contributors.Render({}) == "## Fixture\nfixture context");
+    CHECK(contributors.Render({}) ==
+          "<context-section title=\"Fixture\">\nfixture context\n</context-section>");
 
     // Attribution is the plugin's own name, which is what `disabled` keys on.
     agent::ContextContributorSettings settings;
