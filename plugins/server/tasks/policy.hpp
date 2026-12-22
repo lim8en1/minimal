@@ -35,7 +35,10 @@ inline constexpr std::chrono::seconds kMaxWaitTimeout = std::chrono::hours(1);
 // the index learns of the end through the observer dispatch: a finished task
 // whose result is not staged yet is retried this long after the index saw it
 // end. The window it covers is microseconds to milliseconds; past it, a
-// result that is not staged was already delivered at a turn boundary.
+// result that is not staged is taken to have been delivered at a turn
+// boundary -- an inference, not a check: it may instead have been dropped
+// (the queue refused it, or the task was killed with its session), which is
+// why the note the model gets names the message without vouching it is above.
 inline constexpr std::chrono::milliseconds kResultStagingGrace{500};
 // The retry cadence inside that grace.
 inline constexpr std::chrono::milliseconds kResultStagingRetry{10};
