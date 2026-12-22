@@ -2,6 +2,11 @@
 
 #include "openai_response.hpp"
 
+#include <limits>
+#include <string>
+
+#include "minimal/llm/policy.hpp"
+
 using namespace minimal;
 using namespace minimal::provider_openai;
 
@@ -208,4 +213,111 @@ TEST_CASE("ParseUsage: negative, fractional and absurd token counts are refused,
 
     const auto huge = nlohmann::json{{"completion_tokens", 9999999999999LL}};
     CHECK(ParseUsage(huge).output_tokens == std::numeric_limits<int>::max());
+}
+
+TEST_CASE("ParseNonStreamingResponse: OpenAI's refusal shape is kept and reported",
+          "[openai_response][invariant]") {
+    // On the wire a refusal is `message.refusal` with content null and
+    // finish_reason "stop": read only as finish_reason, it was an empty
+    // successful turn -- nothing shown, nothing persisted.
+    const auto body = nlohmann::json::parse(
+        R"({"id":"c","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I can't help with that."},"finish_reason":"stop"}]})");
+    const llm::ChatResponse response = ParseNonStreamingResponse(body);
+    CHECK(response.stop_reason == llm::StopReason::Refusal);
+    REQUIRE(response.content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "I can't help with that.");
+
+    // A null refusal is the ordinary answer.
+    const auto plain = nlohmann::json::parse(
+        R"({"choices":[{"message":{"content":"hi","refusal":null},"finish_reason":"stop"}]})");
+    CHECK(ParseNonStreamingResponse(plain).stop_reason == llm::StopReason::EndTurn);
+}
+
+TEST_CASE("ParseNonStreamingResponse: the legacy function_call shape becomes a tool call",
+          "[openai_response][invariant]") {
+    // finish_reason "function_call" mapped to ToolUse while message
+    // .function_call went unread: ToolUse with no call, and the turn ended
+    // as a silent empty success.
+    const auto body = nlohmann::json::parse(
+        R"({"id":"chatcmpl-9","model":"m","choices":[{"message":{"role":"assistant","content":null,
+            "function_call":{"name":"read","arguments":"{\"path\":\"a\"}"}},"finish_reason":"function_call"}]})");
+    const llm::ChatResponse response = ParseNonStreamingResponse(body);
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 1);
+    const auto& call = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(call.id == "call_chatcmpl-9_0");
+    CHECK(call.name == "read");
+    CHECK(call.input == nlohmann::json{{"path", "a"}});
+
+    // No response id: still an id, unique enough to answer.
+    const auto anonymous = nlohmann::json::parse(
+        R"({"choices":[{"message":{"function_call":{"name":"read","arguments":"{}"}},"finish_reason":"function_call"}]})");
+    const llm::ChatResponse anonymous_response = ParseNonStreamingResponse(anonymous);
+    const auto& anonymous_call = std::get<llm::ToolUseBlock>(anonymous_response.content.at(0));
+    CHECK(anonymous_call.id.rfind("call_", 0) == 0);
+    CHECK(anonymous_call.id.size() > std::string("call__0").size());
+}
+
+TEST_CASE("ParseNonStreamingResponse: several calls, and calls without an id or name",
+          "[openai_response]") {
+    const auto body = nlohmann::json::parse(R"({"id":"c","choices":[{"finish_reason":"tool_calls",
+        "message":{"content":null,"tool_calls":[
+            {"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"a\":1}"}},
+            {"id":"","type":"function","function":{"name":"read","arguments":"{}"}},
+            {"id":null,"type":"function","function":{"name":"read","arguments":"{}"}},
+            {"id":"call_4","type":"function","function":{"name":"","arguments":"{}"}},
+            {"id":"call_5","type":"function","function":{"name":"grep","arguments":"{\"b\":2}"}}]}}]})");
+    const llm::ChatResponse response = ParseNonStreamingResponse(body);
+    // The streaming reassembler's rule: an unrunnable call is dropped, not
+    // sent to ToolExecutor as `unknown tool: `.
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ToolUseBlock>(response.content[0]).id == "call_1");
+    CHECK(std::get<llm::ToolUseBlock>(response.content[1]).id == "call_5");
+    CHECK(std::get<llm::ToolUseBlock>(response.content[1]).input == nlohmann::json{{"b", 2}});
+}
+
+TEST_CASE("ParseNonStreamingResponse: deeply nested arguments are refused, not recursed",
+          "[openai_response][invariant]") {
+    // The arguments are a JSON string inside the body, so the body's own
+    // depth guard skipped them; parsed unguarded they overflowed the stack.
+    const std::string deep(llm::kMaxJsonDepth * 4, '[');
+    nlohmann::json body = nlohmann::json::parse(
+        R"({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
+            {"id":"call_1","function":{"name":"read","arguments":""}}]}}]})");
+    body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = deep;
+    CHECK_THROWS_AS(ParseNonStreamingResponse(body), OpenAiParseError);
+}
+
+TEST_CASE("ParseNonStreamingResponse: an in-band failure is the backend's error, classified",
+          "[openai_response][invariant]") {
+    // A 200 carrying {"error": ...} reported `key 'choices' not found`.
+    const auto error_body = nlohmann::json::parse(
+        R"({"error":{"message":"Rate limit exceeded","code":429,"metadata":{"provider_name":"X"}}})");
+    try {
+        ParseNonStreamingResponse(error_body);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RateLimit);
+        CHECK(std::string(error.what()).find("Rate limit exceeded (provider: X)") == 0);
+    }
+
+    // finish_reason "error" with no error object: not a completion.
+    const auto finish_error = nlohmann::json::parse(
+        R"({"choices":[{"message":{"content":"partial"},"finish_reason":"error"}]})");
+    try {
+        ParseNonStreamingResponse(finish_error);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+    }
+}
+
+TEST_CASE("ParseNonStreamingResponse: a reply with nothing in it is not accepted",
+          "[openai_response]") {
+    // {"message":{}} and no finish_reason ended the turn as an empty success.
+    CHECK_THROWS_AS(ParseNonStreamingResponse(nlohmann::json::parse(R"({"choices":[{"message":{}}]})")),
+                    OpenAiParseError);
+    // An empty reply WITH a reason is the backend's answer, and stands.
+    CHECK_NOTHROW(ParseNonStreamingResponse(
+        nlohmann::json::parse(R"({"choices":[{"message":{},"finish_reason":"length"}]})")));
 }

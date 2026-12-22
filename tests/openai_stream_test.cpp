@@ -3,6 +3,8 @@
 #include "openai_response.hpp"
 #include "openai_stream_reassembler.hpp"
 
+#include <string>
+
 using namespace minimal;
 using namespace minimal::provider_openai;
 
@@ -614,4 +616,185 @@ TEST_CASE("a flood of alternating 1-byte content/reasoning deltas is refused, no
         threw = true;
     }
     CHECK(threw);
+}
+
+TEST_CASE("[DONE] without a finish_reason ends the message with a stop reason",
+          "[openai_stream][invariant]") {
+    // Some gateways never send a finish_reason. [DONE] marked the stream
+    // complete but left the stop reason Unknown: a tool round's calls were
+    // dropped by the loop (a round needs ToolUse) and the final-round
+    // reminder (which needs EndTurn) never fired.
+    OpenAiStreamReassembler text_only;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(text_only.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"content":"hi"},"finish_reason":null}]})", sink));
+    REQUIRE(text_only.FeedFrame("[DONE]", sink));
+    REQUIRE(events.size() == 5);
+    CHECK(Has<llm::ContentBlockStopEvent>(events, 2));
+    CHECK(As<llm::MessageDeltaEvent>(events, 3).stop_reason == llm::StopReason::EndTurn);
+    CHECK(Has<llm::MessageStopEvent>(events, 4));
+    CHECK(text_only.Finalize().stop_reason == llm::StopReason::EndTurn);
+
+    OpenAiStreamReassembler with_call;
+    std::vector<llm::StreamEvent> call_events;
+    auto call_sink = CollectInto(call_events);
+    REQUIRE(with_call.FeedFrame(
+        R"({"id":"c2","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]},"finish_reason":null}]})",
+        call_sink));
+    REQUIRE(with_call.FeedFrame("[DONE]", call_sink));
+    const llm::ChatResponse response = with_call.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 1);
+
+    // A finish_reason before [DONE] stands; [DONE] adds only the stop.
+    OpenAiStreamReassembler normal;
+    std::vector<llm::StreamEvent> normal_events;
+    auto normal_sink = CollectInto(normal_events);
+    REQUIRE(normal.FeedFrame(
+        R"({"id":"c3","model":"m","choices":[{"delta":{"content":"x"},"finish_reason":"length"}]})",
+        normal_sink));
+    const std::size_t before = normal_events.size();
+    REQUIRE(normal.FeedFrame("[DONE]", normal_sink));
+    REQUIRE(normal_events.size() == before + 1);
+    CHECK(Has<llm::MessageStopEvent>(normal_events, before));
+    CHECK(normal.Finalize().stop_reason == llm::StopReason::MaxTokens);
+}
+
+TEST_CASE("an error chunk mid-stream fails the stream with the backend's error",
+          "[openai_stream][invariant]") {
+    // OpenRouter's mid-stream failure is an ordinary data chunk with an
+    // `error` object and finish_reason "error". Ignored, the turn ended
+    // looking like a normal completion with partial content.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"content":"partial"},"finish_reason":null}]})",
+        sink));
+    try {
+        reassembler.FeedFrame(
+            R"({"id":"c1","object":"chat.completion.chunk","model":"m","provider":"openai",)"
+            R"("error":{"code":502,"message":"Provider disconnected unexpectedly",)"
+            R"("metadata":{"provider_name":"Upstream","raw":"connection reset"}},)"
+            R"("choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]})",
+            sink);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+        CHECK(error.is_retryable());
+        CHECK(std::string(error.what()) ==
+              "Provider disconnected unexpectedly (provider: Upstream; upstream: connection reset)");
+    }
+
+    // A 429 in error.code is a rate limit: retried.
+    OpenAiStreamReassembler rate_limited;
+    try {
+        rate_limited.FeedFrame(R"({"error":{"code":429,"message":"Rate limit exceeded"}})", sink);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RateLimit);
+    }
+}
+
+TEST_CASE("an error chunk as the first frame starts no message", "[openai_stream]") {
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    CHECK_THROWS_AS(reassembler.FeedFrame(R"({"error":{"message":"boom"}})", sink), llm::LlmError);
+    CHECK(events.empty());
+}
+
+TEST_CASE("finish_reason \"error\" without an error object is still a failure",
+          "[openai_stream][invariant]") {
+    // MapFinishReason("error") is Unknown, and with [DONE] after it the turn
+    // was accepted as complete.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"content":"partial"},"finish_reason":null}]})",
+        sink));
+    try {
+        reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"error"}]})", sink);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+    }
+    CHECK_FALSE(reassembler.completed());
+}
+
+TEST_CASE("streamed refusal deltas are shown, kept and reported as a refusal",
+          "[openai_stream][invariant]") {
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"role":"assistant","content":null,"refusal":"I can't"},"finish_reason":null}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"refusal":" help with that."},"finish_reason":null}]})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
+
+    CHECK(As<llm::TextDeltaEvent>(events, 1).text == "I can't");
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::Refusal);
+    REQUIRE(response.content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "I can't help with that.");
+}
+
+TEST_CASE("the legacy streamed function_call becomes a tool call with an id",
+          "[openai_stream][invariant]") {
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"chatcmpl-7","model":"m","choices":[{"delta":{"function_call":{"name":"read","arguments":""}},"finish_reason":null}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"function_call":{"arguments":"{\"path\":"}},"finish_reason":null}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"function_call":{"arguments":"\"a\"}"}},"finish_reason":null}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"function_call"}]})", sink));
+
+    const auto& start = As<llm::ToolUseStartEvent>(events, 1);
+    CHECK(start.id == "call_chatcmpl-7_0");
+    CHECK(start.name == "read");
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 1);
+    const auto& call = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(call.id == "call_chatcmpl-7_0");
+    CHECK(call.input == nlohmann::json{{"path", "a"}});
+}
+
+TEST_CASE("a sink cancelling during the finish_reason closes still gets every block closed",
+          "[openai_stream][invariant]") {
+    // finished_ was set before the stop loop: a sink returning false on the
+    // first ContentBlockStop left the rest unclosed, and CloseOpenBlocks
+    // returned at once -- the client kept a block that never stopped.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    bool cancel = false;
+    llm::StreamEventSink sink = [&](const llm::StreamEvent& event) {
+        events.push_back(event);
+        return !(cancel && std::holds_alternative<llm::ContentBlockStopEvent>(event));
+    };
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"content":"a","tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]},"finish_reason":null}]})",
+        sink));
+    cancel = true;
+    CHECK_FALSE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})", sink));
+    cancel = false;
+    reassembler.CloseOpenBlocks(sink);
+
+    std::vector<int> stopped;
+    for (const auto& event : events) {
+        if (const auto* stop = std::get_if<llm::ContentBlockStopEvent>(&event)) {
+            stopped.push_back(stop->block_index);
+        }
+    }
+    CHECK(stopped == std::vector<int>{0, 1});
 }

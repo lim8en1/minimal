@@ -11,6 +11,8 @@
 // provider instance cache, so implementations must hold NO mutable state across
 // calls -- one CURL handle per call, stream-reassembly state local to the call.
 
+#include <memory>
+
 #include "minimal/plugins/plugin_abi.h"
 
 #include "openai_model_catalog.hpp"

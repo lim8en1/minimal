@@ -9,8 +9,8 @@ namespace minimal::provider_openai {
 
 // Holds only its ProviderConfig and a stateless HttpClient value -- no
 // mutable state survives a call, per LlmProvider's thread-safety contract;
-// instances are shared across concurrent sessions by the (not-yet-built)
-// provider instance cache.
+// instances are shared across concurrent sessions by the provider instance
+// cache (ProviderInstanceCache).
 class OpenAiProvider : public llm::LlmProvider {
 public:
     explicit OpenAiProvider(llm::ProviderConfig config) : config_(std::move(config)) {}

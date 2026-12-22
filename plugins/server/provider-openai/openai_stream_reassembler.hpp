@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/stream_event.hpp"
 
@@ -22,8 +24,16 @@ class OpenAiStreamReassembler {
 public:
     // Returns false the instant `sink` returns false -- the caller must stop
     // feeding further frames immediately and treat the call as cancelled.
-    // Throws OpenAiParseError on malformed chunk JSON.
+    // Throws OpenAiParseError on malformed chunk JSON, and a classified
+    // llm::LlmError on a chunk that reports a failure in band (an `error`
+    // member, finish_reason "error").
     bool FeedFrame(std::string_view data, const llm::StreamEventSink& sink);
+
+    // Emits ContentBlockStop for every announced block not yet closed, for a
+    // stream that ended without a finish_reason (idle timeout, dropped
+    // connection, cancelled sink). Idempotent per block with the
+    // finish_reason path.
+    void CloseOpenBlocks(const llm::StreamEventSink& sink);
 
     // Callable at any point (after "[DONE]", after frames run out, or after
     // FeedFrame returned false) to get the response assembled so far. A
@@ -34,18 +44,8 @@ public:
     // the truncated call is dropped the way a call whose id never arrived is
     // (there is no tool_use in history to answer, so nothing is orphaned;
     // complete calls are kept).
-    // Emits ContentBlockStop for every block still open, for a stream that
-    // ended without a finish_reason (idle timeout, dropped connection, cancelled
-    // sink). Idempotent with the finish_reason path.
-    void CloseOpenBlocks(const llm::StreamEventSink& sink);
-
     llm::ChatResponse Finalize(bool tolerate_malformed_tool_calls = false) const;
 
-    // The stream PROPERLY completed: a finish_reason was processed, or [DONE]
-    // arrived. A clean connection close without either is a truncated
-    // generation -- the provider turns a false here into a classified
-    // transport failure instead of accepting StopReason::Unknown as a
-    // complete turn.
     bool completed() const { return completed_; }
 
 private:
@@ -59,15 +59,28 @@ private:
         // are flushed as one delta at start so streamed output is complete.
         std::string pre_start_arguments;
         bool started = false;                   // Kind::ToolCall: ToolUseStartEvent already emitted
+        bool closed = false;                    // ContentBlockStopEvent already emitted
     };
 
+    // A new ToolCall block (bounded by llm::kMaxStreamBlocks); its index.
+    std::size_t OpenToolCallBlock(int openai_index);
+    // One delta of a call -- `function` is {name?, arguments?}, the same in
+    // tool_calls[] and the legacy function_call. False when the sink cancels.
+    bool ApplyToolCallDelta(std::size_t block_index, const std::optional<std::string>& id,
+                            const nlohmann::json& function, const llm::StreamEventSink& sink);
+    // The message's end: blocks closed, stop reason set and announced.
+    bool Finish(llm::StopReason stop_reason, const llm::StreamEventSink& sink);
+    bool CloseBlocks(const llm::StreamEventSink& sink);
+
     bool message_started_ = false;
-    bool finished_ = false;   // finish_reason already processed -- blocks closed, MessageDeltaEvent sent
+    bool finished_ = false;   // the message ended (finish_reason, [DONE] or a close) -- no further MessageDeltaEvent
     bool completed_ = false;  // finish_reason OR [DONE]: the stream owes nothing
     std::string id_, model_;
     std::vector<Block> blocks_;                    // insertion order == first-seen order
     std::optional<std::size_t> text_block_index_;
     std::map<int, std::size_t> tool_call_indices_;  // OpenAI tool_calls[].index -> blocks_ index
+    std::optional<std::size_t> function_call_block_;  // the legacy delta.function_call's block
+    bool refused_ = false;  // delta.refusal text arrived: a "stop" is a Refusal
     std::size_t accumulated_bytes_ = 0;  // text + arguments content, capped -- see llm::kMaxStreamContentBytes
     llm::StopReason stop_reason_ = llm::StopReason::Unknown;
     llm::Usage usage_;

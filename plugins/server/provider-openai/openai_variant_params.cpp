@@ -27,8 +27,14 @@ std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
         return std::nullopt;  // not ours: core's catalog shapes
     }
     const json& info = metadata.at("model_info");
+    // Only a definite answer is the proxy's: true is a ladder, false is none.
+    // Absent or null says nothing -- LiteLLM leaves it null for models it has
+    // no data on -- so core's cross-provider reader (models.dev, OpenRouter)
+    // still gets to answer; an empty ladder here would have silenced it.
+    const std::optional<bool> reasons = Flag(info, "supports_reasoning");
+    if (!reasons) return std::nullopt;
     std::vector<std::string> out;
-    if (Flag(info, "supports_reasoning") != true) return out;
+    if (!*reasons) return out;
     // In ladder order; the bool is whether the proxy maps the rung for any
     // reasoning model (the standard three) or only where a flag says so.
     static const std::pair<const char*, bool> kLadder[] = {
