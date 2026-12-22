@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -43,6 +44,10 @@ public:
     // Existing state, or a fresh one seeded from `project_root` (bash's initial
     // cwd) and the (filtered, by default) process environment.
     SessionShellState Snapshot(const std::string& session_id, const std::filesystem::path& project_root);
+
+    // The session's cwd, read without seeding: nullopt before anything ran
+    // or was disclosed for it -- the shell then starts at the project root.
+    std::optional<std::filesystem::path> Cwd(const std::string& session_id) const;
 
     // Applied wholesale from what the shell reported on its state channel after a
     // command finished. Wholesale rather than per-variable because `unset` and

@@ -119,6 +119,9 @@ struct RunOutcome {
     bool detached_grandchild = false;
     int wait_status = 0;   // valid unless the spawn itself failed
     std::string output;    // the capped, rendered stdout+stderr captured so far
+    // Bytes read, and how many of them `output` shows (less: it was cut).
+    std::size_t total = 0;
+    std::size_t shown = 0;
     std::string state_payload;
     bool state_overflow = false;  // fd-9 payload exceeded the cap; state untouched
     // The operator moved the command to the background (alt+b) mid-drain:
@@ -129,9 +132,15 @@ struct RunOutcome {
 
 // `handoff` (may be empty): DrainOptions::handoff -- true stops waiting
 // without killing, and the outcome carries the live process back.
+//
+// `spill` is the CALL's, shared by every drain of it (a refused alt+b drains
+// the same process twice), and stays open: FinishSpill closes it once the
+// output is final. `spill_lead`: what earlier drains printed that never
+// reached the file (uncut, so it is the raw text), written ahead of this
+// drain's first spilled chunk so the file stays the whole output.
 RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& settings,
-                      std::int64_t timeout_ms, ToolContext& ctx,
-                      std::function<bool()> handoff = {}) {
+                      std::int64_t timeout_ms, ToolContext& ctx, tools::ToolOutputSpill& spill,
+                      std::string spill_lead, std::function<bool()> handoff = {}) {
     // `launched` arrives as the real sidecar::Launched LaunchProcess got back
     // from Launch() -- DrainAndReap takes it by value and closes it, so it
     // just moves straight through. The previous shape released real ScopedFds
@@ -145,8 +154,13 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     if (ctx.emit_output) sinks[0].emit = ctx.emit_output;
     // Past the cap the whole stream goes to a project-local file the model
     // can read or grep, streamed -- never held in memory.
-    tools::ToolOutputSpill spill = tools::ToolOutputSpill::For(ctx);
-    sinks[0].spill = [&spill](std::string_view chunk) { spill.Append(chunk); };
+    sinks[0].spill = [&spill, lead = std::move(spill_lead)](std::string_view chunk) mutable {
+        if (!lead.empty()) {
+            spill.Append(lead);
+            lead.clear();
+        }
+        spill.Append(chunk);
+    };
     sinks[1].mode = minimal::sidecar::PipeSink::Mode::kBounded;
     sinks[1].cap = kMaxStatePayloadBytes;
     // The state channel is internal bookkeeping the user's command never
@@ -179,16 +193,24 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     outcome.detached_grandchild = drained.detached_grandchild;
     outcome.wait_status = drained.wait_status;
     outcome.output = std::move(drained.sinks[0].text);
-    if (drained.sinks[0].total > static_cast<std::size_t>(settings.max_output_bytes)) {
-        spill.Finish();
-        outcome.output += "\n" + spill.Note(static_cast<std::size_t>(settings.max_output_bytes),
-                                             drained.sinks[0].total);
-    }
+    outcome.total = drained.sinks[0].total;
+    outcome.shown = std::min(outcome.total, static_cast<std::size_t>(settings.max_output_bytes));
+    // Uncut, after an earlier drain of this call was cut: the file already
+    // holds that part, and this one belongs after it.
+    if (outcome.shown == outcome.total && spill.started()) spill.Append(outcome.output);
     outcome.state_payload = std::move(drained.sinks[1].text);
     outcome.state_overflow = drained.sinks[1].overflow;
     outcome.handed_off = drained.handed_off;
     outcome.proc = std::move(drained.proc);
     return outcome;
+}
+
+// Once the call's output is final: when any part of it was cut, closes the
+// spill and says where the whole of it is.
+void FinishSpill(RunOutcome& outcome, tools::ToolOutputSpill& spill) {
+    if (!spill.started()) return;
+    spill.Finish();
+    outcome.output += "\n" + spill.Note(outcome.shown, outcome.total);
 }
 
 // Resolves a command word against the SESSION's PATH, so `export PATH=...` in an
@@ -265,7 +287,7 @@ std::string TimeoutLimits(const BashSettings& settings, bool timeout_supplied,
         return " (asked for " + FormatDuration(requested_ms) + "; capped at the " + ceiling +
                " ceiling -- for longer, use detach=true)";
     }
-    return "";
+    return " (as asked; the ceiling is " + ceiling + ")";
 }
 
 // How a detached task's result reaches the model, worded once for the `detach`
@@ -283,10 +305,11 @@ std::string ResultDelivery(const std::string& tool_use_id) {
 }
 
 // A model with nothing else to do burns rounds re-checking a task whose
-// result is delivered anyway.
+// result is delivered anyway. Names no wait_tasks: it always follows
+// ResultDelivery, which offers it only to a model that has it.
 constexpr char kNoPolling[] =
-    "Do not poll in a loop: do other work, call wait_tasks, or end your turn; check progress "
-    "only when you need a mid-run value.";
+    "Do not poll in a loop: do other work or end your turn; check progress only when you need "
+    "a mid-run value.";
 
 // --- The tool ------------------------------------------------------------------------
 
@@ -318,13 +341,15 @@ public:
             "rather than returning a huge log. To read, search or edit files, prefer dedicated "
             "file tools when you have them over cat/grep/find/sed/echo-redirects; use bash to "
             "run programs. The working directory and environment PERSIST across calls (except "
-            "a detach=true command's own cd/export): use `cd` and `export` normally; "
-            "restart=true resets both. While the shell is anywhere "
-            "but the project root (and on the call that moves it back), the result ends with "
-            "`[cwd: ...; project_root: ...]`; no such line means you are at the project root. "
+            "the cd/export of a command run in the background: detach=true, or moved there by "
+            "the user): use `cd` and `export` normally; restart=true resets both. While the "
+            "shell is anywhere but the project root (and on the call that moves it back), the "
+            "result ends with `[cwd: ...; project_root: ...]`; no such line means you are at "
+            "the project root, unless the call was denied or cancelled before it ran. "
             "For long-running commands (servers, builds, watchers) pass detach=true -- never "
-            "nohup/&: a backgrounded child still holding the output open is killed with its "
-            "process group shortly after the shell exits.";
+            "nohup/&: a backgrounded child left holding the output is killed with the whole "
+            "process group, shortly after the shell exits if it is quiet; if it keeps writing, "
+            "it first holds the call until the deadline.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -335,14 +360,16 @@ public:
                 // No configured numbers here: the definition must not change
                 // with the config (a live change, and the prompt cache). A
                 // timed-out foreground result states the limit that applied
-                // and the ceiling -- the moment the model needs them; the
-                // detach ack states the deadline a task got.
+                // and the ceiling (TimeoutLimits) -- the moment the model
+                // needs them; the detach ack states the deadline a task got.
+                // No comparison of the two ceilings: the config only bounds
+                // both below by the default.
                 {"description",
                  "Kill deadline in seconds, a positive integer: at it the command's process "
                  "group is killed. Omitted, a default applies; a longer request is capped at a "
                  "ceiling. A timed-out foreground result states both. Detached commands have "
-                 "their own, much higher ceiling, which is also their default; the detach "
-                 "acknowledgment states the deadline the task got."}}},
+                 "their own ceiling, which is also their default; the detach acknowledgment "
+                 "states the deadline the task got."}}},
               {"restart",
                {{"type", "boolean"},
                 {"description", "Reset cwd and environment to their defaults before running"}}},
@@ -350,8 +377,7 @@ public:
                {{"type", "boolean"},
                 {"description",
                  "Run in the background: returns a task id and pid at once. It starts in the "
-                 "shell's current directory and environment; its own cd/export do not carry "
-                 "over to later calls. " +
+                 "shell's current directory and environment. " +
                      ResultDelivery("") + " " + kNoPolling +
                      " For mid-run output, redirect it to a file in the command and read that "
                      "file. The task is killed when the session ends; stop it sooner with "
@@ -673,22 +699,30 @@ public:
         const auto handoff = [&ctx] {
             return ctx.schedule_injection && ctx.BackgroundRequested();
         };
-        auto outcome = RunProcess(std::move(proc), *settings, timeout_ms, ctx, handoff);
+        tools::ToolOutputSpill spill = tools::ToolOutputSpill::For(ctx);
+        auto outcome =
+            RunProcess(std::move(proc), *settings, timeout_ms, ctx, spill, std::string(), handoff);
         while (outcome.handed_off) {
-            if (auto ack = HandOff(ctx, *settings, command, state, started, outcome)) {
+            if (auto ack = HandOff(ctx, *settings, command, state, started, outcome, spill)) {
                 return with_standing_note(std::move(*ack));
             }
             // Refused: the process is back in outcome.proc, untouched. Keep
             // waiting in the foreground on the remaining budget; what was
-            // read so far leads what comes next.
+            // read so far leads what comes next -- in the result and in the
+            // one spill file (a second spill under this tool_use_id would
+            // truncate the file the first part may already have filled).
             ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
             const std::int64_t remaining = std::max<std::int64_t>(1, timeout_ms - ElapsedMs(started));
-            auto rest = RunProcess(std::move(outcome.proc), *settings, remaining, ctx, handoff);
+            auto rest = RunProcess(std::move(outcome.proc), *settings, remaining, ctx, spill,
+                                   spill.started() ? std::string() : outcome.output, handoff);
             rest.output = outcome.output + rest.output;
+            rest.total += outcome.total;
+            rest.shown += outcome.shown;
             rest.state_payload = outcome.state_payload + rest.state_payload;
             rest.state_overflow = rest.state_overflow || outcome.state_overflow;
             outcome = std::move(rest);
         }
+        FinishSpill(outcome, spill);
         const auto duration_ms = ElapsedMs(started);
 
         if (outcome.io_error) {
@@ -883,7 +917,7 @@ private:
                                       const std::string& command,
                                       const SessionShellState& state,
                                       std::chrono::steady_clock::time_point started,
-                                      RunOutcome& outcome) {
+                                      RunOutcome& outcome, tools::ToolOutputSpill& spill) {
         const std::int64_t elapsed_ms = ElapsedMs(started);
         // The background ceiling bounds the WHOLE run, the foreground part
         // included: alt+b must not become a way to run past it.
@@ -912,15 +946,17 @@ private:
         handles.logger = &ctx.logger;
 
         // Its own file: the foreground part may already have spilled under
-        // the call's tool_use_id, and the result above names that file.
-        tools::ToolOutputSpill spill(
+        // the call's tool_use_id, and the result below names that file.
+        tools::ToolOutputSpill background_spill(
             ctx.project_root, ctx.session_id,
             ctx.tool_use_id.empty() ? std::string() : ctx.tool_use_id + "-background.txt");
         std::string error;
         const auto task = background_.Adopt(ctx.session_id, command, outcome.proc, settings,
-                                            remaining, std::move(handles), std::move(spill),
-                                            &error);
+                                            remaining, std::move(handles),
+                                            std::move(background_spill), &error);
         if (!task) return refuse(error);
+        // Only now: a refusal keeps draining into the same spill.
+        FinishSpill(outcome, spill);
         ctx.logger.info("bash[{}] moved to background as {} after {} ms: '{}' (pid {}, {} ms left)",
                         ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
 
@@ -962,9 +998,12 @@ private:
 
     // The cwd note for a result that ran nothing in the foreground (rejected,
     // blocked, detached): the shell stays where the session state has it.
+    // Read without seeding: an error path must not create the session's
+    // state, and a session with none is at the project root.
     ToolResult WithStandingCwdNote(ToolResult result, const ToolContext& ctx) {
-        const auto cwd = store_.Snapshot(ctx.session_id, ctx.project_root).cwd;
-        AppendNote(result, CwdNote(cwd, cwd, ctx.project_root));
+        if (const auto cwd = store_.Cwd(ctx.session_id)) {
+            AppendNote(result, CwdNote(*cwd, *cwd, ctx.project_root));
+        }
         return result;
     }
 

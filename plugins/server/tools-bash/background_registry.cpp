@@ -34,7 +34,7 @@ using tools::BackgroundTaskEvent;
 void WatchBackgroundTask(TaskRegistry::TaskState& task,
                          minimal::sidecar::Launched launched, const BashSettings& settings,
                          std::int64_t timeout_ms, const TaskRegistry::WatchHandles& handles,
-                         tools::ToolOutputSpill& spill, std::atomic<bool>& reaped) {
+                         tools::ToolOutputSpill& spill, bool adopted, std::atomic<bool>& reaped) {
     common::Logger& logger = handles.logger ? *handles.logger : common::DefaultLogger();
 
     std::vector<PipeSink> sinks(2);
@@ -118,6 +118,13 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
         spill.Finish();
         output += "\n" + spill.Note(static_cast<std::size_t>(settings.max_output_bytes),
                                     outcome.sinks[0].total);
+        // An alt+b-moved command: its own file, so "the full output" there is
+        // only this part's -- the call's result had the rest, and names its
+        // own file if that part was cut.
+        if (adopted && spill.ok()) {
+            output += "\n[the saved file starts where the command moved to the background; what it "
+                      "printed before is in the call's own result]";
+        }
     }
     // Same advisory as the synchronous path, on top of the shell's own status
     // (state stays kCompleted/kFailed per the shell's real exit). With no
@@ -245,12 +252,12 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Watch
     auto body_ran = std::make_shared<std::atomic<bool>>(false);
     // Boxed for the same reason as the process handles: the spill is move-only.
     auto spill_box = std::make_shared<tools::ToolOutputSpill>(std::move(spill));
-    args.body = [box, settings, timeout_ms, reaped, body_ran, spill_box](
+    args.body = [box, settings, timeout_ms, reaped, body_ran, spill_box, give_back](
                     TaskRegistry::TaskState& task,
                     const TaskRegistry::WatchHandles& watch_handles) {
         body_ran->store(true, std::memory_order_release);
         WatchBackgroundTask(task, std::move(*box), settings, timeout_ms, watch_handles,
-                            *spill_box, *reaped);
+                            *spill_box, /*adopted=*/give_back, *reaped);
     };
     // Covers two teardown paths that never reach the body: a REFUSAL, where
     // `args` is destroyed with its body never run (nobody drains, kills,

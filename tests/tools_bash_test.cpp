@@ -913,11 +913,17 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     Fixture f;
     f.settings.background_max_timeout_ms = 60000;
     std::filesystem::create_directories(f.dir.path() / "sub");
-    const auto has_note = [](const Fixture::Outcome& run) {
-        return run.result.content_text.find("[cwd: ") != std::string::npos &&
-               run.result.content_text.find("sub; project_root: ") != std::string::npos;
+    REQUIRE_FALSE(f.Run({{"command", "cd sub"}}).result.is_error);
+    // Exactly once, and the shell's standing cwd -- not where a killed
+    // command was heading.
+    const std::string note =
+        "[cwd: " + f.Cwd().string() + "; project_root: " + f.dir.path().string() + "]";
+    const auto has_note = [&note](const Fixture::Outcome& run) {
+        const auto& text = run.result.content_text;
+        const auto at = text.find(note);
+        return at != std::string::npos && text.find(note, at + 1) == std::string::npos &&
+               text.find("[cwd: ") == at;
     };
-    REQUIRE(has_note(f.Run({{"command", "cd sub"}})));
 
     const auto rejected = f.Run({{"command", "true"}, {"timeout", 0}});
     CHECK(rejected.result.is_error);
@@ -927,6 +933,7 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     const auto timed_out = f.Run({{"command", "cd .. && sleep 10"}});
     CHECK(timed_out.result.content_text.find("timed out") != std::string::npos);
     CHECK(has_note(timed_out));  // the killed command's cd was not adopted
+    f.settings.timeout_ms = 120000;
 
     const auto cancelled = f.Run({{"command", "sleep 10"}}, [] { return true; });
     CHECK(cancelled.result.content_text.find("cancelled") != std::string::npos);
@@ -935,11 +942,50 @@ TEST_CASE("away from the project root, results that adopt no state say where the
     const auto detached = f.Run({{"command", "sleep 30"}, {"detach", true}});
     CHECK(detached.result.content_text.find("running detached") != std::string::npos);
     CHECK(has_note(detached));
+
+    const auto shell = f.settings.shell;
+    f.settings.shell = "minimal-no-such-shell";
+    const auto spawn_failed = f.Run({{"command", "true"}});
+    CHECK(spawn_failed.result.content_text.find("failed to start shell") != std::string::npos);
+    CHECK(has_note(spawn_failed));
+    f.settings.shell = shell;
+
+    hooks::HookDispatcher dispatcher(common::DefaultLogger());
+    const auto point = dispatcher.RegisterPoint(
+        {tools_bash::kBeforeCommandPoint, /*veto_capable=*/true, {"program"}});
+    config::HookActionConfig action;
+    action.on = tools_bash::kBeforeCommandPoint;
+    action.command = "exit 2";  // blocks every command
+    action.timeout_ms = 2000;
+    config::HooksConfig hooks_config;
+    hooks_config.default_timeout_ms = 2000;
+    hooks_config.hooks.push_back(action);
+    (void)dispatcher.Configure(hooks_config);
+    auto hooked = tools_bash::MakeBashTool(f.settings, f.store, f.background, point);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    Fixture::Outcome blocked;
+    blocked.result = hooked->execute({{"command", "true"}}, ctx);
+    CHECK(blocked.result.content_text.find("blocked by hook") != std::string::npos);
+    CHECK(has_note(blocked));
+
     f.lifetime.reset();
     REQUIRE(WaitFor([&] {
         const auto live = f.background.List("s1");
         return live.empty() || ReachedTerminal(live.front().state);
     }));
+}
+
+TEST_CASE("a result on a session that never ran anything seeds no shell state",
+          "[tools_bash][state]") {
+    // The standing cwd note reads the store without seeding it: an error
+    // path must not create a session's state.
+    Fixture f;
+    const auto rejected = f.Run({{"command", "true"}, {"timeout", 0}}, {}, "fresh");
+    CHECK(rejected.result.is_error);
+    CHECK(rejected.result.content_text.find("[cwd: ") == std::string::npos);
+    CHECK_FALSE(f.store.Has("fresh"));
 }
 
 TEST_CASE("a detached command's cd and export do not carry over", "[tools_bash][state]") {
@@ -950,19 +996,50 @@ TEST_CASE("a detached command's cd and export do not carry over", "[tools_bash][
     const auto before = f.Cwd();
     REQUIRE_FALSE(
         f.Run({{"command", "cd sub && export DETACHED=1"}, {"detach", true}}).result.is_error);
+    // The terminal state, not the injection: it is stored last, so the
+    // watcher is done with the fixture once it reads terminal.
     REQUIRE(WaitFor([&] {
-        std::lock_guard<std::mutex> lock(f.injected_mu);
-        return !f.injected.empty();
+        const auto tasks = f.background.List("s1");
+        return !tasks.empty() && ReachedTerminal(tasks.front().state);
     }));
     CHECK(f.Cwd() == before);
     CHECK(f.store.Snapshot("s1", f.dir.path()).env.count("DETACHED") == 0);
 }
 
-TEST_CASE("the state trailer runs env by an absolute, executable path", "[tools_bash][state]") {
+TEST_CASE("env for the state trailer: the first executable regular file on the search path",
+          "[tools_bash][state]") {
+    TempDir dir;
+    const auto make_dir = [&dir](const std::string& name) {
+        const auto path = dir.path() / name;
+        std::filesystem::create_directories(path);
+        return path;
+    };
+    const auto put_env = [](const std::filesystem::path& in, std::filesystem::perms perms) {
+        { std::ofstream(in / "env") << "#!/bin/sh\n"; }
+        std::filesystem::permissions(in / "env", perms);
+    };
+    const auto none = make_dir("none");                  // no env at all
+    const auto not_exec = make_dir("not-exec");          // env, not executable
+    put_env(not_exec, std::filesystem::perms::owner_read);
+    const auto dir_env = make_dir("dir-env");            // a DIRECTORY named env
+    std::filesystem::create_directories(dir_env / "env");
+    const auto quoted = make_dir("it's");                // cannot be single-quoted
+    put_env(quoted, std::filesystem::perms::owner_all);
+    const auto good = make_dir("good");
+    put_env(good, std::filesystem::perms::owner_all);
+
+    const std::string search = ":relative:" + none.string() + ":" + not_exec.string() + ":" +
+                               dir_env.string() + ":" + quoted.string() + ":" + good.string();
+    CHECK(tools_bash::FindEnvProgram(search) == (good / "env").string());
+    CHECK(tools_bash::FindEnvProgram(none.string() + ":" + dir_env.string()) == std::nullopt);
+    CHECK(tools_bash::FindEnvProgram("") == std::nullopt);
+
+    // What the trailer runs: an absolute path to an `env`, found or the
+    // /usr/bin/env fallback (with which no state would persist).
     const auto& env = tools_bash::EnvProgram();
     REQUIRE_FALSE(env.empty());
     CHECK(env.front() == '/');
-    CHECK(::access(env.c_str(), X_OK) == 0);
+    CHECK(env.ends_with("/env"));
     CHECK(tools_bash::WrapCommand("true").find("'" + env + "' -0") != std::string::npos);
 }
 
@@ -1290,7 +1367,10 @@ TEST_CASE("timeout is honoured and clamped to the ceiling", "[tools_bash][timeou
 
     SECTION("the model's shorter value wins") {
         const auto out = f.Run({{"command", "sleep 8"}, {"timeout", 1}});
-        CHECK(out.result.content_text.find("timed out after 1 s;") != std::string::npos);
+        // Both numbers the description promises: the limit and the ceiling.
+        CHECK(out.result.content_text.find(
+                  "timed out after 1 s (as asked; the ceiling is 2 s); process group killed") !=
+              std::string::npos);
     }
     SECTION("a value past the ceiling is clamped, not honoured") {
         const auto out = f.Run({{"command", "sleep 8"}, {"timeout", 10}});

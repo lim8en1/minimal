@@ -2,38 +2,50 @@
 
 #include <chrono>
 #include <csignal>
-#include <cstdlib>
 #include <string_view>
+#include <system_error>
 
+#include <fcntl.h>
 #include <unistd.h>
 
+#include "minimal/common/env.hpp"
 #include "minimal/sidecar/memory_scope.hpp"
 
 namespace minimal::tools_bash {
 
 // --- The state trailer -------------------------------------------------------------
 
-const std::string& EnvProgram() {
-    static const std::string path = [] {
-        const std::string standard = "/usr/bin/env";
-        if (::access(standard.c_str(), X_OK) == 0) return standard;
-        // A relative PATH entry would resolve against the session's cwd at
-        // run time, not here: absolute entries only.
-        const char* server_path = std::getenv("PATH");
-        std::string_view dirs = server_path != nullptr ? server_path : "";
-        while (!dirs.empty()) {
-            const auto colon = dirs.find(':');
-            const std::string dir(dirs.substr(0, colon));
-            // Single-quoted into the trailer: a quote in the path cannot be.
-            if (!dir.empty() && dir.front() == '/' && dir.find('\'') == std::string::npos) {
-                const std::string candidate = dir + "/env";
-                if (::access(candidate.c_str(), X_OK) == 0) return candidate;
+std::optional<std::string> FindEnvProgram(std::string_view dirs) {
+    while (true) {
+        const auto colon = dirs.find(':');
+        const std::string dir(dirs.substr(0, colon));
+        // A relative entry would resolve against the session's cwd at run
+        // time, not here: absolute entries only. Single-quoted into the
+        // trailer: a quote in the path cannot be.
+        if (!dir.empty() && dir.front() == '/' && dir.find('\'') == std::string::npos) {
+            const std::string candidate = dir + "/env";
+            // A regular file (X_OK alone passes a directory named env), and
+            // executable for the EFFECTIVE uid, the one execve checks --
+            // access(2) tests the real uid. Same check as ResolveOnPath.
+            std::error_code ec;
+            const bool regular = std::filesystem::is_regular_file(candidate, ec);
+            if (regular && !ec &&
+                ::faccessat(AT_FDCWD, candidate.c_str(), X_OK, AT_EACCESS) == 0) {
+                return candidate;
             }
-            if (colon == std::string_view::npos) break;
-            dirs.remove_prefix(colon + 1);
         }
-        return standard;  // nothing better: the trailer fails as it always would
-    }();
+        if (colon == std::string_view::npos) break;
+        dirs.remove_prefix(colon + 1);
+    }
+    return std::nullopt;
+}
+
+const std::string& EnvProgram() {
+    // /usr/bin first, whatever the server's PATH says: where nearly every
+    // host keeps env.
+    static const std::string path =
+        FindEnvProgram("/usr/bin:" + common::LookupEnv("PATH").value_or(""))
+            .value_or("/usr/bin/env");
     return path;
 }
 
