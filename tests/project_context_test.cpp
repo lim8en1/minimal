@@ -149,10 +149,7 @@ TEST_CASE("project context: search_ancestors walks upward", "[project_context]")
           std::filesystem::weakly_canonical(project.dir / "parent" / "AGENTS.md", ec));
     // The header must not claim a parent's file sits in the project root.
     CHECK(context->relative_path == "../AGENTS.md");
-    const std::string section = RenderProjectContextSection(*context);
-    CHECK(section.find("Instructions from ../AGENTS.md (relative to the project root):") !=
-          std::string::npos);
-    CHECK(section.find("in the project root") == std::string::npos);
+    CHECK(ProjectContextSection(*context).source == "../AGENTS.md");
 }
 
 TEST_CASE("project context: the ancestor walk terminates at the filesystem root",
@@ -199,20 +196,21 @@ TEST_CASE("project context: a directory named like a candidate is not a candidat
     CHECK(error.empty());
 }
 
-TEST_CASE("RenderProjectContextSection: header names the winning file", "[project_context]") {
+TEST_CASE("ProjectContextSection: titled as instructions, sourced from the winning file",
+          "[project_context]") {
     ProjectContext context;
     context.body = "Be brief.\n";
     context.file_name = "CLAUDE.md";
     context.relative_path = "CLAUDE.md";
     context.source_path = "/tmp/CLAUDE.md";
 
-    const std::string section = RenderProjectContextSection(context);
-    CHECK(section.find("## Project context") != std::string::npos);
-    CHECK(section.find("Instructions from CLAUDE.md in the project root:") != std::string::npos);
-    CHECK(section.find("Be brief.\n") != std::string::npos);
+    const auto section = ProjectContextSection(context);
+    CHECK(section.title == "Project instructions");
+    CHECK(section.source == "CLAUDE.md");
+    CHECK(section.body == "Be brief.\n");
 }
 
-TEST_CASE("RenderProjectContextSection: a truncated body carries a visible marker",
+TEST_CASE("ProjectContextSection: a truncated body carries a visible marker",
           "[project_context]") {
     ProjectContext context;
     context.body = std::string(64, 'x');
@@ -221,16 +219,15 @@ TEST_CASE("RenderProjectContextSection: a truncated body carries a visible marke
     context.truncated = true;
     context.total_bytes = 640;
 
-    const std::string section = RenderProjectContextSection(context);
-    CHECK(section.find("[... AGENTS.md truncated: showing the first 64 of 640 bytes]") !=
-          std::string::npos);
+    CHECK(ProjectContextSection(context).body.find(
+              "[... AGENTS.md truncated: showing the first 64 of 640 bytes]") != std::string::npos);
 }
 
-TEST_CASE("RenderProjectContextSection: empty body renders nothing", "[project_context]") {
+TEST_CASE("ProjectContextSection: empty body contributes nothing", "[project_context]") {
     ProjectContext context;
     context.body.clear();
     context.file_name = "AGENTS.md";
-    CHECK(RenderProjectContextSection(context).empty());
+    CHECK(ProjectContextSection(context).body.empty());
 }
 
 TEST_CASE("project context: a symlink resolving outside its directory is ignored",

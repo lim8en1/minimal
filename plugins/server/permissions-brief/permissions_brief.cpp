@@ -22,7 +22,7 @@ public:
                 : tools::DescribeDenied(*request.permission_policy, *request.permission_models,
                                         request.tool_keys, request.permissions_narrowed);
         if (body.empty()) return std::nullopt;
-        return agent::ContextSection{"Permissions", std::move(body)};
+        return agent::ContextSection{"Permissions", std::move(body), ""};
     }
 };
 

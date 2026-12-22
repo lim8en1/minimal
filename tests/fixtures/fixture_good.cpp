@@ -7,7 +7,7 @@ class FixtureContributor : public minimal::agent::ContextContributor {
 public:
     std::optional<minimal::agent::ContextSection> Contribute(
         const minimal::agent::ContextRequest&) override {
-        return minimal::agent::ContextSection{"Fixture", "fixture context"};
+        return minimal::agent::ContextSection{"Fixture", "fixture context", ""};
     }
 };
 

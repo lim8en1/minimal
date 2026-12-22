@@ -326,7 +326,11 @@ object code.
 - `minimal_plugin_register_mention_resolver` — `@`-mentions (exclusive)
 - `minimal_plugin_register_context_contributors` — sections pre-filled into
   each session's system context (additive; asked once per session, frozen
-  for it; see `minimal/agent/context_contributor.hpp`)
+  for it; see `minimal/agent/context_contributor.hpp`). A contributor
+  returns a title, a body and, for text it did not write (a file), its
+  source; core frames each section as
+  `<context-section title=".." source="..">…</context-section>`, so the
+  model always sees where one ends
 - `minimal_plugin_register_auth_provider` — (exclusive)
 - `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions
 - `minimal_plugin_register_permission_models` — the permissions of the

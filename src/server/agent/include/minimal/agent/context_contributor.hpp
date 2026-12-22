@@ -63,10 +63,25 @@ struct ContextRequest {
     bool permissions_narrowed = false;
 };
 
+// What a contributor supplies; core owns the framing (RenderContextSection).
+// Every section reaches the model inside its own tagged frame, so where one
+// ends is never a guess: a body is often markdown with headings of its own
+// (an AGENTS.md), and some chat templates splice the whole system prompt
+// into the user's turn, where an unframed tail runs straight into the
+// user's words.
 struct ContextSection {
-    std::string title;  // rendered as a "## <title>" heading
+    std::string title;  // the frame's `title`: what this section is
     std::string body;
+    // Where the body comes from when it is not the contributor's own text --
+    // a file a project or user wrote (project-context's AGENTS.md, as a path
+    // relative to the project root). The frame's `source`; empty: none.
+    std::string source;
 };
+
+// The frame: `<context-section title=".." source="..">`, the body, the
+// closing tag. A body cannot close its own frame early: the closing tag
+// inside it is escaped.
+std::string RenderContextSection(const ContextSection& section);
 
 // Where sections land in the session's context tail: ascending priority, 0
 // first; equal priorities keep registration (plugins.json load) order. Core's
