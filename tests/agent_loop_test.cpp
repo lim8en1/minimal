@@ -4776,6 +4776,11 @@ TEST_CASE("tool_choice final: rounds are free, a prose ending gets one forced re
     CHECK(llm::TextOf(forced[forced.size() - 2]) == "the answer is 42");
     CHECK(llm::TextOf(forced.back()).starts_with(llm::kTurnEndTag));
     CHECK_FALSE(agent::IsUserTextMessage(forced.back()));
+    // Core cannot know whether the preset grants a failure tool, so the
+    // reminder names one only conditionally and gives the fallback.
+    const std::string reminder = llm::TextOf(forced.back());
+    CHECK(reminder.find("if you have one") != std::string::npos);
+    CHECK(reminder.find("submit the part of the result your work supports") != std::string::npos);
 }
 
 TEST_CASE("tool_choice final: a forced request answered in prose ends the turn",
