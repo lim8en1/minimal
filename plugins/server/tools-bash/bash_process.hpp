@@ -52,6 +52,11 @@ struct ShellState {
 // corrupt, hang, or leak) while `cd`/`export` still chain across calls.
 std::string WrapCommand(const std::string& command);
 
+// The absolute path of `env` the trailer runs: /usr/bin/env, or -- on a host
+// without it (Termux, some minimal images) -- the first `env` on the server's
+// PATH, resolved once. Absolute because the command may replace PATH.
+const std::string& EnvProgram();
+
 // Joins captured output with a status footer and, when non-empty, a
 // detached-grandchild teaching note -- shared by the sync (bash_tool.cpp) and
 // background (background_registry.cpp) result paths so the composition rule

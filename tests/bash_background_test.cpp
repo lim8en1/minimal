@@ -28,6 +28,7 @@
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/tools/tool.hpp"
+#include "minimal/tools/tool_output_spill.hpp"
 
 #include "background_registry.hpp"
 #include "bash_session_state.hpp"
@@ -258,6 +259,14 @@ TEST_CASE("a background task streams output live and persists only the capped re
     CHECK(completion.text.find("bytes omitted") != std::string::npos);
     CHECK(completion.text.find("background-stream") != std::string::npos);
     (void)ack;
+
+    // And the whole output is saved where the result says, as for a
+    // foreground command: the capped record alone hid the middle of the log.
+    // Fails with the fix reverted (no note, no file).
+    CHECK(completion.text.find("The full output is saved at") != std::string::npos);
+    const auto spilled = tools::ToolOutputDir(h.dir.path(), "s1") / "tu-bg.txt";
+    REQUIRE(std::filesystem::is_regular_file(spilled));
+    CHECK(std::filesystem::file_size(spilled) == 100000);
 }
 
 TEST_CASE("a background task is killed when the session's lifetime expires",

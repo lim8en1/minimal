@@ -10,7 +10,7 @@ registering `bash`.
 ## What it adds
 
 - **Tool**: `bash` — commands run through `/bin/sh -c` (operator-swappable via
-  `shell`). Ask by default: the permission gate IS the boundary; there is no
+  `shell`); the description tells the model to write POSIX sh, not bash. Ask by default: the permission gate IS the boundary; there is no
   allowlist. Invocations disclose the binaries they name, by resolved path,
   and the operator may grant them for the session. Command pattern rules
   match per **stage** (see Permissions below).
@@ -31,9 +31,11 @@ Pass `detach: true` (never `nohup ... &`): the call acks at once with a task
 id and pid; when the task finishes, its result is injected at the next turn
 boundary as a separate `<task-result>` message (not the call's tool result).
 The model is told not to poll for it. Inside a detached task, redirect output
-to a file to follow it mid-run. A bare
+to a file to follow it mid-run. A detached task starts in the session's cwd
+and env, but its own `cd`/`export` are not adopted (it reports after later
+foreground calls may have changed them). A bare
 `nohup cmd &` in a FOREGROUND call is the one trap: the grandchild inherits
-the output pipe, so the call wedges to its deadline. The drain fails fast on
+the output pipe, which would hold the call to its deadline. The drain fails fast on
 that shape — once the shell exits, a pipe still open with no data for
 `kIdleAfterReap` (tools-bash/policy.hpp) ends the run and the result
 carries a note pointing at `detach` or full redirection
@@ -41,8 +43,10 @@ carries a note pointing at `detach` or full redirection
 the pipe and outlives the session).
 - **Where the shell is**: cwd and env persist across calls. While the cwd is
   anywhere but the project root (and on the call that returns to it), every
-  result ends with `[cwd: <path>; project_root: <path>]`, so a `cd` many calls
-  back never leaves the model running commands somewhere it forgot about.
+  result ends with `[cwd: <path>; project_root: <path>]` -- a rejected,
+  timed-out, cancelled or detached call's too -- so a `cd` many calls back
+  never leaves the model running commands somewhere it forgot about, and no
+  note reliably means "at the project root".
 - **Commands**: `/restart-shell` (resets the session's cwd/env). Background
   tasks are listed by the [tasks](../tasks/) plugin's `/tasks`.
 - **Hook point**: `tools-bash.before_command` — a veto-capable point fired
@@ -78,15 +82,15 @@ outside 0-100) is a config error.
 | `max_timeout_s` | `600` | Ceiling on the model-supplied `timeout`. A model may ask for longer than the default (a build is not `ls`) but not without bound. |
 | `background_max_timeout_s` | `21600` (6 h) | Detached tasks' own ceiling — generous, because long-running work (a build, a test suite, a headless agent run) is the point of the mode. A task with no `timeout` gets this ceiling itself. |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
-| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names. Live streaming is uncapped (lossy by design). |
+| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; an alt+b-moved command's background part goes to `<tool_use_id>-background.txt`). Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
 | `memory_max_percent` | `50` | Per-command memory ceiling, percent of RAM, enforced through a systemd scope on Linux; `0` = none. |
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |
 | `inherit_env` | `allowlist` | How the session's shell environment is seeded. `allowlist` filters to `$HOME`, `$PATH`, `$TMPDIR`, ... (the server process env carries provider API keys; seeding all of it let `env` persist credentials into the transcript). `all` restores the full seed as an explicit operator choice. Any other value is a named startup error. |
 
 `max_timeout_s` below `timeout_s` (and `background_max_timeout_s` below
-`timeout_s`) is raised to `timeout_s`: configuring a *maximum* must not
-silently shorten every command that did not ask for a timeout.
+`timeout_s`) is a config error: a *maximum* below the default would cut every
+command that did not ask for a timeout.
 
 ## Permissions
 

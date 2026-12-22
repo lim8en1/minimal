@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "minimal/sidecar/task_registry.hpp"
+#include "minimal/tools/tool_output_spill.hpp"
 
 #include "bash_process.hpp"
 #include "bash_session_state.hpp"
@@ -53,11 +54,12 @@ public:
     // Launches the process and detaches its watcher. nullopt (with *error set)
     // on refusal: the per-session task limit, or a spawn failure. Runs on the
     // session worker (it is a tool call); the fork is the same machinery the
-    // synchronous path uses.
+    // synchronous path uses. `spill` receives the whole output once it passes
+    // max_output_bytes, as for a foreground command (opened only then).
     std::optional<StartedTask> Start(const std::string& session_id, const std::string& command,
                                      const SessionShellState& state, const BashSettings& settings,
                                      std::int64_t timeout_ms, WatchHandles handles,
-                                     std::string* error);
+                                     tools::ToolOutputSpill spill, std::string* error);
 
     // A FOREGROUND command the operator moved to the background (alt+b): the
     // process is already running, handed back by a DrainAndReap handoff, and
@@ -68,7 +70,8 @@ public:
     std::optional<StartedTask> Adopt(const std::string& session_id, const std::string& command,
                                      minimal::sidecar::Launched& launched,
                                      const BashSettings& settings, std::int64_t timeout_ms,
-                                     WatchHandles handles, std::string* error);
+                                     WatchHandles handles, tools::ToolOutputSpill spill,
+                                     std::string* error);
 
     struct TaskInfo {
         std::string id, command;
@@ -98,7 +101,8 @@ private:
     std::optional<StartedTask> Watch(const std::string& session_id, const std::string& command,
                                      std::shared_ptr<minimal::sidecar::Launched> box,
                                      const BashSettings& settings, std::int64_t timeout_ms,
-                                     WatchHandles handles, bool give_back, std::string* error);
+                                     WatchHandles handles, tools::ToolOutputSpill spill,
+                                     bool give_back, std::string* error);
 
     minimal::sidecar::TaskRegistry registry_;
 };

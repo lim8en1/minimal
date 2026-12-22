@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -900,6 +902,68 @@ TEST_CASE("away from the project root, EVERY result says where the shell is",
 
     CHECK(has_note(f.Run({{"command", "cd .."}})));        // the return is reported too
     CHECK_FALSE(has_note(f.Run({{"command", "true"}})));   // back at the root: silent
+}
+
+TEST_CASE("away from the project root, results that adopt no state say where the shell is too",
+          "[tools_bash][state]") {
+    // The description promises "no such line means you are at the project
+    // root"; the rejected, timed-out, cancelled and detached returns carried
+    // no line while the shell stayed away, so the model ran its next relative
+    // command in the wrong directory. Fails with the fix reverted.
+    Fixture f;
+    f.settings.background_max_timeout_ms = 60000;
+    std::filesystem::create_directories(f.dir.path() / "sub");
+    const auto has_note = [](const Fixture::Outcome& run) {
+        return run.result.content_text.find("[cwd: ") != std::string::npos &&
+               run.result.content_text.find("sub; project_root: ") != std::string::npos;
+    };
+    REQUIRE(has_note(f.Run({{"command", "cd sub"}})));
+
+    const auto rejected = f.Run({{"command", "true"}, {"timeout", 0}});
+    CHECK(rejected.result.is_error);
+    CHECK(has_note(rejected));
+
+    f.settings.timeout_ms = 300;
+    const auto timed_out = f.Run({{"command", "cd .. && sleep 10"}});
+    CHECK(timed_out.result.content_text.find("timed out") != std::string::npos);
+    CHECK(has_note(timed_out));  // the killed command's cd was not adopted
+
+    const auto cancelled = f.Run({{"command", "sleep 10"}}, [] { return true; });
+    CHECK(cancelled.result.content_text.find("cancelled") != std::string::npos);
+    CHECK(has_note(cancelled));
+
+    const auto detached = f.Run({{"command", "sleep 30"}, {"detach", true}});
+    CHECK(detached.result.content_text.find("running detached") != std::string::npos);
+    CHECK(has_note(detached));
+    f.lifetime.reset();
+    REQUIRE(WaitFor([&] {
+        const auto live = f.background.List("s1");
+        return live.empty() || ReachedTerminal(live.front().state);
+    }));
+}
+
+TEST_CASE("a detached command's cd and export do not carry over", "[tools_bash][state]") {
+    // What the description now says: a background task reports after later
+    // foreground calls, so its final state is never adopted.
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "sub");
+    const auto before = f.Cwd();
+    REQUIRE_FALSE(
+        f.Run({{"command", "cd sub && export DETACHED=1"}, {"detach", true}}).result.is_error);
+    REQUIRE(WaitFor([&] {
+        std::lock_guard<std::mutex> lock(f.injected_mu);
+        return !f.injected.empty();
+    }));
+    CHECK(f.Cwd() == before);
+    CHECK(f.store.Snapshot("s1", f.dir.path()).env.count("DETACHED") == 0);
+}
+
+TEST_CASE("the state trailer runs env by an absolute, executable path", "[tools_bash][state]") {
+    const auto& env = tools_bash::EnvProgram();
+    REQUIRE_FALSE(env.empty());
+    CHECK(env.front() == '/');
+    CHECK(::access(env.c_str(), X_OK) == 0);
+    CHECK(tools_bash::WrapCommand("true").find("'" + env + "' -0") != std::string::npos);
 }
 
 TEST_CASE("unset is reflected, not merged away", "[tools_bash][state]") {
