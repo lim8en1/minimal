@@ -22,7 +22,8 @@ inline constexpr std::size_t kMaxHeaderChars = 40;
 inline constexpr std::size_t kMaxQuestionChars = 1000;
 inline constexpr std::size_t kMaxLabelChars = 200;
 inline constexpr std::size_t kMaxDescriptionChars = 500;
-// How much of the question stands in for a missing header in the result.
-inline constexpr std::size_t kMaxQuestionEcho = 60;
+// How much of the question, in characters, stands in for a missing header in
+// the result: enough to tell the questions apart, short enough for one line.
+inline constexpr std::size_t kMaxQuestionEchoChars = 60;
 
 }  // namespace minimal::tool_ask
