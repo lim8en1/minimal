@@ -8,16 +8,20 @@ spawned, or any other live session.
 
 - **Tool `message_session(target_session, content)`**: sends a message to a
   live session, by id or `"parent"` (the session that spawned the caller). It
-  arrives wrapped as `<signal source="sessions" from="<id>">`, between the
-  recipient's model rounds, or wakes it if idle; the recipient replies the same
-  way, to the `from` id. The result says honestly whether it was delivered. A
-  subagent that has finished its task does not wake for a message.
+  arrives wrapped as `<signal source="sessions" from="<id>">` (each `<` in the
+  body escaped as `&lt;`), between the recipient's model rounds, or wakes it if
+  idle and not paused; the recipient replies the same way, to the `from` id, if
+  it chooses to. The result says honestly whether it was delivered, nothing
+  more. A subagent that has finished its task does not wake for a message.
 - **Tool `search_sessions(pattern?, project = true, active = true)`**: lists
   sessions, newest activity first, one line each: id, relation to the caller
   (`self`, `parent`, `child`, `sibling`, `other`), live or stored, preset, name.
   `pattern` is a case-insensitive regex over name and id; `project: false`
-  lists every project; `active: false` adds stored sessions (which cannot
-  receive). At most 50 lines; narrow with a pattern past that.
+  lists every project and adds each session's project root to its line;
+  `active: false` adds stored sessions (which cannot receive). At most 50
+  lines; narrow with a pattern past that. With `active: false` only the 500
+  most recently active sessions are scanned before the pattern applies, and
+  the result says so when that window was full.
 
 Gated twice: the sender by `message_session`'s permission (default Ask), the
 receiver by its `sessions` subscription -- which this plugin registers for every

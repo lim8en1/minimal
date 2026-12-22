@@ -33,24 +33,30 @@ public:
         : services_(services) {
         spec_.name = "message_session";
         spec_.definition.name = spec_.name;
+        // The result reports delivery only, so the description carries what
+        // the model cannot see from here: how the message arrives, that no
+        // reply is automatic, and when a delivered message is not acted on.
         spec_.definition.description =
             "Send a message to another live session on this server: your parent, a child you "
-            "spawned, or any session {tool:search_sessions} lists. It arrives between the "
-            "recipient's model rounds, or wakes it if idle; its reply comes back the same way, "
-            "addressed from its id. target_session is a session id (a spawn returns its "
-            "child's; {tool:search_sessions} lists the rest), or \"parent\" for the session that "
-            "spawned you. A subagent that has finished its task does not wake for it.";
+            "spawned, or any live session {tool:search_sessions} lists. The result says only "
+            "whether it was delivered. The recipient reads it between its model rounds as <signal "
+            "source=\"sessions\" from=\"<your id>\">; an idle session wakes for it unless the "
+            "user paused it, and a subagent that has finished its task does not act on it. No "
+            "reply is automatic: one comes back to you the same way, as a separate message, "
+            "if the recipient sends it.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"target_session",
                {{"type", "string"},
-                {"description", "The recipient's session id, or \"parent\""}}},
+                {"description", "The recipient's session id, or \"parent\" for the session "
+                                "that spawned you. A non-blocking spawn's result names its "
+                                "child's id; {tool:search_sessions} lists every live session's."}}},
               {"content",
                {{"type", "string"},
                 {"description", "The message body. Written as from one agent to another: "
                                 "say what happened and what, if anything, the recipient "
-                                "should do about it."}}}}},
+                                "should do about it. Each < reaches the recipient as &lt;."}}}}},
             {"required", nlohmann::json::array({"target_session", "content"})}};
     }
 
