@@ -49,8 +49,7 @@ public:
              {{"pattern",
                {{"type", "string"},
                 {"description", "Case-insensitive regex (ECMAScript) matched against each "
-                                "session's name and id. Omit to keep every session the other "
-                                "filters keep."}}},
+                                "session's name and id. Omit to filter by neither."}}},
               {"project",
                {{"type", "boolean"},
                 {"description", "true (default): only sessions in your project. false: every "
@@ -61,7 +60,7 @@ public:
                  "true (default): only live (open) sessions. false: stored ones too, but only "
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
-                     " most recently active are searched, before pattern applies; the result "
+                     " most recently active are searched, before the pattern applies; the result "
                      "says when older ones went unchecked."}}}}}};
     }
 
@@ -100,17 +99,21 @@ public:
         agent::SessionListQuery query;
         query.live_only = *active;
         if (*project) query.project_root = self->project_root;
-        if (!*active) query.limit = kStoredSessionScanLimit;
+        // One row past the window: a store holding exactly the window's worth
+        // must not be told that older sessions went unchecked.
+        if (!*active) query.limit = kStoredSessionScanLimit + 1;
 
-        const auto sessions = support->ListSessions(query);
-        // A full scan window means older stored sessions may exist that the
-        // pattern never saw -- an empty result must not read as "none exist".
+        auto sessions = support->ListSessions(query);
+        // Older stored sessions exist that the pattern never saw -- an empty
+        // result must not read as "none exist", and no pattern reaches them:
+        // the window is cut before the pattern applies.
         const bool scan_capped =
-            !*active && sessions.size() >= static_cast<std::size_t>(kStoredSessionScanLimit);
+            !*active && sessions.size() > static_cast<std::size_t>(kStoredSessionScanLimit);
+        if (scan_capped) sessions.erase(sessions.begin() + kStoredSessionScanLimit, sessions.end());
         const std::string scan_note =
-            scan_capped ? "(only the " + std::to_string(kStoredSessionScanLimit) +
-                              " most recently active sessions were searched; older ones were "
-                              "not)\n"
+            scan_capped ? "(the scan stopped at the " + std::to_string(kStoredSessionScanLimit) +
+                              " most recently active sessions; older ones were not searched, "
+                              "and a pattern does not reach them)\n"
                         : std::string();
 
         std::vector<std::string> lines;
@@ -139,7 +142,7 @@ public:
         for (const auto& line : lines) out += line + "\n";
         if (matched > lines.size()) {
             out += "(" + std::to_string(matched - lines.size()) +
-                   " more not shown; narrow with a pattern)\n";
+                   " more matched but not shown; narrow with a pattern)\n";
         }
         out += scan_note;
         return tools::ToolResult{false, out};

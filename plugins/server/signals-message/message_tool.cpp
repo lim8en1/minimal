@@ -38,8 +38,8 @@ public:
         // reply is automatic, and when a delivered message is not acted on.
         spec_.definition.description =
             "Send a message to another live session on this server: your parent, a child you "
-            "spawned, or any live session {tool:search_sessions} lists. The result says only "
-            "whether it was delivered. The recipient reads it between its model rounds as <signal "
+            "spawned, or any live session {tool:search_sessions} lists. The result says whether "
+            "it was delivered and, if not, why. The recipient reads it between its model rounds as <signal "
             "source=\"sessions\" from=\"<your id>\">; an idle session wakes for it unless the "
             "user paused it, and a subagent that has finished its task does not act on it. No "
             "reply is automatic: one comes back to you the same way, as a separate message, "
@@ -51,7 +51,7 @@ public:
                {{"type", "string"},
                 {"description", "The recipient's session id, or \"parent\" for the session "
                                 "that spawned you. A non-blocking spawn's result names its "
-                                "child's id; {tool:search_sessions} lists every live session's."}}},
+                                "child's id; {tool:search_sessions} finds other sessions' ids."}}},
               {"content",
                {{"type", "string"},
                 {"description", "The message body. Written as from one agent to another: "
