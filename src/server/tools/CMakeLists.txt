@@ -5,6 +5,7 @@ minimal_server_module(tools
         path_confinement.cpp
         file_access.cpp
         tool_registry.cpp
+        tool_references.cpp
         aliased_tool.cpp
         tool_executor.cpp
         permission_model.cpp

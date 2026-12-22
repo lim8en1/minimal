@@ -3151,8 +3151,7 @@ TEST_CASE("an empty-named per-preset definition withholds the tool from the requ
 TEST_CASE("a preset-scoped definition follows its tool to an alias", "[agent_loop][preset]") {
     // Builders key the override by the DECLARED name; after ApplyAliases the
     // registry lists the tool under its surface name. The override must still
-    // land -- keeping the surface name the model calls -- and the renamed tool
-    // says once what other descriptions call it.
+    // land, keeping the surface name the model calls.
     tools::ToolRegistry registry;
     registry.SetAttribution("node");
     registry.Register(std::make_unique<testing::FakeTool>("submit_result"));
@@ -3177,34 +3176,49 @@ TEST_CASE("a preset-scoped definition follows its tool to an alias", "[agent_loo
     const auto done = std::find_if(offered.begin(), offered.end(),
                                    [](const llm::ToolDefinition& d) { return d.name == "done"; });
     REQUIRE(done != offered.end());
-    CHECK(done->description.starts_with("PRESET-SCOPED"));
-    CHECK(done->description.ends_with(
-        "Tool descriptions may call this tool `submit_result`; call it as `done`."));
+    CHECK(done->description == "PRESET-SCOPED");
     CHECK(done->input_schema == scoped.input_schema);
-    // Withheld under its alias too; the unaliased tool gains no note.
-    for (const auto& def : offered) {
-        CHECK(def.name != "fail");
-        if (def.name == "wait_tasks") CHECK(def.description == "fake tool");
-    }
+    // Withheld under its alias too.
+    for (const auto& def : offered) CHECK(def.name != "fail");
 }
 
-TEST_CASE("an alias that resolved a collision gets no original-name note", "[agent_loop][preset]") {
-    // Two plugins provide `bash`; one is renamed. A note saying "`bash` means
-    // ssh_bash" would point the model away from the bash that still exists.
-    tools::ToolRegistry registry;
-    registry.SetAttribution("tools-bash");
-    registry.Register(std::make_unique<testing::FakeTool>("bash"));
-    registry.ClearAttribution();
-    registry.SetAttribution("bash_over_ssh");
-    registry.Register(std::make_unique<testing::FakeTool>("bash"));
-    registry.ClearAttribution();
-    registry.ApplyAliases({{"bash_over_ssh.bash", "ssh_bash"}});
+TEST_CASE("an aliased tool's sibling calls it by its alias, in the request and in its result",
+          "[agent_loop][tool_references]") {
+    // python_exec's text names its companion python_output; the operator
+    // renamed the companion. What the model reads -- the request's tools
+    // array and python_exec's own acknowledgment -- must name the alias.
+    Harness h;
+    auto exec = std::make_unique<testing::FakeTool>("python_exec",
+                                                     "py-1 started; check {tool:python_output}.");
+    exec->set_description("Run code. Companion: {tool:python_output}.");
+    exec->set_resolve_references(true);
+    h.registry.SetAttribution("tools-python");
+    h.registry.Register(std::move(exec));
+    h.registry.Register(std::make_unique<testing::FakeTool>("python_output"));
+    h.registry.ClearAttribution();
+    h.registry.ApplyAliases({{"tools-python.python_output", "py_out"}});
+    h.provider.PushResponse(ToolUseResponse("tu1", "python_exec"));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build();
 
-    agent::AgentPreset preset;
-    preset.tools = {"*"};
-    const auto offered = agent::OfferedToolDefinitions(preset, registry);
-    REQUIRE(offered.size() == 2);
-    for (const auto& def : offered) CHECK(def.description == "fake tool");
+    h.loop->RunTurn(UserText("go"));
+
+    const auto& tools = h.provider.requests().front().tools;
+    const auto exec_def = std::find_if(tools.begin(), tools.end(), [](const auto& t) {
+        return t.name == "python_exec";
+    });
+    REQUIRE(exec_def != tools.end());
+    CHECK(exec_def->description == "Run code. Companion: py_out.");
+
+    const llm::ToolResultBlock* block = nullptr;
+    for (const auto& message : h.store.messages) {
+        for (const auto& content : message.content) {
+            if (const auto* result = std::get_if<llm::ToolResultBlock>(&content)) block = result;
+        }
+    }
+    REQUIRE(block != nullptr);
+    REQUIRE(block->content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(block->content.front()).text == "py-1 started; check py_out.");
 }
 
 TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",

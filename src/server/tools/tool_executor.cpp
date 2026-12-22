@@ -354,6 +354,13 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
     // that ties follow-up work to its own call (subagent completion injection)
     // reads it from there.
     ctx.tool_use_id = tool_use_id;
+    // References in the call's own text resolve like its description: from
+    // the name the model called, whose plugin an unqualified name prefers.
+    // Bound to the registry the executor itself borrows.
+    ctx.resolve_tool_references = [registry = &registry_,
+                                   surface = tool_name](std::string_view text) {
+        return registry->ResolveToolReferences(text, surface);
+    };
 
     // The confinement verdict rides out on the prepared invocation so Execute
     // can re-check it: the two phases are separated by the rest of the round's
