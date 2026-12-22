@@ -43,6 +43,7 @@
 
 #include "fakes.hpp"
 #include "temp_dir.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -134,6 +135,9 @@ struct HeadlessFixture {
     std::chrono::milliseconds attach_guard = config::kDefaultInitialAttachGuard;
     // The deployment settings sessions launch with (background_wake, ...).
     config::SettingsConfig service_settings;
+    // Every session's loop settings; set BEFORE Start() (a test failing a
+    // turn on a retryable error drops the retries' backoff).
+    agent::LoopConfig loop_config;
     plugins::ServiceRegistry services;
     agent::SessionSupport support{common::DefaultLogger()};
 
@@ -195,7 +199,7 @@ struct HeadlessFixture {
                                     .commands = &commands,
                                     .observers = observers.get(),
                                     .hooks = hook_dispatcher.get()},
-            *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
+            *db, loop_config, common::DefaultLogger(), attach_guard);
         if (title) {
             support.Wire(*sessions, *db, *presets);
             session_titler::TitlerConfig titler_config;
@@ -1524,6 +1528,101 @@ TEST_CASE("minimal -p waits out a detached task whose result wakes nothing",
     CHECK(run.out.find("woken") == std::string::npos);
     CHECK(fixture.provider_attempts->load() == 2);
     CHECK(fixture.background_tasks.CountRunning(SessionIdFrom(run)) == 0);
+}
+
+TEST_CASE("minimal -p exits 3 when its turn fails", "[headless][failed_turn]") {
+    HeadlessFixture fixture;
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "hi"});
+    CHECK(run.exit_code == 3);
+    CHECK(run.err.find("error: bad request") != std::string::npos);
+}
+
+TEST_CASE("minimal -p whose wake turn fails and then recovers exits 0 with the answer",
+          "[headless][background][failed_turn]") {
+    // The reported bug, end to end: the turn answering a detached task's
+    // result failed, so the session settled with the result unread and the
+    // run exited 3. Now the failed turn wakes another, which answers -- and a
+    // run whose last turn succeeded is a run that succeeded.
+    HeadlessFixture fixture;
+    fixture.loop_config.max_retries = 0;
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand}}});
+    fixture.Script(testing::ToolUseResponse("call-1", "bash",
+                                            {{"command", "sleep 1; echo finished"}, {"detach", true}}),
+                   {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                    llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.Script(testing::TextResponse("launched"),
+                   TextStream("launched", llm::StopReason::EndTurn));
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::ServerError, "overloaded", 529));
+    fixture.Script(testing::TextResponse(" woken"), TextStream(" woken", llm::StopReason::EndTurn));
+    fixture.attach_guard = 1s;
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "run it in the background"});
+    CHECK(run.exit_code == 0);
+    CHECK(run.out.find("launched woken") != std::string::npos);
+    CHECK(run.err.find("error: overloaded") != std::string::npos);  // still reported
+    CHECK(fixture.provider_attempts->load() == 4);
+}
+
+namespace {
+
+// A turn whose one round detaches a command and submits a structured result,
+// ending the turn; the command's result then wakes the session, and the wake
+// turn fails `failures` times before (if any steps remain) answering.
+void ScriptResultThenFailingWake(HeadlessFixture& fixture, int failures) {
+    fixture.loop_config.max_retries = 0;
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    auto submit = std::make_unique<testing::FakeTool>("submit_result", "submitted");
+    submit->set_turn_result({{"ok", true}});
+    fixture.tools.Register(std::move(submit));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand},
+                  {"submit_result", tools::PermissionMode::AlwaysAllow}}});
+    llm::ChatResponse round = testing::ToolUseResponse(
+        "call-1", "bash", {{"command", "sleep 1; echo finished"}, {"detach", true}});
+    round.content.push_back(llm::ToolUseBlock{"call-2", "submit_result", {{"ok", true}}});
+    fixture.Script(round, {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                           llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    for (int i = 0; i < failures; ++i) {
+        fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::Transport, "connection reset"));
+    }
+    fixture.Script(testing::TextResponse("noted"), TextStream("noted", llm::StopReason::EndTurn));
+    fixture.attach_guard = 1s;
+}
+
+}  // namespace
+
+TEST_CASE("minimal -p --output-format result: a failed then recovered wake keeps exit 0",
+          "[headless][background][failed_turn]") {
+    HeadlessFixture fixture;
+    ScriptResultThenFailingWake(fixture, 1);
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 0);
+    CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
+    CHECK(fixture.provider_attempts->load() == 3);
+}
+
+TEST_CASE("minimal -p --output-format result prints the result even when a later turn failed",
+          "[headless][background][failed_turn]") {
+    // Every rewake fails too: the run failed, exit 3 -- but the result it
+    // produced first is still the output, not dropped behind the verdict.
+    HeadlessFixture fixture;
+    ScriptResultThenFailingWake(fixture, 1 + agent::kMaxFailedTurnRewakes);
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 3);
+    CHECK(nlohmann::json::parse(run.out) == nlohmann::json{{"ok", true}});
+    CHECK(fixture.provider_attempts->load() == 2 + agent::kMaxFailedTurnRewakes);
 }
 
 TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
