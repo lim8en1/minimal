@@ -82,10 +82,11 @@ std::string ResultDelivery(const std::string& tool_use_id) {
 }
 
 // A model with nothing else to do burns rounds polling a task whose result is
-// delivered anyway.
+// delivered anyway. Names no wait_tasks: it always follows ResultDelivery,
+// which offers it only to a model that has it.
 constexpr char kNoPolling[] =
-    "Do not poll in a loop: do other work, call wait_tasks, or end your turn; check progress "
-    "(python_output) only when you need a mid-run value.";
+    "Do not poll in a loop: do other work or end your turn; check progress (python_output) "
+    "only when you need a mid-run value.";
 
 }  // namespace
 
