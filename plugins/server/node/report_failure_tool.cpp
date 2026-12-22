@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include "node_config.hpp"
 
@@ -9,10 +10,10 @@ namespace minimal::node {
 namespace {
 
 constexpr const char* kDescription =
-    "Report that this task cannot be done, and why: the input lacks what the task "
-    "needs, or no honest result fits the required schema. It ends the task as FAILED "
-    "and the reason reaches whoever ran it. Use it instead of submitting a made-up "
-    "value or one shaped only to pass the schema.";
+    "Report that this task cannot be done, and why: the task's input lacks what the task "
+    "needs, or no honest result fits the result's schema. The call ends the task as "
+    "FAILED, and the reason reaches whoever ran it. Use it instead of submitting a "
+    "made-up value or one shaped only to pass the schema.";
 
 nlohmann::json Schema() {
     return nlohmann::json{
@@ -24,7 +25,7 @@ nlohmann::json Schema() {
            {{"type", "string"},
             {"description",
              "What is missing or wrong, specifically enough to act on (e.g. \"the text "
-             "has line items but no grand total\")."}}}}}};
+             "has line items but no grand total\"). Must not be empty."}}}}}};
 }
 
 tools::ToolSpec MakeSpec() {
@@ -85,11 +86,19 @@ llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext&
     return definition;
 }
 
-bool GrantsReportFailure(const agent::AgentPreset& preset) {
-    const auto& allowed = preset.tools;
-    return std::find_if(allowed.begin(), allowed.end(), [](const std::string& name) {
-               return name == "*" || name == kFailureToolName;
-           }) != allowed.end();
+bool GrantsReportFailure(const agent::PresetToolContext& context) {
+    const auto grants = [](const std::vector<std::string>& allowed) {
+        return std::find_if(allowed.begin(), allowed.end(), [](const std::string& name) {
+                   return name == "*" || name == kFailureToolName;
+               }) != allowed.end();
+    };
+    // On the spawn path the builder runs before the subagent manager
+    // intersects the child's tools with the parent's, so context.preset.tools
+    // is still the child preset's own list. Under that intersection ("*" is
+    // identity on either side) a name survives exactly when both lists grant
+    // it, so checking both here gives the list the request will be built from.
+    return grants(context.preset.tools) &&
+           (context.parent == nullptr || grants(context.parent->tools));
 }
 
 }  // namespace minimal::node

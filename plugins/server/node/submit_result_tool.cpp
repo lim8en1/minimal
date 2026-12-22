@@ -11,23 +11,31 @@ namespace minimal::node {
 namespace {
 
 // What the model cannot infer: that prose is not the result (so it does not
-// answer in text and stop), and that a task the input does not support is a
-// FAILURE to report as one -- never a value invented or shaped to pass
-// validation. The failure exit is named only where the preset grants it.
+// answer in text and stop), and that a task its input does not support is
+// never met by a value invented or shaped to pass validation. "Input" names
+// only the task's input (a node's prompt is an input document); the call's
+// own payload is its "arguments". The schema decides which properties are
+// required -- a strict one requires all of them -- so the text says "validate",
+// not "match exactly". The exit for an unsupported task depends on what the
+// preset grants: report_failure where it does, otherwise the partial result
+// (the move the loop's final-round notice also names).
 constexpr const char* kBaseDescription =
-    "Submit the final result of this task. The task's result is ONLY what you pass "
-    "here; a text reply is not the result. The input must match the required schema "
-    "exactly. A valid submission ends the task -- call it once, when the result is "
-    "complete. An invalid one returns the schema violations to fix. Never invent a "
-    "value to satisfy the schema; an optional value the input lacks may be left out "
-    "where the schema allows.";
+    "Submit the final result of this task. Your arguments to this call are the result; "
+    "a text reply is not. They must validate against this tool's schema. A valid call "
+    "ends the task -- make it once, when the result is complete. An invalid call "
+    "submits nothing and returns the schema violations to fix. Never invent a value, "
+    "or shape one only to pass validation: a property the schema does not require may "
+    "be left out when the task's input lacks it.";
 
 constexpr const char* kFailureExit =
     " If the input does not support a valid result, call {tool:report_failure} with the "
     "reason instead.";
 
+constexpr const char* kPartialExit =
+    " If the input does not support a complete result, submit the part it does support.";
+
 std::string Description(const std::string& extra, bool failure_exit) {
-    std::string text = std::string(kBaseDescription) + (failure_exit ? kFailureExit : "");
+    std::string text = std::string(kBaseDescription) + (failure_exit ? kFailureExit : kPartialExit);
     return extra.empty() ? text : text + "\n\n" + extra;
 }
 
@@ -142,7 +150,7 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
     llm::ToolDefinition definition;
     definition.name = kSubmitToolName;
     definition.description =
-        Description(config.description, GrantsReportFailure(context.preset));
+        Description(config.description, GrantsReportFailure(context));
     definition.input_schema = *config.output_schema;
     // Constrained decoding where the provider can do it; submit_result's own
     // validation enforces the contract either way.

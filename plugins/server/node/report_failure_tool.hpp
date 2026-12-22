@@ -20,8 +20,11 @@ std::unique_ptr<tools::Tool> MakeReportFailureTool();
 // tool_config.node.output_schema. Empty name otherwise (withheld).
 llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext& context);
 
-// Whether the preset's resolved allowed list grants report_failure (`plugins:`
-// groups are already expanded into it): submit_result names it only then.
-bool GrantsReportFailure(const agent::AgentPreset& preset);
+// Whether the request built for this preset will carry report_failure: its
+// resolved allowed list grants it (`plugins:` groups are already expanded into
+// it) and, for a subagent, so does the parent's -- the child's list is
+// intersected with the parent's after resolve. submit_result names it only
+// then.
+bool GrantsReportFailure(const agent::PresetToolContext& context);
 
 }  // namespace minimal::node
