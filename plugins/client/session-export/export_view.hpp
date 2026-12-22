@@ -6,10 +6,10 @@
 // The modal reads the focused session whole on open (on the feed's worker:
 // the UI thread never blocks on the server), then offers a file path --
 // defaulting to a session-id-based name in the client's start directory --
-// two filters (thinking, tool calls), and where to start: the first message
-// or any compaction. Enter writes the file, also on the worker; the outcome
-// stays in the modal's pinned line, since a plugin has no seam for a tab
-// notice. Escape is the host's: it closes every plugin modal.
+// two filters (thinking, tool calls -- whole or one line each), and where to
+// start: the first message or any compaction. Enter writes the file, also on
+// the worker; the outcome stays in the modal's pinned line, since a plugin has
+// no seam for a tab notice. Escape is the host's: it closes every plugin modal.
 
 #include <atomic>
 #include <cstdint>
@@ -76,6 +76,7 @@ struct ExportForm {
     int path_cursor = 0;  // outlives the Input, which a transcript landing rebuilds
     bool thinking = false;
     bool tool_calls = true;
+    bool brief_tools = false;   // with tool_calls: one line per call (ToolCalls::kBrief)
     int start = 0;
     std::vector<StartPoint> starts;
     std::vector<std::string> start_labels;  // Radiobox borrows these

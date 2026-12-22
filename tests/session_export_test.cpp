@@ -2,11 +2,15 @@
 // renderer's filters and start points, the paged read back into one ascending
 // transcript, and where a typed path lands.
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <nlohmann/json.hpp>
 
 #include "export_method.hpp"
 #include "export_render.hpp"
@@ -89,7 +93,7 @@ TEST_CASE("session-export: thinking and tool calls follow their checkboxes",
     options.session_id = "abc";
 
     options.thinking = false;
-    options.tool_calls = true;
+    options.tools = ToolCalls::kFull;
     std::string doc = Render(transcript, options).document;
     CHECK(Contains(doc, "# Session abc"));
     CHECK(Contains(doc, "first answer"));
@@ -101,7 +105,7 @@ TEST_CASE("session-export: thinking and tool calls follow their checkboxes",
     CHECK(Contains(doc, "## Tool\n"));  // a tool-results-only turn is not the user's
 
     options.thinking = true;
-    options.tool_calls = false;
+    options.tools = ToolCalls::kNone;
     const Rendered filtered = Render(transcript, options);
     doc = filtered.document;
     CHECK(Contains(doc, "pondering first answer"));
@@ -180,12 +184,12 @@ public:
     int fail_on_call = -1;
 
     std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t> before,
-                                           int) override {
+                                           int limit) override {
         if (calls++ == fail_on_call) return std::nullopt;
         MessagePage page;
         for (auto it = whole.messages.rbegin(); it != whole.messages.rend(); ++it) {
             if (before && it->seq() >= *before) continue;
-            if (static_cast<int>(page.messages.size()) == page_size) {
+            if (static_cast<int>(page.messages.size()) == std::min(page_size, limit)) {
                 page.has_more = true;
                 break;
             }
@@ -273,15 +277,17 @@ TEST_CASE("session-export: the shell method's arguments, defaults and refusals",
     CHECK(defaults.session_id == "abc");
     CHECK_FALSE(defaults.plain_text);
     CHECK_FALSE(defaults.thinking);
-    CHECK(defaults.tool_calls);
+    CHECK(defaults.tools == ToolCalls::kFull);
+    CHECK_FALSE(defaults.last.has_value());
     CHECK_FALSE(defaults.from_compaction);
 
     const ExportRequest all = ParseExportRequest(
         R"({"session_id": "abc", "format": "text", "include_thinking": true,
-            "include_tools": false, "from_compaction": true})");
+            "tools": "none", "from_compaction": true, "last": 20})");
     CHECK(all.plain_text);
     CHECK(all.thinking);
-    CHECK_FALSE(all.tool_calls);
+    CHECK(all.tools == ToolCalls::kNone);
+    CHECK(all.last == std::optional<int>(20));
     CHECK(all.from_compaction);
     CHECK_FALSE(ParseExportRequest(R"({"session_id": "a", "format": "markdown"})").plain_text);
 
@@ -292,8 +298,18 @@ TEST_CASE("session-export: the shell method's arguments, defaults and refusals",
                       Catch::Matchers::ContainsSubstring("session_id"));
     CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "format": "md"})"),
                       Catch::Matchers::ContainsSubstring("\"markdown\" or \"text\""));
-    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "include_tools": "no"})"),
-                      Catch::Matchers::ContainsSubstring("include_tools"));
+    CHECK(ParseExportRequest(R"({"session_id": "a", "tools": "brief"})").tools ==
+          ToolCalls::kBrief);
+    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "tools": false})"),
+                      Catch::Matchers::ContainsSubstring("\"tools\""));
+    // A retired or misspelt option is named, not ignored.
+    CHECK_THROWS_WITH(ParseExportRequest(R"({"session_id": "a", "include_tools": false})"),
+                      Catch::Matchers::ContainsSubstring("no option \"include_tools\""));
+    for (const char* bad : {"0", "-3", "2.5", "\"10\"", "4294967296"}) {
+        CHECK_THROWS_WITH(
+            ParseExportRequest(std::string(R"({"session_id": "a", "last": )") + bad + "}"),
+            Catch::Matchers::ContainsSubstring("\"last\""));
+    }
 }
 
 TEST_CASE("session-export: from_compaction starts at the latest compaction, or the start",
@@ -335,4 +351,204 @@ TEST_CASE("session-export: the shell method prints the document the modal would 
     api.fail_on_call = api.calls;   // the next read fails
     CHECK_THROWS_WITH(method.Call(R"({"session_id": "abc"})"),
                       Catch::Matchers::ContainsSubstring("could not read session abc"));
+}
+
+namespace {
+
+// A result carrying what the server stamps on it: a summary and a display.
+v1::StoredMessage ToolResultWith(std::int64_t seq, const std::string& use_id,
+                                 const nlohmann::json& display, bool is_error = false) {
+    v1::StoredMessage stored;
+    stored.set_seq(seq);
+    stored.mutable_message()->set_role(v1::ROLE_USER);
+    auto* result = stored.mutable_message()->add_content()->mutable_tool_result();
+    result->set_tool_use_id(use_id);
+    result->set_is_error(is_error);
+    result->set_summary("the summary");
+    if (!display.is_null()) result->set_display_json(display.dump());
+    result->add_content()->mutable_text()->set_text("RESULT BODY");
+    return stored;
+}
+
+// An assistant turn making the calls `uses` (id, tool name), in order.
+v1::StoredMessage Calls(std::int64_t seq,
+                        const std::vector<std::pair<std::string, std::string>>& uses) {
+    v1::StoredMessage stored;
+    stored.set_seq(seq);
+    auto* message = stored.mutable_message();
+    message->set_role(v1::ROLE_ASSISTANT);
+    message->add_content()->mutable_text()->set_text("working on it");
+    for (const auto& [id, name] : uses) {
+        // A filtered-out thinking block between calls must not split their block.
+        message->add_content()->mutable_thinking()->set_text("hmm");
+        auto* use = message->add_content()->mutable_tool_use();
+        use->set_id(id);
+        use->set_name(name);
+        (*use->mutable_input()->mutable_fields())["path"].set_string_value("in/" + id);
+    }
+    return stored;
+}
+
+}  // namespace
+
+TEST_CASE("session-export: brief tool calls read like the chat's collapsed rows",
+          "[session_export]") {
+    const nlohmann::json diff = {
+        {"kind", "diff"},
+        {"path", "src/a.cpp"},
+        {"hunks", {{{"old_start", 1}, {"old_count", 2}, {"new_start", 1}, {"new_count", 3},
+                    {"lines", {{{"op", " "}, {"text", "x"}}, {{"op", "-"}, {"text", "y"}},
+                               {{"op", "+"}, {"text", "z"}}, {{"op", "+"}, {"text", "w"}}}}}}}};
+    const nlohmann::json process = {{"kind", "process"}, {"command", "make *test*\nsecond line"},
+                                    {"exit_code", 2}, {"duration_ms", 16}};
+    const nlohmann::json file = {{"kind", "file"},     {"path", "b.md"},
+                                 {"start_line", 1},    {"end_line", 40},
+                                 {"total_lines", 200}, {"lines", nlohmann::json::array()}};
+    Transcript transcript;
+    transcript.messages = {
+        Calls(0, {{"e", "edit"}, {"b", "bash"}, {"r", "read"}, {"m", "mystery"}, {"p", "pending"}}),
+        ToolResultWith(1, "e", diff), ToolResultWith(2, "b", process, /*is_error=*/true),
+        ToolResultWith(3, "r", file), ToolResultWith(4, "m", nullptr),
+        UserText(5, "thanks")};
+    ExportOptions options;
+    options.session_id = "abc";
+    options.tools = ToolCalls::kBrief;
+    options.plain_text = true;
+
+    const Rendered rendered = Render(transcript, options);
+    const std::string& doc = rendered.document;
+    INFO(doc);
+    CHECK(Contains(doc, "working on it\n\n"
+                        "✓ edit src/a.cpp  +2 -1\n"
+                        "✗ bash $ make *test* … +1 line  exit 2  16ms\n"
+                        "✓ read b.md  lines 1–40 of 200\n"
+                        "✓ mystery the summary\n"           // no display: the call's summary
+                        "○ pending {\"path\":\"in/p\"}\n"));  // no result yet: the input
+    CHECK_FALSE(Contains(doc, "RESULT BODY"));
+    CHECK_FALSE(Contains(doc, "second line"));   // a command's first line, as the chat shows it
+    // The result-only turns said everything at the calls: gone.
+    CHECK(rendered.messages == 2);
+    CHECK_FALSE(Contains(doc, "=== Tool"));
+
+    // Markdown: the run of lines is one fence, so the `*` stays literal.
+    options.plain_text = false;
+    CHECK(Contains(Render(transcript, options).document,
+                   "```\n✓ edit src/a.cpp  +2 -1\n"
+                   "✗ bash $ make *test* … +1 line  exit 2  16ms\n"));
+}
+
+TEST_CASE("session-export: a brief result whose call was cut off stands on its own",
+          "[session_export]") {
+    Transcript transcript;
+    transcript.messages = {Calls(0, {{"b", "bash"}}),
+                           ToolResultWith(1, "b", {{"kind", "process"},
+                                                   {"command", "ls"},
+                                                   {"exit_code", 0}})};
+    ExportOptions options;
+    options.tools = ToolCalls::kBrief;
+    options.plain_text = true;
+
+    // The read began at the result: no call to name it.
+    Transcript tail;
+    tail.messages = {transcript.messages[1]};
+    CHECK(Contains(Render(tail, options).document, "=== Tool ===\n\n✓ tool $ ls\n"));
+
+    // A compaction start between them: the call is known, just not shown.
+    transcript.compactions = {Compaction(1, 0, "folded")};
+    options.compaction = 0;
+    CHECK(Contains(Render(transcript, options).document, "\n✓ bash $ ls\n"));
+}
+
+TEST_CASE("session-export: last reads only the newest messages", "[session_export]") {
+    PagedApi api;
+    api.whole = Sample();
+    api.page_size = 4;   // the server would give more; the read asks for only 3
+    const auto transcript = FetchTranscript(api, "abc", 3);
+    REQUIRE(transcript.has_value());
+    CHECK(api.calls == 1);
+    REQUIRE(transcript->messages.size() == 3);
+    CHECK(transcript->messages.front().seq() == 3);
+    CHECK(transcript->earlier_omitted);
+
+    ExportOptions options;
+    options.session_id = "abc";
+    options.plain_text = true;
+    const Rendered tail = Render(*transcript, options);
+    const std::string& doc = tail.document;
+    CHECK(tail.messages == 3);
+    CHECK(doc.starts_with("Session abc (the last 3 messages; earlier ones not read)\n"));
+    CHECK_FALSE(Contains(doc, "first question"));
+    CHECK(Contains(doc, "second question"));
+
+    // Asking for more than there is reads it all, and says nothing is missing.
+    api.calls = 0;
+    const auto whole = FetchTranscript(api, "abc", 50);
+    REQUIRE(whole.has_value());
+    CHECK(whole->messages.size() == 6);
+    CHECK_FALSE(whole->earlier_omitted);
+    CHECK(Render(*whole, options).document.starts_with("Session abc\n"));
+
+    // Below 1 reads nothing: the server would take a 0 limit as a full page.
+    api.calls = 0;
+    const auto none = FetchTranscript(api, "abc", 0);
+    REQUIRE(none.has_value());
+    CHECK(api.calls == 0);
+    CHECK(none->messages.empty());
+
+    // A tail that begins at a tool result, read through the bound: brief
+    // mode gives it its own line rather than dropping it.
+    const auto cut = FetchTranscript(api, "abc", 1);
+    REQUIRE(cut.has_value());
+    options.tools = ToolCalls::kBrief;
+    CHECK(Contains(Render(*cut, options).document, "=== Tool ===\n\n✓ tool"));
+    options.tools = ToolCalls::kFull;
+
+    // Through the method: the argument reaches the read.
+    ExportMethod method(&api);
+    CHECK(Contains(method.Call(R"({"session_id": "abc", "last": 2, "format": "text"})"),
+                   "(the last 2 messages"));
+}
+
+TEST_CASE("session-export: brief lines survive odd results", "[session_export]") {
+    // Wrong-typed fields fall back to the summary instead of throwing.
+    const nlohmann::json bad_diff = {{"kind", "diff"}, {"path", "a"}, {"created", 1},
+                                     {"hunks", {{{"lines", {{{"op", 7}}, "not an object"}}}}}};
+    const nlohmann::json bad_process = {{"kind", "process"}, {"command", "ls"},
+                                        {"cancelled", "yes"}, {"exit_code", "0"}};
+    Transcript transcript;
+    transcript.messages = {Calls(0, {{"d", "edit"}, {"p", "bash"}, {"f", "bash"}}),
+                           ToolResultWith(1, "d", bad_diff), ToolResultWith(2, "p", bad_process),
+                           ToolResultWith(3, "f", nullptr, /*is_error=*/true)};
+    ExportOptions options;
+    options.tools = ToolCalls::kBrief;
+    options.plain_text = true;
+    std::string doc;
+    REQUIRE_NOTHROW(doc = Render(transcript, options).document);
+    INFO(doc);
+    CHECK(Contains(doc, "✓ edit a  +0 -0\n"));   // the lines it could not read, not counted
+    CHECK(Contains(doc, "✓ bash $ ls  exit ?\n"));
+    CHECK(Contains(doc, "✗ bash the summary\n"));   // failed, no display: the summary
+
+    // A pending call with no input: the name alone.
+    Transcript bare;
+    v1::StoredMessage call;
+    call.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    auto* use = call.mutable_message()->add_content()->mutable_tool_use();
+    use->set_id("x");
+    use->set_name("wait");
+    bare.messages = {call};
+    CHECK(Contains(Render(bare, options).document, "\n○ wait\n"));
+}
+
+TEST_CASE("session-export: brief mode keeps a subagent's report whole", "[session_export]") {
+    Transcript transcript;
+    transcript.messages = {Calls(0, {{"s", "spawn_subagent"}}),
+                           ToolResultWith(1, "s", nullptr), UserText(2, "next")};
+    ExportOptions options;
+    options.tools = ToolCalls::kBrief;
+    options.plain_text = true;
+    const std::string doc = Render(transcript, options).document;
+    INFO(doc);
+    CHECK(Contains(doc, "✓ spawn_subagent the summary\n"));
+    CHECK(Contains(doc, "RESULT BODY"));   // the report, as the chat's system row shows it
 }

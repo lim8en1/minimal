@@ -12,7 +12,12 @@
     second Enter.
   - **Export thinking** (off by default) and **export tool calls** (on by
     default). Turning tool calls off also drops their results, and a turn that
-    had nothing else in it disappears with them.
+    had nothing else in it disappears with them. **One line per call** (off by
+    default; shown while tool calls are on) writes each call as the chat's
+    collapsed row reads -- `✓ bash $ make test  4.2s`, `✓ edit src/a.cpp  +2
+    -1`, `✗` for a failed one, `○` for one with no result yet -- instead of its
+    input and output. The line stands at the call, so a turn of tool results
+    alone disappears; a subagent's report is kept whole.
   - **Start from:** the first message, or any compaction. The compaction row
     shows its time, whether it was `auto` or `manual`, how many messages it
     folded, and the start of its summary. Starting there writes that summary,
@@ -26,6 +31,8 @@
 
 ```sh
 minimal plugin call session-export export '{"session_id": "…"}' > session.md
+minimal plugin call session-export export \
+  '{"session_id": "…", "format": "text", "tools": "brief", "last": 50}' | grep '✗'
 ```
 
 The same document, printed: the redirect is the file. The arguments:
@@ -35,10 +42,11 @@ The same document, printed: the redirect is the file. The arguments:
 | `session_id` | required | the session to export |
 | `format` | `"markdown"` | or `"text"`: the same layout, no markdown |
 | `include_thinking` | `false` | the modal's **export thinking** |
-| `include_tools` | `true` | the modal's **export tool calls** |
-| `from_compaction` | `false` | `true` starts at the latest compaction: its summary, then what followed. A session with none exports from the start |
+| `tools` | `"full"` | `"brief"`: one line per call (the modal's **one line per call**); `"none"`: no tool calls or results |
+| `from_compaction` | `false` | `true` starts at the latest compaction: its summary, then what followed. A session with none exports from the start. With `last`, only a compaction among the messages read counts: an older one leaves the export starting at the first message read |
+| `last` | all | only the newest N messages, and only those are read from the server: a session's tail costs the tail, not the session. A tool result is a message of its own. The title line says when earlier messages were left out |
 
-A missing or wrong argument, or a session the server cannot read, is refused
+A missing, wrong or unknown argument, or a session the server cannot read, is refused
 with the reason on stderr and exit 1. The call runs in the `minimal` process
 (a client plugin's method; docs/PLUGINS.md, "Calling a plugin from a shell"),
 over the server it starts if none runs.
