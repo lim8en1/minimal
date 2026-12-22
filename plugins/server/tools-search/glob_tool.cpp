@@ -40,9 +40,11 @@ public:
             "directories are listed too, ending in `/`. Returns one path per line, newest first "
             "by modification time (for a directory: when an entry in it was last added or "
             "removed), capped at head_limit with a footer stating the total when more exist. "
-            "Paths are relative to the project root, not to `path`; absolute when `path` is "
-            "outside the project. Gitignored paths, symlinks and .git/.hg are skipped and not "
-            "counted.";
+            "Paths are relative to the project root, not to `path`; absolute (canonical) when "
+            "`path` is outside the project. Gitignored paths, symlinks and .git/.hg are skipped "
+            "and not counted, unless `path` names a gitignored or .git/.hg directory itself. "
+            "Other skips (unreadable entries, walk caps, permission rules) and an early stop "
+            "are reported in the result.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -275,6 +277,13 @@ public:
         }
         if (withheld > 0) {
             notes.push_back(std::to_string(withheld) + " path(s) withheld by permission rules");
+        }
+        // An unreadable directory hides everything below it: without this
+        // note "No files found" (or a total) reads as covering a tree part
+        // of which was never listed.
+        if (stats.skipped_errors > 0) {
+            notes.push_back(std::to_string(stats.skipped_errors) +
+                            " file(s)/director(ies) could not be read and were skipped");
         }
 
         if (kept.empty()) {

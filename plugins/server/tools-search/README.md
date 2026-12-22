@@ -11,7 +11,8 @@ point of the harness.
   cannot wedge the session worker), `glob` (full tree listing, bounded the same
   way).
 - **Paths are project-root-relative** whatever the `path` argument searched
-  (absolute when `path` is outside the project): read/write/edit resolve
+  (absolute and canonical when `path` is outside the project, so the spelling
+  can differ from the `path` given): read/write/edit resolve
   against the project root, so a returned path is a literal tool argument
   rather than one the model must re-anchor. The walker
   itself keeps matching gitignore rules and glob patterns against
@@ -23,6 +24,8 @@ point of the harness.
   names a subdirectory: an ancestor's rules keep their anchoring (a root
   `/build` does not ignore `src/build`). A `path` that is itself inside an
   ignored directory is searched as asked; its own `.gitignore` still applies.
+  `.git`/`.hg` are skipped below the search root, so a `path` naming one is
+  searched as asked too.
 - Permission path rules apply to every file a walk reaches, not only to the
   `path` argument (core supplies `ToolContext::path_permitted`). A file the
   rules deny, or would ask about, is withheld and counted in the footer; the
@@ -30,9 +33,12 @@ point of the harness.
   for `grep.max_file_bytes` are skipped whole, never searched as a truncated
   prefix.
 - `glob` walks the whole tree (within its timeout) and returns the newest
-  matches (files and directories alike, by their own mtime) with an exact
-  total; `glob.max_results` caps the rows returned, not
-  the walk. `glob` has no offset: past the cap, the footer tells the model to
+  matches (files and directories alike, by their own mtime) with the total
+  match count; `glob.max_results` caps the rows returned, not
+  the walk. A walk that timed out or was cancelled reports the total as
+  "at least" and its newest are the newest of what it saw; entries it could
+  not read, skipped by a walk cap, or withheld by permission rules are
+  counted in their own notes. `glob` has no offset: past the cap, the footer tells the model to
   narrow the pattern or path instead. A literal pattern (no metacharacters)
   descends only the directories on the way to the path it names, under the
   same ignore, `.git`/`.hg`, symlink and permission rules as any other walk.
