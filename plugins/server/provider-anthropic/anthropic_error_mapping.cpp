@@ -16,8 +16,9 @@ namespace {
 // Anthropic's error body is always {"type":"error","error":{"type":...,
 // "message":...}}. The inner `error.type` is a closed, documented set, so
 // classifying by it is more precise than guessing from the HTTP status --
-// unlike provider-openai, which has to string-sniff an SSE error's message
-// text because OpenAI-shaped gateways don't standardize an error-type field.
+// unlike provider-openai, whose OpenAI-shaped gateways each spell their
+// error type/code their own way (it reads the spellings it knows and falls
+// back to the status, or to sniffing an SSE error's message text).
 struct ParsedError {
     bool ok = false;
     std::string type;
