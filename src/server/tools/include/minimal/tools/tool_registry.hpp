@@ -199,6 +199,40 @@ public:
     // a preset definition builder's tool name -- is written against.
     std::string OriginalNameFor(std::string_view surface_name) const;
 
+    // --- Tool references (tool_references.hpp) -------------------------------
+    //
+    // A reference names a tool by the name it DECLARED (optionally qualified
+    // by its plugin); these render it as the surface name the model calls.
+    // An unqualified name means the declaring tool's own plugin's tool first,
+    // else the one live tool declaring it; none or several render the plain
+    // name. Only registered, attributed tools are referable: group (MCP)
+    // tools have no declared name apart from their surface.
+
+    // `text` as written by the tool the model calls `declaring_surface`.
+    std::string ResolveToolReferences(std::string_view text,
+                                      std::string_view declaring_surface) const;
+
+    // Each definition's description and every "description" string inside
+    // its input_schema, each as written by the definition's own tool.
+    // OfferedToolDefinitions runs every definition a request offers through
+    // this -- static and preset-scoped alike -- after the override lookup,
+    // so a preset builder writes references exactly like a static spec.
+    void ResolveToolReferences(std::vector<llm::ToolDefinition>& definitions) const;
+
+    // A reference in a live tool's definition that renders as a plain name.
+    // `claimants` are the plugins declaring the name when several do (an
+    // alias resolved the collision, and the reference names neither plugin);
+    // empty when no live tool declares it -- often a companion plugin that is
+    // simply not loaded, which the description's wording already allows for.
+    struct UnresolvedToolReference {
+        std::string tool;       // surface name of the tool whose text holds it
+        std::string reference;  // as written, e.g. "{tool:bash}"
+        std::vector<std::string> claimants;
+    };
+    // For the startup log, once every tool has registered. Static definitions
+    // only: a preset-scoped one is built per preset and resolves the same way.
+    std::vector<UnresolvedToolReference> UnresolvedToolReferences() const;
+
     // Registers or replaces the tool set of one GROUP -- a name prefix inside
     // a reserved namespace ("mcp__<server>__") -- atomically from the
     // readers' point of view: after this returns, Find/DefinitionsForGroups
@@ -235,6 +269,14 @@ private:
     };
     const ReservedNamespace* ReservedNamespaceOfUnlocked(std::string_view name) const;
 
+    // One live attributed tool, as a reference can name it.
+    struct DeclaredName {
+        std::string plugin;   // empty for core
+        std::string name;     // as declared
+        std::string surface;  // as the model calls it
+    };
+    std::vector<DeclaredName> DeclaredNamesUnlocked() const;
+
     struct Pending {
         Attribution attr;  // the attribution entry this object belongs to
         std::shared_ptr<Tool> tool;
@@ -253,6 +295,10 @@ private:
     std::unordered_map<std::string, std::string> permission_keys_;
     // Surface name -> declared name, one entry per tool ApplyAliases renamed.
     std::unordered_map<std::string, std::string> original_names_;
+    // The same renames keyed by the renamed object (an owners_ entry): which
+    // attribution a surface belongs to, exact even when two plugins declared
+    // the name (DeclaredNamesUnlocked).
+    std::unordered_map<const Tool*, std::string> alias_surfaces_;
     // Tool name -> the group that published it. The authority for
     // ReplaceGroupTools retirement and DefinitionsForGroups: parsed names are
     // ambiguous ("a_" vs "a" + "_x" tool), prefixes wipe superset groups, but

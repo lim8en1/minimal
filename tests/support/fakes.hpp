@@ -277,7 +277,11 @@ public:
             calls.push_back(input);
         }
         if (ctx.emit_output) ctx.emit_output(result_text_);
-        return tools::ToolResult{is_error_, result_text_, display_, turn_result_, turn_failure_};
+        // A tool opts its own text into reference resolution; the fake opts
+        // in its whole result when a test asks it to.
+        std::string text =
+            resolve_references_ ? ctx.ResolveToolReferences(result_text_) : result_text_;
+        return tools::ToolResult{is_error_, std::move(text), display_, turn_result_, turn_failure_};
     }
 
     bool path_confinement_supported() const override { return path_key_.has_value(); }
@@ -318,6 +322,11 @@ public:
     }
 
     void set_path_key(std::string key) { path_key_ = std::move(key); }
+    void set_description(std::string text) { spec_.definition.description = std::move(text); }
+    void set_input_schema(nlohmann::json schema) {
+        spec_.definition.input_schema = std::move(schema);
+    }
+    void set_resolve_references(bool value) { resolve_references_ = value; }
     void set_is_error(bool value) { is_error_ = value; }
     void set_display(nlohmann::json display) { display_ = std::move(display); }
     void set_turn_result(nlohmann::json value) { turn_result_ = std::move(value); }
@@ -336,6 +345,7 @@ private:
     std::optional<std::vector<std::string>> stages_;
     std::optional<tools::PermissionDisclosure> disclosure_;
     bool is_error_ = false;
+    bool resolve_references_ = false;
     nlohmann::json display_ = nullptr;
     std::optional<nlohmann::json> turn_result_;
     std::optional<std::string> turn_failure_;

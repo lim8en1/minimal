@@ -1,11 +1,14 @@
 #include "minimal/tools/tool_registry.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <set>
+#include <tuple>
 #include <utility>
 
 #include "minimal/common/logger.hpp"
 #include "minimal/tools/aliased_tool.hpp"
+#include "minimal/tools/tool_references.hpp"
 
 namespace minimal::tools {
 
@@ -200,6 +203,7 @@ void ToolRegistry::ApplyAliases(const std::map<std::string, std::string>& aliase
             shadowed_.push_back(Pending{attr, std::move(detached)});
             continue;
         }
+        alias_surfaces_.emplace(owner, alias->second);
         tools_.emplace(alias->second, std::make_unique<AliasedTool>(std::move(detached), alias->second));
         original_names_.emplace(alias->second, attr.tool_name);
     }
@@ -354,6 +358,164 @@ std::string ToolRegistry::OriginalNameFor(std::string_view surface_name) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     const auto it = original_names_.find(std::string(surface_name));
     return it == original_names_.end() ? std::string(surface_name) : it->second;
+}
+
+std::vector<ToolRegistry::DeclaredName> ToolRegistry::DeclaredNamesUnlocked() const {
+    std::vector<DeclaredName> out;
+    out.reserve(attributions_.size());
+    for (std::size_t i = 0; i < attributions_.size(); ++i) {
+        const auto& attr = attributions_[i];
+        const Tool* owner = owners_[i];
+        if (const auto alias = alias_surfaces_.find(owner); alias != alias_surfaces_.end()) {
+            out.push_back({attr.plugin_name, attr.tool_name, alias->second});
+        } else if (const auto it = tools_.find(attr.tool_name);
+                   it != tools_.end() && it->second.get() == owner) {
+            out.push_back({attr.plugin_name, attr.tool_name, attr.tool_name});
+        }
+        // Otherwise shadowed: a fatal collision upstream, never served.
+    }
+    return out;
+}
+
+namespace {
+
+struct ReferenceTarget {
+    std::string surface;                 // empty: unresolved
+    std::vector<std::string> claimants;  // unresolved, several declare it
+};
+
+template <typename Names>
+ReferenceTarget ResolveReference(const Names& names,
+                                 const std::optional<std::string>& declaring_plugin,
+                                 std::string_view plugin, std::string_view name) {
+    ReferenceTarget target;
+    if (!plugin.empty()) {
+        for (const auto& declared : names) {
+            if (declared.plugin == plugin && declared.name == name) {
+                target.surface = declared.surface;
+                break;
+            }
+        }
+        return target;
+    }
+    // The declaring tool's own plugin first: a plugin naming its own sibling
+    // means that sibling, whatever else declares the name.
+    if (declaring_plugin) {
+        for (const auto& declared : names) {
+            if (declared.plugin == *declaring_plugin && declared.name == name) {
+                target.surface = declared.surface;
+                return target;
+            }
+        }
+    }
+    std::vector<const typename Names::value_type*> matches;
+    for (const auto& declared : names) {
+        if (declared.name == name) matches.push_back(&declared);
+    }
+    if (matches.size() == 1) {
+        target.surface = matches.front()->surface;
+    } else if (matches.size() > 1) {
+        // Two plugins declare it and an alias let both live: which one the
+        // author meant depends on who wrote the text, which only a qualified
+        // reference says.
+        for (const auto* declared : matches) target.claimants.push_back(declared->plugin);
+    }
+    return target;
+}
+
+template <typename Names>
+std::optional<std::string> PluginOfSurface(const Names& names, std::string_view surface) {
+    for (const auto& declared : names) {
+        if (declared.surface == surface) return declared.plugin;
+    }
+    return std::nullopt;  // a group tool, or no tool at all
+}
+
+// `text` with every reference rendered: the surface name of the tool it names,
+// else the plain declared name.
+template <typename Names>
+std::string RenderReferences(std::string_view text, const Names& names,
+                             const std::optional<std::string>& declaring_plugin) {
+    if (text.find(kToolReferenceOpen) == std::string_view::npos) return std::string(text);
+    return RewriteToolReferences(text, [&](std::string_view plugin, std::string_view name) {
+        auto target = ResolveReference(names, declaring_plugin, plugin, name);
+        return target.surface.empty() ? std::string(name) : std::move(target.surface);
+    });
+}
+
+// The descriptions a definition carries: its own, and each "description"
+// string at any depth of its input_schema (a property's, a nested item's).
+void RewriteSchemaDescriptions(nlohmann::json& node,
+                               const std::function<std::string(std::string_view)>& rewrite) {
+    if (node.is_object()) {
+        for (auto it = node.begin(); it != node.end(); ++it) {
+            if (it.key() == "description" && it->is_string()) {
+                *it = rewrite(it->get_ref<const std::string&>());
+            } else {
+                RewriteSchemaDescriptions(*it, rewrite);
+            }
+        }
+    } else if (node.is_array()) {
+        for (auto& element : node) RewriteSchemaDescriptions(element, rewrite);
+    }
+}
+
+void RewriteDefinition(llm::ToolDefinition& definition,
+                       const std::function<std::string(std::string_view)>& rewrite) {
+    definition.description = rewrite(definition.description);
+    RewriteSchemaDescriptions(definition.input_schema, rewrite);
+}
+
+}  // namespace
+
+std::string ToolRegistry::ResolveToolReferences(std::string_view text,
+                                                std::string_view declaring_surface) const {
+    if (text.find(kToolReferenceOpen) == std::string_view::npos) return std::string(text);
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto names = DeclaredNamesUnlocked();
+    return RenderReferences(text, names, PluginOfSurface(names, declaring_surface));
+}
+
+void ToolRegistry::ResolveToolReferences(std::vector<llm::ToolDefinition>& definitions) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto names = DeclaredNamesUnlocked();
+    for (auto& definition : definitions) {
+        const auto declaring_plugin = PluginOfSurface(names, definition.name);
+        RewriteDefinition(definition, [&](std::string_view text) {
+            return RenderReferences(text, names, declaring_plugin);
+        });
+    }
+}
+
+std::vector<ToolRegistry::UnresolvedToolReference> ToolRegistry::UnresolvedToolReferences() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    const auto names = DeclaredNamesUnlocked();
+    std::vector<UnresolvedToolReference> out;
+    std::set<std::pair<std::string, std::string>> seen;  // {tool, reference}
+    for (const auto& declared : names) {
+        const auto it = tools_.find(declared.surface);
+        if (it == tools_.end()) continue;
+        llm::ToolDefinition definition = it->second->spec().definition;
+        RewriteDefinition(definition, [&](std::string_view text) {
+            return RewriteToolReferences(text, [&](std::string_view plugin, std::string_view name) {
+                const auto target = ResolveReference(
+                    names, std::optional<std::string>(declared.plugin), plugin, name);
+                if (target.surface.empty()) {
+                    std::string written = std::string(kToolReferenceOpen) +
+                                          (plugin.empty() ? "" : std::string(plugin) + ".") +
+                                          std::string(name) + "}";
+                    if (seen.emplace(declared.surface, written).second) {
+                        out.push_back({declared.surface, std::move(written), target.claimants});
+                    }
+                }
+                return std::string(name);
+            });
+        });
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.tool, a.reference) < std::tie(b.tool, b.reference);
+    });
+    return out;
 }
 
 void ToolRegistry::ReplaceGroupTools(const std::string& group,

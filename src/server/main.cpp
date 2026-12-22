@@ -946,6 +946,26 @@ static int RunServer(int argc, char** argv) {
                     const minimal::tools::ToolContext& ctx) {
             return subagents->Spawn(request, ctx);
         }));
+    // Every tool is registered by now. A reference that renders as a plain
+    // name is logged once: several declarers is worth a warning (only a
+    // qualified reference picks one); none is usually a companion plugin
+    // that is not loaded, which the description's wording already allows.
+    for (const auto& unresolved : tools.UnresolvedToolReferences()) {
+        if (unresolved.claimants.empty()) {
+            minimal::common::DefaultLogger().info(
+                "tool '{}': {} names no loaded tool; it reads as the plain name",
+                unresolved.tool, unresolved.reference);
+            continue;
+        }
+        std::string claimants;
+        for (const auto& plugin : unresolved.claimants) {
+            claimants += (claimants.empty() ? "" : ", ") + (plugin.empty() ? "core" : plugin);
+        }
+        minimal::common::DefaultLogger().warn(
+            "tool '{}': {} is declared by {} -- it reads as the plain name; a qualified "
+            "{{tool:<plugin>.<name>}} would pick one",
+            unresolved.tool, unresolved.reference, claimants);
+    }
 
     minimal::rpc::SessionServiceImpl::Options service_options;
     service_options.project_commands = &project_commands;

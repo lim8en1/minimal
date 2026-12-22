@@ -45,22 +45,18 @@ std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& prese
             def = it->second;
             if (!def.name.empty()) def.name = std::move(surface);  // empty: withheld, below
         }
-        // Descriptions are free text written against original names -- bash's
-        // names wait_tasks, python_exec's names python_output -- and are not
-        // rewritten: "read" or "message" is also an English word. The renamed
-        // tool says once what it used to be called instead. Not when another
-        // tool still answers to that name (an alias that resolved a
-        // collision): there the sentence would point the model away from a
-        // live tool.
-        if (!def.name.empty() && original != def.name && registry.Find(original) == nullptr) {
-            def.description += "\n\nTool descriptions may call this tool `" + original +
-                               "`; call it as `" + def.name + "`.";
-        }
     }
     // A builder that withholds its tool from this preset answers an
     // EMPTY-named definition (the skill tool with no skill allowed): the tool
     // would only ever return errors, so the preset does not offer it.
     std::erase_if(out, [](const llm::ToolDefinition& def) { return def.name.empty(); });
+    // Descriptions name other tools -- and themselves -- by {tool:<name>}
+    // references to the name each DECLARED; rendered here, the one point
+    // every offered definition passes, under the surface names the model
+    // calls. After the override so a preset-scoped definition renders like a
+    // static one, and from the surface name each definition now carries, so
+    // an unqualified reference prefers the declaring tool's own plugin.
+    registry.ResolveToolReferences(out);
     return out;
 }
 

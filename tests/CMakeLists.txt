@@ -123,6 +123,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     tools_bash_test.cpp
     tool_pool_test.cpp
     tool_registry_test.cpp
+    tool_references_test.cpp
     skill_registry_test.cpp
     project_dirs_test.cpp
     project_context_test.cpp

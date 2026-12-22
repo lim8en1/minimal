@@ -432,6 +432,36 @@ The pattern ("per-preset tool config"):
    merges per-key, preset wins). Bundled example: `tools-python` keys the
    declared package contract under `python`.
 
+**Naming a tool in text** — an operator alias can rename any tool, so a
+description never names a tool bare. It writes a reference to the name the
+tool *declares*, and core renders it as the name the model calls
+(`minimal/tools/tool_references.hpp`):
+
+```cpp
+"Do not poll: call {tool:wait_tasks}, or end your turn."   // any plugin's wait_tasks
+"Run it with {tool:tools-bash.bash}."                      // that plugin's bash
+```
+
+- An unqualified `{tool:<name>}` means the declaring tool's own plugin's
+  `<name>` first, else the one live tool declaring it. `{tool:<plugin>.<name>}`
+  names one plugin's tool -- the qualification `plugins.json` `aliases` keys
+  use -- for a name another plugin may also declare.
+- Rendered in the tool's description and every `description` string in its
+  `input_schema`, preset-scoped definitions included (a definition builder
+  writes references exactly like a static spec), whenever a request is built.
+- A reference to no live tool, or to a name several plugins declare (an
+  alias resolved the collision), reads as the plain `<name>` and is logged
+  once at startup. Word a mention of a tool from another plugin for its
+  absence: "if {tool:wait_tasks} is among your tools".
+- Result text is opt-in, per string: `ctx.ResolveToolReferences(text)` on the
+  `ToolContext` resolves the same way (an acknowledgment, a next-step hint).
+  Never pass it content the tool did not write -- a file read or a command's
+  output may contain the syntax as data. With no executor behind the context
+  (a test calling `execute()` directly) references read as their plain names.
+- English words stay words: "read the file" is prose, "use {tool:read}" is a
+  tool. MCP tool descriptions are the remote server's text and are sent as
+  written.
+
 **Client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`),
 every one optional for a plugin to define. Additive: views, start views,
 client-side /-commands (run in the TUI, no server round trip; the client's
@@ -624,12 +654,15 @@ Aliases live in the `"aliases"` map of `plugins.json` (client: the same map in
 - **Permission keys are never aliased.** A preset's `tools:` entries,
   every permission slice, and Ask-disclosures always use the *original* name,
   no matter what surface name the model sees.
-- **Descriptions are not rewritten.** Tool descriptions are free text that
-  may name the original (bash's names `wait_tasks`). A renamed tool's
-  description gains one sentence naming its original name -- unless another
-  tool still answers to that name. A preset-scoped definition (the skill
-  listing, `submit_result`'s schema, the spawn preset list) follows its tool
-  to the alias.
+- **Descriptions follow the alias.** A description names tools by
+  `{tool:<name>}` references to their declared names (see "Naming a tool in
+  text" above), which render as surface names: after
+  `"tasks.wait_tasks": "wait"`, bash's description says `wait`. Where an
+  alias resolved a collision, a reference from the renamed tool's own plugin
+  means its own tool, a qualified one names its plugin's, and a bare one from
+  a third plugin reads as the plain name (logged at startup). A preset-scoped
+  definition (the skill listing, `submit_result`'s schema, the spawn preset
+  list) follows its tool to the alias.
 - Dangling alias keys (matching nothing) produce startup warnings.
 - **No aliases exist for models** (always `<provider>/<model>`) or agent
   presets (always the `agents/<name>.md` file stem).

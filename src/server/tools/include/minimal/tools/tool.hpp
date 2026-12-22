@@ -18,6 +18,7 @@
 #include "minimal/tools/background_task_event.hpp"
 #include "minimal/tools/cancel_token.hpp"
 #include "minimal/tools/permission.hpp"
+#include "minimal/tools/tool_references.hpp"
 
 namespace minimal::tools {
 
@@ -176,6 +177,19 @@ struct ToolContext {
     // below a canonical root). Set by ToolExecutor::Execute for the duration
     // of execute(); null = no per-path rules apply, everything is permitted.
     std::function<bool(const std::filesystem::path& absolute)> path_permitted;
+
+    // Renders the {tool:<name>} references (tool_references.hpp) in text
+    // this call writes for the model -- an acknowledgment, a next-step hint --
+    // under the names the model calls those tools by, resolved from THIS
+    // tool's plugin like its description. Opt-in per string, never applied
+    // to a whole result: a file read or a command's output may contain the
+    // syntax as content. Set by ToolExecutor before execute(); null (a test
+    // driving execute() directly), references render as their plain names.
+    std::function<std::string(std::string_view)> resolve_tool_references;
+    std::string ResolveToolReferences(std::string_view text) const {
+        return resolve_tool_references ? resolve_tool_references(text)
+                                       : PlainToolReferences(text);
+    }
 
     // Per-invocation audit logging (bash logs command, resolved argv or
     // rejection reason, exit code, duration). One process-wide instance for now.
