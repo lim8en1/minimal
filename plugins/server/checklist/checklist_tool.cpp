@@ -81,10 +81,11 @@ public:
             "list up front with op=set, then mark items in_progress before starting and "
             "completed as soon as each finishes. Never mark completed what was not done: if an "
             "item is dropped or blocked, rewrite its text to say so (e.g. 'BLOCKED: needs API "
-            "key') and set it to pending. Every op returns the whole list, one numbered line "
-            "per item (the number is the id op=update takes) and a done count. The user can "
-            "open the list. It is kept across context compaction; after a compaction, call "
-            "op=view to see it again.";
+            "key') and set it to pending. A successful op returns the whole list, one numbered "
+            "line per item (the number is the id op=update takes) and a done count, or says the "
+            "list is empty; a failed op returns only the error. The user sees the list too, so "
+            "write each item so they can follow it. The list is kept across context compaction; "
+            "after a compaction, call op=view to see it again.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -102,7 +103,7 @@ public:
                  {{"type", "object"},
                   {"properties",
                    {{"text",
-                     {{"type", "string"}, {"description", "What has to happen (one line)"}}},
+                     {{"type", "string"}, {"description", "What has to happen: one non-empty line"}}},
                     {"status",
                      {{"type", "string"},
                       {"enum", {"pending", "in_progress", "completed"}},
@@ -116,7 +117,7 @@ public:
                {{"type", "string"},
                 {"enum", {"pending", "in_progress", "completed"}},
                 {"description", "op=update: new status"}}},
-              {"text", {{"type", "string"}, {"description", "op=update: new text (one line)"}}}}},
+              {"text", {{"type", "string"}, {"description", "op=update: new text, one non-empty line"}}}}},
             {"required", nlohmann::json::array({"op"})}};
     }
 
