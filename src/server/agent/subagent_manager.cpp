@@ -46,6 +46,17 @@ ChildResult ResultOf(const TurnResult& result) {
     if (result.stop_reason == llm::StopReason::Cancelled) {
         return {true, "subagent was terminated before it finished"};
     }
+    // The turn threw: say what went wrong and whether trying again can help,
+    // so the parent can tell "spawn it again later" from "don't".
+    if (result.error) {
+        std::string text = "subagent failed: " + result.error->message + "\n";
+        text += result.error->transient
+                    ? "This is a transient provider error that outlasted its retries: the same "
+                      "task may succeed if you spawn it again later."
+                    : "This error is not transient: spawning the same task again will most "
+                      "likely fail the same way.";
+        return {true, std::move(text)};
+    }
     // A child that ended its turn through a tool (a node preset's
     // submit_result / report_failure) has no final text: the tool's outcome is
     // its answer. A failure is an error the parent sees with its reason; a
