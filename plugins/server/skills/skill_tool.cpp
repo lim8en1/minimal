@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -17,7 +18,7 @@ ToolResult Error(std::string message) { return ToolResult{true, std::move(messag
 
 }  // namespace
 
-llm::ToolDefinition MakeSkillToolDefinition() {
+llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills) {
     llm::ToolDefinition def;
     def.name = kSkillToolName;
     // How to open the skill's sibling files is said once, in the result
@@ -25,12 +26,18 @@ llm::ToolDefinition MakeSkillToolDefinition() {
     def.description =
         "Load a skill's full instructions by name. The result names the skill's "
         "directory, then gives the instructions.";
+    // A skill saved mid-session is loadable at once but listed only from the
+    // next session (the listing sits in the cached prefix), so the model
+    // learns of it here -- and only where the gate would let it load.
+    std::string name_doc = "A skill name listed in this tool's description";
+    if (saved_skills == SkillMode::Allow) {
+        name_doc += ", or the name of a skill saved during this session";
+    } else if (saved_skills == SkillMode::Ask) {
+        name_doc += ", or the name of a skill saved during this session (it asks before loading)";
+    }
     def.input_schema = {
         {"type", "object"},
-        {"properties",
-         {{"name", {{"type", "string"},
-                    {"description", "A skill name listed in this tool's description; a skill "
-                                    "saved during this session loads by its name too"}}}}},
+        {"properties", {{"name", {{"type", "string"}, {"description", std::move(name_doc)}}}}},
         {"required", nlohmann::json::array({"name"})}};
     return def;
 }
@@ -70,20 +77,21 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // Surface the skill's directory so the body can point at sibling files
     // ("in that case load additional.md") and the model can open them. Most
     // skills are single-file; the line is unconditional so the model never has
-    // to guess whether the directory exists. No file tool is named: the preset
-    // may grant none, or another. A global skill's directory lies outside the
-    // project, where file access is the operator's out-of-workdir policy --
-    // said here so the model expects an ask or a refusal instead of assuming
-    // the path is forbidden or free. Canonicalized so global and
+    // to guess whether the directory exists. Opening one is conditional and
+    // names no tool: the preset may grant no file tool, or one this plugin
+    // does not know. A global skill's directory lies outside the project,
+    // where file access is the operator's out-of-workdir policy -- said here
+    // so the model expects an ask or a refusal instead of assuming the path
+    // is forbidden or free. Canonicalized so global and
     // project-overlay skills report the same form (the global scan keeps the
     // config dir as given; the overlay canonicalizes its root), and the read
     // tool's confinement canonicalizes too.
     std::error_code ec;
     const std::filesystem::path dir = std::filesystem::weakly_canonical(meta->body_path.parent_path(), ec);
     const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() +
-                               "\nFiles this skill references are in this directory; open one by its "
-                               "absolute path. A path outside the project needs permission and may be "
-                               "refused.\n\n";
+                               "\nFiles this skill references are in this directory. If you have a "
+                               "tool that reads files, open one by its absolute path; a path outside "
+                               "the project needs permission and may be refused.\n\n";
     return ToolResult{false, header + *body, nlohmann::json{{"kind", "markdown"}}};
 }
 

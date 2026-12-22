@@ -1,10 +1,14 @@
 #include "skill_registry.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <string>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
@@ -274,8 +278,7 @@ std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
 // warnings are once per change, not once per call. Every candidate directory
 // is stamped, present or not: the first saved skill CREATES .minimal/skills/.
 std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
-                                    std::vector<SkillRegistry::Stamp>& stamps,
-                                    bool log_shadowed = true) {
+                                    std::vector<SkillRegistry::Stamp>& stamps) {
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
     for (const auto& dir : dirs.dirs()) {
@@ -298,7 +301,7 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                 auto [it, inserted] = index.try_emplace(meta.name, overlay.size());
                 if (inserted) {
                     overlay.push_back(std::move(meta));
-                } else if (log_shadowed) {
+                } else {
                     common::DefaultLogger().warn(
                         "project skill '{}' from {} is shadowed by a nearer directory",
                         meta.name, meta.body_path.string());
@@ -310,17 +313,55 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
     return overlay;
 }
 
+// Whether a candidate the overlay would scan has what LoadCandidate needs
+// before it reads anything: a directory holding a regular SKILL.md that
+// ReadFile's cap would not refuse. Stats only.
+bool HasLoadableShape(const std::filesystem::path& candidate) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(candidate, ec) || ec) return false;
+    const std::filesystem::path skill_md = candidate / "SKILL.md";
+    if (!std::filesystem::is_regular_file(skill_md, ec) || ec) return false;
+    const std::uintmax_t size = std::filesystem::file_size(skill_md, ec);
+    return !ec && size <= common::kMaxConfigFileBytes;
+}
+
 }  // namespace
 
 std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
-    // The overlay's own scan, so the count can never drift from what trust
-    // enables. Shadow warnings stay with the session-time scan: the trust
-    // prompt is not where an operator debugs a collision.
-    std::vector<SkillRegistry::Stamp> stamps;
-    const std::vector<SkillMeta> overlay =
-        BuildOverlay(config::ProjectDirs(project_root), stamps, /*log_shadowed=*/false);
-    return static_cast<std::size_t>(std::count_if(
-        overlay.begin(), overlay.end(), [](const SkillMeta& meta) { return meta.loaded; }));
+    // The trust prompt calls this before the operator has trusted the
+    // repository -- on every client start and every session in an undecided
+    // project -- and the describe_project_content contract is a directory
+    // walk: no repository-shipped SKILL.md is read or its YAML parsed here.
+    // Otherwise it is BuildOverlay's walk: the same directories in the same
+    // order, dot entries skipped, a directory that cannot be read through
+    // contributing nothing, and the first entry seen taking a name even when
+    // it is no skill (so it hides a farther one, as in a session). A name
+    // counts when that entry has a skill's shape. What stats cannot see:
+    // a SKILL.md whose frontmatter would not load, or that cannot be read,
+    // counts here though trust would not load it.
+    std::unordered_set<std::string> seen;
+    std::size_t count = 0;
+    // Named: dirs() returns a reference into the ProjectDirs, which a
+    // temporary in the range-for would not keep alive.
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (const char* sub : kProjectSkillSubdirs) {
+            std::vector<std::filesystem::path> entries;
+            std::error_code ec;
+            std::filesystem::directory_iterator it(dir / sub, ec);
+            for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                if (!name.empty() && name.front() != '.') entries.push_back(it->path());
+            }
+            if (ec) continue;
+            for (const auto& entry : entries) {
+                if (seen.insert(entry.filename().string()).second && HasLoadableShape(entry)) {
+                    ++count;
+                }
+            }
+        }
+    }
+    return count;
 }
 
 SkillRegistry SkillRegistry::Load(std::filesystem::path config_dir) {
