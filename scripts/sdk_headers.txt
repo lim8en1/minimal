@@ -79,6 +79,7 @@ minimal/agent/permission_gate_service.hpp
 minimal/agent/signal_service.hpp
 minimal/commands/confirmation_broker.hpp
 minimal/llm/chat.hpp
+minimal/llm/context_section.hpp   # framed system-prompt blocks: context contributors, prompt appendices
 minimal/llm/message.hpp
 minimal/llm/stream_event.hpp
 minimal/tools/cancel_token.hpp

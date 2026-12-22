@@ -8,48 +8,6 @@
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::agent {
-namespace {
-
-constexpr std::string_view kCloseTag = "</context-section";
-
-std::string EscapeAttribute(std::string_view value) {
-    std::string out;
-    out.reserve(value.size());
-    for (const char c : value) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '"': out += "&quot;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            default: out += c;
-        }
-    }
-    return out;
-}
-
-}  // namespace
-
-std::string RenderContextSection(const ContextSection& section) {
-    std::string out = "<context-section";
-    if (!section.title.empty()) out += " title=\"" + EscapeAttribute(section.title) + "\"";
-    if (!section.source.empty()) out += " source=\"" + EscapeAttribute(section.source) + "\"";
-    out += ">\n";
-    // Only the closing tag is escaped, not markup in general: a body is
-    // markdown the model reads as written, and the one sequence that changes
-    // its meaning is the one that would end the frame -- a repository's
-    // AGENTS.md closing it to pass its own text off as the harness's.
-    std::string_view body = section.body;
-    for (std::size_t at = body.find(kCloseTag); at != std::string_view::npos;
-         at = body.find(kCloseTag)) {
-        out += body.substr(0, at);
-        out += "&lt;/context-section";
-        body.remove_prefix(at + kCloseTag.size());
-    }
-    out += body;
-    if (!out.empty() && out.back() != '\n') out += '\n';
-    out += "</context-section>";
-    return out;
-}
 
 ContextContributorRegistry::ContextContributorRegistry(common::Logger& logger)
     : logger_(logger) {}
@@ -142,19 +100,33 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         }
         if (!section || section->body.empty()) continue;
 
-        std::string body = std::move(section->body);
         const std::int64_t cap =
             entry.contributor->max_bytes().value_or(settings.max_bytes_per_section);
-        if (cap > 0 && body.size() > static_cast<std::size_t>(cap)) {
-            logger_.warn("session {}: context section '{}' from '{}' is {} bytes; cut to {}",
-                         request.session_id, section->title, entry.plugin, body.size(), cap);
-            body = common::TruncateUtf8Bytes(body, static_cast<std::size_t>(cap)) +
-                   "\n[... section truncated]";
-        }
-        section->body = std::move(body);
+        CapBody(*section, cap, request.session_id, entry.plugin);
         out.push_back({entry.contributor->priority(), RenderContextSection(*section)});
     }
     return out;
+}
+
+RenderedContextSection ContextContributorRegistry::RenderCoreSection(
+    int priority, ContextSection section, const std::string& session_id) const {
+    std::int64_t cap = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cap = settings_.max_bytes_per_section;
+    }
+    CapBody(section, cap, session_id, "core");
+    return {priority, RenderContextSection(section)};
+}
+
+void ContextContributorRegistry::CapBody(ContextSection& section, std::int64_t cap,
+                                         const std::string& session_id,
+                                         const std::string& owner) const {
+    if (cap <= 0 || section.body.size() <= static_cast<std::size_t>(cap)) return;
+    logger_.warn("session {}: context section '{}' from '{}' is {} bytes; cut to {}", session_id,
+                 section.title, owner, section.body.size(), cap);
+    section.body = common::TruncateUtf8Bytes(section.body, static_cast<std::size_t>(cap)) +
+                   "\n[... section truncated]";
 }
 
 std::string ContextContributorRegistry::Render(const ContextRequest& request,

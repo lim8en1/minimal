@@ -98,9 +98,10 @@ std::string RenderListing(const SkillAccess& resolved, const std::vector<SkillMe
     return out;
 }
 
-std::string RenderPreloads(const SkillAccess& resolved, const SkillRegistry& registry,
-                           const std::filesystem::path& project_root) {
-    std::string out;
+std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
+                                                const SkillRegistry& registry,
+                                                const std::filesystem::path& project_root) {
+    std::vector<llm::ContextSection> out;
     for (const auto& [name, mode] : resolved) {
         if (mode != SkillMode::Preload) continue;
         const auto body = registry.LoadBodyFor(project_root, name);
@@ -109,12 +110,19 @@ std::string RenderPreloads(const SkillAccess& resolved, const SkillRegistry& reg
                 "skill '{}' is marked preload but its body could not be read; skipped", name);
             continue;
         }
-        if (out.empty()) {
-            out = "\n## Preloaded skills\n\n"
-                  "The full instructions for these skills are ALREADY in your context; "
-                  "do not call the `skill` tool for them.\n\n";
+        // The project's own skill by its path in the project, like
+        // AGENTS.md; a global one by its absolute path.
+        std::string source;
+        if (const auto meta = registry.FindFor(project_root, name)) {
+            const auto relative = meta->body_path.lexically_relative(project_root);
+            source = !relative.empty() && *relative.begin() != ".."
+                         ? relative.generic_string()
+                         : meta->body_path.generic_string();
         }
-        out += "### " + name + "\n\n" + *body + "\n";
+        out.push_back({"Preloaded skill: " + name,
+                       "This skill's full instructions, already loaded: do not call the `skill` "
+                       "tool for it.\n\n" + *body,
+                       std::move(source)});
     }
     return out;
 }

@@ -276,8 +276,12 @@ TEST_CASE("skill access resolves against the loaded skills and clamps to a paren
           "loading)\n- taught: Learned skill.");
     CHECK(RenderListing({}, merged).empty());
 
-    const std::string preloads =
+    const auto preloads =
         RenderPreloads({{"alpha", SkillMode::Preload}}, fixture.registry, fixture.config.dir);
-    CHECK(preloads.find("## Preloaded skills") != std::string::npos);
-    CHECK(preloads.find("Alpha body.") != std::string::npos);
+    REQUIRE(preloads.size() == 1);
+    CHECK(preloads[0].title == "Preloaded skill: alpha");
+    CHECK(preloads[0].body.find("Alpha body.") != std::string::npos);
+    CHECK(preloads[0].body.find("do not call the `skill` tool") != std::string::npos);
+    // The skill's own file, inside the root it was found from.
+    CHECK(preloads[0].source.ends_with("alpha/SKILL.md"));
 }

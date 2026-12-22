@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "minimal/common/logger.hpp"
+#include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -63,25 +64,10 @@ struct ContextRequest {
     bool permissions_narrowed = false;
 };
 
-// What a contributor supplies; core owns the framing (RenderContextSection).
-// Every section reaches the model inside its own tagged frame, so where one
-// ends is never a guess: a body is often markdown with headings of its own
-// (an AGENTS.md), and some chat templates splice the whole system prompt
-// into the user's turn, where an unframed tail runs straight into the
-// user's words.
-struct ContextSection {
-    std::string title;  // the frame's `title`: what this section is
-    std::string body;
-    // Where the body comes from when it is not the contributor's own text --
-    // a file a project or user wrote (project-context's AGENTS.md, as a path
-    // relative to the project root). The frame's `source`; empty: none.
-    std::string source;
-};
-
-// The frame: `<context-section title=".." source="..">`, the body, the
-// closing tag. A body cannot close its own frame early: the closing tag
-// inside it is escaped.
-std::string RenderContextSection(const ContextSection& section);
+// What a contributor supplies -- title, body, and source for text it did not
+// write -- and core's frame for it (minimal/llm/context_section.hpp).
+using llm::ContextSection;
+using llm::RenderContextSection;
 
 // Where sections land in the session's context tail: ascending priority, 0
 // first; equal priorities keep registration (plugins.json load) order. Core's
@@ -153,8 +139,17 @@ public:
     // RenderSections, ordered and joined; "" when none contributed.
     std::string Render(const ContextRequest& request,
                        const ContextContributorSelection& selection = {}) const;
+    // Core's own section (the signal-channel instructions), capped by the
+    // operator's max_bytes_per_section and framed like a contributor's: its
+    // text can come from outside too (an MCP channel's instructions).
+    RenderedContextSection RenderCoreSection(int priority, ContextSection section,
+                                             const std::string& session_id) const;
 
 private:
+    // Cuts an over-cap body at a UTF-8 boundary, with a marker; 0 = uncapped.
+    void CapBody(ContextSection& section, std::int64_t cap, const std::string& session_id,
+                 const std::string& owner) const;
+
     struct Entry {
         std::string plugin;
         std::shared_ptr<ContextContributor> contributor;

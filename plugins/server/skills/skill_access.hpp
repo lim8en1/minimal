@@ -19,6 +19,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/llm/context_section.hpp"
 #include "skill_registry.hpp"
 
 namespace minimal::skills {
@@ -64,10 +65,13 @@ SkillAccess ClampToParent(const SkillAccess& child, const SkillAccess& parent);
 // trailing newline -- it is appended to the tool description), "" if none.
 std::string RenderListing(const SkillAccess& resolved, const std::vector<SkillMeta>& merged);
 
-// The preloaded bodies under one heading, "" if none. A preload whose body
-// cannot be read is skipped with a warning (it is neither in the prompt nor
-// callable -- the gate denies preload entries).
-std::string RenderPreloads(const SkillAccess& resolved, const SkillRegistry& registry,
-                           const std::filesystem::path& project_root);
+// One section per preloaded skill -- its body, sourced from its SKILL.md
+// (relative to the project root when it is the project's own) -- for core to
+// frame; none if no skill is preloaded. A preload whose body cannot be read
+// is skipped with a warning (it is neither in the prompt nor callable -- the
+// gate denies preload entries).
+std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
+                                                const SkillRegistry& registry,
+                                                const std::filesystem::path& project_root);
 
 }  // namespace minimal::skills

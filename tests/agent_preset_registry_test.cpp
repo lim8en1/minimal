@@ -1357,12 +1357,15 @@ TEST_CASE("AgentPresetRegistry: a prompt appendix reads the same env a builder d
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
     PresetExtensionRegistry extensions;
     extensions.AddPromptAppendix([](const PresetToolContext& ctx) {
-        std::string out = "\nagents:";
+        std::string out = "agents:";
         for (const auto& agent : ctx.env.available_agents) out += " " + agent.name;
-        return out;
+        return std::vector<llm::ContextSection>{{"Agents", out, ""}, {"Empty", "", ""}};
     });
     registry.SetExtensions(&extensions);
 
+    // Framed by core, after a blank line; an empty section adds nothing.
     const auto preset = registry.Resolve("build");
-    CHECK_THAT(preset.system_prompt, Catch::Matchers::EndsWith("\nagents: build researcher"));
+    CHECK_THAT(preset.system_prompt,
+               Catch::Matchers::EndsWith("\n\n<context-section title=\"Agents\">\n"
+                                         "agents: build researcher\n</context-section>"));
 }

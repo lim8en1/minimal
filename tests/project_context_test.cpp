@@ -227,7 +227,10 @@ TEST_CASE("ProjectContextSection: empty body contributes nothing", "[project_con
     ProjectContext context;
     context.body.clear();
     context.file_name = "AGENTS.md";
-    CHECK(ProjectContextSection(context).body.empty());
+    const auto section = ProjectContextSection(context);
+    CHECK(section.title.empty());
+    CHECK(section.body.empty());
+    CHECK(section.source.empty());
 }
 
 TEST_CASE("project context: a symlink resolving outside its directory is ignored",

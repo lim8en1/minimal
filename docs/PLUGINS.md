@@ -329,8 +329,10 @@ object code.
   for it; see `minimal/agent/context_contributor.hpp`). A contributor
   returns a title, a body and, for text it did not write (a file), its
   source; core frames each section as
-  `<context-section title=".." source="..">…</context-section>`, so the
-  model always sees where one ends
+  `<context-section title=".." source="..">…</context-section>` (an empty
+  title or source is omitted), so the model always sees where one ends.
+  Preset prompt appendices (`AddPromptAppendix`) return the same sections
+  and get the same frame
 - `minimal_plugin_register_auth_provider` — (exclusive)
 - `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions
 - `minimal_plugin_register_permission_models` — the permissions of the
