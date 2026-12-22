@@ -7,6 +7,7 @@
 // the skill tool's listing. Change one, re-read the others.
 
 #include <algorithm>
+#include <optional>
 #include <system_error>
 
 #include "memory_runtime.hpp"
@@ -26,6 +27,17 @@ tools::ToolResult Error(std::string message) { return {true, std::move(message)}
 std::string StringField(const nlohmann::json& input, const char* key) {
     const auto it = input.find(key);
     return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+// `pinned` as given: absent is false, a non-boolean is nullopt. Never
+// json::value("pinned", false), which throws type_error on a non-boolean: a
+// gated save is disclosed before execute validates it, so the throw replaced
+// the tool's own error with a generic "tool failed".
+std::optional<bool> PinnedField(const nlohmann::json& input) {
+    const auto it = input.find("pinned");
+    if (it == input.end() || it->is_null()) return false;
+    if (!it->is_boolean()) return std::nullopt;
+    return it->get<bool>();
 }
 
 bool ValidName(const std::string& name) {
@@ -113,11 +125,14 @@ nlohmann::json NamedEntrySchema() {
               {"scope",
                {{"type", "string"},
                 {"enum", {"project", "global"}},
-                {"description", "Only when the name is saved in both scopes: which one."}}},
+                {"description", "Required when the name is saved in both scopes: a name "
+                                "matching more than one entry is refused, the error naming "
+                                "each entry's type and scope."}}},
               {"type",
                {{"type", "string"},
                 {"enum", {"fact", "skill"}},
-                {"description", "Only when the name is still ambiguous: which one."}}}}},
+                {"description", "Required when the name still matches more than one entry "
+                                "within the scope."}}}}},
             {"required", {"name"}}};
 }
 
@@ -130,15 +145,18 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Save a fact or a workflow for future sessions. Saved entries share one token "
-            "budget and are shown in every future session -- a pinned fact in full, any other "
+            "budget and are shown in future sessions -- global entries in every project, "
+            "project entries in this project's sessions; a pinned fact as its body, any other "
             "entry as its one-line description -- so save only what a future session would "
             "otherwise get wrong or have to work out again: a decision and its reason, a "
             "preference the user stated, a non-obvious fact about the environment, a workflow "
             "that took several attempts to get right. Do not save task progress, a summary of "
             "this session, or anything the project's files, docs or git history already "
-            "record. Saving under an existing name replaces that entry. If the entry does not "
-            "fit the budget, nothing is saved and the error lists the saved entries by cost: "
-            "make room or tell the user.";
+            "record. A name identifies one entry across types and scopes: saving under an "
+            "existing entry's name replaces it when type and scope match, and is refused "
+            "otherwise. If the entry does not fit the budget, nothing is saved and the error "
+            "says what to shorten or lists the costliest saved entries: make room or tell the "
+            "user.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -162,15 +180,18 @@ public:
               {"name",
                {{"type", "string"},
                 {"description",
-                 "Lowercase words joined by hyphens, e.g. deploy-staging. The entry's id for "
-                 "memory_read, memory_forget and the skill tool."}}},
+                 "Lowercase letters and digits in words joined by single hyphens, e.g. "
+                 "deploy-staging; at most " + std::to_string(kMaxNameChars) +
+                     " characters. The entry's id for memory_read, memory_forget and the "
+                     "skill tool."}}},
               {"description",
                {{"type", "string"},
                 {"description",
-                 "One line, the part future sessions always see. For a fact: the fact itself, "
-                 "so the line alone is usually enough (\"staging deploys run `make "
-                 "deploy-stg`, never kubectl apply\"). For a skill: what it does and when to "
-                 "load it."}}},
+                 "One line, the part future sessions see of an unpinned fact or a skill. For "
+                 "a fact: the fact itself, so the line alone is usually enough (\"staging "
+                 "deploys run `make deploy-stg`, never kubectl apply\"). For a skill: what it "
+                 "does and when to load it. Required for a pinned fact too, though sessions "
+                 "see its body instead."}}},
               {"body",
                {{"type", "string"},
                 {"description",
@@ -178,9 +199,10 @@ public:
               {"pinned",
                {{"type", "boolean"},
                 {"description",
-                 "Facts only. true: the full body is shown in every session -- for standing "
-                 "rules and preferences that apply to most work. The whole body then counts "
-                 "against the budget, not just the description line."}}}}},
+                 "Facts only. true: the full body is shown in every session in place of the "
+                 "description line, so the body must state the rule on its own -- for "
+                 "standing rules and preferences that apply to most work. The whole body then "
+                 "counts against the budget, not just the description line."}}}}},
             {"required", {"type", "scope", "name", "description", "body"}}};
     }
 
@@ -193,7 +215,7 @@ public:
         tools::PermissionDisclosure disclosure;
         disclosure.summary = "remember " + StringField(input, "type") + " " +
                              StringField(input, "name") + " (" + StringField(input, "scope") +
-                             (input.value("pinned", false) ? ", pinned" : "") +
+                             (PinnedField(input).value_or(false) ? ", pinned" : "") +
                              "): " + OneLine(StringField(input, "description"));
         disclosure.complete = true;
         return disclosure;
@@ -230,7 +252,9 @@ public:
             return Error("body is longer than " + std::to_string(settings->max_body_bytes) +
                          " bytes -- keep the durable point, or split it into entries");
         }
-        entry.pinned = input.value("pinned", false);
+        const auto pinned = PinnedField(input);
+        if (!pinned) return Error("pinned must be true or false");
+        entry.pinned = *pinned;
         if (entry.pinned && entry.type == EntryType::kSkill) {
             return Error("pinned applies to facts only; a skill is loaded when needed");
         }

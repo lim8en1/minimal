@@ -35,7 +35,8 @@ Details and reasons.
 
 The `description` is the line every session sees: for a fact, the fact itself;
 for a skill, what it does and when to load it. A **pinned** fact shows its
-whole body in every session -- for standing rules and preferences.
+whole body in every session instead of the description (which it still
+needs, for listings and errors) -- for standing rules and preferences.
 
 A **skill** is an ordinary SKILL.md with `learned: true` in its frontmatter;
 the skills plugin loads it with the `skill` tool, and its `@learned` access
@@ -76,7 +77,7 @@ so; the next save there fails until something is forgotten.
 
 | Tool | Purpose |
 |---|---|
-| `memory_save` | `type`, `scope`, `name`, `description`, `body`, `pinned` (facts). Replaces an entry with the same name. Fails over budget, listing entries by cost. |
+| `memory_save` | `type`, `scope`, `name`, `description`, `body`, `pinned` (facts). Replaces an entry with the same name, type and scope; a name taken by another type or scope is refused. Fails over budget, listing the costliest entries. |
 | `memory_read` | An entry's full text by name; optional `scope`/`type` pick one of several entries sharing the name (a global and a project entry can), which is otherwise refused. |
 | `memory_forget` | Deletes an entry by name; the same optional `scope`/`type`. |
 

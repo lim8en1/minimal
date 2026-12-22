@@ -214,6 +214,25 @@ TEST_CASE("memory_save validates name, description, body and pinned", "[memory]"
     CHECK_THAT(f.Run(*save, skill).content_text, ContainsSubstring("facts only"));
     CHECK(f.Run(*save, {{"type", "note"}, {"scope", "project"}}).is_error);
     CHECK(f.Run(*save, Fact("ok", "x", "b", "everywhere")).is_error);
+    auto stringly = Fact("stringly-pinned", "x");
+    stringly["pinned"] = "yes";
+    CHECK_THAT(f.Run(*save, stringly).content_text, ContainsSubstring("pinned must be"));
+}
+
+TEST_CASE("memory_save's permission disclosure never throws on a non-boolean pinned",
+          "[memory]") {
+    // A gated save is disclosed before execute validates it: a throw here
+    // replaced the tool's own error with a generic "tool failed".
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
+    auto input = Fact("deploy", "staging runs make deploy-stg");
+    input["pinned"] = "yes";
+    CHECK(save->Disclose(input, ctx).summary ==
+          "remember fact deploy (project): staging runs make deploy-stg");
+    input["pinned"] = true;
+    CHECK(save->Disclose(input, ctx).summary ==
+          "remember fact deploy (project, pinned): staging runs make deploy-stg");
 }
 
 TEST_CASE("a saved skill is a learned SKILL.md the skills plugin loads", "[memory]") {
