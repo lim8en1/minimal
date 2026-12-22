@@ -25,7 +25,8 @@ namespace minimal::agent {
 // "*" means "everything", so it is identity for the other side; otherwise the
 // result keeps exactly the names present in both, in the child's order and
 // without duplicates. An empty parent therefore yields an empty list whatever
-// the child asks for -- including a child asking for "*".
+// the child asks for -- including a child asking for "*". The spawn re-adds
+// the child preset's implied tools after it (AgentPreset::implied_tools).
 std::vector<std::string> intersect_allowed(const std::vector<std::string>& parent,
                                            const std::vector<std::string>& child);
 

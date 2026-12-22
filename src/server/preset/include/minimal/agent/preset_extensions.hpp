@@ -1,9 +1,10 @@
 #pragma once
 
 // What plugins see of preset resolution: the picker summary, the per-root
-// environment and context a definition builder or prompt appendix reads, the
-// registry those are registered in, and PresetCatalog -- the read side of the
-// preset registry a command needs. Split out of agent_preset_registry.hpp,
+// environment and context a definition builder, prompt appendix or implied
+// tool list reads, the registry those are registered in, and PresetCatalog --
+// the read side of the preset registry a command needs. Split out of
+// agent_preset_registry.hpp,
 // which holds the whole settings and permissions model and stays core's.
 
 #include <filesystem>
@@ -77,13 +78,26 @@ using PresetToolDefinitionBuilder =
 using PresetPromptAppendix =
     std::function<std::vector<llm::ContextSection>(const PresetToolContext&)>;
 
-// What plugins add to preset resolution: per-tool definition builders and
-// system-prompt appendices. Filled during plugin load
+// The registering plugin's own tools this preset gets whatever its `tools:`
+// says: the node plugin's submit_result and report_failure for a preset that
+// declares an output schema, which cannot work without either. Names are the
+// tools' registered names; core maps each to the plugin's permission key
+// (qualified when another plugin registers the name too) and adds it to
+// AgentPreset::tools before the definition builders run. A name the plugin
+// did not register adds nothing. Implying offers a tool, never permits it:
+// calls still go through the permission rules, so a deny refuses them.
+// Only for tools that act on the session's own turn, never on the world: an
+// implied tool also survives the spawn-time clamp to the parent's tools.
+using PresetImpliedTools = std::function<std::vector<std::string>(const PresetToolContext&)>;
+
+// What plugins add to preset resolution: per-tool definition builders,
+// system-prompt appendices and implied tools. Filled during plugin load
 // (minimal_plugin_register_preset_extensions), read-only afterwards.
 class PresetExtensionRegistry {
 public:
     void AddDefinitionBuilder(std::string tool_name, PresetToolDefinitionBuilder builder);
     void AddPromptAppendix(PresetPromptAppendix appendix);
+    void AddImpliedTools(PresetImpliedTools implied);
 
     struct Builder {
         std::string plugin;
@@ -94,8 +108,13 @@ public:
         std::string plugin;
         PresetPromptAppendix render;
     };
+    struct Implied {
+        std::string plugin;
+        PresetImpliedTools list;
+    };
     const std::vector<Builder>& builders() const { return builders_; }
     const std::vector<Appendix>& appendices() const { return appendices_; }
+    const std::vector<Implied>& implied() const { return implied_; }
 
     // Plugin-loader bookkeeping (registration window and rollback).
     void SetAttribution(std::string plugin_name) { attribution_ = std::move(plugin_name); }
@@ -106,6 +125,7 @@ public:
 private:
     std::vector<Builder> builders_;
     std::vector<Appendix> appendices_;
+    std::vector<Implied> implied_;
     std::string attribution_;
 };
 

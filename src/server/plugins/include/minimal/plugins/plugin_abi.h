@@ -338,9 +338,10 @@ void minimal_plugin_register_provider_config_extensions(
 
 // OPTIONAL, additive: preset-resolution extensions -- a per-preset tool
 // definition builder (an empty-named definition withholds the tool from that
-// preset) and system-prompt appendices, both run once per resolved preset
+// preset), system-prompt appendices and implied tools (the plugin's own tools
+// a preset gets whatever its `tools:` says), all run once per resolved preset
 // with the preset, its project root and, on the spawn path, the parent's
-// preset (agent/agent_preset_registry.hpp).
+// preset (agent/preset_extensions.hpp).
 void minimal_plugin_register_preset_extensions(minimal::agent::PresetExtensionRegistry&,
                                                const minimal::plugins::PluginRegistrationContext&);
 

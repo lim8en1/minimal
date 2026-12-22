@@ -308,6 +308,18 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     }
     child_preset.tools =
         intersect_allowed(parent->loop().preset().tools, child_preset.tools);
+    // Tools a plugin implied for the child's preset (a node's submit_result
+    // and report_failure) are exempt from that clamp. They give the child no
+    // reach into the world -- they only end its own turn, with a result or a
+    // failure -- and a child that lost them could not end its task at all.
+    // The parent's permission rules still bind them as a ceiling, like any
+    // other call the child makes.
+    for (const auto& key : child_preset.implied_tools) {
+        if (std::find(child_preset.tools.begin(), child_preset.tools.end(), key) ==
+            child_preset.tools.end()) {
+            child_preset.tools.push_back(key);
+        }
+    }
     // Skills are already clamped INSIDE Resolve (against this parent's map) --
     // they must be, because a preload entry is consumed at resolve time and a
     // post-resolve clamp could not stop the prompt injection.

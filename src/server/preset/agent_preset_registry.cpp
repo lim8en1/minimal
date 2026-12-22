@@ -537,13 +537,13 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // memory.compaction_strategy.
     preset.compaction_strategy = raw.compaction_strategy;
 
-    // --- Preset-scoped extensions: tool definitions and prompt appendices ----
+    // --- Preset-scoped extensions: implied tools, definitions, appendices -----
     // Run ONCE here, on the frozen preset the cache is about to hold (and on
     // the uncached spawn path too, where an extension MUST re-run: `parent`
     // changes what a child may have). The builders' per-root inputs come
     // memoized from EnvFor, so N presets of one root scan agents/ once; a
-    // deployment with no builder, no appendix and no allowlisted preset skips the
-    // scan entirely.
+    // deployment with no extension and no allowlisted preset skips the scan
+    // entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
     {
         std::lock_guard<std::mutex> lock(cache_mu_);
@@ -556,11 +556,35 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // an appendix handed an empty env would silently render different text
     // than the same plugin code sees as a builder.
     const bool has_appendices = extensions_ != nullptr && !extensions_->appendices().empty();
+    const bool has_implied = extensions_ != nullptr && !extensions_->implied().empty();
     const bool need_listing =
-        has_appendices || !builders.empty() ||
+        has_appendices || has_implied || !builders.empty() ||
         (preset.allowed_subagents.has_value() && !preset.allowed_subagents->empty());
     if (need_listing) {
         const PresetToolEnv& env = EnvFor(project_root);
+        // Implied tools first: they are part of the allowed list every
+        // appendix and builder below reads. A plugin implies only its own
+        // tools, named as registered; the permission key is looked up among
+        // the plugin's keys, where a contested name is already qualified.
+        if (has_implied) {
+            const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
+            const auto add_once = [](std::vector<std::string>& list, const std::string& key) {
+                if (std::find(list.begin(), list.end(), key) == list.end()) list.push_back(key);
+            };
+            for (const auto& entry : extensions_->implied()) {
+                const auto owned = tool_permission_keys_.by_plugin.find(entry.plugin);
+                if (owned == tool_permission_keys_.by_plugin.end()) continue;
+                for (const auto& name : entry.list(ctx)) {
+                    const std::string qualified = entry.plugin + "." + name;
+                    const auto key = std::find_if(
+                        owned->second.begin(), owned->second.end(),
+                        [&](const std::string& k) { return k == name || k == qualified; });
+                    if (key == owned->second.end()) continue;
+                    add_once(preset.tools, *key);
+                    add_once(preset.implied_tools, *key);
+                }
+            }
+        }
         if (has_appendices) {
             const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
             for (const auto& appendix : extensions_->appendices()) {
@@ -626,11 +650,16 @@ void PresetExtensionRegistry::AddPromptAppendix(PresetPromptAppendix appendix) {
     if (appendix) appendices_.push_back({attribution_, std::move(appendix)});
 }
 
+void PresetExtensionRegistry::AddImpliedTools(PresetImpliedTools implied) {
+    if (implied) implied_.push_back({attribution_, std::move(implied)});
+}
+
 void PresetExtensionRegistry::RemoveByAttribution(const std::string& plugin_name) {
     const auto owned = [&](const auto& entry) { return entry.plugin == plugin_name; };
     builders_.erase(std::remove_if(builders_.begin(), builders_.end(), owned), builders_.end());
     appendices_.erase(std::remove_if(appendices_.begin(), appendices_.end(), owned),
                       appendices_.end());
+    implied_.erase(std::remove_if(implied_.begin(), implied_.end(), owned), implied_.end());
 }
 
 std::vector<std::string> PresetExtensionRegistry::OwnedBy(const std::string& plugin_name) const {
@@ -640,6 +669,9 @@ std::vector<std::string> PresetExtensionRegistry::OwnedBy(const std::string& plu
     }
     for (const auto& entry : appendices_) {
         if (entry.plugin == plugin_name) out.push_back("system prompt appendix");
+    }
+    for (const auto& entry : implied_) {
+        if (entry.plugin == plugin_name) out.push_back("implied tools");
     }
     return out;
 }

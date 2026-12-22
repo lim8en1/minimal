@@ -1281,6 +1281,45 @@ TEST_CASE("AgentPresetRegistry: plugins: expands to the plugins' tools beside to
     CHECK(registry.Resolve("build").tools.empty());
 }
 
+TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list by permission key",
+          "[agent_preset_registry][plugins]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/finisher.md",
+                 "---\nname: finisher\nmodel: openai-main/gpt-4o-mini\n"
+                 "tools: [read, done]\n---\nFinish.\n");
+
+    ToolPermissionKeys tools;
+    tools.all = {"done", "finish", "read", "shared.fail"};
+    // "fail" is contested by another plugin, so its key is qualified.
+    tools.by_plugin = {{"shared", {"done", "finish", "shared.fail"}}, {"tools-fs", {"read"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("shared");
+    extensions.AddImpliedTools([](const PresetToolContext& ctx) {
+        if (ctx.preset_key != "finisher") return std::vector<std::string>{};
+        // Its own tools by registered name; "read" is another plugin's and
+        // "ghost" is not registered: neither adds anything.
+        return std::vector<std::string>{"done", "finish", "fail", "read", "ghost"};
+    });
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
+
+    const auto finisher = registry.Resolve("finisher");
+    // Appended after the preset's own list, without repeating what it names.
+    CHECK(finisher.tools == std::vector<std::string>{"read", "done", "finish", "shared.fail"});
+    CHECK(finisher.implied_tools == std::vector<std::string>{"done", "finish", "shared.fail"});
+    // Another preset gets nothing implied.
+    CHECK(registry.Resolve("build").tools.empty());
+    CHECK(registry.Resolve("build").implied_tools.empty());
+
+    // The loader's bookkeeping covers it: named, and rolled back.
+    CHECK(extensions.OwnedBy("shared") == std::vector<std::string>{"implied tools"});
+    extensions.RemoveByAttribution("shared");
+    CHECK(extensions.implied().empty());
+}
+
 TEST_CASE("AgentPresetRegistry: a subagent's plugins: group is still clamped by its parent",
           "[agent_preset_registry][plugins]") {
     // Groups expand at resolve, so the spawn-time intersection sees two plain
