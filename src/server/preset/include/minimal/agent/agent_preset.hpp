@@ -100,6 +100,12 @@ struct AgentPreset {
     // spec() definition, and MCP definitions are never overridden.
     std::map<std::string, llm::ToolDefinition> tool_definition_overrides;
 
+    // The permission keys plugins implied at resolve
+    // (PresetExtensionRegistry::AddImpliedTools), already in `tools` above.
+    // Kept apart so the spawn-time clamp to the parent's tools can keep them:
+    // the preset cannot work without them, and they act only on its own turn.
+    std::vector<std::string> implied_tools;
+
     // Per-tool/per-plugin configuration from the preset's `tool_config`
     // frontmatter map, VERBATIM ({namespace: {...}}). Delivered per-invocation
     // to each tool as ToolContext::tool_config (its own config_namespace()
