@@ -11,6 +11,7 @@
 #include <fstream>
 #include <optional>
 #include <thread>
+#include <unistd.h>
 
 #include <re2/re2.h>
 
@@ -461,6 +462,47 @@ TEST_CASE("glob: an empty result caused by cancellation says so, not a flat nega
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("No files found") != std::string::npos);
     CHECK(result.content_text.find("stopped early: cancelled") != std::string::npos);
+}
+
+TEST_CASE("glob: an unreadable directory is disclosed, not read as an empty tree",
+          "[tools_search][glob_tool]") {
+    // Regression: glob's notes covered timeouts, caps and permission rules
+    // but not the walker's skipped_errors, so a tree whose only match sat in
+    // an unreadable directory came back as a bare "No files found".
+    if (::geteuid() == 0) SKIP("root bypasses directory permissions");
+    Fixture f;
+    f.Write("locked/a.txt", "x");
+    const auto locked = f.dir.path() / "locked";
+    std::filesystem::permissions(locked, std::filesystem::perms::none);
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto empty = tool->execute({{"pattern", "**/*.txt"}}, ctx);
+    f.Write("b.txt", "x");
+    const auto found = tool->execute({{"pattern", "**/*.txt"}}, ctx);
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+
+    CHECK(empty.content_text ==
+          "No files found (1 file(s)/director(ies) could not be read and were skipped)");
+    CHECK(found.content_text ==
+          "b.txt\n(1 file(s)/director(ies) could not be read and were skipped)\n");
+}
+
+TEST_CASE("glob: a gitignored or .git directory named as `path` is listed as asked",
+          "[tools_search][glob_tool][gitignore]") {
+    Fixture f;
+    f.WriteIgnore("", "build/\n");
+    f.Write("build/out.txt", "x");
+    f.Write(".git/config", "x");
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    CHECK(tool->execute({{"pattern", "*"}, {"path", "build"}}, ctx).content_text ==
+          "build/out.txt\n");
+    CHECK(tool->execute({{"pattern", "*"}, {"path", ".git"}}, ctx).content_text ==
+          ".git/config\n");
+    // From the root both stay hidden.
+    CHECK(tool->execute({{"pattern", "**/*.txt"}}, ctx).content_text == "No files found");
 }
 
 TEST_CASE("glob/grep: a subdirectory search still honors the project root's .gitignore",

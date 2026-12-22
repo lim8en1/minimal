@@ -260,8 +260,9 @@ public:
             "(default; one path per line), content (`path:N:text` per matching line, "
             "`path-N:text` per context line, `--` between separate blocks) or count (`path:N`, "
             "N = matching lines in that file). Paths are relative to the project root, not to "
-            "`path`; absolute when `path` is outside the project. Gitignored paths, binary "
-            "files, symlinks and .git/.hg are skipped and not counted; the footer reports other "
+            "`path`; absolute (canonical) when `path` is outside the project. Gitignored paths, "
+            "binary files, symlinks and .git/.hg are skipped and not counted, unless `path` "
+            "names a gitignored or .git/.hg directory itself; the footer reports other "
             "skipped files, an early stop, and a cut by head_limit with the offset of the next "
             "page. If the total is far more than you need, narrow pattern, path or glob instead "
             "of paging.";
