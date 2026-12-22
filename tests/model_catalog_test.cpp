@@ -347,11 +347,16 @@ TEST_CASE("provider-openai reads a LiteLLM /model/info row as the ladder", "[mod
                       "supports_none_reasoning_effort": true,
                       "supports_medium_reasoning_effort": false})") ==
           std::vector<std::string>{"none", "low", "high", "xhigh"});
-    // ...and nothing reasons without supports_reasoning: true -- null, the
-    // proxy's "not a reasoning model", included.
-    CHECK(efforts(R"({"supports_reasoning": null, "supports_low_reasoning_effort": null})").empty());
-    CHECK(efforts(R"({"supports_xhigh_reasoning_effort": true})").empty());
-    CHECK(efforts(R"({"supports_reasoning": "yes"})").empty());
+    // ...an explicit false is no ladder...
+    CHECK(efforts(R"({"supports_reasoning": false, "supports_xhigh_reasoning_effort": true})").empty());
+    // ...and a row with no boolean supports_reasoning (null: LiteLLM's "no
+    // data") is not this backend's answer, so core's cross-provider reader
+    // still runs for the model.
+    CHECK(efforts(R"({"supports_reasoning": null, "supports_low_reasoning_effort": null})") ==
+          std::vector<std::string>{"<not ours>"});
+    CHECK(efforts(R"({"supports_xhigh_reasoning_effort": true})") ==
+          std::vector<std::string>{"<not ours>"});
+    CHECK(efforts(R"({"supports_reasoning": "yes"})") == std::vector<std::string>{"<not ours>"});
     CHECK_FALSE(params.AdvertisedEfforts(nlohmann::json::parse(R"({"model_info": [1]})")));
     CHECK(minimal::llm::AdvertisedEfforts(
               nlohmann::json{{"model_info", {{"supports_reasoning", true}}}})
@@ -413,6 +418,23 @@ TEST_CASE("MergeModelInfo enriches listed ids only, the listing's numbers standi
     CHECK(minimal::provider_openai::OpenAiVariantParams().AdvertisedEfforts(models[0].metadata)->size() ==
           3);
     CHECK_FALSE(models[1].metadata.contains("model_info"));
+}
+
+TEST_CASE("MergeModelInfo fills the window and cap the listing left out", "[model_catalog]") {
+    // Without the gap-fill, compaction stayed off for a model whose window
+    // the /model/info row had in hand.
+    auto models = ParseModelList(R"({"data":[{"id": "gap"}, {"id": "full", "max_model_len": 4096}]})");
+    auto info = ParseModelInfo(R"({"data":[
+        {"model_name": "gap", "model_info": {"max_input_tokens": 200000, "max_output_tokens": 64000}},
+        {"model_name": "full", "model_info": {"max_input_tokens": 1, "max_output_tokens": 8}},
+        {"model_name": "gap", "model_info": {"max_input_tokens": 5}}
+    ]})");
+    CHECK(MergeModelInfo(models, std::move(info)) == 2);
+    REQUIRE(models[0].context_window_tokens.has_value());
+    CHECK(*models[0].context_window_tokens == 200000);   // the first row of a repeated name stands
+    CHECK(models[0].max_tokens == 64000);
+    CHECK(*models[1].context_window_tokens == 4096);     // the listing's own number stands
+    CHECK(models[1].max_tokens == 8);                    // ...but a gap it left is filled
 }
 
 namespace {

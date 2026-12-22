@@ -1,7 +1,10 @@
 #include "openai_stream_reassembler.hpp"
 
+#include <algorithm>
+
 #include <nlohmann/json.hpp>
 
+#include "openai_error_mapping.hpp"
 #include "openai_response.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/common/units.hpp"
@@ -51,6 +54,20 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
     // "[DONE] " then died the whole stream as a parse error at the final frame.
     if (TrimTrailing(data) == "[DONE]") {
         completed_ = true;
+        // [DONE] with no finish_reason before it (some gateways never send
+        // one): the stream is over, so it ends here as it would have --
+        // blocks closed and a stop reason given. Left Unknown, it read as
+        // complete while the loop dropped its tool calls (a tool round needs
+        // ToolUse) and the final-round reminder (which needs EndTurn) never
+        // fired. The calls the stream announced are the only evidence.
+        if (!finished_) {
+            const bool any_call = std::any_of(blocks_.begin(), blocks_.end(), [](const Block& block) {
+                return block.kind == Block::Kind::ToolCall && block.started;
+            });
+            if (!Finish(any_call ? llm::StopReason::ToolUse : llm::StopReason::EndTurn, sink)) {
+                return false;
+            }
+        }
         return !sink || sink(llm::MessageStopEvent{});
     }
 
@@ -62,6 +79,18 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         chunk = nlohmann::json::parse(data);
     } catch (const nlohmann::json::exception& error) {
         throw OpenAiParseError(std::string("malformed stream chunk: ") + error.what());
+    }
+
+    // A failure reported as an ordinary chunk -- OpenRouter's mid-stream
+    // error ({"error": {...}, "choices": [{"finish_reason": "error"}]}),
+    // llama.cpp's and other proxies' {"error": ...} -- is the same thing as an
+    // `event: error` frame and classified the same way. Ignored, the turn
+    // ended looking like a normal completion. Checked before anything else
+    // reads the chunk, so an error as the first frame starts no message.
+    if (CarriesError(chunk)) throw ClassifyInBandError(chunk);
+    if (chunk.contains("choices") && chunk.at("choices").is_array() && !chunk.at("choices").empty() &&
+        IsErrorFinishReason(chunk.at("choices").at(0))) {
+        throw FinishReasonError();
     }
 
     if (!message_started_) {
@@ -115,7 +144,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                 if (blocks_.size() >= llm::kMaxStreamBlocks) {
                     throw OpenAiParseError("stream opened an implausible number of content blocks");
                 }
-                blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, {}, false});
+                blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, {}, false, false});
             }
             Accumulate(accumulated_bytes_, reasoning.size());
             blocks_.back().text += reasoning;
@@ -123,33 +152,43 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
             if (sink && !sink(llm::ThinkingDeltaEvent{block_index, reasoning})) return false;
         }
 
-        if (delta.contains("content") && !delta.at("content").is_null()) {
-            std::string text = delta.at("content").get<std::string>();
+        // Text, and OpenAI's refusal: streamed as `delta.refusal` fragments
+        // in place of content, the finish_reason a plain "stop". Shown and
+        // kept as text -- dropped, a refusal was an empty successful turn.
+        const auto text_fragment = [&](const char* key) -> std::string {
+            if (delta.contains(key) && delta.at(key).is_string()) return delta.at(key).get<std::string>();
+            if (delta.contains(key) && !delta.at(key).is_null()) {
+                return delta.at(key).get<std::string>();  // throws: a malformed chunk
+            }
+            return {};
+        };
+        for (const char* key : {"content", "refusal"}) {
+            std::string text = text_fragment(key);
             // An empty delta carries nothing: opening (or appending to) a
             // block for it produced a phantom empty TextBlock in the response,
             // unlike anthropic's !text.empty() guard.
-            if (!text.empty()) {
-                // Text arriving AFTER tool calls started opens a NEW text block
-                // instead of appending to the first: the single text_block_index_
-                // reordered content on backends that narrate between calls, and
-                // re-emitted a TextDelta for a block the client had already seen
-                // closed. The unified model carries multi-block content natively.
-                if (!text_block_index_ || blocks_.back().kind != Block::Kind::Text) {
-                    if (blocks_.size() >= llm::kMaxStreamBlocks) {
-                        throw OpenAiParseError(
-                            "stream opened an implausible number of content blocks");
-                    }
-                    text_block_index_ = blocks_.size();
-                    blocks_.push_back(Block{Block::Kind::Text, {}, {}, {}, {}, {}, false});
+            if (text.empty()) continue;
+            if (std::string_view(key) == "refusal") refused_ = true;
+            // Text arriving AFTER tool calls started opens a NEW text block
+            // instead of appending to the first: the single text_block_index_
+            // reordered content on backends that narrate between calls, and
+            // re-emitted a TextDelta for a block the client had already seen
+            // closed. The unified model carries multi-block content natively.
+            if (!text_block_index_ || blocks_.back().kind != Block::Kind::Text) {
+                if (blocks_.size() >= llm::kMaxStreamBlocks) {
+                    throw OpenAiParseError(
+                        "stream opened an implausible number of content blocks");
                 }
-                Accumulate(accumulated_bytes_, text.size());
-                blocks_[*text_block_index_].text += text;
-                if (sink && !sink(llm::TextDeltaEvent{static_cast<int>(*text_block_index_), text}))
-                    return false;
+                text_block_index_ = blocks_.size();
+                blocks_.push_back(Block{Block::Kind::Text, {}, {}, {}, {}, {}, false, false});
             }
+            Accumulate(accumulated_bytes_, text.size());
+            blocks_[*text_block_index_].text += text;
+            if (sink && !sink(llm::TextDeltaEvent{static_cast<int>(*text_block_index_), text}))
+                return false;
         }
 
-        if (delta.contains("tool_calls")) {
+        if (delta.contains("tool_calls") && delta.at("tool_calls").is_array()) {
             for (const auto& tool_call_delta : delta.at("tool_calls")) {
                 // Present-but-NULL fields must be tolerated exactly like
                 // absent ones: a proxy emitting `"index": null` (or null
@@ -163,75 +202,39 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                 }
                 auto it = tool_call_indices_.find(openai_index);
                 if (it == tool_call_indices_.end()) {
-                    if (blocks_.size() >= llm::kMaxStreamBlocks) {
-                        throw OpenAiParseError(
-                            "stream event named an implausible tool_call index (" +
-                            std::to_string(openai_index) + ")");
-                    }
-                    std::size_t block_index = blocks_.size();
-                    blocks_.push_back(Block{Block::Kind::ToolCall, {}, {}, {}, {}, {}, false});
-                    it = tool_call_indices_.emplace(openai_index, block_index).first;
+                    it = tool_call_indices_.emplace(openai_index, OpenToolCallBlock(openai_index)).first;
                 }
-                Block& block = blocks_[it->second];
-
+                std::optional<std::string> id;
                 if (tool_call_delta.contains("id") && tool_call_delta.at("id").is_string()) {
-                    block.id = tool_call_delta.at("id").get<std::string>();
+                    id = tool_call_delta.at("id").get<std::string>();
                 }
-                std::string arguments_fragment;
-                if (tool_call_delta.contains("function")) {
-                    const auto& function = tool_call_delta.at("function");
-                    if (function.contains("name") && function.at("name").is_string()) {
-                        block.name = function.at("name").get<std::string>();
-                    }
-                    if (function.contains("arguments") &&
-                        function.at("arguments").is_string()) {
-                        arguments_fragment = function.at("arguments").get<std::string>();
-                        Accumulate(accumulated_bytes_, arguments_fragment.size());
-                        block.arguments_json += arguments_fragment;
-                    }
-                }
+                const nlohmann::json no_function = nlohmann::json::object();
+                const auto& function = tool_call_delta.contains("function") &&
+                                               tool_call_delta.at("function").is_object()
+                                           ? tool_call_delta.at("function")
+                                           : no_function;
+                if (!ApplyToolCallDelta(it->second, id, function, sink)) return false;
+            }
+        }
 
-                const bool just_started =
-                    !block.started && !block.id.empty() && !block.name.empty();
-                if (just_started) {
-                    block.started = true;
-                    if (sink &&
-                        !sink(llm::ToolUseStartEvent{static_cast<int>(it->second), block.id, block.name}))
-                        return false;
-                }
-                if (block.started) {
-                    // Fragments that arrived BEFORE the startable delta were
-                    // buffered (the sink had no block to attach them to);
-                    // flush them ahead of this delta's own fragment so the
-                    // streamed tool input is the complete arguments text.
-                    std::string to_emit;
-                    if (just_started) {
-                        to_emit = std::move(block.pre_start_arguments);
-                        block.pre_start_arguments.clear();
-                    }
-                    if (!arguments_fragment.empty()) to_emit += arguments_fragment;
-                    if (!to_emit.empty() && sink &&
-                        !sink(llm::ToolUseInputDeltaEvent{static_cast<int>(it->second), to_emit}))
-                        return false;
-                } else if (!arguments_fragment.empty()) {
-                    block.pre_start_arguments += arguments_fragment;
-                }
+        // The legacy single-call shape, `delta.function_call` {name,
+        // arguments}: one call per response and no id on the wire, so one
+        // is made up when the call opens.
+        if (delta.contains("function_call") && delta.at("function_call").is_object()) {
+            std::optional<std::string> id;
+            if (!function_call_block_) {
+                function_call_block_ = OpenToolCallBlock(-1);
+                id = SynthesizedCallId(id_, 0);
+            }
+            if (!ApplyToolCallDelta(*function_call_block_, id, delta.at("function_call"), sink)) {
+                return false;
             }
         }
 
         if (!finished_ && choice.contains("finish_reason") && !choice.at("finish_reason").is_null()) {
-            finished_ = true;
-            completed_ = true;
-            for (std::size_t i = 0; i < blocks_.size(); ++i) {
-                // Thinking blocks open only on a non-empty fragment (like
-                // Text), so they are always closable content.
-                if (blocks_[i].kind == Block::Kind::Text ||
-                    blocks_[i].kind == Block::Kind::Thinking || blocks_[i].started) {
-                    if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return false;
-                }
-            }
-            stop_reason_ = MapFinishReason(choice.at("finish_reason").get<std::string>());
-            if (sink && !sink(llm::MessageDeltaEvent{stop_reason_})) return false;
+            llm::StopReason stop_reason = MapFinishReason(choice.at("finish_reason").get<std::string>());
+            if (refused_ && stop_reason == llm::StopReason::EndTurn) stop_reason = llm::StopReason::Refusal;
+            if (!Finish(stop_reason, sink)) return false;
         }
     }
 
@@ -243,6 +246,82 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
     return true;
 }
 
+std::size_t OpenAiStreamReassembler::OpenToolCallBlock(int openai_index) {
+    // tool_calls[].index is attacker-influenced -- see the note above
+    // TrimTrailing.
+    if (blocks_.size() >= llm::kMaxStreamBlocks) {
+        throw OpenAiParseError("stream event named an implausible tool_call index (" +
+                               std::to_string(openai_index) + ")");
+    }
+    blocks_.push_back(Block{Block::Kind::ToolCall, {}, {}, {}, {}, {}, false, false});
+    return blocks_.size() - 1;
+}
+
+bool OpenAiStreamReassembler::ApplyToolCallDelta(std::size_t block_index,
+                                                 const std::optional<std::string>& id,
+                                                 const nlohmann::json& function,
+                                                 const llm::StreamEventSink& sink) {
+    Block& block = blocks_[block_index];
+    if (id) block.id = *id;
+    std::string arguments_fragment;
+    if (function.contains("name") && function.at("name").is_string()) {
+        block.name = function.at("name").get<std::string>();
+    }
+    if (function.contains("arguments") && function.at("arguments").is_string()) {
+        arguments_fragment = function.at("arguments").get<std::string>();
+        Accumulate(accumulated_bytes_, arguments_fragment.size());
+        block.arguments_json += arguments_fragment;
+    }
+
+    const bool just_started = !block.started && !block.id.empty() && !block.name.empty();
+    if (just_started) {
+        block.started = true;
+        if (sink && !sink(llm::ToolUseStartEvent{static_cast<int>(block_index), block.id, block.name}))
+            return false;
+    }
+    if (block.started) {
+        // Fragments that arrived BEFORE the startable delta were buffered
+        // (the sink had no block to attach them to); flush them ahead of
+        // this delta's own fragment so the streamed tool input is the
+        // complete arguments text.
+        std::string to_emit;
+        if (just_started) {
+            to_emit = std::move(block.pre_start_arguments);
+            block.pre_start_arguments.clear();
+        }
+        if (!arguments_fragment.empty()) to_emit += arguments_fragment;
+        if (!to_emit.empty() && sink &&
+            !sink(llm::ToolUseInputDeltaEvent{static_cast<int>(block_index), to_emit}))
+            return false;
+    } else if (!arguments_fragment.empty()) {
+        block.pre_start_arguments += arguments_fragment;
+    }
+    return true;
+}
+
+bool OpenAiStreamReassembler::Finish(llm::StopReason stop_reason, const llm::StreamEventSink& sink) {
+    finished_ = true;
+    completed_ = true;
+    stop_reason_ = stop_reason;
+    if (!CloseBlocks(sink)) return false;
+    return !sink || sink(llm::MessageDeltaEvent{stop_reason_});
+}
+
+bool OpenAiStreamReassembler::CloseBlocks(const llm::StreamEventSink& sink) {
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+        Block& block = blocks_[i];
+        // Thinking and Text blocks open only on a non-empty fragment, so
+        // they are always closable content; a call is announced once started.
+        const bool announced = block.kind != Block::Kind::ToolCall || block.started;
+        if (!announced || block.closed) continue;
+        // Marked BEFORE the sink sees it: a sink that cancels on this event
+        // has still been told, and the next close resumes after it.
+        block.closed = true;
+        if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return false;
+    }
+    return true;
+}
+
 void OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
     // A stream that ended without a finish_reason -- an idle timeout, a dropped
     // connection, a sink that cancelled -- left every block it had announced
@@ -251,16 +330,11 @@ void OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) 
     // tool-lifecycle rule already names ("a client that showed a tool as started
     // must always see it finish"), applied to content blocks.
     //
-    // Idempotent against the finish_reason path via finished_, so a normal
-    // stream closes its blocks exactly once.
-    if (finished_) return;
+    // Idempotent per block, so a normal stream closes each exactly once -- and
+    // a sink that cancelled partway through the finish_reason path's closes
+    // still gets the rest here.
     finished_ = true;
-    for (std::size_t i = 0; i < blocks_.size(); ++i) {
-        if (blocks_[i].kind == Block::Kind::Text ||
-            blocks_[i].kind == Block::Kind::Thinking || blocks_[i].started) {
-            if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return;
-        }
-    }
+    CloseBlocks(sink);
 }
 
 llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool_calls) const {

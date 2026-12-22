@@ -1,0 +1,91 @@
+// OpenAiProvider's glue, end to end against a loopback server: the parsers
+// and classifiers are tested on their own (openai_*_test.cpp); these pin what
+// only the glue decides -- a cancel's outcome, and an in-band failure
+// reaching the caller as the backend's classified error.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <string>
+#include <vector>
+
+#include "loopback_http_server.hpp"
+#include "openai_provider.hpp"
+
+using namespace minimal;
+using minimal::test::HttpResponseOf;
+using minimal::test::LoopbackHttpServer;
+
+namespace {
+
+struct Request {
+    std::vector<llm::Message> messages{llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
+    llm::ChatRequest request;
+
+    Request() {
+        request.model = "m";
+        request.messages = messages;
+    }
+};
+
+provider_openai::OpenAiProvider ProviderFor(const LoopbackHttpServer& server) {
+    llm::ProviderConfig config;
+    config.base_url = server.url("/v1");
+    return provider_openai::OpenAiProvider(config);
+}
+
+}  // namespace
+
+TEST_CASE("OpenAiProvider::Complete: a cancel is a Cancelled response, not a Transport error",
+          "[openai_provider][invariant]") {
+    // Classified Transport, a retry policy would back off and re-issue the
+    // request the user had just stopped.
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", "{}")},
+                              std::chrono::milliseconds(1500));
+    Request fixture;
+    fixture.request.should_abort = [] { return true; };
+    const llm::ChatResponse response = ProviderFor(server).Complete(fixture.request);
+    CHECK(response.stop_reason == llm::StopReason::Cancelled);
+    CHECK(response.content.empty());
+}
+
+TEST_CASE("OpenAiProvider::Complete: a 200 carrying an error is the backend's error",
+          "[openai_provider]") {
+    LoopbackHttpServer server({HttpResponseOf(
+        200, "OK", "application/json",
+        R"({"error":{"message":"Provider returned error","code":502,"metadata":{"provider_name":"P","raw":"overloaded"}}})")});
+    Request fixture;
+    try {
+        ProviderFor(server).Complete(fixture.request);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::ServerError);
+        CHECK(std::string(error.what()) ==
+              "Provider returned error (provider: P; upstream: overloaded)");
+    }
+}
+
+TEST_CASE("OpenAiProvider::StreamComplete: a mid-stream error chunk fails the turn, classified",
+          "[openai_provider][invariant]") {
+    // OpenRouter's shape. Ignored, the stream's [DONE] made the partial
+    // answer a normal completion.
+    const std::string body =
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"par\"},\"finish_reason\":null}]}\n\n"
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"code\":429,\"message\":\"Rate limit exceeded\"},"
+        "\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n"
+        "data: [DONE]\n\n";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+    Request fixture;
+    std::vector<llm::StreamEvent> events;
+    try {
+        ProviderFor(server).StreamComplete(fixture.request, [&](const llm::StreamEvent& event) {
+            events.push_back(event);
+            return true;
+        });
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RateLimit);
+        CHECK(error.is_retryable());
+        CHECK(std::string(error.what()) == "Rate limit exceeded");
+    }
+}
