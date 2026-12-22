@@ -25,6 +25,14 @@ starts no turn, answers no prompt, cancels nothing, and does not keep the
 session alive; Ctrl-C only drops it. A session that is not running is refused
 with the reason. There is no `call`: every method is a subscription.
 
+The transcript so far is session-export's: here its newest 30 messages, as
+plain text, one line per tool call (see its README):
+
+```sh
+minimal plugin call session-export export \
+  '{"session_id": "<id>", "format": "text", "tools": "brief", "last": 30}'
+```
+
 `minimal plugin subscribe` exits 0 when the watch ends normally and 1 when it is
 refused; the watched turn's outcome is in the stream, not the exit code. A
 script reads it from the `turn_completed` event:

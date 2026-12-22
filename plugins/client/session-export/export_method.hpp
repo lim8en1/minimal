@@ -5,6 +5,7 @@
 // file. The same read (transcript_fetch.hpp) and render (export_render.hpp)
 // as the modal.
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -18,16 +19,19 @@ namespace minimal::session_export {
 //   session_id        required
 //   format            "markdown" (default) or "text"
 //   include_thinking  default false   (the modal's defaults)
-//   include_tools     default true
+//   tools             "full" (default), "brief" or "none" (ToolCalls)
 //   from_compaction   default false: true starts at the latest compaction --
 //                     its summary, then what followed -- or at the start
 //                     when the session has none
+//   last              a positive integer: only the newest this many messages
+//                     are read (a tool result is a message of its own)
 struct ExportRequest {
     std::string session_id;
     bool plain_text = false;
     bool thinking = false;
-    bool tool_calls = true;
+    ToolCalls tools = ToolCalls::kFull;
     bool from_compaction = false;
+    std::optional<int> last;
 };
 
 ExportRequest ParseExportRequest(const std::string& json_args);

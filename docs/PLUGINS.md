@@ -71,7 +71,7 @@ cannot start without (**required**): replace one by disabling it in
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
 | `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
-| `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `include_tools`, `from_compaction`), the same document on stdout. See its README |
+| `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `tools`: `full`/`brief`/`none`, `from_compaction`, `last`), the same document on stdout. See its README |
 | `tasks-view` | The `{tasks}` status-bar segment + the `tasks.panel` view (`/tasks`, default binding `alt+r`) over the `tasks` plugin's `tasks.endpoint` change stream, polling only as a fallback: the focused tab's background tasks (running first, live elapsed time) or one line per tab with tasks |
 
 ## User plugins (`user-plugins/`)

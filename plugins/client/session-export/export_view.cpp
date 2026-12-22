@@ -76,13 +76,22 @@ private:
         for (int i = 0; i < count; ++i) {
             if (focus_order_[i]->Focused()) at = i;
         }
-        int next = at + step;
-        if (wrap) {
-            next = (next + count) % count;
-        } else {
-            next = std::clamp(next, 0, count - 1);
+        // Step over what cannot take focus now (a hidden checkbox); stay put
+        // when nothing in that direction can.
+        int next = at;
+        for (int tries = 0; tries < count; ++tries) {
+            int candidate = next + step;
+            if (wrap) {
+                candidate = (candidate + count) % count;
+            } else if (candidate < 0 || candidate >= count) {
+                break;
+            }
+            next = candidate;
+            if (focus_order_[next]->Focusable()) {
+                focus_order_[next]->TakeFocus();
+                return true;
+            }
         }
-        focus_order_[next]->TakeFocus();
         return true;
     }
 
@@ -110,7 +119,12 @@ private:
         auto input = Input(&form.path, "file path", input_option);
         auto thinking = Checkbox("export thinking", &form.thinking);
         auto tools = Checkbox("export tool calls (and their results)", &form.tool_calls);
-        Components children{input, thinking, tools};
+        // Shown only while tool calls are exported: hidden, it is out of the
+        // focus order too (MoveFocus skips it), so it cannot be flipped blind.
+        auto brief = Maybe(Checkbox("  one line per call, as the chat shows it collapsed",
+                                    &form.brief_tools),
+                           &form.tool_calls);
+        Components children{input, thinking, tools, brief};
         radio_ = nullptr;
         if (!form.start_labels.empty()) {
             RadioboxOption radio_option;
@@ -123,7 +137,7 @@ private:
         focus_order_ = children;
         auto container = Container::Vertical(std::move(children));
 
-        auto body = Renderer(container, [this, input, thinking, tools] {
+        auto body = Renderer(container, [this, input, thinking, tools, brief] {
             const client::Theme& theme = *theme_;
             const Decorator muted = client::Muted(theme);
             Elements rows;
@@ -135,6 +149,7 @@ private:
             rows.push_back(widgets_->ModalRule(theme));
             rows.push_back(thinking->Render());
             rows.push_back(tools->Render());
+            if (form_->tool_calls) rows.push_back(brief->Render());
             rows.push_back(widgets_->ModalRule(theme));
             rows.push_back(text("start from") | bold);
             if (radio_) {
@@ -188,7 +203,9 @@ private:
 
         ExportOptions options;
         options.thinking = form.thinking;
-        options.tool_calls = form.tool_calls;
+        options.tools = !form.tool_calls  ? ToolCalls::kNone
+                        : form.brief_tools ? ToolCalls::kBrief
+                                           : ToolCalls::kFull;
         options.compaction = form.starts.empty() ? std::nullopt : form.starts[form.start].compaction;
         options.plain_text = IsPlainText(path);
         options.session_id = form.session_id;

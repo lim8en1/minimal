@@ -13,10 +13,16 @@
 
 namespace minimal::session_export {
 
-// A whole session as read back: both lists ascending (by seq / at_seq).
+// A whole session as read back -- or its newest messages, when the read was
+// bounded: both lists ascending (by seq / at_seq).
 struct Transcript {
     std::vector<v1::StoredMessage> messages;
     std::vector<v1::CompactionEvent> compactions;
+    // FetchTranscript's `last` stopped the read while the server had older
+    // messages: the document says so rather than passing a tail off as the
+    // session. (A compaction start leaving messages out is the caller's
+    // choice, and its summary heading says so.)
+    bool earlier_omitted = false;
 };
 
 // Where the export begins: the first message, or a compaction -- its summary,
@@ -27,9 +33,16 @@ struct StartPoint {
     std::string label;  // the modal row: when, and a preview of what follows
 };
 
+// How tool calls and their results are written.
+enum class ToolCalls {
+    kNone,   // left out
+    kBrief,  // one line per call, as the chat's collapsed row reads: "✓ bash $ ls  12ms"
+    kFull,   // the call's input and the result's text, verbatim
+};
+
 struct ExportOptions {
     bool thinking = false;
-    bool tool_calls = true;
+    ToolCalls tools = ToolCalls::kFull;
     std::optional<std::size_t> compaction;  // StartPoint::compaction
     bool plain_text = false;                // .txt: the same layout, no markdown
     std::string session_id;                 // the document's title line
@@ -47,7 +60,9 @@ struct Rendered {
 
 // The document. A message left with nothing to show once thinking or tool
 // calls are filtered out (a tool-results-only user turn) is dropped whole,
-// heading included.
+// heading included -- as is every tool-results-only turn in brief mode, whose
+// line stands at the call instead. A subagent's report (a spawn_subagent
+// result) is words, not activity: brief mode keeps it whole.
 Rendered Render(const Transcript& transcript, const ExportOptions& options);
 
 // "<dir>/minimal-<session id>-<YYYYmmdd-HHMMSS>.md", local time.
