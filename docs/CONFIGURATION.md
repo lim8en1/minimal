@@ -862,7 +862,7 @@ not an array; per-entry problems become warnings and the good entries survive.
 
 | Field | Required | Notes |
 |---|---|---|
-| `name` | **yes** | non-empty, unique (duplicate → error for that entry); ASCII letters, digits, `_` and `-`, no `__`, no trailing `_`, short enough that `mcp__<name>__` leaves room within 64 characters (else warning, the server is refused at connect) |
+| `name` | **yes** | non-empty, unique (duplicate → error for that entry); only ASCII letters, digits, `_` and `-` (no spaces or control characters), no `__`, no trailing `_`, at most 56 characters so that `mcp__<name>__<tool>` fits in 64 (else warning, and the server is refused before it is started) |
 | `transport` | **yes** | `"stdio"` or `"http"` |
 | `command` | stdio: **yes** | non-empty |
 | `args` | no | array of strings (stdio) |
@@ -882,7 +882,8 @@ collide. With the plugin disabled the file is ignored.
 ## channels.json
 
 Top-level **object keyed by channel name** (external event ingress; stdio-only
-in v1). Name must match `[a-z0-9._-]`; `"sessions"` is reserved; a name that
+in v1). Name must match `[a-z0-9._-]` -- the `mcps.json` name rules do not
+apply, as a channel publishes no tools; `"sessions"` is reserved; a name that
 also appears in `mcps.json` → warning, channel skipped. Owned by the `mcp`
 plugin, like `mcps.json`; its channels are delivered through core's signal
 router.

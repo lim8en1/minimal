@@ -80,6 +80,7 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
         {{"name", "off"}, {"transport", "stdio"}, {"command", "definitely-not-a-binary"},
          {"enabled", false}},
         {{"name", "my.server"}, {"transport", "stdio"}, {"command", "/bin/echo"}},
+        {{"name", "bad__name"}, {"transport", "stdio"}, {"command", "/bin/echo"}},
     }));
     const auto channels = config::ParseChannelsConfig(nlohmann::json{
         {"good-stdio", {{"mode", "extended"}, {"command", "/bin/echo"}}},
@@ -92,7 +93,9 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
     CHECK_FALSE(Mentions(warnings, "'good-stdio': command"));
     CHECK_FALSE(Mentions(warnings, "'good-http'"));
     CHECK_FALSE(Mentions(warnings, "'off'"));  // disabled: never spawns
+    // In the words the connect refusal uses, one per broken rule.
     CHECK(Mentions(warnings, "'my.server': name cannot prefix tool names"));
+    CHECK(Mentions(warnings, "'bad__name': name cannot be namespaced"));
     CHECK_FALSE(Mentions(warnings, "'good-stdio': name"));
     CHECK(Mentions(warnings, "channel 'ci': command"));
     CHECK(Mentions(warnings, "also an mcps.json server name"));

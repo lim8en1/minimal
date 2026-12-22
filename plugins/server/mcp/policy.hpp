@@ -31,7 +31,9 @@ inline constexpr std::chrono::milliseconds kDefaultRestartCooldown = std::chrono
 // Longest `mcp__<server>__<tool>` sent as a request tool name. A provider
 // constraint, the strictest one we send to: OpenAI function names stop at 64
 // (Anthropic accepts 128). Over it, the provider rejects the whole request,
-// not the one tool.
+// not the one tool. Applied here to MCP names only: they come from a remote
+// server nobody here wrote. Plugin tool names and plugins.json aliases are
+// not checked against it.
 inline constexpr std::size_t kMaxToolNameBytes = 64;
 
 // --- connection internals -------------------------------------------------------------

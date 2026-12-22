@@ -26,17 +26,28 @@ bool IsValidMcpServerName(std::string_view server_name);
 bool IsValidMcpToolName(std::string_view tool_name);
 
 // True when the namespaced name `mcp__<server>__<tool>` is one every provider
-// accepts as a tool name: ASCII letters, digits, '_' and '-', at most
-// kMaxToolNameBytes. A name outside that set fails the provider request --
-// every tool's turn, not just this one -- so it is refused, never rewritten:
-// a rewrite ("a.b" -> "a_b") could collide with a sibling the server already
-// has, and the remote side knows the tool only by its own name.
+// accepts as a tool name: ASCII letters, digits, '_' and '-', at most 64
+// characters (kMaxToolNameBytes in the plugin's policy.hpp). A name outside
+// that set fails the provider request -- every tool's turn, not just this
+// one -- so it is refused, never rewritten: a rewrite ("a.b" -> "a_b") could
+// collide with a sibling the server already has, and the remote side knows
+// the tool only by its own name. Takes the name McpToolName built, not the
+// remote's own name, and checks only what providers accept: the tool name
+// must pass IsValidMcpToolName as well.
 bool IsProviderSafeToolName(std::string_view namespaced_name);
 
-// True when `server_name` leaves room for a provider-safe tool name: the
-// same character set, and `mcp__<server>__` plus one character within the
-// length limit. A server failing it could publish no tool at all.
+// True when `server_name` leaves room for a provider-safe tool name: non-empty,
+// the same character set, and at most 56 characters, so `mcp__<server>__` plus
+// a one-character tool name fits in 64. A server failing it could publish no
+// tool at all. Not a replacement for IsValidMcpServerName ("a__b" passes this
+// one): check both, as McpServerNameProblem does.
 bool IsProviderSafeServerName(std::string_view server_name);
+
+// Why `server_name` cannot name an MCP server, or empty when it can: the
+// IsValidMcpServerName rule, then the IsProviderSafeServerName one. Worded to
+// follow "MCP server name '<name>' ", so the startup config check and the
+// connect refusal report a bad name in the same words.
+std::string McpServerNameProblem(std::string_view server_name);
 
 // Preconditions: both names valid. Not checked here -- the caller validates
 // first and decides its own failure mode (config error vs. skipped tool).

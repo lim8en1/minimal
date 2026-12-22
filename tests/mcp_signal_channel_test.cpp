@@ -228,6 +228,36 @@ TEST_CASE("McpClientManager: a channel server without tools still connects and r
     CHECK(routed.front().first == "ci");
 }
 
+// The MCP server-name rules guard mcp__<server>__<tool>, which a channel never
+// forms: a name channels.json allows but a server could not take ("ci_",
+// "a.b", "x__y") still connects.
+TEST_CASE("McpClientManager: a channel is not held to the MCP server-name rules",
+          "[mcp][signals]") {
+    for (const std::string name : {"ci_", "a.b", "x__y"}) {
+        minimal::tools::ToolRegistry registry;
+        minimal::mcp::ChannelWiring wiring;
+        wiring.config = minimal::config::ParseChannelsConfig(
+            nlohmann::json{{name, {{"mode", "extended"}, {"command", kFakeChannel}}}});
+
+        const std::string mcps_path = "/tmp/minimal_mcp_channel_test_" +
+                                      std::to_string(getpid()) + "_names.json";
+        {
+            auto file = std::ofstream(mcps_path);
+            file << nlohmann::json::array().dump();
+        }
+        minimal::mcp::McpClientManager manager(minimal::config::LoadMcpsConfig(mcps_path),
+                                               registry, TestLimits(),
+                                               minimal::common::DefaultLogger(),
+                                               std::move(wiring));
+        std::remove(mcps_path.c_str());
+
+        INFO(name);
+        std::string error;
+        CHECK(manager.EnsureAlive(name, error));
+        CHECK(error.empty());
+    }
+}
+
 // A channel name colliding with an ENABLED mcps.json server: the server wins
 // the name, the channel is skipped -- EnabledChannelNames() must agree with
 // the manager's own handles_, since that is what it is built from.
