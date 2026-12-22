@@ -24,13 +24,15 @@ FsSettings ParseFsSettings(const nlohmann::json& config) {
         read.Int("max_line_length", settings.read_max_line_length, 1, kIntMax));
     settings.read_max_lines = static_cast<decltype(settings.read_max_lines)>(
         read.Int("max_lines", settings.read_max_lines, 1, kIntMax));
-    read.Describe("max_bytes", {"Bytes one read returns at most; stops at a whole line.",
+    read.Describe("max_bytes", {"Byte budget for one read window: it ends before the line that would cross "
+                                "it, but always returns at least one line.",
                                 config::ApplyPolicy::kLive});
     settings.read_max_bytes = read.Int("max_bytes", settings.read_max_bytes, 1);
     read.Finish();
     config::Reader edit = root.Object("edit");
     edit.Describe("max_editable_file_bytes",
-                  {"Largest file write/edit will rewrite (they hold the whole file).", config::ApplyPolicy::kLive});
+                  {"Largest file write/edit will handle, before and after the change (they hold "
+                   "the whole file).", config::ApplyPolicy::kLive});
     settings.edit_max_editable_file_bytes =
         static_cast<decltype(settings.edit_max_editable_file_bytes)>(edit.Int(
             "max_editable_file_bytes", settings.edit_max_editable_file_bytes, 1));

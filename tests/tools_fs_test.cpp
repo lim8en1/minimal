@@ -311,6 +311,55 @@ TEST_CASE("str_replace requires exactly one match", "[tools_fs][edit][invariant]
     }
 }
 
+TEST_CASE("str_replace without new_str says it is missing and how to delete",
+          "[tools_fs][edit]") {
+    // The case seen live: a weak model sent str_replace with old_str (and a
+    // stray view_range) but no new_str, meaning to delete. The error must
+    // name the field as missing -- not as the wrong type -- and say that ""
+    // is how a deletion is spelled.
+    Fixture f;
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+    f.Write("a.txt", "keep\ndrop\n");
+
+    const auto missing = tool->execute({{"command", "str_replace"},
+                                        {"path", "a.txt"},
+                                        {"old_str", "drop\n"},
+                                        {"view_range", {1, 2}}},
+                                       ctx);
+    CHECK(missing.is_error);
+    CHECK(missing.content_text.find("missing required string field: new_str") != std::string::npos);
+    CHECK(missing.content_text.find("\"\"") != std::string::npos);
+    CHECK(f.Read("a.txt") == "keep\ndrop\n");
+
+    const auto wrong_type = tool->execute(
+        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", 0}}, ctx);
+    CHECK(wrong_type.is_error);
+    CHECK(wrong_type.content_text.find("new_str must be a string") != std::string::npos);
+
+    // Following the hint works.
+    const auto deleted = tool->execute(
+        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", ""}}, ctx);
+    CHECK_FALSE(deleted.is_error);
+    CHECK(f.Read("a.txt") == "keep\n");
+}
+
+TEST_CASE("edit's per-command fields each name their command", "[tools_fs][edit]") {
+    // `required` cannot vary by command, so the field descriptions carry it:
+    // each command-specific field says which command takes it.
+    Fixture f;
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    const auto& properties = tool->spec().definition.input_schema.at("properties");
+    const std::vector<std::pair<std::string, std::string>> owners = {
+        {"view_range", "view only"},          {"file_text", "create only"},
+        {"old_str", "str_replace only"},      {"new_str", "str_replace only"},
+        {"insert_line", "insert only"},       {"insert_text", "insert only"}};
+    for (const auto& [field, owner] : owners) {
+        INFO(field);
+        CHECK(properties.at(field).at("description").get<std::string>().rfind(owner, 0) == 0);
+    }
+}
+
 TEST_CASE("write and edit are not parallel-safe", "[tools_fs][invariant]") {
     // Regression: both default(true)d, though each is a read-modify-write of
     // the whole file with no lock -- two calls against the same path in one
@@ -950,6 +999,38 @@ TEST_CASE("read windows are clamped to the configured ceiling; the clamp is disc
     // Out-of-range input is the model's mistake to see, not a silent wrap.
     result = tool->execute({{"path", "big.txt"}, {"offset", 3000000000}}, ctx);
     CHECK(result.is_error);
+}
+
+TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clipped",
+          "[tools_fs]") {
+    // `limit: 0` and `view_range [n, -1]` ask for the rest of the file. When
+    // the rest fits under the ceiling nothing was cut, and a clip notice
+    // there sent the model paging past the end.
+    tools_fs::FsSettings settings;
+    settings.read_max_lines = 5;
+    TempDir dir;
+    std::ofstream(dir.path() / "short.txt") << "one\ntwo\nthree\nfour\n";
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = dir.path();
+
+    auto read = tools_fs::MakeReadTool(settings);
+    auto result = read->execute({{"path", "short.txt"}, {"limit", 0}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("four") != std::string::npos);
+    CHECK(result.content_text.find("clipped") == std::string::npos);
+
+    auto edit = tools_fs::MakeEditTool(settings);
+    result = edit->execute(
+        {{"command", "view"}, {"path", "short.txt"}, {"view_range", {2, -1}}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("four") != std::string::npos);
+    CHECK(result.content_text.find("clipped") == std::string::npos);
+
+    // Exactly at the ceiling: still nothing cut.
+    std::ofstream(dir.path() / "five.txt") << "1\n2\n3\n4\n5\n";
+    result = read->execute({{"path", "five.txt"}, {"limit", 0}}, ctx);
+    CHECK(result.content_text.find("clipped") == std::string::npos);
 }
 
 // --- review wave: CRLF, view_range -1, disclosure, settings, diff ------------

@@ -201,6 +201,11 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
     auto window = tools::read_window(path, static_cast<int>(raw_offset), limit,
                                      settings.read_max_line_length);
     if (!window.ok) return Error(window.error);
+    // Clipped only when the ceiling actually cut lines off: `limit: 0` and
+    // `view_range [n, -1]` on a short file asked for the rest and got it, and
+    // a clip notice there sent the model paging past the end. Taken before
+    // the byte budget below sets `truncated` for its own reason.
+    clamped = clamped && window.truncated;
     // The byte budget: lines x line length alone allows megabytes (2000 lines
     // of a minified bundle), far more context than one read should take.
     // Stopped at a whole line, never mid-line; at least one line is kept, so
@@ -277,10 +282,10 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Read a window of lines from a text file. Each line is `<number><TAB><text>`; the "
-            "number and tab are not file content -- strip them before using text in edit. Lines "
-            "over the length cap are cut and end with `... [line truncated]`, also not file "
-            "content. If the file is longer than the window, the footer gives the total and the "
-            "offset to continue from.";
+            "number and tab are not file content -- strip them before using text in edit. A line "
+            "over the length cap, or cut at a NUL byte, ends with a `... [line truncated...]` "
+            "marker, also not file content. If the file is longer than the window, the footer "
+            "gives the total and the offset to continue from.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -289,7 +294,9 @@ public:
               {"limit",
                {{"type", "integer"},
                 {"description", "Maximum lines to return. Omitted: a default applies. 0, or "
-                                "more than the cap: the cap (the result says when it clipped)."}}}}},
+                                "more than the cap: the cap (the result says when it clipped). "
+                                "Negative: an error. A byte budget can end the window sooner; "
+                                "the footer then gives the offset to continue from."}}}}},
             {"required", nlohmann::json::array({"path"})}};
     }
 
@@ -440,27 +447,46 @@ public:
     explicit EditTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "edit";
         spec_.definition.name = spec_.name;
+        // Each command needs a different set of fields, and JSON Schema's
+        // `required` cannot say so per command: the description lists them,
+        // and every field names its command. Weak models otherwise mix the
+        // sets -- a str_replace with view_range and no new_str, retried
+        // unchanged until the repetition guard stopped the turn.
         spec_.definition.description =
-            "View or modify a file. Commands: view (show lines, formatted as read's), create "
-            "(write the whole file; OVERWRITES an existing file), str_replace (replace one unique "
-            "string), insert (insert text after a line). For plain reading prefer read; for "
-            "whole-file replacement prefer write.";
+            "View or change one file. Set command and pass that command's fields:\n"
+            "- view: view_range (optional). Shows lines in read's format.\n"
+            "- create: file_text. Writes the whole file; OVERWRITES an existing one.\n"
+            "- str_replace: old_str and new_str. Replaces old_str, which must occur exactly "
+            "once, with new_str; new_str \"\" deletes it.\n"
+            "- insert: insert_line and insert_text. Inserts the text as whole lines after "
+            "that line.\n"
+            "For plain reading prefer read; for whole-file replacement prefer write.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"command",
                {{"type", "string"},
-                {"enum", nlohmann::json::array({"view", "create", "str_replace", "insert"})}}},
+                {"enum", nlohmann::json::array({"view", "create", "str_replace", "insert"})},
+                {"description", "The operation; the tool description lists the fields each takes"}}},
               {"path", StringProperty(kPathDescription)},
               {"view_range",
                {{"type", "array"},
                 {"items", {{"type", "integer"}}},
-                {"description", "[start, end] 1-based inclusive line range for view; end -1 = to the end"}}},
-              {"file_text", StringProperty("Full content, for create; replaces the file if it exists")},
-              {"old_str", StringProperty("Exact string to replace; must occur exactly once")},
-              {"new_str", StringProperty("Replacement string")},
-              {"insert_line", {{"type", "integer"}, {"description", "0 = before the first line"}}},
-              {"insert_text", StringProperty("Text to insert")}}},
+                {"description", "view only, optional: [start, end], 1-based inclusive; end -1 = to "
+                                "the end of the file, up to the read cap; end before start is an "
+                                "error. Omitted: from line 1, a default window"}}},
+              {"file_text", StringProperty("create only, required: the full file content")},
+              {"old_str", StringProperty("str_replace only, required: the exact text to replace, "
+                                         "without the `<number><TAB>` prefixes read and view "
+                                         "show; must occur exactly once in the file")},
+              {"new_str", StringProperty("str_replace only, required: the replacement text; \"\" "
+                                         "deletes old_str")},
+              {"insert_line",
+               {{"type", "integer"},
+                {"description", "insert only, required: the line to insert after; 0 = before the "
+                                "first line; past the last line is an error"}}},
+              {"insert_text", StringProperty("insert only, required: the text to insert, as whole "
+                                             "lines; a trailing newline is optional")}}},
             {"required", nlohmann::json::array({"command", "path"})}};
     }
 
@@ -618,9 +644,15 @@ private:
         const auto old_str = input.at("old_str").get<std::string>();
         // Checked, not value(): a present-but-wrong-typed new_str (a number,
         // an object) threw nlohmann's type_error out of the tool instead of
-        // reaching the model as a correctable field error.
-        if (!input.contains("new_str") || !input.at("new_str").is_string()) {
-            return Error("new_str must be a string (use \"\" to delete old_str)");
+        // reaching the model as a correctable field error. Absent and
+        // wrong-typed say different things: "must be a string" for an absent
+        // field reads as a type complaint about something the model never
+        // sent.
+        if (!input.contains("new_str")) {
+            return Error("missing required string field: new_str (pass \"\" to delete old_str)");
+        }
+        if (!input.at("new_str").is_string()) {
+            return Error("new_str must be a string (pass \"\" to delete old_str)");
         }
         const auto new_str = input.at("new_str").get<std::string>();
         const auto outcome =
