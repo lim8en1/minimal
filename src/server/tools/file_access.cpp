@@ -10,7 +10,7 @@
 namespace minimal::tools {
 namespace {
 
-constexpr const char* kTruncationMarker = "... [line truncated]";
+const std::string kTruncationMarker = "... [line truncated]";
 const std::string kNulMarker = "... [line truncated at a NUL byte; file may be binary past the first " +
                                std::to_string(kBinarySniffBytes / common::kKiB) + " KiB]";
 
@@ -25,6 +25,9 @@ bool LooksBinary(std::ifstream& in) {
 }
 
 }  // namespace
+
+std::string LineTruncatedMarker() { return kTruncationMarker; }
+std::string NulTruncatedMarker() { return kNulMarker; }
 
 FileWindow read_window(const std::filesystem::path& confined_abs_path, int offset_1based, int limit,
                         int max_line_length) {

@@ -7,6 +7,11 @@
 
 namespace minimal::tools {
 
+// The markers read_window appends to a cut line. Not file content: exposed so
+// a tool's description can quote them exactly as they are emitted.
+std::string LineTruncatedMarker();     // a line over max_line_length
+std::string NulTruncatedMarker();      // a line cut at a NUL byte past the sniff
+
 struct FileWindow {
     std::vector<std::string> lines;
     int start_line = 0;  // 1-based, inclusive; 0 when nothing was returned

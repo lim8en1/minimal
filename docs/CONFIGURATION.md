@@ -176,7 +176,7 @@ plugin.
 | `read.max_line_length` | int | `2000` |
 | `read.max_lines` | int | `2000` — the hard ceiling on any read window; `limit: 0` clamps to this too |
 | `read.max_bytes` | int | `65536` (64 KiB) — byte budget for one read window: it ends before the line that would cross it, but always returns at least one line (the footer gives the offset to continue) |
-| `edit.max_editable_file_bytes` | int | `5242880` (5 MiB) — largest file `write`/`edit` handle, before and after the change |
+| `edit.max_editable_file_bytes` | int | `5242880` (5 MiB) — largest file `write`/`edit` will write; `str_replace` and `insert` also refuse an existing file over it |
 
 **`tools-bash`** — flat object (every field optional):
 

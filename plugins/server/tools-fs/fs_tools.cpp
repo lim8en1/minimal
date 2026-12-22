@@ -173,8 +173,9 @@ std::optional<tools::GrantOffer> ProjectEditGrant(const ToolContext& ctx, const 
 // 10 GB log was an OOM on the session worker. Everything the model sends is
 // range-checked in int64 (an out-of-range value is the model's mistake to see,
 // not a silent wrap), then clamped to `read.max_lines` -- `limit: 0` included,
-// whose "whole file" reading was exactly the unbounded case -- and the clamp
-// is disclosed: the model must know the window it ASKED for was clipped.
+// whose "whole file" reading was exactly the unbounded case -- and a clamp
+// that cut lines off is disclosed: the model must know the window it ASKED
+// for was clipped.
 // `raw_limit` nullopt = the model named no window; the default applies, also
 // under the ceiling, and nothing the model asked for was cut, so there is no
 // clip notice (the truncation footer still says how to page on).
@@ -280,12 +281,15 @@ public:
     explicit ReadTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "read";
         spec_.definition.name = spec_.name;
+        // The markers quoted from file_access itself: a paraphrase the model
+        // matched literally once failed to strip the real one.
         spec_.definition.description =
             "Read a window of lines from a text file. Each line is `<number><TAB><text>`; the "
             "number and tab are not file content -- strip them before using text in edit. A line "
-            "over the length cap, or cut at a NUL byte, ends with a `... [line truncated...]` "
-            "marker, also not file content. If the file is longer than the window, the footer "
-            "gives the total and the offset to continue from.";
+            "over the length cap ends with `" + tools::LineTruncatedMarker() +
+            "`, and a line cut at a NUL byte with `" + tools::NulTruncatedMarker() +
+            "`; neither marker is file content. If the file is longer than the window, the "
+            "footer gives the total and the offset to continue from.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -473,12 +477,13 @@ public:
                {{"type", "array"},
                 {"items", {{"type", "integer"}}},
                 {"description", "view only, optional: [start, end], 1-based inclusive; end -1 = to "
-                                "the end of the file, up to the read cap; end before start is an "
+                                "the end of the file. A window wider than the read cap is "
+                                "clipped to it (the result says so); end before start is an "
                                 "error. Omitted: from line 1, a default window"}}},
               {"file_text", StringProperty("create only, required: the full file content")},
               {"old_str", StringProperty("str_replace only, required: the exact text to replace, "
                                          "without the `<number><TAB>` prefixes read and view "
-                                         "show; must occur exactly once in the file")},
+                                         "show; must not be empty and must occur exactly once in the file")},
               {"new_str", StringProperty("str_replace only, required: the replacement text; \"\" "
                                          "deletes old_str")},
               {"insert_line",

@@ -9,7 +9,7 @@ third-party plugin uses; the tools are not structurally privileged.
 - **Tools**: `read`, `write`, `edit`.
 - Path safety is centralized: the tools declare path-confinement support and
   ToolExecutor classifies out-of-workdir access, so the rule cannot drift per tool.
-- `read` windows are clamped to a hard ceiling (disclosed in the result footer);
+- `read` windows are clamped to a hard ceiling (the result footer says when the ceiling cut lines off);
   `limit: 0` means the ceiling, not "the whole file".
 - `write` and `edit create` create missing parent directories (the confined path
   is already inside the project root, so this cannot escape it).
@@ -50,7 +50,7 @@ or partial config object is normal rather than an error.
 | `read.max_line_length` | `2000` | Per-line truncation length. |
 | `read.max_lines` | `2000` | The hard ceiling on any read window, whatever the model asked for. Bounds memory proportionally to the configured limit, not the file size. |
 | `read.max_bytes` | `65536` (64 KiB) | Bytes one read returns at most, whatever the line limits allow (2000 lines of 2000 characters is ~4 MB). Stops at a whole line — at least one — and the footer gives the offset to continue. |
-| `edit.max_editable_file_bytes` | `5242880` (5 MiB) | Worst-case memory bound for `write`/`edit`, which must hold the whole file to rewrite it; it bounds the file both before and after the change. Past this the model is told to use a different approach. |
+| `edit.max_editable_file_bytes` | `5242880` (5 MiB) | Worst-case memory bound for `write`/`edit`, which must hold the whole file to rewrite it; it bounds the file `write`/`edit` write, and `str_replace`/`insert` also refuse an existing file over it. Past this the model is told to use a different approach. |
 
 A non-positive value, or a `read.default_limit_lines` above `read.max_lines`,
 is a config error that fails the plugin's load rather than silently
