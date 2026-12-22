@@ -108,6 +108,11 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     positive_int(search, "max_results", settings.search_max_results);
     positive_int(search, "timeout_ms", settings.search_timeout_ms);
     search.Finish();
+    // Same contradiction as fetch's pair: every search that supplied no
+    // max_results would be capped, and told it had asked for more.
+    if (settings.search_max_results < settings.search_default_max_results) {
+        root.Fail("search.max_results", "must not be below search.default_max_results");
+    }
     root.Finish();
 
     static const config::SecretResolver kDefaultSecrets;
