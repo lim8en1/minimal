@@ -35,4 +35,19 @@ const nlohmann::json* FindNodeSlice(const nlohmann::json& tool_config) {
     return it == tool_config.end() ? nullptr : &it.value();
 }
 
+bool DeclaresOutputSchema(const nlohmann::json& tool_config) {
+    const nlohmann::json* slice = FindNodeSlice(tool_config);
+    if (slice == nullptr) return false;
+    try {
+        return ParseNodeConfig(*slice).output_schema.has_value();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+std::vector<std::string> ImpliedTools(const nlohmann::json& tool_config) {
+    if (!DeclaresOutputSchema(tool_config)) return {};
+    return {kSubmitToolName, kFailureToolName};
+}
+
 }  // namespace minimal::node

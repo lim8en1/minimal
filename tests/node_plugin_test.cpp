@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,11 +14,15 @@
 
 #include "fakes.hpp"
 #include "session_events.hpp"
+#include "temp_dir.hpp"
+#include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/tools/permission.hpp"
+#include "minimal/tools/permission_model.hpp"
 
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
@@ -192,25 +197,21 @@ TEST_CASE("node: report_failure is offered exactly where submit_result is", "[no
     CHECK(build(NodePreset(/*with_input=*/true, /*with_output=*/false)).name.empty());
 }
 
-TEST_CASE("node: submit_result names report_failure only when the preset grants it", "[node]") {
-    // Pointing at a tool the model does not have sends it calling one that
-    // does not exist, on the exact path where it already cannot succeed.
+TEST_CASE("node: submit_result's description always names report_failure", "[node]") {
+    // Every preset offered submit_result gets report_failure too (implied
+    // tools), so the failure exit is named unconditionally -- and no partial
+    // result is offered instead: a strict schema rejects one.
     node::SchemaCache schemas;
-    auto granted = NodePreset();
-    granted.tools = {"submit_result", "report_failure"};
-    CHECK(Build(granted, schemas).description.find("report_failure") != std::string::npos);
-
-    // A contested name is granted by its qualified permission key.
-    auto qualified = NodePreset();
-    qualified.tools = {"submit_result", "node.report_failure"};
-    CHECK(Build(qualified, schemas).description.find("report_failure") != std::string::npos);
-
-    auto withheld = NodePreset();
-    withheld.tools = {"submit_result"};
-    const auto description = Build(withheld, schemas).description;
-    CHECK(description.find("report_failure") == std::string::npos);
-    // Without the failure exit the model still gets a defined move.
-    CHECK(description.find("submit the part it does support") != std::string::npos);
+    for (const std::vector<std::string>& tools :
+         {std::vector<std::string>{"*"}, std::vector<std::string>{},
+          std::vector<std::string>{"submit_result"}}) {
+        auto preset = NodePreset();
+        preset.tools = tools;
+        const auto description = Build(preset, schemas).description;
+        CHECK(description.find("If the input does not support a valid result, call "
+                               "report_failure with the reason instead.") != std::string::npos);
+        CHECK(description.find("part") == std::string::npos);
+    }
 }
 
 TEST_CASE("node: submit_result's description separates the call's arguments from the task's input",
@@ -228,39 +229,115 @@ TEST_CASE("node: submit_result's description separates the call's arguments from
     CHECK(description.find("match") == std::string::npos);
 }
 
-TEST_CASE("node: a subagent's submit_result names report_failure only when its parent grants it",
-          "[node]") {
-    // The builder runs before the spawn intersects the child's tools with the
-    // parent's: the child's own list granting report_failure is not enough.
-    node::SchemaCache schemas;
-    const std::string key = "node-key";
-    const agent::PresetToolEnv env;
-    const std::filesystem::path root;
-    const auto build_under = [&](const agent::AgentPreset& child,
-                                 const agent::AgentPreset& parent) {
-        return node::BuildSubmitResultDefinition(
-            agent::PresetToolContext{child, key, env, root, &parent}, schemas);
-    };
-    // Every parent below grants submit_result: a child that loses it to the
-    // intersection never sees the description at all.
-    const auto names_failure = [&](const std::vector<std::string>& child_tools,
-                                   const std::vector<std::string>& parent_tools) {
-        auto child = NodePreset();
-        child.tools = child_tools;
-        agent::AgentPreset parent;
-        parent.tools = parent_tools;
-        return build_under(child, parent).description.find("report_failure") != std::string::npos;
-    };
-    const std::vector<std::string> both = {"submit_result", "report_failure"};
+// --- implied tools: resolved through the preset registry --------------------
 
-    CHECK_FALSE(names_failure(both, {"bash", "submit_result"}));
-    CHECK(names_failure(both, {"bash", "submit_result", "report_failure"}));
-    CHECK(names_failure(both, {"*"}));
-    // "*" on the parent side keeps the child's own list.
-    CHECK_FALSE(names_failure({"submit_result"}, {"*"}));
-    // "*" on the child side yields the parent's list.
-    CHECK_FALSE(names_failure({"*"}, {"bash", "submit_result"}));
-    CHECK(names_failure({"*"}, {"submit_result", "report_failure"}));
+namespace {
+
+// A config tree and a preset registry wired the way the plugin loader wires
+// the node plugin: its tools' permission keys, its spec and its preset
+// extensions, all attributed to "node".
+struct NodeRegistryFixture {
+    NodeRegistryFixture() {
+        Write("providers.json",
+              R"({"providers": {"p": {"backend": "openai", "url": "http://localhost/v1",
+                                      "models": {"m": {}}}}})");
+        Write("settings.json", R"({"default_model": "p/m"})");
+        models.SetAttribution(node::kPluginName);
+        REQUIRE(models.RegisterSpec(node::MakePermissionSpec()));
+        models.ClearAttribution();
+        extensions.SetAttribution(node::kPluginName);
+        extensions.AddDefinitionBuilder(
+            node::kSubmitToolName,
+            [schemas = schemas](const agent::PresetToolContext& context) {
+                return node::BuildSubmitResultDefinition(context, *schemas);
+            });
+        extensions.AddDefinitionBuilder(node::kFailureToolName,
+                                        [](const agent::PresetToolContext& context) {
+                                            return node::BuildReportFailureDefinition(context);
+                                        });
+        extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
+            return node::ImpliedTools(context.preset.tool_config);
+        });
+        extensions.ClearAttribution();
+    }
+
+    void Write(const std::string& relative, const std::string& contents) const {
+        const auto path = dir.path() / relative;
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path) << contents;
+    }
+
+    // agents/<name>.md: `frontmatter` lines, plus the node slice when given.
+    void WritePreset(const std::string& name, const std::string& frontmatter,
+                     const std::string& node_slice) const {
+        std::string text = "---\nname: " + name + "\n" + frontmatter;
+        if (!node_slice.empty()) text += "tool_config:\n  node: " + node_slice + "\n";
+        Write("agents/" + name + ".md", text + "---\nBody.\n");
+    }
+
+    agent::AgentPreset Resolve(const std::string& name) const {
+        agent::ToolPermissionKeys keys;
+        keys.all = {"read", "report_failure", "submit_result"};
+        keys.by_plugin = {{"node", {"report_failure", "submit_result"}},
+                          {"tools-fs", {"read"}}};
+        agent::AgentPresetRegistry registry(
+            dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"), keys);
+        registry.SetPermissionModels(&models);
+        registry.SetExtensions(&extensions);
+        return registry.Resolve(name);
+    }
+
+    testing::TempDir dir;
+    std::shared_ptr<node::SchemaCache> schemas = std::make_shared<node::SchemaCache>();
+    tools::PermissionModelRegistry models;
+    agent::PresetExtensionRegistry extensions;
+};
+
+std::string OutputSlice() { return "{output_schema: " + OutputSchema().dump() + "}"; }
+
+tools::PermissionMode ModeOf(const agent::AgentPreset& preset, const std::string& key) {
+    return preset.permission_mode.mode_for(key, {}, false);
+}
+
+}  // namespace
+
+TEST_CASE("node: a node preset gets submit_result and report_failure without listing them",
+          "[node][agent_preset_registry]") {
+    NodeRegistryFixture f;
+    f.WritePreset("node-a", "tools: [read]\n", OutputSlice());
+    f.WritePreset("plain", "tools: [read]\n", "");
+    f.WritePreset("input-only", "tools: [read]\n",
+                  "{input_schema: " + InputSchema().dump() + "}");
+
+    const auto node_a = f.Resolve("node-a");
+    CHECK(node_a.tools == std::vector<std::string>{"read", "submit_result", "report_failure"});
+    CHECK(node_a.implied_tools == std::vector<std::string>{"submit_result", "report_failure"});
+    CHECK(node_a.tool_definition_overrides.at("submit_result").name == "submit_result");
+    CHECK(node_a.tool_definition_overrides.at("report_failure").name == "report_failure");
+    // Callable unprompted, a headless (allow-only) run included.
+    for (const char* tool : {"submit_result", "report_failure"}) {
+        CHECK(ModeOf(node_a, tool) == tools::PermissionMode::AlwaysAllow);
+        CHECK(tools::apply_run_mode(ModeOf(node_a, tool), tools::PermissionRunMode::AllowOnly) ==
+              tools::PermissionMode::AlwaysAllow);
+    }
+
+    // Not a node, or a node with no result to submit: nothing implied.
+    for (const char* name : {"plain", "input-only"}) {
+        const auto preset = f.Resolve(name);
+        CHECK(preset.tools == std::vector<std::string>{"read"});
+        CHECK(preset.implied_tools.empty());
+    }
+}
+
+TEST_CASE("node: a preset's deny still refuses an implied tool", "[node][agent_preset_registry]") {
+    // Implying offers a tool; the permission rules still decide each call.
+    NodeRegistryFixture f;
+    f.WritePreset("node-deny", "tools:\n  - report_failure: deny\n", OutputSlice());
+
+    const auto preset = f.Resolve("node-deny");
+    CHECK(preset.tools == std::vector<std::string>{"report_failure", "submit_result"});
+    CHECK(ModeOf(preset, "report_failure") == tools::PermissionMode::AlwaysDeny);
+    CHECK(ModeOf(preset, "submit_result") == tools::PermissionMode::AlwaysAllow);
 }
 
 // --- report_failure: execution ------------------------------------------------
@@ -573,4 +650,83 @@ TEST_CASE("node e2e: a rejected first turn leaves the next first turn gated",
     CHECK(f.RunTurn("not json")->stop_reason() == v1::STOP_REASON_REJECTED);
     CHECK(f.RunTurn("still not json")->stop_reason() == v1::STOP_REASON_REJECTED);
     CHECK(f.provider->call_count() == 0);
+}
+
+namespace {
+
+std::vector<std::string> OfferedNames(const llm::ChatRequest& request) {
+    std::vector<std::string> names;
+    for (const auto& tool : request.tools) names.push_back(tool.name);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+}  // namespace
+
+TEST_CASE("node e2e: a node that lists neither tool is offered both and can call both",
+          "[node][session]") {
+    NodeRegistryFixture registry;
+    registry.WritePreset("node-a", "", OutputSlice());
+    NodeSessionFixture f;
+    f.preset = registry.Resolve("node-a");
+    REQUIRE(f.preset.tools == std::vector<std::string>{"submit_result", "report_failure"});
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "report_failure", {{"reason", "no grand total"}}));
+    f.scripted.push_back(
+        testing::ToolUseResponse("t2", "submit_result", {{"total", 12.5}, {"currency", "EUR"}}));
+    f.Start();
+
+    const auto failed = f.RunTurn("2x coffee");
+    REQUIRE(failed.has_value());
+    CHECK(failed->result_failure() == "no grand total");
+
+    const auto submitted = f.RunTurn("Total 12.50 EUR");
+    REQUIRE(submitted.has_value());
+    CHECK(nlohmann::json::parse(submitted->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+
+    REQUIRE(f.provider->call_count() == 2);
+    for (const auto& request : f.provider->requests()) {
+        CHECK(OfferedNames(request) ==
+              std::vector<std::string>{"report_failure", "submit_result"});
+    }
+}
+
+TEST_CASE("node e2e: a denied report_failure is refused, and submit_result still ends the turn",
+          "[node][session]") {
+    NodeRegistryFixture registry;
+    registry.WritePreset("node-deny", "tools:\n  - report_failure: deny\n", OutputSlice());
+    NodeSessionFixture f;
+    f.preset = registry.Resolve("node-deny");
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "report_failure", {{"reason", "no grand total"}}));
+    f.scripted.push_back(
+        testing::ToolUseResponse("t2", "submit_result", {{"total", 12.5}, {"currency", "EUR"}}));
+    f.Start();
+
+    const auto completed = f.RunTurn("Total 12.50 EUR");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->result_failure().empty());
+    CHECK(nlohmann::json::parse(completed->result_json()) ==
+          nlohmann::json{{"total", 12.5}, {"currency", "EUR"}});
+    REQUIRE(f.provider->call_count() == 2);
+    // The refusal reached the model as the call's result.
+    bool refused = false;
+    for (const auto& message : f.provider->requests()[1].messages) {
+        for (const auto& content : message.content) {
+            const auto* result = std::get_if<llm::ToolResultBlock>(&content);
+            if (result == nullptr || result->tool_use_id != "t1") continue;
+            CHECK(result->is_error);
+            for (const auto& block : result->content) {
+                const auto* text = std::get_if<llm::TextBlock>(&block);
+                if (text != nullptr &&
+                    text->text.find("permission denied for tool: report_failure") !=
+                        std::string::npos) {
+                    refused = true;
+                }
+            }
+        }
+    }
+    CHECK(refused);
 }

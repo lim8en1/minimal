@@ -10,6 +10,7 @@
 //     inherits its grants;
 //   - termination and cancellation unblock a waiting parent instead of hanging.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -58,6 +59,11 @@
 #include "tasks_rpc_service.hpp"
 #include "wait_tasks_tool.hpp"
 #include "../plugins/server/tasks/permission.hpp"
+#include "../plugins/server/node/node_config.hpp"
+#include "../plugins/server/node/permission.hpp"
+#include "../plugins/server/node/report_failure_tool.hpp"
+#include "../plugins/server/node/schema_cache.hpp"
+#include "../plugins/server/node/submit_result_tool.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -137,8 +143,11 @@ struct SubagentFixture {
     void Build(std::shared_ptr<tools::PermissionAdvisor> advisor = nullptr,
                bool advisor_inherit = false,
                std::string default_subagent_model = "") {
+        // The tool vocabulary as main.cpp hands it down: what a test
+        // registered before Build(), keyed by the plugin it attributed it to.
         presets = std::make_unique<agent::AgentPresetRegistry>(
-            dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"));
+            dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"),
+            agent::ToolPermissionKeys{tools.PermissionKeys(), tools.PermissionKeysByPlugin()});
         // Production registers the preset-scoped definition builders beside the
         // tools themselves (main.cpp); the mirror here keeps the spawn path's
         // child resolve producing the same overrides a real server bakes in.
@@ -1220,6 +1229,75 @@ TEST_CASE("the parent's policy is the child's ceiling even against the child pre
     const auto& block =
         std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
     CHECK(TextOf(block) == "child result");
+}
+
+TEST_CASE("a node child keeps its implied tools under a parent whose tools lack them",
+          "[subagent][node]") {
+    // The child's tools are clamped to the parent's, but a node's
+    // submit_result and report_failure only end the child's own turn: losing
+    // them would leave the child no way to finish its task.
+    SubagentFixture fixture;
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/parent-script\n"
+                  "tools: [read, spawn_subagent]\n---\nYou are the main agent.\n");
+    fixture.Write("agents/node-child.md",
+                  "---\nname: node-child\nmodel: childmain/child-script\ntools: [read]\n"
+                  "tool_config:\n  node: {output_schema: {type: object, required: [answer], "
+                  "additionalProperties: false, properties: {answer: {type: integer}}}}\n"
+                  "---\nAnswer the task.\n");
+    // The node plugin, as the loader registers it.
+    auto schemas = std::make_shared<node::SchemaCache>();
+    fixture.tools.SetAttribution(node::kPluginName);
+    fixture.tools.Register(node::MakeSubmitResultTool(schemas));
+    fixture.tools.Register(node::MakeReportFailureTool());
+    fixture.tools.ClearAttribution();
+    fixture.permission_models.SetAttribution(node::kPluginName);
+    REQUIRE(fixture.permission_models.RegisterSpec(node::MakePermissionSpec()));
+    fixture.permission_models.ClearAttribution();
+    fixture.skill_extensions.SetAttribution(node::kPluginName);
+    fixture.skill_extensions.AddDefinitionBuilder(
+        node::kSubmitToolName, [schemas](const agent::PresetToolContext& context) {
+            return node::BuildSubmitResultDefinition(context, *schemas);
+        });
+    fixture.skill_extensions.AddDefinitionBuilder(
+        node::kFailureToolName, [](const agent::PresetToolContext& context) {
+            return node::BuildReportFailureDefinition(context);
+        });
+    fixture.skill_extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
+        return node::ImpliedTools(context.preset.tool_config);
+    });
+    fixture.skill_extensions.ClearAttribution();
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent", {{"task", "answer it"}, {"agent_preset", "node-child"}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+    child_script->Push(
+        testing::ToolUseResponse("call-fail", "report_failure", {{"reason", "no number given"}}));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    const auto names = [](const llm::ChatRequest& request) {
+        std::vector<std::string> out;
+        for (const auto& def : request.tools) out.push_back(def.name);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    REQUIRE(child_script->requests.size() == 1);
+    CHECK(names(child_script->requests[0]) ==
+          std::vector<std::string>{"report_failure", "submit_result"});
+    // The parent itself was offered neither.
+    CHECK(names(parent_script->requests[0]) == std::vector<std::string>{"spawn_subagent"});
+
+    // The child's call ran: its failure is the parent's tool result.
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    const auto& block =
+        std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
+    CHECK(TextOf(block).find("no number given") != std::string::npos);
 }
 
 TEST_CASE("a child inherits the grants its parent already held", "[subagent][grants]") {

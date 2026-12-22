@@ -25,7 +25,8 @@ checked against `input_schema`.
 ```yaml
 hidden: true
 tool_choice: required
-tools: [submit_result, report_failure]  # + tools it needs
+tools: [...]           # only what it uses; output_schema brings
+                       # submit_result and report_failure
 tool_config:
   node:
     input_schema: {...}    # optional, draft-7

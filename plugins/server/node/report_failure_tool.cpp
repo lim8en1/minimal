@@ -1,8 +1,6 @@
 #include "report_failure_tool.hpp"
 
-#include <algorithm>
 #include <string>
-#include <vector>
 
 #include "node_config.hpp"
 
@@ -72,37 +70,12 @@ std::unique_ptr<tools::Tool> MakeReportFailureTool() {
 }
 
 llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext& context) {
-    llm::ToolDefinition withheld;  // empty name: the preset does not get the tool
-    const nlohmann::json* slice = FindNodeSlice(context.preset.tool_config);
-    if (slice == nullptr) return withheld;
-    try {
-        if (!ParseNodeConfig(*slice).output_schema) return withheld;
-    } catch (const std::exception&) {
-        // submit_result's builder reports a malformed slice as the preset's
-        // resolve error; this one only decides whether to offer the tool.
-        return withheld;
+    if (!DeclaresOutputSchema(context.preset.tool_config)) {
+        return {};  // empty name: the preset does not get the tool
     }
     llm::ToolDefinition definition = MakeSpec().definition;
     definition.strict = true;  // closed and fully required
     return definition;
-}
-
-bool GrantsReportFailure(const agent::PresetToolContext& context) {
-    // A preset names a tool by its permission key: the bare name, or
-    // "node.report_failure" when another plugin registers the name too.
-    const std::string qualified = std::string(kPluginName) + "." + kFailureToolName;
-    const auto grants = [&qualified](const std::vector<std::string>& allowed) {
-        return std::find_if(allowed.begin(), allowed.end(), [&qualified](const std::string& name) {
-                   return name == "*" || name == kFailureToolName || name == qualified;
-               }) != allowed.end();
-    };
-    // On the spawn path the builder runs before the subagent manager
-    // intersects the child's tools with the parent's, so context.preset.tools
-    // is still the child preset's own list. Under that intersection ("*" is
-    // identity on either side) a name survives exactly when both lists grant
-    // it, so checking both here gives the list the request will be built from.
-    return grants(context.preset.tools) &&
-           (context.parent == nullptr || grants(context.parent->tools));
 }
 
 }  // namespace minimal::node

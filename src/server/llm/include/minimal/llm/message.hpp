@@ -173,19 +173,18 @@ inline llm::Message MakeFinalRoundMessage(bool tools_available = false) {
 // final-round notice, so it is never mistaken for something the user typed.
 inline constexpr std::string_view kTurnEndTag = "<turn-end>";
 
-// Core does not know which tools the preset grants for failing a task (the
-// node plugin's report_failure is optional), so the failure exit is
-// conditional and the fallback is the one submit_result itself names: the
-// part of the result the work supports. "The tool for it" sent a preset
-// without one looking for a tool that does not exist.
+// Core does not know whether the preset has a tool for failing a task (a
+// node gets the node plugin's report_failure; another `tool_choice: final`
+// preset may have none), so the failure exit is named conditionally. No
+// "submit a partial result" fallback: a strict result schema rejects one, and
+// the model would be pushed to fill the gaps with invented values.
 inline llm::Message MakeTurnEndReminderMessage() {
     std::string body =
         std::string(kTurnEndTag) +
         "\nThis turn ends only through a tool call, and your reply made none. Make the call "
         "that ends it now: deliver your result through the tool that submits it. If the "
-        "task cannot be done, report that through a tool for it if you have one; if you do "
-        "not, submit the part of the result your work supports. Your reply above is not the "
-        "result.\n</turn-end>";
+        "task cannot be done, report that through the tool for it, if you have one. Your "
+        "reply above is not the result.\n</turn-end>";
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

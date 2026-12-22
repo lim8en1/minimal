@@ -8,9 +8,10 @@ hidden: true
 # call -- a valid submit_result, a report_failure, or the turn ceiling.
 # (`required` demands a call on every request instead.)
 tool_choice: final
-# report_failure is the honest exit when the text holds no total: the run
-# fails with the reason (headless exit 7) instead of inventing a number.
-tools: [submit_result, report_failure]
+# No `tools:`: the node needs only the two its output_schema brings,
+# submit_result and report_failure. report_failure is the honest exit when the
+# text holds no total: the run fails with the reason (headless exit 7) instead
+# of inventing a number.
 # The contract is the whole prompt plus the operator's own permission rules:
 # no AGENTS.md from the directory it runs in, no saved memory, no other
 # plugin's section.

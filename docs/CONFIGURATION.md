@@ -1129,14 +1129,17 @@ shows through.
   `web_search`, `skill`, MCP tools) take their permissions on the plugin
   entry only.
 
-  **Fail-closed: no `tools` and no `plugins` means NO tools.** A slice only
-  decides what happens when an exposed tool is called; listing is what
-  exposes it. List fields must be lists: `tools: "*"` is an error, not "no
+  **Fail-closed: no `tools` and no `plugins` means NO tools** — except the
+  ones a plugin implies for the preset: a node preset (one with
+  `tool_config.node.output_schema`) gets `submit_result` and `report_failure`
+  without listing them. A slice only decides what happens when an exposed
+  tool is called; listing is what exposes it. List fields must be lists: `tools: "*"` is an error, not "no
   tools". An entry naming nothing registered warns at startup ("matches no
   registered tool", "names no loaded plugin" — a typo, or the providing
   plugin is disabled) and exposes nothing; a slice that does not fit the
   owning plugin's shape is a resolve error for that preset, named at
-  startup. A subagent's tools are clamped by its parent's. MCP tools are
+  startup. A subagent's tools are clamped by its parent's, implied tools
+  excepted (they only end the child's own turn). MCP tools are
   never exposed by `tools`, not even by `["*"]`, nor by a plugin entry —
   they follow `tool_sources` below. Two names are conditional: `skill`
   (skills plugin) only surfaces when the preset may load a skill, and
