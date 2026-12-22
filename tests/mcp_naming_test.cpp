@@ -11,6 +11,8 @@
 
 using minimal::mcp::InterpolateEnv;
 using minimal::mcp::IsValidMcpServerName;
+using minimal::mcp::IsProviderSafeServerName;
+using minimal::mcp::IsProviderSafeToolName;
 using minimal::mcp::IsValidMcpToolName;
 using minimal::mcp::McpToolName;
 
@@ -47,6 +49,25 @@ TEST_CASE("IsValidMcpToolName uses the same rule", "[mcp_naming]") {
     CHECK(IsValidMcpToolName("list_instances"));
     CHECK_FALSE(IsValidMcpToolName("a__b"));
     CHECK_FALSE(IsValidMcpToolName(""));
+}
+
+TEST_CASE("provider-safe names: ASCII letters, digits, '_' and '-', at most 64", "[mcp_naming]") {
+    // The tool-name rule Anthropic (1-128) and OpenAI (1-64) share; a name
+    // outside it fails the provider request for every tool, not just itself.
+    CHECK(IsProviderSafeToolName("mcp__ida-pro__list_instances"));
+    CHECK_FALSE(IsProviderSafeToolName("mcp__a__c.d"));
+    CHECK_FALSE(IsProviderSafeToolName("mcp__a__get/file"));
+    CHECK_FALSE(IsProviderSafeToolName("mcp__a__f(x)"));
+    CHECK_FALSE(IsProviderSafeToolName("mcp__a__caf\xc3\xa9"));  // non-ASCII
+    CHECK(IsProviderSafeToolName(std::string(64, 'a')));
+    CHECK_FALSE(IsProviderSafeToolName(std::string(65, 'a')));
+    CHECK_FALSE(IsProviderSafeToolName(""));
+
+    CHECK(IsProviderSafeServerName("github"));
+    CHECK_FALSE(IsProviderSafeServerName("my.server"));
+    // mcp__ + server + __ must leave room for a one-character tool.
+    CHECK(IsProviderSafeServerName(std::string(64 - 7 - 1, 's')));
+    CHECK_FALSE(IsProviderSafeServerName(std::string(64 - 7, 's')));
 }
 
 TEST_CASE("InterpolateEnv resolves markers and passes everything else through", "[mcp_naming]") {

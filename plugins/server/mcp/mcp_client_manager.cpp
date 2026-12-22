@@ -394,6 +394,15 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
         retire_failed_connection(std::move(connection));
         return false;
     }
+    // A channel publishes no tools, so its name never reaches a provider.
+    if (!handle.is_channel && !IsProviderSafeServerName(entry.name)) {
+        error = "MCP server name '" + entry.name +
+                "' cannot prefix tool names: providers accept only ASCII letters, digits, '_' "
+                "and '-', and at most " + std::to_string(kMaxToolNameBytes) +
+                " characters in mcp__<server>__<tool>";
+        retire_failed_connection(std::move(connection));
+        return false;
+    }
 
     auto invoker = handle.invoker;
     std::vector<std::unique_ptr<tools::Tool>> tools;
@@ -403,6 +412,15 @@ bool McpClientManager::StartHandle(const config::McpServerEntry& entry, ServerHa
             logger_.warn("MCP server '{}' tool '{}' skipped: name contains '__', ends with '_', "
                          "or contains whitespace or control characters",
                          entry.name, listing.name);
+            continue;
+        }
+        // Refused, not rewritten: see IsProviderSafeToolName. Sent anyway, it
+        // would fail every request of every session the server is active in.
+        if (const std::string namespaced = McpToolName(entry.name, listing.name);
+            !IsProviderSafeToolName(namespaced)) {
+            logger_.warn("MCP server '{}' tool '{}' skipped: '{}' is not a name providers accept "
+                         "(ASCII letters, digits, '_' and '-', at most {} characters)",
+                         entry.name, listing.name, namespaced, kMaxToolNameBytes);
             continue;
         }
         llm::ToolDefinition definition;

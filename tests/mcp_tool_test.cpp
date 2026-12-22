@@ -94,8 +94,43 @@ TEST_CASE("McpResultToToolResult: successful content text is capped, like the er
     const std::string huge(2 * (1 << 20), 'x');  // 2 MiB, above the 1 MiB cap
     const ToolResult converted = McpResultToToolResult(TextResult(huge));
     CHECK(converted.content_text.size() < huge.size());
-    CHECK(converted.content_text.size() <= (1 << 20) + 32);  // cap + truncation marker
-    CHECK(converted.content_text.find("truncated") != std::string::npos);
+    CHECK(converted.content_text.size() <= (1 << 20) + 64);  // cap + truncation marker
+    CHECK(converted.content_text.ends_with("[MCP result truncated at 1 MiB; the rest was discarded]"));
+}
+
+TEST_CASE("McpResultToToolResult: the cap cuts on a character boundary and marks every loss",
+          "[mcp_tool]") {
+    constexpr std::size_t kCap = 1 << 20;
+    const std::string marker = "\n[MCP result truncated at 1 MiB; the rest was discarded]";
+
+    // A two-byte character straddling the cap is dropped whole.
+    const std::string straddling = std::string(kCap - 1, 'x') + "\xC3\xA9" + "tail";
+    CHECK(McpResultToToolResult(TextResult(straddling)).content_text ==
+          std::string(kCap - 1, 'x') + marker);
+
+    // Text landing exactly on the cap with items still to come: they are
+    // dropped, so the marker is there although nothing was cut.
+    nlohmann::json two = {{"content", nlohmann::json::array({
+                               nlohmann::json{{"type", "text"}, {"text", std::string(kCap, 'x')}},
+                               nlohmann::json{{"type", "text"}, {"text", "lost"}},
+                           })}};
+    CHECK(McpResultToToolResult(two).content_text == std::string(kCap, 'x') + marker);
+
+    // Exactly the cap and nothing after it: whole, unmarked.
+    CHECK(McpResultToToolResult(TextResult(std::string(kCap, 'x'))).content_text ==
+          std::string(kCap, 'x'));
+}
+
+TEST_CASE("McpResultToToolResult: a text item without string text is malformed, not unsupported",
+          "[mcp_tool]") {
+    nlohmann::json result = {{"content", nlohmann::json::array({
+                                  nlohmann::json{{"type", "text"}, {"text", 42}},
+                                  nlohmann::json{{"type", "text"}},
+                                  nlohmann::json{{"type", "hologram"}},
+                              })}};
+    CHECK(McpResultToToolResult(result).content_text ==
+          "[malformed content item omitted][malformed content item omitted]"
+          "[unsupported content type omitted]");
 }
 
 TEST_CASE("McpResultToToolResult: error result with no content is an error, not an empty success", "[mcp_tool]") {

@@ -25,6 +25,19 @@ bool IsValidMcpServerName(std::string_view server_name);
 // is skipped at registration rather than mangling the namespace.
 bool IsValidMcpToolName(std::string_view tool_name);
 
+// True when the namespaced name `mcp__<server>__<tool>` is one every provider
+// accepts as a tool name: ASCII letters, digits, '_' and '-', at most
+// kMaxToolNameBytes. A name outside that set fails the provider request --
+// every tool's turn, not just this one -- so it is refused, never rewritten:
+// a rewrite ("a.b" -> "a_b") could collide with a sibling the server already
+// has, and the remote side knows the tool only by its own name.
+bool IsProviderSafeToolName(std::string_view namespaced_name);
+
+// True when `server_name` leaves room for a provider-safe tool name: the
+// same character set, and `mcp__<server>__` plus one character within the
+// length limit. A server failing it could publish no tool at all.
+bool IsProviderSafeServerName(std::string_view server_name);
+
 // Preconditions: both names valid. Not checked here -- the caller validates
 // first and decides its own failure mode (config error vs. skipped tool).
 std::string McpToolName(std::string_view server_name, std::string_view tool_name);

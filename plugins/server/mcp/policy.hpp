@@ -26,6 +26,14 @@ inline constexpr std::int64_t kDefaultMaxListPages = 100;
 // respawned in a tight loop.
 inline constexpr std::chrono::milliseconds kDefaultRestartCooldown = std::chrono::seconds(30);
 
+// --- tool names ------------------------------------------------------------------------
+
+// Longest `mcp__<server>__<tool>` sent as a request tool name. A provider
+// constraint, the strictest one we send to: OpenAI function names stop at 64
+// (Anthropic accepts 128). Over it, the provider rejects the whole request,
+// not the one tool.
+inline constexpr std::size_t kMaxToolNameBytes = 64;
+
 // --- connection internals -------------------------------------------------------------
 
 // A server verified alive is not re-pinged within this: a dedup for
