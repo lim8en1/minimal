@@ -26,7 +26,9 @@ echo '{"text":"Total 12.50 EUR"}' \
   reason, and `minimal -p` exits 7 with it on stderr (jsonl: `failure` on the
   `turn_completed` line). A task the input does not support is a failure,
   reported as one -- never a value invented or shaped to pass the schema.
-  `submit_result`'s description points at it only when the preset grants it.
+  `submit_result`'s description points at it only when the preset grants it
+  (for a subagent: when its parent's tools grant it too, since the child's
+  tools are intersected with the parent's).
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
   `input_schema`, the turn's prompt must parse as JSON and satisfy that schema.
   Otherwise the turn is rejected before anything runs or is persisted
@@ -91,7 +93,9 @@ tools: [bash, wait_tasks, submit_result, report_failure]
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
 field to carry failure: the contract would then pass a "failed" value as a
 result. Grant `report_failure` instead; `submit_result` tells the model never
-to invent a value and, when granted, to report failure through it.
+to invent a value and, when granted, to report failure through it. Without
+it, the description tells the model to submit the part of the result the
+input supports, which a schema with required fields may then reject.
 
 The input gate applies to top-level turns, i.e. headless runs and TUI turns,
 except a turn that continues the node's own task: the session has a history

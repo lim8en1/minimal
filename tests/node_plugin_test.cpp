@@ -202,7 +202,42 @@ TEST_CASE("node: submit_result names report_failure only when the preset grants 
 
     auto withheld = NodePreset();
     withheld.tools = {"submit_result"};
-    CHECK(Build(withheld, schemas).description.find("report_failure") == std::string::npos);
+    const auto description = Build(withheld, schemas).description;
+    CHECK(description.find("report_failure") == std::string::npos);
+    // Without the failure exit the model still gets a defined move.
+    CHECK(description.find("submit the part it does support") != std::string::npos);
+}
+
+TEST_CASE("node: a subagent's submit_result names report_failure only when its parent grants it",
+          "[node]") {
+    // The builder runs before the spawn intersects the child's tools with the
+    // parent's: the child's own list granting report_failure is not enough.
+    node::SchemaCache schemas;
+    const std::string key = "node-key";
+    const agent::PresetToolEnv env;
+    const std::filesystem::path root;
+    const auto build_under = [&](const agent::AgentPreset& child,
+                                 const agent::AgentPreset& parent) {
+        return node::BuildSubmitResultDefinition(
+            agent::PresetToolContext{child, key, env, root, &parent}, schemas);
+    };
+    auto child = NodePreset();
+    child.tools = {"submit_result", "report_failure"};
+
+    agent::AgentPreset parent;
+    parent.tools = {"bash", "submit_result"};
+    CHECK(build_under(child, parent).description.find("report_failure") == std::string::npos);
+
+    parent.tools = {"bash", "report_failure"};
+    CHECK(build_under(child, parent).description.find("report_failure") != std::string::npos);
+
+    parent.tools = {"*"};
+    CHECK(build_under(child, parent).description.find("report_failure") != std::string::npos);
+
+    // "*" on the child side yields the parent's list.
+    child.tools = {"*"};
+    parent.tools = {"bash"};
+    CHECK(build_under(child, parent).description.find("report_failure") == std::string::npos);
 }
 
 // --- report_failure: execution ------------------------------------------------
