@@ -75,17 +75,26 @@ write is the review itself.
    because the session's limit on background tasks is reached, launch that
    unit again when one finishes. Do not poll and do not read code while units
    run: each launch's result arrives on its own.
-4. **Results.** A launch's result is the unit's exit code and output:
-   - 0: the unit's JSON -- `scope`, `checked`, `not_covered`, `findings`;
+4. **Results.** A launch's result is the unit's exit code and output. JSON
+   on stdout -- `scope`, `checked`, `not_covered`, `findings` -- is the unit's
+   result whatever the exit code: merge it. Exit 2 with JSON only means the
+   unit submitted on its last round. The paths a result lists in
+   `not_covered` get one new unit -- the same range, topics and intent, with
+   those paths; it does not count against the 12 -- and what that unit leaves
+   uncovered stays uncovered. Without JSON (the reason, if any, is on stderr):
    - 7: the reason the unit could not be reviewed;
-   - 65: your brief failed the input contract -- fix it and relaunch;
+   - 65: the launch was rejected. If the reason is your brief failing the
+     input contract, fix the brief and relaunch; otherwise report the unit as
+     not reviewed, with the reason;
    - 2 (turn ceiling), 6 (no result), killed or timed out: the unit was too
      big -- split it in two and launch each half once;
    - 3 (model or provider error) or 69 (no server): relaunch it once
      unchanged, but not at once -- such errors usually come from a provider
      outage or rate limit that an immediate retry meets again. Relaunch it
      when the next unit finishes, or, when no other unit is running, after
-     `sleep 60`.
+     `sleep 60`;
+   - 8 (a plugin stopped the run: a spend limit, or the model repeating
+     itself) or any other code: relaunch it once unchanged.
 
    A unit that fails twice is reported as not reviewed, with why. Never
    review a failed unit yourself.

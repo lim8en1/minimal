@@ -10,15 +10,21 @@ jq -n --arg t "$text" '{text: $t}' \
   | minimal --agent node-extract -p - --output-format result
 ```
 
-stdout is the result, one JSON line. Exit codes: 0 result · 7 the node
-refused, reason on stderr (do not retry unchanged) · 65 input not JSON or
-fails `input_schema` · 6 no result (preset lacks `tool_choice: required`) ·
-2 turn ceiling (a result on stdout was submitted on the last round: maybe
-partial) · 3 model error · 69 no server.
+stdout is the result, one JSON line; a JSON line there is the result
+whatever the exit code. stderr carries `[session <id>]` and any reason.
+Exit codes: 0 result · 7 the node reported failure (`report_failure`),
+reason on stderr (do not retry unchanged) · 65 rejected: input not JSON or fails `input_schema`, or a hook
+refused it · 6 no result (preset lacks `tool_choice: required`) · 2 turn
+ceiling: with a result on stdout, the node submitted it on its last round
+(use it; it may be partial), without one it ran out first · 8 a plugin
+stopped it (a spend limit, a repeating loop), reason on stderr · 3 model
+or provider error (an `error:` line on stderr), or, without one, the model
+refused or its output was filtered · 69 no server.
 
-After 2 or 3, `minimal --resume "$id" -p "continue" --output-format result`
-gives the node another `steps` budget on the same task; a follow-up is not
-checked against `input_schema`.
+After 2 with no result, or 3 with an `error:` line, `minimal --resume "$id"
+-p "continue" --output-format result` (the id from `[session <id>]`) gives
+the node another `steps` budget on the same task; a follow-up is not checked
+against `input_schema`. Do not resume a refusal: it is refused again.
 
 **Preset** (`agents/<name>.md`; see `examples/agents/node-extract.md`):
 
