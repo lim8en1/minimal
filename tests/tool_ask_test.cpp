@@ -201,6 +201,29 @@ TEST_CASE("ask_user enforces its input schema before asking anyone anything", "[
     }
 }
 
+TEST_CASE("ask_user's length caps count characters, not bytes", "[tool_ask]") {
+    // Regression: the caps were checked as bytes while the schema and the
+    // error said characters, so a 15-character CJK header (45 bytes) was
+    // refused as "longer than 40 characters".
+    auto tool = tool_ask::MakeAskTool();
+    tools::ToolContext ctx = Context();
+    std::string cjk;
+    for (int i = 0; i < 15; ++i) cjk += "\xE6\xBC\xA2";  // U+6F22, 3 bytes
+
+    nlohmann::json input = OneQuestion();
+    input["questions"][0]["header"] = cjk;
+    input["questions"][0]["options"][0]["label"] = cjk;
+    const auto accepted = tool->execute(input, ctx);
+    CHECK_FALSE(accepted.is_error);
+
+    std::string over;
+    for (int i = 0; i < 41; ++i) over += "\xE6\xBC\xA2";
+    input["questions"][0]["header"] = over;
+    const auto refused = tool->execute(input, ctx);
+    CHECK(refused.is_error);
+    CHECK(refused.content_text.find("longer than 40 characters") != std::string::npos);
+}
+
 TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
     auto tool = tool_ask::MakeAskTool();
 

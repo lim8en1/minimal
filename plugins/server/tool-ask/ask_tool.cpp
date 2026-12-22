@@ -27,8 +27,14 @@ tools::ToolSpec MakeSpec() {
         "answers. Use when a decision is genuinely the user's to make -- "
         "ambiguous instructions, competing approaches, a destructive choice "
         "-- not for facts you can look up or choices you can reasonably "
-        "make yourself. Each question offers 1-5 labeled options; the user "
-        "may also type a custom answer.";
+        "make yourself. Each question offers 1-5 labeled options; unless "
+        "allow_other is false, the user may type an answer instead. Returns "
+        "one line per question, numbered and named by its header (or the "
+        "start of the question): `N. <name>: the user selected: <label>, "
+        "<label>`, `N. <name>: the user answered: \"<typed text>\"` or "
+        "`N. <name>: the user did not answer`. If the user dismissed the "
+        "questions, did not answer in time, or no user can answer here, the "
+        "result says so and how to proceed.";
     // Built with explicit object() + operator[] assignment, not nested
     // brace-init lists: nlohmann::json's initializer_list constructor
     // silently degrades a whole level to a JSON ARRAY the instant one
@@ -40,7 +46,7 @@ tools::ToolSpec MakeSpec() {
     option_schema["type"] = "object";
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
-        "The choice, returned to you verbatim if picked.";
+        "The choice, short; unique within the question. Returned to you verbatim if picked.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
@@ -50,11 +56,11 @@ tools::ToolSpec MakeSpec() {
     question_schema["type"] = "object";
     question_schema["properties"]["question"]["type"] = "string";
     question_schema["properties"]["question"]["description"] =
-        "The question, phrased so its answers are the options below.";
+        "The question, one or two sentences, phrased so its answers are the options below.";
     question_schema["properties"]["header"]["type"] = "string";
     question_schema["properties"]["header"]["description"] =
-        "Short label for the question (1-6 words, at most 40 characters), shown as its "
-        "title.";
+        "Short label for the question (1-6 words, at most " + std::to_string(kMaxHeaderChars) +
+        " characters), shown as its title and naming it in the result.";
     question_schema["properties"]["options"]["type"] = "array";
     question_schema["properties"]["options"]["items"] = option_schema;
     question_schema["properties"]["multiple"]["type"] = "boolean";
@@ -62,7 +68,8 @@ tools::ToolSpec MakeSpec() {
         "true: several options may be selected. Default false.";
     question_schema["properties"]["allow_other"]["type"] = "boolean";
     question_schema["properties"]["allow_other"]["description"] =
-        "false: the user must pick one of the options, no typed answer. Default true.";
+        "true (default): the user may type an answer instead of picking options. false: "
+        "the user can only pick from the options.";
     question_schema["required"] = nlohmann::json::array({"question", "options"});
 
     nlohmann::json schema = nlohmann::json::object();
@@ -78,20 +85,25 @@ bool NonEmptyString(const nlohmann::json& value) {
     return value.is_string() && !value.get<std::string>().empty();
 }
 
+// Whether `text` is over a cap stated in characters: code points, not bytes.
+bool LongerThan(const std::string& text, std::size_t max_chars) {
+    return common::CountCodePoints(text) > max_chars;
+}
+
 // Reads an OPTIONAL string field: absent leaves `out` alone; present but not a
-// string, or longer than `max_bytes`, is an error -- a wrong type is never
+// string, or longer than `max_chars`, is an error -- a wrong type is never
 // silently dropped.
 std::optional<std::string> OptionalString(const nlohmann::json& object, const char* key,
-                                          std::size_t max_bytes, std::string& out) {
+                                          std::size_t max_chars, std::string& out) {
     if (!object.contains(key)) return std::nullopt;
     const auto& value = object.at(key);
     if (!value.is_string()) {
         return std::string("ask_user \"") + key + "\" must be a string";
     }
     out = value.get<std::string>();
-    if (out.size() > max_bytes) {
+    if (LongerThan(out, max_chars)) {
         return std::string("ask_user \"") + key + "\" is longer than " +
-               std::to_string(max_bytes) + " characters";
+               std::to_string(max_chars) + " characters";
     }
     return std::nullopt;
 }
@@ -130,11 +142,11 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
         }
         AskQuestion question;
         question.question = item.at("question").get<std::string>();
-        if (question.question.size() > kMaxQuestionBytes) {
-            return "ask_user \"question\" is longer than " + std::to_string(kMaxQuestionBytes) +
+        if (LongerThan(question.question, kMaxQuestionChars)) {
+            return "ask_user \"question\" is longer than " + std::to_string(kMaxQuestionChars) +
                    " characters";
         }
-        if (auto error = OptionalString(item, "header", kMaxHeaderBytes, question.header)) {
+        if (auto error = OptionalString(item, "header", kMaxHeaderChars, question.header)) {
             return error;
         }
         if (!item.contains("options") || !item.at("options").is_array() ||
@@ -151,9 +163,9 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
             }
             AskOption parsed;
             parsed.label = option.at("label").get<std::string>();
-            if (parsed.label.size() > kMaxLabelBytes) {
+            if (LongerThan(parsed.label, kMaxLabelChars)) {
                 return "ask_user option \"label\" is longer than " +
-                       std::to_string(kMaxLabelBytes) + " characters";
+                       std::to_string(kMaxLabelChars) + " characters";
             }
             // The label IS the answer key: two identical labels would make
             // the answer ambiguous.
@@ -163,7 +175,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                            parsed.label + "\" repeats)";
                 }
             }
-            if (auto error = OptionalString(option, "description", kMaxDescriptionBytes,
+            if (auto error = OptionalString(option, "description", kMaxDescriptionChars,
                                             parsed.description)) {
                 return error;
             }

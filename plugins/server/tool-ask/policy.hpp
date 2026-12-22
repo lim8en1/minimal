@@ -13,13 +13,15 @@ namespace minimal::tool_ask {
 inline constexpr std::size_t kMaxQuestions = 4;
 inline constexpr std::size_t kMaxOptions = 5;
 
-// Byte caps on the model-authored strings. The header renders as a title and
+// Caps on the model-authored strings, in characters (code points): the
+// schema promises characters, and a byte cap rejected a 15-character CJK
+// header as "longer than 40 characters". The header renders as a title and
 // labels come back verbatim as answer keys, so both stay short; the question
 // and descriptions wrap and only need a bound.
-inline constexpr std::size_t kMaxHeaderBytes = 40;
-inline constexpr std::size_t kMaxQuestionBytes = 1000;
-inline constexpr std::size_t kMaxLabelBytes = 200;
-inline constexpr std::size_t kMaxDescriptionBytes = 500;
+inline constexpr std::size_t kMaxHeaderChars = 40;
+inline constexpr std::size_t kMaxQuestionChars = 1000;
+inline constexpr std::size_t kMaxLabelChars = 200;
+inline constexpr std::size_t kMaxDescriptionChars = 500;
 // How much of the question stands in for a missing header in the result.
 inline constexpr std::size_t kMaxQuestionEcho = 60;
 
