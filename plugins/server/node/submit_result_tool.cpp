@@ -23,7 +23,7 @@ constexpr const char* kBaseDescription =
     "where the schema allows.";
 
 constexpr const char* kFailureExit =
-    " If the input does not support a valid result, call report_failure with the "
+    " If the input does not support a valid result, call {tool:report_failure} with the "
     "reason instead.";
 
 std::string Description(const std::string& extra, bool failure_exit) {

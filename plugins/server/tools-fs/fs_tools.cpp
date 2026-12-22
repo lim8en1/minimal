@@ -285,8 +285,8 @@ public:
         // matched literally once failed to strip the real one.
         spec_.definition.description =
             "Read a window of lines from a text file. Each line is `<number><TAB><text>`; the "
-            "number and tab are not file content -- strip them before using text in edit. A line "
-            "over the length cap ends with `" + tools::LineTruncatedMarker() +
+            "number and tab are not file content -- strip them before using text in {tool:edit}. "
+            "A line over the length cap ends with `" + tools::LineTruncatedMarker() +
             "`, and a line cut at a NUL byte with `" + tools::NulTruncatedMarker() +
             "`; neither marker is file content. If the file is longer than the window, the "
             "footer gives the total and the offset to continue from.";
@@ -374,7 +374,7 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Create or overwrite a file with the given content; missing parent directories "
-            "are created. For changing part of an existing file, use edit.";
+            "are created. For changing part of an existing file, use {tool:edit}.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -458,13 +458,14 @@ public:
         // unchanged until the repetition guard stopped the turn.
         spec_.definition.description =
             "View or change one file. Set command and pass that command's fields:\n"
-            "- view: view_range (optional). Shows lines in read's format.\n"
+            "- view: view_range (optional). Shows lines in {tool:read}'s format.\n"
             "- create: file_text. Writes the whole file; OVERWRITES an existing one.\n"
             "- str_replace: old_str and new_str. Replaces old_str, which must occur exactly "
             "once, with new_str; new_str \"\" deletes it.\n"
             "- insert: insert_line and insert_text. Inserts the text as whole lines after "
             "that line.\n"
-            "For plain reading prefer read; for whole-file replacement prefer write.";
+            "For plain reading prefer {tool:read}; for whole-file replacement prefer "
+            "{tool:write}.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -482,7 +483,7 @@ public:
                                 "error. Omitted: from line 1, a default window"}}},
               {"file_text", StringProperty("create only, required: the full file content")},
               {"old_str", StringProperty("str_replace only, required: the exact text to replace, "
-                                         "without the `<number><TAB>` prefixes read and view "
+                                         "without the `<number><TAB>` prefixes {tool:read} and view "
                                          "show; must not be empty and must occur exactly once in the file")},
               {"new_str", StringProperty("str_replace only, required: the replacement text; \"\" "
                                          "deletes old_str")},

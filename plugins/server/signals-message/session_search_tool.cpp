@@ -36,7 +36,7 @@ public:
             "List sessions on this server with their ids, newest activity first: your parent, "
             "your children, and other work. Each line: id, relation to you (self, parent, "
             "child, sibling, other), live or stored, agent preset, name. Message a live one "
-            "with message_session; a stored one is not running and cannot receive.";
+            "with {tool:message_session}; a stored one is not running and cannot receive.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",

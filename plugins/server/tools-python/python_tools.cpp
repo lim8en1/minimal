@@ -59,11 +59,13 @@ std::string Join(const std::vector<std::string>& items) {
 
 // The one-time advisory for declared entries that were NOT installed because
 // the shared venv already carries a different spec for the same name.
-std::string ConflictNotice(const std::vector<std::string>& conflicts) {
+std::string ConflictNotice(const std::vector<std::string>& conflicts,
+                           const tools::ToolContext& ctx) {
     return "[declared conflict: " + Join(conflicts) +
            " -- not installed: the project venv is shared, and re-versioning it would change "
            "the environment under code that already imported the other version. Install "
-           "manually, or python_exec(clean=true) once no other session depends on it]";
+           "manually, or " + ctx.ResolveToolReferences("{tool:python_exec}") +
+           "(clean=true) once no other session depends on it]";
 }
 
 // How an async (or demoted) request's result reaches the model, worded once
@@ -72,13 +74,15 @@ std::string ConflictNotice(const std::vector<std::string>& conflicts) {
 // tool_result, so a model told "tool result" waits for something that never
 // comes. When the session is idle it lands in the next turn -- the one
 // background_wake starts, or the next user prompt. `tool_use_id` empty = the
-// description's placeholder.
+// description's placeholder. It holds a tool reference: the description's is
+// rendered with every definition, an ack's through StillRunning below.
 std::string ResultDelivery(const std::string& tool_use_id) {
     return "When it finishes, the result arrives as a separate <task-result tool_use_id=\"" +
            (tool_use_id.empty() ? std::string("...") : tool_use_id) +
            "\" status=\"ok|error\"> message -- not a user message, and not this call's "
-           "result; if you end your turn first, it arrives in the next turn. If wait_tasks is "
-           "among your tools, calling it returns the result inside this turn instead.";
+           "result; if you end your turn first, it arrives in the next turn. If "
+           "{tool:wait_tasks} is among your tools, calling it returns the result inside this "
+           "turn instead.";
 }
 
 // A model with nothing else to do burns rounds polling a task whose result is
@@ -87,8 +91,16 @@ std::string ResultDelivery(const std::string& tool_use_id) {
 // conditional too: a preset may grant python_exec without them.
 constexpr char kNoPolling[] =
     "Do not poll in a loop: do other work or end your turn; check progress with "
-    "python_output, if you have it, only when you need a mid-run value.";
-constexpr char kInterruptHint[] = " python_interrupt, if you have it, stops it.";
+    "{tool:python_output}, if you have it, only when you need a mid-run value.";
+constexpr char kInterruptHint[] = " {tool:python_interrupt}, if you have it, stops it.";
+
+// What an ack says about a request that keeps running: how its result
+// arrives, not to poll, and how to stop it -- with the tool references in
+// that text resolved for this call.
+std::string StillRunning(const tools::ToolContext& ctx, bool interruptible) {
+    return ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
+                                     (interruptible ? kInterruptHint : ""));
+}
 
 }  // namespace
 
@@ -105,17 +117,18 @@ public:
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
             "imports, live connections) survives across calls and turns. Companion tools, "
-            "where you have them: python_output (check on running work), python_interrupt "
-            "(stop it), python_input (feed stdin). The environment is shared per project: "
+            "where you have them: {tool:python_output} (check on running work), "
+            "{tool:python_interrupt} (stop it), {tool:python_input} (feed stdin). The "
+            "environment is shared per project: "
             "<project_root>/.venv, created on demand when the agent preset declares packages. "
             "The interpreter starts on .venv/bin/python when .venv exists or the preset "
             "declares packages, on system python otherwise; its [started ...] note names the "
             "binary. A missing package "
             "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
             "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
-            "<pkg>` without uv -- with a shell tool, or subprocess inside python_exec; create "
-            "the venv first (`uv venv`, or `python3 -m venv .venv`) if it does not exist. An "
-            "interpreter on .venv/bin/python imports the package at once (call "
+            "<pkg>` without uv -- with a shell tool, or subprocess inside {tool:python_exec}; "
+            "create the venv first (`uv venv`, or `python3 -m venv .venv`) if it does not exist. "
+            "An interpreter on .venv/bin/python imports the package at once (call "
             "importlib.invalidate_caches() if the import still fails); one on system python "
             "needs clean=true, which restarts it into the venv (state is lost). All times are "
             "SECONDS.";
@@ -131,8 +144,8 @@ public:
                 // Opens with the contrast: a model used to bash's kill
                 // deadline omits this for print(x) and gets "py-N started".
                 {"description",
-                 "Seconds to wait for the result -- unlike bash's timeout, this never stops the "
-                 "code (max_runtime does). Pass one (e.g. 30) for code you expect to finish "
+                 "Seconds to wait for the result -- unlike {tool:bash}'s timeout, this never stops "
+                 "the code (max_runtime does). Pass one (e.g. 30) for code you expect to finish "
                  "soon; a configured ceiling may shorten the wait. 0 or omitted: returns "
                  "'py-N started' immediately. If the wait ends first, the call returns 'still "
                  "running' and the code keeps going. " +
@@ -194,8 +207,9 @@ public:
         }
         const auto code = code_it->get<std::string>();
         if (code.size() > kMaxCodeBytes) {
-            return Error("code exceeds " + std::to_string(kMaxCodeBytes) + " bytes; write it to a "
-                         "file with the write tool and exec the file instead");
+            return Error("code exceeds " + std::to_string(kMaxCodeBytes) + " bytes; " +
+                         ctx.ResolveToolReferences("write it to a file with the {tool:write} tool "
+                                                   "and exec the file instead"));
         }
         // Both feed `now() + std::chrono::seconds(N)`: clamped (see
         // kMaxSaneRuntimeSeconds).
@@ -236,14 +250,15 @@ public:
                                        &submit_error, max_runtime, &ahead);
         if (!id) {
             return Error(submit_error +
-                         "\nThe interpreter is gone; the next python_exec starts a fresh one.");
+                         ctx.ResolveToolReferences("\nThe interpreter is gone; the next "
+                                                   "{tool:python_exec} starts a fresh one."));
         }
         const std::string queued =
             ahead == 0 ? "" : " Queued behind " + std::to_string(ahead) + " running/queued request(s).";
 
         if (async) {
-            std::string ack = *id + " started. " + ResultDelivery(ctx.tool_use_id) + " " +
-                              kNoPolling + kInterruptHint + queued;
+            std::string ack = *id + " started. " + StillRunning(ctx, /*interruptible=*/true) +
+                              queued;
             if (max_runtime > 0) ack += " Deadline: " + std::to_string(max_runtime) + "s.";
             return Ok(ack + advisory);
         }
@@ -266,21 +281,20 @@ public:
             }
             case Interpreter::WaitOutcome::kDemoted:
                 return Ok(*id + " is still running after " + std::to_string(wait) + "s. " +
-                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
-                          kInterruptHint + queued + advisory);
+                          StillRunning(ctx, /*interruptible=*/true) + queued + advisory);
             case Interpreter::WaitOutcome::kBackgrounded:
                 return Ok(*id + " was moved to the background by the user; it continues in the "
                                 "interpreter. " +
-                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling +
-                          kInterruptHint + advisory);
+                          StillRunning(ctx, /*interruptible=*/true) + advisory);
             case Interpreter::WaitOutcome::kCancelled:
                 return Ok(*id + " was cancelled while waiting; it continues in the "
                                 "interpreter. " +
-                          ResultDelivery(ctx.tool_use_id) + " " + kNoPolling + advisory);
+                          StillRunning(ctx, /*interruptible=*/false) + advisory);
             case Interpreter::WaitOutcome::kDead:
             default:
-                return Error(*id + " was lost: the interpreter died before replying. The next "
-                                   "python_exec starts a fresh one.");
+                return Error(*id + " was lost: the interpreter died before replying. " +
+                             ctx.ResolveToolReferences(
+                                 "The next {tool:python_exec} starts a fresh one."));
         }
     }
 
@@ -331,7 +345,7 @@ private:
         *advisory = "[started " + interp->version() + " in " + config.python_path +
                     (note.empty() ? "]" : "; " + note + "]");
         if (!conflicts.empty() && interp->NoticeShown("declared_conflict")) {
-            *advisory += " " + ConflictNotice(conflicts);
+            *advisory += " " + ConflictNotice(conflicts, ctx);
         }
         return interp;
     }
@@ -365,7 +379,7 @@ private:
                 for (const auto& c : shared.conflicts) conflicts.push_back(c);
             }
             if (!conflicts.empty() && interp->NoticeShown("declared_conflict")) {
-                text += (text.empty() ? "" : " ") + ConflictNotice(conflicts);
+                text += (text.empty() ? "" : " ") + ConflictNotice(conflicts, ctx);
             }
         } else if (plan.wants_venv) {
             // Bare interpreter, but the environment now wants the venv (the
@@ -385,8 +399,9 @@ private:
                     ctx.logger.warn("python[{}]: venv materialization failed: {}", ctx.session_id,
                                     ensure_error);
                 }
-                text += "[this interpreter runs system python; the project venv now exists -- "
-                        "python_exec(clean=true) to move into it]";
+                text += ctx.ResolveToolReferences(
+                    "[this interpreter runs system python; the project venv now exists -- "
+                    "{tool:python_exec}(clean=true) to move into it]");
             }
         }
         *advisory += text.empty() ? "" : " " + text;
@@ -420,8 +435,8 @@ public:
             "may not react).\n"
             "kill = true: terminate the whole interpreter process group (SIGTERM, then SIGKILL "
             "if it lingers). All state is lost (explicit choice); pending requests fail; the "
-            "next python_exec starts fresh. Use it when the interrupt does not land, e.g. a "
-            "request stuck inside a non-interruptible C call.";
+            "next {tool:python_exec} starts fresh. Use it when the interrupt does not land, e.g. "
+            "a request stuck inside a non-interruptible C call.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -445,8 +460,9 @@ public:
         if (kill) {
             store_.Erase(ctx.session_id, "killed by python_interrupt(kill=true)");
             return ToolResult{
-                false, "interpreter killed; all state discarded. The next python_exec starts a "
-                       "fresh interpreter in the current environment."};
+                false, ctx.ResolveToolReferences(
+                           "interpreter killed; all state discarded. The next {tool:python_exec} "
+                           "starts a fresh interpreter in the current environment.")};
         }
         // Captured BEFORE SoftInterrupt, not after: see ProgressSnapshot's
         // comment for why the order matters.
@@ -522,7 +538,7 @@ public:
             {"properties",
              {{"task_id",
                {{"type", "string"},
-                {"description", "A py-N id from python_exec's acknowledgment. Omit to list "
+                {"description", "A py-N id from {tool:python_exec}'s acknowledgment. Omit to list "
                                 "all tasks."}}},
               {"scope",
                {{"type", "string"},
@@ -628,8 +644,9 @@ public:
         const auto read = interp->ReadTaskOutput(task_id, offset, length);
         if (!read.found) {
             return Error("no such task: " + task_id +
-                         " (it may be older than the last few completions; python_output with "
-                         "no arguments lists what is tracked)");
+                         ctx.ResolveToolReferences(" (it may be older than the last few "
+                                                   "completions; {tool:python_output} with no "
+                                                   "arguments lists what is tracked)"));
         }
 
         std::string text;
