@@ -5,6 +5,9 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "file_editor.hpp"
 #include "fs_settings.hpp"
@@ -329,7 +332,7 @@ TEST_CASE("str_replace without new_str says it is missing and how to delete",
                                        ctx);
     CHECK(missing.is_error);
     CHECK(missing.content_text.find("missing required string field: new_str") != std::string::npos);
-    CHECK(missing.content_text.find("\"\"") != std::string::npos);
+    CHECK(missing.content_text.find("(pass \"\" to delete old_str)") != std::string::npos);
     CHECK(f.Read("a.txt") == "keep\ndrop\n");
 
     const auto wrong_type = tool->execute(
@@ -358,6 +361,21 @@ TEST_CASE("edit's per-command fields each name their command", "[tools_fs][edit]
         INFO(field);
         CHECK(properties.at(field).at("description").get<std::string>().rfind(owner, 0) == 0);
     }
+    // And the tool description lists each command with its fields.
+    const std::string& description = tool->spec().definition.description;
+    for (const char* line : {"- view: view_range", "- create: file_text",
+                             "- str_replace: old_str and new_str", "- insert: insert_line and insert_text"}) {
+        INFO(line);
+        CHECK(description.find(line) != std::string::npos);
+    }
+}
+
+TEST_CASE("read's description quotes the truncation markers read emits", "[tools_fs][read]") {
+    Fixture f;
+    const auto tool = tools_fs::MakeReadTool(f.settings);
+    const std::string& description = tool->spec().definition.description;
+    CHECK(description.find("`" + tools::LineTruncatedMarker() + "`") != std::string::npos);
+    CHECK(description.find("`" + tools::NulTruncatedMarker() + "`") != std::string::npos);
 }
 
 TEST_CASE("write and edit are not parallel-safe", "[tools_fs][invariant]") {
@@ -1002,7 +1020,7 @@ TEST_CASE("read windows are clamped to the configured ceiling; the clamp is disc
 }
 
 TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clipped",
-          "[tools_fs]") {
+          "[tools_fs][read]") {
     // `limit: 0` and `view_range [n, -1]` ask for the rest of the file. When
     // the rest fits under the ceiling nothing was cut, and a clip notice
     // there sent the model paging past the end.
@@ -1030,7 +1048,48 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     // Exactly at the ceiling: still nothing cut.
     std::ofstream(dir.path() / "five.txt") << "1\n2\n3\n4\n5\n";
     result = read->execute({{"path", "five.txt"}, {"limit", 0}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("5\t5") != std::string::npos);
     CHECK(result.content_text.find("clipped") == std::string::npos);
+
+    // Past the ceiling the notice is still there, for view as for read.
+    std::ofstream(dir.path() / "ten.txt") << "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    result = edit->execute({{"command", "view"}, {"path", "ten.txt"}, {"view_range", {2, -1}}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("6\t6") != std::string::npos);
+    CHECK(result.content_text.find("7\t7") == std::string::npos);
+    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
+
+    // A negative limit is an error, as its description says.
+    CHECK(read->execute({{"path", "ten.txt"}, {"limit", -1}}, ctx).is_error);
+}
+
+TEST_CASE("the clip notice is decided before the byte budget cuts the window",
+          "[tools_fs][read]") {
+    // The budget sets `truncated` for its own reason; the clip notice must
+    // follow only what the line ceiling did.
+    tools_fs::FsSettings settings;
+    settings.read_max_lines = 5;
+    settings.read_max_bytes = 8;
+    TempDir dir;
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = dir.path();
+    auto read = tools_fs::MakeReadTool(settings);
+
+    // Under the ceiling, cut only by the budget: the budget note alone.
+    std::ofstream(dir.path() / "four.txt") << "aaa\nbbb\nccc\nddd\n";
+    auto result = read->execute({{"path", "four.txt"}, {"limit", 0}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("read byte budget") != std::string::npos);
+    CHECK(result.content_text.find("clipped") == std::string::npos);
+
+    // Past the ceiling and over the budget: both notes.
+    std::ofstream(dir.path() / "nine.txt") << "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+    result = read->execute({{"path", "nine.txt"}, {"limit", 0}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("read byte budget") != std::string::npos);
+    CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
 }
 
 // --- review wave: CRLF, view_range -1, disclosure, settings, diff ------------
