@@ -119,8 +119,8 @@ TEST_CASE("a preloaded skill ships its body in the system prompt and is not list
     h.Preset("build", "plugins:\n  - skills:\n      style: preload\n      alpha: allow\n");
     h.Build();
     const auto preset = h.registry->Resolve("build");
-    CHECK(preset.system_prompt.find("## Preloaded skills") != std::string::npos);
-    CHECK(preset.system_prompt.find("### style") != std::string::npos);
+    CHECK(preset.system_prompt.find("<context-section title=\"Preloaded skill: style\" source=\"") !=
+          std::string::npos);
     CHECK(preset.system_prompt.find("ALWAYS USE TABS.") != std::string::npos);
     CHECK(h.Listing(preset).find("style") == std::string::npos);
     CHECK(h.Listing(preset).find("- alpha:") != std::string::npos);

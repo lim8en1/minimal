@@ -402,11 +402,15 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
             registries_.context_contributors->RenderSections(request, preset.context_contributors);
     }
     if (!params.signal_context.empty()) {
-        // Framed like any plugin section: core's own text gets no
-        // unbounded place in the tail either.
-        sections.push_back(
-            {kSignalContextPriority,
-             RenderContextSection({"Signal channels", std::move(params.signal_context), ""})});
+        // Capped and framed like any plugin section: the text is the
+        // subscribed channels' own instructions (an MCP server's, say), so it
+        // gets no unbounded or unmarked place in the tail either.
+        ContextSection signals{"Signal channels", std::move(params.signal_context), ""};
+        sections.push_back(registries_.context_contributors != nullptr
+                               ? registries_.context_contributors->RenderCoreSection(
+                                     kSignalContextPriority, std::move(signals), params.session_id)
+                               : RenderedContextSection{kSignalContextPriority,
+                                                        RenderContextSection(signals)});
         params.signal_context.clear();
     }
     params.project_context = JoinContextSections(std::move(sections));

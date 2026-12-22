@@ -88,7 +88,7 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
 // instructions, its source the file's path relative to the project root
 // (relative_path), its body the file's text with a marker when it was cut.
 // Core frames it. An empty body (which the loader already refuses) gives an
-// empty section, which contributes nothing.
+// all-empty section, which contributes nothing.
 agent::ContextSection ProjectContextSection(const ProjectContext& context);
 
 }  // namespace minimal::project_context

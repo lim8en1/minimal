@@ -564,7 +564,11 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         if (has_appendices) {
             const PresetToolContext ctx{preset, preset_name, env, project_root, parent};
             for (const auto& appendix : extensions_->appendices()) {
-                preset.system_prompt += appendix.render(ctx);
+                for (const auto& section : appendix.render(ctx)) {
+                    if (section.body.empty()) continue;
+                    if (!preset.system_prompt.empty()) preset.system_prompt += "\n\n";
+                    preset.system_prompt += llm::RenderContextSection(section);
+                }
             }
         }
         // The typo warning promised above: an allowlist entry naming no

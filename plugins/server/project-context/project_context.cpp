@@ -117,8 +117,8 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
 }
 
 agent::ContextSection ProjectContextSection(const ProjectContext& context) {
+    if (context.body.empty()) return {};
     agent::ContextSection section{"Project instructions", {}, {}};
-    if (context.body.empty()) return section;
     // The path relative to the project root, so a file found higher up
     // (search_ancestors) reads `../AGENTS.md`, never as if it sat in the root.
     section.source = context.relative_path.empty() ? context.file_name : context.relative_path;

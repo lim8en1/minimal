@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/llm/context_section.hpp"
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/llm/chat.hpp"
@@ -68,9 +69,13 @@ struct PresetToolContext {
 using PresetToolDefinitionBuilder =
     std::function<llm::ToolDefinition(const PresetToolContext&)>;
 
-// Text appended to a preset's system prompt at resolve time (the skills
-// plugin's preloaded skill bodies). Empty: nothing appended.
-using PresetPromptAppendix = std::function<std::string(const PresetToolContext&)>;
+// Blocks appended to a preset's system prompt at resolve time (the skills
+// plugin's preloaded skill bodies), each framed by core like a context
+// section (llm::RenderContextSection): appended text is often a file someone
+// else wrote, and unframed it reads as the preset's own. A section with an
+// empty body is skipped; none: nothing appended.
+using PresetPromptAppendix =
+    std::function<std::vector<llm::ContextSection>(const PresetToolContext&)>;
 
 // What plugins add to preset resolution: per-tool definition builders and
 // system-prompt appendices. Filled during plugin load
