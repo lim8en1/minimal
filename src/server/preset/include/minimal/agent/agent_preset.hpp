@@ -91,8 +91,10 @@ struct AgentPreset {
     // AgentPresetRegistry (SetDefinitionBuilder) and run ONCE at resolve time
     // -- their results ride the frozen preset, so a definition is computed
     // lazily per (preset, project root) and static for every session running
-    // it. AgentLoop::BuildSystemAndTools replaces a returned definition whose
-    // name matches a key, before the subagent/skill strips. Constant per
+    // it. Keyed by the name the tool DECLARED: OfferedToolDefinitions
+    // (request_builder.cpp) looks each offered tool up through the registry's
+    // OriginalNameFor, so an aliased tool gets its definition too, under its
+    // surface name; an empty-named definition withholds the tool. Constant per
     // session, so the request prefix the provider's prompt cache keys on
     // never shifts; core tools not covered by a builder keep their static
     // spec() definition, and MCP definitions are never overridden.

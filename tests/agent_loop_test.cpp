@@ -1930,6 +1930,29 @@ TEST_CASE("a tool_choice_required preset's last round still runs its tools",
     CHECK(notice.find("through the tool that submits it") != std::string::npos);
 }
 
+TEST_CASE("narration riding a tool_choice preset's last-round call is not its answer",
+          "[agent_loop][subagent]") {
+    // The last round keeps its tools, so a call that is not the submission
+    // runs and the budget ends the turn after it; the text beside that call
+    // is narration, and a parent would otherwise get it as a wrap-up report.
+    Harness h;
+    h.AddTool("read");
+    h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+    llm::ChatResponse last = ToolUseResponse("tu1", "read");
+    last.content.insert(last.content.begin(), llm::TextBlock{"let me check one more file"});
+    h.provider.PushResponse(std::move(last));
+    agent::AgentPreset preset;
+    preset.is_subagent = true;
+    preset.tool_choice = agent::PresetToolChoice::Required;
+    h.Build(preset, agent::LoopConfig{.max_turns = 2});
+
+    const auto result = h.loop->RunTurn(UserText("do a task"));
+
+    CHECK(result.hit_max_turns);
+    CHECK(h.provider.call_count() == 2);
+    CHECK(result.final_text.empty());
+}
+
 TEST_CASE("a preset's steps bound a top-level turn too", "[agent_loop]") {
     // A headless node run (`minimal -p`) has no spawn to bound it: the
     // preset's own `steps` does, with the last round for the answer.

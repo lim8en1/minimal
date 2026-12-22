@@ -15,9 +15,9 @@ tools::ToolSpec MakeSpec() {
     spec.name = kSpawnSubagentToolName;
     spec.definition.name = kSpawnSubagentToolName;
     spec.definition.description =
-        "Run a task in a child agent with a fresh context; only its final message comes "
-        "back to you. Delegate work that is independent of yours, or that would fill your "
-        "context with material you only need the conclusion of. The report is the child's "
+        "Run a task in a child agent with a fresh context; only its answer comes back "
+        "to you. Delegate work that is independent of yours, or that would fill your "
+        "context with material you only need the conclusion of. The answer is the child's "
         "claim: verify what you will act on.";
     spec.definition.input_schema = nlohmann::json{
         {"type", "object"},
@@ -28,10 +28,11 @@ tools::ToolSpec MakeSpec() {
              "The child's whole brief; it sees nothing else of yours. Cover: GOAL -- why "
              "you need this and what you will do with the result. TASK -- one deliverable, "
              "what is in and out of scope, any limit on what it may change (its preset "
-             "sets its tools; the brief can only narrow their use). CONTEXT -- the "
-             "paths, names and facts it needs, and what you already know or ruled out; "
-             "point to files rather than pasting them. OUTPUT -- the exact shape of its "
-             "final message (e.g. file:line list, verified kept apart from inferred). "
+             "sets its tools, within your own; the brief can only narrow their use). "
+             "CONTEXT -- the paths, names and facts it needs, and what you already know "
+             "or ruled out; point to files rather than pasting them. OUTPUT -- the exact "
+             "shape of its answer (e.g. file:line list, verified kept apart from "
+             "inferred). "
              "DONE -- when to stop, and that \"not found\" or a partial answer is a valid "
              "result."}}},
           {"agent_preset",
@@ -42,8 +43,8 @@ tools::ToolSpec MakeSpec() {
           {"blocking",
            {{"type", "boolean"},
             {"description",
-             "true (default): wait, and get the child's final message as this tool's "
-             "result. false: return at once; the result arrives later as a separate "
+             "true (default): wait, and get the child's answer as this tool's result. "
+             "false: return at once; the result arrives later as a separate "
              "<task-result> message, not as this call's result -- at your next turn if "
              "this one has ended by then; if {tool:wait_tasks} is among your tools, calling it "
              "with mode \"task:<id>\", the id this call returns, returns the result inside "
@@ -53,7 +54,7 @@ tools::ToolSpec MakeSpec() {
              {"description",
               "Bound on the child's rounds. It can lower the preset's own bound, never "
               "raise it; 0 (default) keeps the preset's bound, or none. On its last round "
-              "the child is told to answer from what it has; a report cut short by the "
+              "the child is told to answer from what it has; an answer cut short by the "
               "bound is labelled as possibly incomplete."}}},
            {"model",
             {{"type", "string"},
@@ -220,7 +221,7 @@ tools::PermissionDisclosure SpawnSubagentTool::Disclose(const nlohmann::json& in
     const bool more_lines = newline != std::string::npos &&
                             task.find_first_not_of(" \t\r\n", newline) != std::string::npos;
     if (newline != std::string::npos) task.resize(newline);
-    if (task.size() > kPermissionPreviewChars) {
+    if (common::CountCodePoints(task) > kPermissionPreviewChars) {
         task = common::TruncateCodePoints(task, kPermissionPreviewChars) + "...";
     } else if (more_lines) {
         task += "...";

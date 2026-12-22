@@ -40,6 +40,7 @@
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/permission.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_manager.hpp"
 #include "minimal/common/logger.hpp"
@@ -415,6 +416,23 @@ TEST_CASE("spawn_subagent disclosure carries the task's first line", "[subagent]
     // A single-line task (trailing newline aside) is shown whole, unmarked.
     CHECK(tool.Disclose({{"task", "fix the build\n"}}, ctx).summary ==
           "spawn subagent: fix the build");
+}
+
+TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks the cut",
+          "[subagent][tool]") {
+    agent::SpawnSubagentTool tool([](const agent::SubagentRequest&, const tools::ToolContext&) {
+        return agent::SubagentOutcome::Error("unused");
+    });
+    tools::ToolContext ctx{common::DefaultLogger()};
+    const std::string prefix = "spawn subagent: ";
+    const std::string at_limit(agent::kPermissionPreviewChars, 'a');
+    CHECK(tool.Disclose({{"task", at_limit}}, ctx).summary == prefix + at_limit);
+    CHECK(tool.Disclose({{"task", at_limit + "b"}}, ctx).summary == prefix + at_limit + "...");
+    // Three bytes per character: past the limit in bytes, within it in
+    // characters -- shown whole, not marked as cut.
+    std::string wide;
+    for (std::size_t i = 0; i < agent::kPermissionPreviewChars; ++i) wide += "\xe2\x82\xac";
+    CHECK(tool.Disclose({{"task", wide}}, ctx).summary == prefix + wide);
 }
 
 // --- per-turn model/agent overrides ---------------------------------------------
@@ -1465,6 +1483,7 @@ TEST_CASE("a child that runs out of rounds still delivers its final-round report
     REQUIRE(!child_script->requests.empty());
     const auto& first = child_script->requests.front().messages.front();
     CHECK(llm::TextOf(first).find("Budget: 2 rounds") != std::string::npos);
+    CHECK(llm::TextOf(first).find("The last one runs without tools") != std::string::npos);
 }
 
 TEST_CASE("the preset's steps ceiling bounds the child even when the spawn does not",
@@ -2455,4 +2474,13 @@ TEST_CASE("a result a child submits on its last round reaches the parent labelle
     CHECK_FALSE(block.is_error);
     CHECK(TextOf(block).find("may be partial") != std::string::npos);
     CHECK(TextOf(block).find(R"({"answer":42})") != std::string::npos);
+
+    // Its budget line says the last round keeps its tools: told otherwise, a
+    // child would answer that round in prose its preset cannot deliver.
+    std::lock_guard<std::mutex> lock(child_script->mu);
+    REQUIRE(!child_script->requests.empty());
+    const std::string first = llm::TextOf(child_script->requests.front().messages.front());
+    CHECK(first.find("Budget: 2 rounds") != std::string::npos);
+    CHECK(first.find("through the tool that submits it") != std::string::npos);
+    CHECK(first.find("without tools") == std::string::npos);
 }
