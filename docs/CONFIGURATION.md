@@ -68,7 +68,7 @@ Full example (`bundled/settings.json`):
 
 ```json
 {
-  "default_agent_preset": "build",
+  "default_agent_preset": "helper",
   "max_concurrent_subagents": 4,
   "background_wake": true,
   "memory": {
@@ -715,6 +715,17 @@ lists the keys.
 The dotenv denies are the default **`deny` list**: a layer that sets `deny`
 replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
 (the bundled `plan` and `review` presets do).
+
+The bundled presets set their own slices over these defaults, so that each
+one's normal work runs without a prompt:
+
+| Preset | `write`, `edit` | `bash` |
+|---|---|---|
+| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f`, `sudo`/`su`/`doas`, `rm -r` of `/` or the home dir, a shell reading stdin (`curl … \| sh`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot` — a guard against mistakes, not a sandbox |
+| `review` | `.minimal/code-reviews/**` only | read-only programs (`ls`, `wc`, `rg`, `head`, `tail`, read-only `git`); anything else asks |
+| `plan` | `.minimal/plans/**` only | the same read-only programs; anything else is denied |
+| `explore`, `review-node` | not offered | the same read-only programs; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the same read-only programs, plus launching `review-node` runs |
 
 Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
 (`tools: [{spawn_subagent: ask}]`).

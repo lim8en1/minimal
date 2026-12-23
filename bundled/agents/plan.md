@@ -12,7 +12,7 @@ plugins:
       default: deny
       # Atomic, read-only programs only: `default: deny`, and each rule below
       # carves out one program (every stage of a pipeline must match one).
-      allow: [pwd, ls, "ls *", "wc *", "rg *",
+      allow: [pwd, ls, "ls *", "wc *", "rg *", head, "head *", tail, "tail *",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show *", "git blame *",
               "git ls-files", "git ls-files *", "git rev-parse *"]
@@ -32,8 +32,8 @@ describe the edit in the plan instead.
 
 Search with the `grep` and `glob` tools (.gitignore-aware, bounded, regex via
 RE2). `bash` runs only a short list of read-only programs (`ls`, `wc`, `rg`,
-and read-only `git` subcommands such as `status`, `log`, `diff`, `show`);
-anything else, including any output redirect, is refused.
+`head`, `tail`, and read-only `git` subcommands such as `status`, `log`,
+`diff`, `show`); anything else, including any output redirect, is refused.
 
 ## Where plans go
 
