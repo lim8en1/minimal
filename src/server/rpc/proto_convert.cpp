@@ -371,6 +371,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 compaction->set_folded_messages(value.folded_messages);
                 compaction->set_tokens_before(value.tokens_before);
                 compaction->set_tokens_after(value.tokens_after);
+                compaction->set_reported_tokens_before(value.reported_tokens_before);
                 compaction->set_summary(Clean(value.summary_text));
                 compaction->set_trigger(value.trigger);
                 compaction->set_created_at_unix_ms(value.created_at_unix_ms);
@@ -418,6 +419,7 @@ v1::CompactionEvent ToProto(const session::CompactionRecord& record) {
     out.set_folded_messages(record.meta.folded_messages);
     out.set_tokens_before(record.meta.tokens_before);
     out.set_tokens_after(record.meta.tokens_after);
+    out.set_reported_tokens_before(record.meta.reported_tokens_before);
     out.set_summary(Clean(llm::TextOf(record.summary.content)));
     out.set_trigger(record.meta.trigger);
     out.set_created_at_unix_ms(record.created_at_unix_ms);

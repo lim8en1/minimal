@@ -482,6 +482,11 @@ session metadata, on the UI thread). Exclusive, one holder each: the chat
 surface, the widget kit and the prompt editor -- **required**, the TUI
 refuses to start without them -- and the markdown engine, the tab bar and
 the notice line, optional (none: plain text, no bar, no notice rows).
+A status-bar segment reading `TabStatus::tokens_used` gets what the model
+received in the last request (input + cache read + cache creation, no
+output), `tokens_estimated` set while it is a bytes/4 estimate; a renderer
+showing a compaction's figures words them through `CompactionTokenFigures`
+(`sdk/chat_model.hpp`), as the chat row and session-export do.
 
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 

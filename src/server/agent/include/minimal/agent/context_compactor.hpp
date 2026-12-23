@@ -51,6 +51,10 @@ inline bool IsBlank(std::string_view text) {
 // the same whole context -- there is no tokenizer in this codebase, and an
 // estimate that says so on its sleeve beats a precise number computed from
 // nothing.
+//
+// The loop does not report this figure: CompactionEvent::tokens_before is its
+// own estimate (one basis with tokens_after), and the backend's count rides
+// beside it as reported_tokens_before.
 struct CompactionResult {
     llm::Message summary_message;
     std::int64_t context_tokens_before = 0;
@@ -101,7 +105,9 @@ struct CompactionRequest {
     // The whole-context size going into this compaction: the backend-reported
     // occupancy of the last request (input + cache read/creation + output),
     // or 0 if none was reported. NOT the uncached input_tokens alone -- with
-    // prompt caching that is a small fraction of the context.
+    // prompt caching that is a small fraction of the context. The trigger's
+    // basis (TokenAccumulator::last_occupancy), not CompactionEvent's
+    // reported_tokens_before, which leaves the output out.
     std::int64_t last_reported_input_tokens = 0;
     // Everything currently in context, used only for the fallback estimate when
     // the backend reported nothing. Measured over the same span as the ground

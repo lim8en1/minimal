@@ -81,10 +81,7 @@ void SessionState::FillCommonLocked(Snapshot& s) const {
     s.session_id = session_id_;
     s.display_name = display_name_;
     s.state = state_;
-    s.input_tokens = input_tokens_;
-    s.output_tokens = output_tokens_;
-    s.cache_read_tokens = cache_read_tokens_;
-    s.cache_write_tokens = cache_write_tokens_;
+    s.context_tokens = context_tokens_;
     s.tokens_estimated = tokens_estimated_;
     s.cancel_requested = cancel_requested_;
     s.turn_in_flight = turn_in_flight_ || !commands_in_flight_.empty();
@@ -397,11 +394,7 @@ void SessionState::OnTurnCompleted(const v1::TurnCompletedEvent& evt) {
     const bool errored = std::exchange(turn_error_seen_, false);
     cancel_requested_ = false;   // the interrupted turn ended -- whatever the stop reason
     last_turn_cancelled_ = evt.stop_reason() == v1::STOP_REASON_CANCELLED;
-    input_tokens_ = evt.usage().input_tokens();
-    output_tokens_ = evt.usage().output_tokens();
-    cache_read_tokens_ = evt.usage().cache_read_input_tokens();
-    cache_write_tokens_ = evt.usage().cache_creation_input_tokens();
-    tokens_estimated_ = evt.usage_estimated();
+    RecordUsageLocked(evt.usage(), evt.usage_estimated());
     // Turn completion is bookkeeping, not a state transition: `Done` means the
     // SESSION ended (see OnSessionEnded), not that a turn finished -- the
     // preceding message_stop already resolved state_ (normally to Idle). An
@@ -465,14 +458,30 @@ void SessionState::OnUsage(const v1::UsageEvent& evt) {
     std::lock_guard lk(mtx_);
     // Mid-turn liveness for {tokens}: providers emit usage at message start
     // (the input/context half) and at message_delta (the output half). The
-    // turn-end OnTurnCompleted overwrite still wins as the authoritative
-    // final accounting; this only keeps the segment from sitting empty for
-    // the whole turn.
-    input_tokens_ = evt.usage().input_tokens();
-    output_tokens_ = evt.usage().output_tokens();
-    cache_read_tokens_ = evt.usage().cache_read_input_tokens();
-    cache_write_tokens_ = evt.usage().cache_creation_input_tokens();
-    tokens_estimated_ = false;   // the backend's own report
+    // turn-end OnTurnCompleted report still lands last; this only keeps the
+    // segment from sitting empty or stale for the whole turn.
+    RecordUsageLocked(evt.usage(), /*estimated=*/false);   // the backend's own report
+}
+
+void SessionState::RecordUsageLocked(const v1::Usage& usage, bool estimated) {
+    // What the model RECEIVED, not occupancy: the output half is left out
+    // because the next request does not necessarily carry it -- reasoning
+    // tokens count as output and are never replayed (chat-completions drops
+    // thinking, Anthropic strips earlier turns'), so input+output overstated
+    // the context and the next round's smaller input read as the bar going
+    // DOWN. It also made a message_start report (output still ~0) dip below
+    // the previous round's total. Clamped like the server's sum: a negative
+    // field must not lower the figure.
+    const auto field = [](int64_t n) { return std::max<int64_t>(n, 0); };
+    const int64_t received = field(usage.input_tokens()) +
+                             field(usage.cache_read_input_tokens()) +
+                             field(usage.cache_creation_input_tokens());
+    // A report with no context in it says nothing about the context: a failed
+    // turn completes with zero usage, and a proxy may stream an empty usage
+    // chunk. Keep the last figure rather than blanking the segment.
+    if (received <= 0) return;
+    context_tokens_ = received;
+    tokens_estimated_ = estimated;
 }
 
 void SessionState::OnCommandResult(const v1::CommandResult& evt) {
@@ -940,14 +949,14 @@ void SessionState::OnBackgroundTask(const v1::BackgroundTaskEvent& evt) {
 void SessionState::OnCompaction(const v1::CompactionEvent& evt) {
     std::lock_guard lk(mtx_);
     window_.MergeCompaction(evt);
-    // The status bar reads last-turn occupancy; the compaction just replaced
-    // it. The server's after-figure is an estimate, but so is any number the
-    // bar could show before the next response reports real usage.
-    input_tokens_ = evt.tokens_after();
-    output_tokens_ = 0;
-    cache_read_tokens_ = 0;
-    cache_write_tokens_ = 0;
-    tokens_estimated_ = true;   // the server's estimate until the next report
+    // The status bar reads the last request's context; the compaction just
+    // replaced it. The server's after-figure is an estimate, but so is any
+    // number the bar could show before the next response reports real usage.
+    // A skipped compaction (a notice) folded nothing: the bar keeps its figure.
+    if (!evt.skipped() && evt.tokens_after() > 0) {
+        context_tokens_ = evt.tokens_after();
+        tokens_estimated_ = true;   // the server's estimate until the next report
+    }
     ++transcript_version_;
     ++fetch_generation_;
 }

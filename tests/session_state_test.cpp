@@ -717,8 +717,7 @@ TEST_CASE("OnTurnCompleted records occupancy and clears tools, but does not set 
 
     auto snap = state.TakeSnapshot();
     REQUIRE(snap.state == SessionStateKind::Idle);   // NOT Done -- turn end != session end
-    REQUIRE(snap.input_tokens == 100);
-    REQUIRE(snap.output_tokens == 42);
+    REQUIRE(snap.context_tokens == 100);   // what the model received; output is not context
     REQUIRE(snap.tools.empty());
 }
 
@@ -1896,19 +1895,75 @@ TEST_CASE("OnUsage updates the token counters mid-turn", "[session_state]") {
     state.OnUsage(evt);
 
     const auto snap = state.TakeSnapshot();
-    CHECK(snap.input_tokens == 1200);
-    CHECK(snap.output_tokens == 34);
-    CHECK(snap.cache_read_tokens == 100);
-    CHECK(snap.cache_write_tokens == 200);
+    CHECK(snap.context_tokens == 1200 + 100 + 200);   // cache is context; output is not
 
-    // The turn-end tally is still authoritative: it overwrites.
+    // The turn-end report lands last and replaces it.
     v1::TurnCompletedEvent done;
-    done.mutable_usage()->set_input_tokens(1300);
+    done.mutable_usage()->set_input_tokens(1600);
     done.mutable_usage()->set_output_tokens(50);
     state.OnTurnCompleted(done);
-    const auto final_snap = state.TakeSnapshot();
-    CHECK(final_snap.input_tokens == 1300);
-    CHECK(final_snap.output_tokens == 50);
+    CHECK(state.TakeSnapshot().context_tokens == 1600);
+}
+
+// The user saw 110k/1m become 107k/1m: the bar summed the output half, which
+// counts reasoning tokens the next request never carries (chat-completions
+// drops thinking, Anthropic strips earlier turns'), so the next round's input
+// came in below the previous round's input + output.
+TEST_CASE("the context figure is what the model received, without output",
+          "[session_state][tokens]") {
+    SessionState state("s-1");
+
+    v1::TurnCompletedEvent first;
+    first.mutable_usage()->set_input_tokens(1000);
+    first.mutable_usage()->set_cache_read_input_tokens(100'000);
+    first.mutable_usage()->set_cache_creation_input_tokens(2000);
+    first.mutable_usage()->set_output_tokens(8000);   // mostly reasoning
+    state.OnTurnCompleted(first);
+    CHECK(state.TakeSnapshot().context_tokens == 103'000);
+
+    // The next request: the history grew by the visible answer only.
+    v1::TurnCompletedEvent second;
+    second.mutable_usage()->set_input_tokens(1500);
+    second.mutable_usage()->set_cache_read_input_tokens(103'000);
+    second.mutable_usage()->set_output_tokens(9000);
+    state.OnTurnCompleted(second);
+    CHECK(state.TakeSnapshot().context_tokens == 104'500);   // grew; never dipped
+}
+
+TEST_CASE("a message_start usage report does not dip the context figure",
+          "[session_state][tokens]") {
+    // Anthropic's reassembler reports usage at message_start (input and cache,
+    // output still ~0) and again at message_delta (output added). With output
+    // in the sum, every round's message_start read lower than the previous
+    // round's end.
+    SessionState state("s-1");
+    v1::UsageEvent round_end;
+    round_end.mutable_usage()->set_input_tokens(500);
+    round_end.mutable_usage()->set_cache_read_input_tokens(50'000);
+    round_end.mutable_usage()->set_output_tokens(3000);
+    state.OnUsage(round_end);
+    const int64_t before = state.TakeSnapshot().context_tokens;
+    CHECK(before == 50'500);
+
+    v1::UsageEvent message_start;
+    message_start.mutable_usage()->set_input_tokens(800);
+    message_start.mutable_usage()->set_cache_read_input_tokens(50'500);
+    message_start.mutable_usage()->set_output_tokens(1);
+    state.OnUsage(message_start);
+    const int64_t at_start = state.TakeSnapshot().context_tokens;
+    CHECK(at_start >= before);
+    CHECK(at_start == 51'300);
+
+    // message_delta: the same request's context, output added -- no wobble.
+    v1::UsageEvent message_delta = message_start;
+    message_delta.mutable_usage()->set_output_tokens(2500);
+    state.OnUsage(message_delta);
+    CHECK(state.TakeSnapshot().context_tokens == at_start);
+
+    // A report with no context in it (a failed turn completes with zero
+    // usage) says nothing about the context: the figure stays.
+    state.OnTurnCompleted(v1::TurnCompletedEvent{});
+    CHECK(state.TakeSnapshot().context_tokens == at_start);
 }
 
 // Track R2-8: stream recreation keys on turn_seq, not a buffer-size heuristic.
@@ -2462,9 +2517,8 @@ TEST_CASE("compactions merge from pages and live events, once each",
 
     auto snap = state.TakeSnapshot();
     REQUIRE(snap.compactions->size() == 1);
-    // The status bar's occupancy drops to the post-compaction size at once.
-    CHECK(snap.input_tokens == 1234);
-    CHECK(snap.cache_read_tokens == 0);
+    // The status bar's figure drops to the post-compaction size at once.
+    CHECK(snap.context_tokens == 1234);
 
     // The page that later carries the same record does not duplicate it.
     auto page = PageOf({20, 19, 18}, /*has_more=*/true);
@@ -2533,9 +2587,27 @@ TEST_CASE("token occupancy says when it is an estimate", "[session_state]") {
     v1::CompactionEvent compacted;
     compacted.set_tokens_after(300);
     state.OnCompaction(compacted);
-    const auto snap = state.TakeSnapshot();
+    auto snap = state.TakeSnapshot();
     CHECK(snap.tokens_estimated);
-    CHECK(snap.input_tokens == 300);
+    CHECK(snap.context_tokens == 300);
+
+    // The next real report replaces the estimate, mark and all.
+    v1::UsageEvent next;
+    next.mutable_usage()->set_input_tokens(320);
+    state.OnUsage(next);
+    snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.tokens_estimated);
+    CHECK(snap.context_tokens == 320);
+
+    // A skipped compaction folded nothing: the reported figure stands.
+    v1::CompactionEvent skipped;
+    skipped.set_skipped(true);
+    skipped.set_tokens_before(900);
+    skipped.set_tokens_after(900);
+    state.OnCompaction(skipped);
+    snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.tokens_estimated);
+    CHECK(snap.context_tokens == 320);
 }
 
 TEST_CASE("a cancelled turn is remembered until the next turn starts",

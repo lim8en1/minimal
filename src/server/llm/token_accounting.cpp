@@ -15,10 +15,14 @@ std::int64_t context_occupancy(const Usage& last_turn) {
     // must not LOWER occupancy below reality -- the trigger compares
     // occupancy < threshold, so negative usage would silently disable
     // compaction for the whole session.
-    return std::max<std::int64_t>(last_turn.input_tokens, 0) +
-           std::max<std::int64_t>(last_turn.output_tokens, 0) +
-           std::max<std::int64_t>(last_turn.cache_read_input_tokens, 0) +
-           std::max<std::int64_t>(last_turn.cache_creation_input_tokens, 0);
+    return request_context_tokens(last_turn) + std::max<std::int64_t>(last_turn.output_tokens, 0);
+}
+
+std::int64_t request_context_tokens(const Usage& usage) {
+    // Clamped like context_occupancy, for the same reason.
+    return std::max<std::int64_t>(usage.input_tokens, 0) +
+           std::max<std::int64_t>(usage.cache_read_input_tokens, 0) +
+           std::max<std::int64_t>(usage.cache_creation_input_tokens, 0);
 }
 
 bool ReportedUsage(const Usage& usage) {
@@ -30,6 +34,7 @@ void TokenAccumulator::RecordTurn(const Usage& turn) {
     cumulative_.total_output_tokens += turn.output_tokens;
     cumulative_.total_input_tokens += turn.input_tokens;
     last_turn_ = turn;
+    last_turn_seeded_ = false;
 }
 
 void TokenAccumulator::SeedOccupancy(std::int64_t estimated_input_tokens) {
@@ -39,6 +44,7 @@ void TokenAccumulator::SeedOccupancy(std::int64_t estimated_input_tokens) {
     // negative number, mis-seeding compaction). No real context window
     // approaches INT_MAX tokens, so saturation loses nothing.
     last_turn_ = Usage{};
+    last_turn_seeded_ = true;
     last_turn_.input_tokens =
         static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(estimated_input_tokens, 0),
                                                 std::numeric_limits<int>::max()));

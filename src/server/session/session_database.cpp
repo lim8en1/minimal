@@ -212,6 +212,15 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              "CREATE INDEX IF NOT EXISTS idx_compactions_session"
              " ON compactions(session_id, at_seq);",
          }},
+        // The backend-reported context size before a compaction, beside the
+        // bytes/4 estimates: the status bar's basis, so a resumed scrollback
+        // row and an export show the same figure the live event carried.
+        // Pre-v12 rows backfill 0, which reads as "none reported".
+        {12,
+         {
+             "ALTER TABLE compactions ADD COLUMN reported_tokens_before INTEGER NOT NULL"
+             " DEFAULT 0;",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -1306,11 +1315,12 @@ CompactionStamp SessionDatabase::SaveCompactionCheckpoint(const std::string& ses
     CachedStmt insert(db_, prepared_,
                       "INSERT INTO compactions (session_id, boundary_seq, at_seq,"
                       " summary_content_json, folded_messages, tokens_before, tokens_after,"
-                      " trigger_kind, warning, skipped, active, created_at)"
+                      " trigger_kind, warning, skipped, active, created_at,"
+                      " reported_tokens_before)"
                       " VALUES (?1, ?2,"
                       " COALESCE((SELECT MAX(seq) FROM messages"
                       "           WHERE session_id = ?1 AND discarded = 0), ?2),"
-                      " ?3, ?4, ?5, ?6, ?7, ?9, ?10, ?11, ?8)"
+                      " ?3, ?4, ?5, ?6, ?7, ?9, ?10, ?11, ?8, ?12)"
                       " RETURNING at_seq, created_at;",
                       "failed to save compaction checkpoint");
     sqlite3_bind_text(insert.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -1328,6 +1338,7 @@ CompactionStamp SessionDatabase::SaveCompactionCheckpoint(const std::string& ses
     sqlite3_bind_int(insert.stmt, 10, meta.skipped ? 1 : 0);
     // A skipped record is a notice, never a checkpoint.
     sqlite3_bind_int(insert.stmt, 11, meta.skipped ? 0 : 1);
+    sqlite3_bind_int64(insert.stmt, 12, meta.reported_tokens_before);
     if (sqlite3_step(insert.stmt) != SQLITE_ROW) {
         ThrowSqliteError(db_, "failed to save compaction checkpoint");
     }
@@ -1391,7 +1402,8 @@ std::vector<CompactionRecord> SessionDatabase::LoadCompactionRecords(
         std::lock_guard lock(mu_);
         CachedStmt query(db_, prepared_,
                          "SELECT boundary_seq, at_seq, summary_content_json, folded_messages,"
-                         " tokens_before, tokens_after, trigger_kind, created_at, warning, skipped"
+                         " tokens_before, tokens_after, trigger_kind, created_at, warning, skipped,"
+                         " reported_tokens_before"
                          " FROM compactions WHERE session_id = ? AND at_seq >= ? AND at_seq <= ?"
                          " ORDER BY at_seq ASC, id ASC;",
                          "failed to load compaction records");
@@ -1415,6 +1427,7 @@ std::vector<CompactionRecord> SessionDatabase::LoadCompactionRecords(
                 row.record.meta.warning = reinterpret_cast<const char*>(warning);
             }
             row.record.meta.skipped = sqlite3_column_int(query.stmt, 9) != 0;
+            row.record.meta.reported_tokens_before = sqlite3_column_int64(query.stmt, 10);
             raw.push_back(std::move(row));
         }
         CheckRowLoopEnd(db_, rc, "failed to load compaction records");
@@ -1754,10 +1767,10 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         Stmt copy_compactions(db_, "INSERT INTO compactions (session_id, boundary_seq, at_seq,"
                                    " summary_content_json, folded_messages, tokens_before,"
                                    " tokens_after, trigger_kind, warning, skipped, active,"
-                                   " created_at)"
+                                   " created_at, reported_tokens_before)"
                                    " SELECT ?1, boundary_seq, at_seq, summary_content_json,"
                                    " folded_messages, tokens_before, tokens_after, trigger_kind,"
-                                   " warning, skipped, active, created_at"
+                                   " warning, skipped, active, created_at, reported_tokens_before"
                                    " FROM compactions WHERE session_id = ?2 ORDER BY id;",
                               "failed to copy the compaction records");
         sqlite3_bind_text(copy_compactions.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);

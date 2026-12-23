@@ -6,12 +6,21 @@
 
 namespace minimal::llm {
 
-// Context occupancy (status-bar used/max, compaction trigger) is the LAST turn's
+// Context occupancy (the compaction trigger) is the LAST turn's
 // input+cache+output, never a running sum across turns: each turn's input_tokens
 // already contains the whole history (cache tokens excluded -- providers report
 // those separately; see context_occupancy), so summing would double-count
 // quadratically and fire compaction far too early.
 std::int64_t context_occupancy(const Usage& last_turn);
+
+// What the model actually RECEIVED in one request: input + cache read +
+// cache creation, without the response's output. Output is not context the
+// next request necessarily carries -- reasoning tokens are counted there and
+// never replayed (chat-completions drops thinking, Anthropic strips earlier
+// turns') -- so this is the figure that grows with the conversation and the
+// one shown beside a compaction's estimates. The trigger keeps the larger
+// context_occupancy: over-counting is the safe direction for it.
+std::int64_t request_context_tokens(const Usage& usage);
 
 // True when the backend reported anything at all. Some OpenAI-compatible
 // proxies report an all-zero Usage; that is the known gap a caller-side
@@ -40,10 +49,19 @@ public:
     // for "how big is the context right now", as opposed to any estimate. 0 when
     // no turn has been recorded yet or the backend reports usage: 0.
     std::int64_t last_input_tokens() const { return last_turn_.input_tokens; }
+    // request_context_tokens of the last REPORTED request; 0 when the last
+    // figure is a seeded estimate or nothing was reported, so a caller never
+    // passes an estimate off as the backend's count. Not last_occupancy()
+    // (output included, seeded estimates passed through), which is what the
+    // trigger and CompactionRequest::last_reported_input_tokens read.
+    std::int64_t last_reported_context() const {
+        return last_turn_seeded_ ? 0 : request_context_tokens(last_turn_);
+    }
 
 private:
     CumulativeTotals cumulative_;
     Usage last_turn_;
+    bool last_turn_seeded_ = false;
 };
 
 }  // namespace minimal::llm

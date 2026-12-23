@@ -103,8 +103,9 @@ struct ChatRow {
     std::string switch_from_model;
     // Compaction only: what the fold did. `text` holds the summary.
     int64_t compaction_folded_messages = 0;
-    int64_t compaction_tokens_before = 0;
+    int64_t compaction_tokens_before = 0;   // bytes/4 estimates
     int64_t compaction_tokens_after = 0;
+    int64_t compaction_reported_tokens_before = 0;   // the backend's count; 0 = none
     std::string compaction_trigger;   // "auto" | "manual"
     // A sanity guard's message, shown even collapsed; skipped = nothing was
     // folded (the row is a notice, `text` is empty).
@@ -148,10 +149,19 @@ std::vector<ChatRow> ChatRowsFromMessages(
     const std::vector<v1::CompactionEvent>* compactions = nullptr);
 
 // The compaction row's one-line header: "context compacted (auto): 412
-// messages summarized, ~712k -> ~168k tokens", or "compaction skipped (auto)"
-// for a guard's notice (the warning renders on its own line). Shared by the
-// core renderer and tests.
+// messages summarized, ~712k -> ~168k tokens (estimated; last reported
+// 650k)", or "compaction skipped (auto)" for a guard's notice (the warning
+// renders on its own line). Shared by the core renderer and tests.
 std::string CompactionHeadline(const ChatRow& row);
+
+// A compaction's token figures, said as what they are: "~712k -> ~168k tokens
+// (estimated; last reported 650k)". before/after are the server's bytes/4
+// estimates; reported_before is the backend's count of the last request's
+// context -- the status bar's basis -- and is left out when 0 (none
+// reported). Empty when there are no estimates. Every surface that shows a
+// compaction's figures (the chat row, session-export) words them through this.
+std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_after,
+                                   int64_t reported_before);
 
 // Parallel to `rows`: true for an AgentMarkdown row that should NOT repeat the
 // speaker label, because an earlier assistant text row of the same turn

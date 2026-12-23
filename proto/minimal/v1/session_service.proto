@@ -647,8 +647,9 @@ message SessionIdleEvent {}
 
 // One context compaction. at_seq is the last transcript seq when it ran (a
 // client renders it right after that message); boundary_seq is the last seq
-// the summary replaced. Token figures are whole-context sizes, both the
-// server's bytes/4 estimate (one basis, so the two compare).
+// the summary replaced. tokens_before/tokens_after are whole-context sizes,
+// both the server's bytes/4 estimate (one basis, so the two compare): a client
+// shows them as estimates.
 message CompactionEvent {
   int64 at_seq = 1;
   int64 boundary_seq = 2;
@@ -663,6 +664,12 @@ message CompactionEvent {
   // ineffective. Empty when there is nothing to say.
   string warning = 9;
   bool skipped = 10;
+  // The backend's own count of the context the last request before the
+  // compaction carried: input + cache read + cache creation, without output
+  // -- the basis a client's context-size display uses. 0 when the backend
+  // reported none (a proxy reporting zero usage, a resumed session before
+  // its first call, a record older than this field).
+  int64 reported_tokens_before = 11;
 }
 
 message TurnQueuedEvent {

@@ -124,6 +124,7 @@ void CompactionController::EmitCompactionNotice(std::string_view trigger, std::s
     // occupancy beside successful rows' estimates.
     event.tokens_before = request_.EstimateContextTokens();
     event.tokens_after = event.tokens_before;
+    event.reported_tokens_before = working_.tokens().last_reported_context();
     event.created_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::system_clock::now().time_since_epoch())
                                    .count();
@@ -135,7 +136,7 @@ void CompactionController::EmitCompactionNotice(std::string_view trigger, std::s
             const auto stamp = store_.SaveCompactionCheckpoint(
                 -1, llm::Message{llm::Role::User, {}},
                 session::CompactionMeta{0, event.tokens_before, event.tokens_after, event.trigger,
-                                        event.warning, true});
+                                        event.warning, true, event.reported_tokens_before});
             // The record's own stamp: the client merges this event with the
             // paged record by (at_seq, created_at), so a clock read of ours
             // that lands a millisecond off renders the notice twice.
@@ -345,6 +346,12 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     if (!chosen_cut) return std::nullopt;
     const std::size_t cut = *chosen_cut;
 
+    // What the backend counted in the last request -- the status bar's basis,
+    // reported beside the estimates so a reader can line the report up with
+    // the bar. Read HERE, before the elision below or the post-fold re-seed
+    // replaces it with an estimate (which last_reported_context reports as 0).
+    const std::int64_t reported_tokens_before = working_.tokens().last_reported_context();
+
     // THE SUMMARIZER MUST FIT. It re-sends the whole history, so a context
     // already past the window (one oversized tool result is enough) makes
     // the rescue fail exactly like the request it was meant to rescue, and
@@ -522,6 +529,8 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // in real tokens where the after-figure can only be estimated. Not the
     // compactor's number either: a plugin compactor may report anything.
     event.tokens_before = fixed_tokens + history_tokens_before;
+    // Beside the estimate, not instead of it (read before any elision).
+    event.reported_tokens_before = reported_tokens_before;
     event.summary_text = llm::TextOf(result->summary_message.content);
     event.created_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::system_clock::now().time_since_epoch())
@@ -595,7 +604,8 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
             const auto stamp = store_.SaveCompactionCheckpoint(
                 *boundary_seq, result->summary_message,
                 session::CompactionMeta{event.folded_messages, event.tokens_before,
-                                        event.tokens_after, event.trigger, event.warning});
+                                        event.tokens_after, event.trigger, event.warning,
+                                        false, event.reported_tokens_before});
             // The record's own stamp (see EmitCompactionNotice): the fold above
             // can take milliseconds, so our earlier clock read and the store's
             // differ, and the client would render the summary twice.
@@ -634,7 +644,9 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
                                                 {"trigger", trigger},
                                                 {"folded_messages", cut},
                                                 {"context_tokens_before", event.tokens_before},
-                                                {"context_tokens_after", event.tokens_after}});
+                                                {"context_tokens_after", event.tokens_after},
+                                                {"reported_tokens_before",
+                                                 event.reported_tokens_before}});
     }
 
     // NO COOLDOWN ON SUCCESS, deliberately. Repeated compaction inside one turn
