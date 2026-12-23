@@ -493,7 +493,7 @@ TEST_CASE("scanner stages: redirects are cut out of the stage, wherever they sit
     CHECK_FALSE(ScanCommand("{ ls; } > /dev/null -rf /").complete);
 }
 
-TEST_CASE("allow eligibility: output redirects disqualify, inert ones do not",
+TEST_CASE("allow eligibility: file redirects disqualify, inert ones do not",
           "[tools_bash][scanner][stages]") {
     CHECK_FALSE(ScanCommand("git diff > /tmp/x.txt").allow_eligible);
     CHECK_FALSE(ScanCommand("make >> build.log").allow_eligible);
@@ -502,19 +502,19 @@ TEST_CASE("allow eligibility: output redirects disqualify, inert ones do not",
     CHECK_FALSE(ScanCommand("git diff 2>/tmp/err.log").allow_eligible);
     CHECK_FALSE(ScanCommand("echo hi > out.txt && ls").allow_eligible);
     CHECK_FALSE(ScanCommand("tee >(gzip > f.gz) < in").allow_eligible);
-    // Input-only or inert output: still eligible.
-    CHECK(ScanCommand("git diff < in.txt").allow_eligible);
+    // An input redirect from a file reads a file no stage names.
+    CHECK_FALSE(ScanCommand("git diff < in.txt").allow_eligible);
+    CHECK_FALSE(ScanCommand("make < input.txt").allow_eligible);
+    const auto body = ScanCommand("while read l; do echo $l; done < input.txt");
+    CHECK_FALSE(body.allow_eligible);
+    CHECK(HasStage(body, "read l"));
+    CHECK(HasStage(body, "echo $l"));
+    // Inert redirects: still eligible.
     CHECK(ScanCommand("cat foo 2>/dev/null").allow_eligible);
     CHECK(ScanCommand("make 2>&1 | head").allow_eligible);
     CHECK(ScanCommand("cat f 2>&-").allow_eligible);
     CHECK(ScanCommand("make all | tee build.log > /dev/null").allow_eligible);
-    // Input-only redirects compose with compound forms and stay eligible: the
-    // whole `while` loop reads, nothing writes, and every stage is named.
-    CHECK(ScanCommand("make < input.txt").allow_eligible);
-    const auto body = ScanCommand("while read l; do echo $l; done < input.txt");
-    CHECK(body.allow_eligible);
-    CHECK(HasStage(body, "read l"));
-    CHECK(HasStage(body, "echo $l"));
+    CHECK(ScanCommand("make < /dev/null").allow_eligible);
 }
 
 TEST_CASE("allow eligibility: >& writes a file unless the destination is pure digits",
@@ -735,6 +735,52 @@ TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scann
         CHECK(scan.writes_files);
         CHECK_FALSE(scan.write_targets_known);
     }
+}
+
+TEST_CASE("an input redirect from a file keeps allow rules inert",
+          "[tools_bash][scanner][redirect]") {
+    // `head < .env` stages as a bare `head`: the shell reads the file, and
+    // an allow on `head` never vouched for which one.
+    for (const char* reads : {"head < .env", "head<.env", "wc -c < $F", "git log | tail < ~/x",
+                              "tail 0< f", "cat <&fd"}) {
+        CAPTURE(reads);
+        const auto scan = ScanCommand(reads);
+        CHECK(scan.reads_files);
+        CHECK_FALSE(scan.allow_eligible);
+        CHECK_FALSE(scan.writes_files);
+    }
+    CHECK((ScanCommand("head < .env").stages == std::vector<std::string>{"head"}));
+    // Nothing is read from a file: allow rules act as usual.
+    for (const char* inert : {"head < /dev/null", "head <&0", "head <&-", "head <<< x",
+                              "head <<EOF\nx\nEOF"}) {
+        CAPTURE(inert);
+        const auto scan = ScanCommand(inert);
+        CHECK_FALSE(scan.reads_files);
+        CHECK(scan.allow_eligible);
+    }
+
+    // Through the gate: an allowed stage with a file input is not allowed,
+    // even when its output target is known and allowed.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::UnreachablePermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "deny"},
+                                    {"allow", nlohmann::json::array({"head", "jq *"})},
+                                    {"bash_redirect", {{"allow", {"**/out/**"}}}}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto verdict = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    using tools::PermissionMode;
+    CHECK(verdict("head") == PermissionMode::AlwaysAllow);
+    CHECK(verdict("head < /dev/null") == PermissionMode::AlwaysAllow);
+    CHECK(verdict("head < .env") == PermissionMode::AlwaysDeny);
+    CHECK(verdict("jq . > out/x.json") == PermissionMode::AlwaysAllow);
+    CHECK(verdict("jq . < in.json > out/x.json") == PermissionMode::AlwaysDeny);
 }
 
 TEST_CASE("a redirect is judged as a write by bash_redirect through the real gate",

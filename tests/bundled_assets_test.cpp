@@ -133,8 +133,8 @@ private:
 
 // The read-only programs every read-only preset runs freely, alone and piped.
 constexpr const char* kReadOnlyCommands[] = {
-    "pwd", "ls -la src", "wc -l a.cpp", "rg -n Foo src | head -20", "git status",
-    "git log --oneline | tail -5", "git diff HEAD~1 -- src", "git show HEAD:a.cpp | head",
+    "pwd", "git status", "git log --oneline | tail -n 5", "git diff HEAD~1 -- src",
+    "git show HEAD:a.cpp | head", "git log --oneline | wc -l", "git diff --stat | head -n 40",
 };
 
 }  // namespace
@@ -287,8 +287,8 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
 
         SECTION("atomic read-only programs run, alone and piped") {
             CHECK_FALSE(bash("pwd").is_error);
-            CHECK_FALSE(bash("ls").is_error);
-            CHECK_FALSE(bash("ls | wc -l").is_error);
+            CHECK_FALSE(bash("pwd | wc -l").is_error);
+            CHECK_FALSE(bash("pwd | head -n 1 | tail -n 1").is_error);
         }
         SECTION("everything not on the list is denied outright, never prompted") {
             CHECK(bash("touch made.txt").is_error);
@@ -298,14 +298,14 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
             CHECK_FALSE(std::filesystem::exists(dir.path() / "made.txt"));
         }
         SECTION("one uncovered stage denies the whole pipeline or list") {
-            CHECK(bash("ls | tee out.txt").is_error);
-            CHECK(bash("ls; touch made.txt").is_error);
-            CHECK(bash("ls && touch made.txt").is_error);
-            CHECK(bash("ls $(touch made.txt)").is_error);
+            CHECK(bash("pwd | tee out.txt").is_error);
+            CHECK(bash("pwd; touch made.txt").is_error);
+            CHECK(bash("pwd && touch made.txt").is_error);
+            CHECK(bash("pwd $(touch made.txt)").is_error);
             CHECK_FALSE(std::filesystem::exists(dir.path() / "made.txt"));
         }
         SECTION("an output redirect makes an allowed program ineligible") {
-            CHECK(bash("ls > out.txt").is_error);
+            CHECK(bash("pwd > out.txt").is_error);
             CHECK(bash("pwd >> out.txt").is_error);
             CHECK(bash("git log > out.txt").is_error);
             CHECK_FALSE(std::filesystem::exists(dir.path() / "out.txt"));
@@ -318,7 +318,6 @@ TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied
         SECTION("flags that turn an allowed program into a writer or launcher are denied") {
             CHECK(bash("git log --output=out.txt").is_error);
             CHECK(bash("git diff --output=out.txt").is_error);
-            CHECK(bash("rg --pre=touch x").is_error);
             CHECK_FALSE(std::filesystem::exists(dir.path() / "out.txt"));
         }
         SECTION("write/edit: only .minimal/plans/** is open, .env never") {
@@ -393,12 +392,27 @@ TEST_CASE("the bundled review-lead preset launches review-node runs and nothing 
     // only the pause: every stage must still match an allow.
     CHECK(bash("sleep 60") == PermissionMode::AlwaysAllow);
     CHECK(bash("sleep 60; rm -rf build") == PermissionMode::AlwaysDeny);
-    CHECK(bash("git show 8431cfa7:src/a.cpp | head -80") == PermissionMode::AlwaysAllow);
+    CHECK(bash("git show 8431cfa7:src/a.cpp | head -n 80") == PermissionMode::AlwaysAllow);
     CHECK(bash("git show HEAD:src/a.cpp > /tmp/a.cpp") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent build -p x") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent review-node --dangerously-bypass -p x") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent review-node --resume 01X -p x") == PermissionMode::AlwaysDeny);
     CHECK(bash("minimal --agent review-node --server /tmp/s -p x") == PermissionMode::AlwaysDeny);
+    // The last --agent wins: a second one would launch another preset.
+    CHECK(bash("minimal --agent review-node --agent helper -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --agent=build -p x") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --workdir ../other -p -") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --workdir=/ -p -") == PermissionMode::AlwaysDeny);
+    CHECK(bash("minimal --agent review-node --plugin-option tools-bash.x=1 -p -") ==
+          PermissionMode::AlwaysDeny);
+    // jq builds the brief; a file option would read a file into it.
+    for (const char* command : {
+             "jq -n --rawfile x .env '$x'", "jq -n --slurpfile x /etc/passwd '$x'",
+             "jq -n --argfile x a.json '$x'", "jq -n -f .env", "jq -n --from-file .env",
+             "jq -n -L / 'include \"etc/x\"; .'"}) {
+        INFO(command);
+        CHECK(bash(command) == PermissionMode::AlwaysDeny);
+    }
     CHECK(bash("jq -n '{}' | minimal --agent review-node -p - > out.json") ==
           PermissionMode::AlwaysDeny);
     CHECK(bash("rm -rf build") == PermissionMode::AlwaysDeny);
@@ -521,26 +535,26 @@ TEST_CASE("the bundled explore, review and plan presets read freely through bash
         INFO(preset);
         // Flags that turn a reader into a writer or launcher never pass.
         CHECK(presets.Bash(preset, "git log --output=x") == PermissionMode::AlwaysDeny);
-        CHECK(presets.Bash(preset, "rg --pre=touch x") == PermissionMode::AlwaysDeny);
+        CHECK(presets.Bash(preset, "git diff --ext-diff") == PermissionMode::AlwaysDeny);
     }
 
     SECTION("explore runs nothing else") {
         CHECK(presets.Bash("explore", "make") == PermissionMode::AlwaysDeny);
         CHECK(presets.Bash("explore", "rm x") == PermissionMode::AlwaysDeny);
-        CHECK(presets.Bash("explore", "ls > out.txt") == PermissionMode::AlwaysDeny);
-        CHECK(presets.Bash("explore", "ls | tee out.txt") == PermissionMode::AlwaysDeny);
+        CHECK(presets.Bash("explore", "git log > out.txt") == PermissionMode::AlwaysDeny);
+        CHECK(presets.Bash("explore", "git log | tee out.txt") == PermissionMode::AlwaysDeny);
     }
     SECTION("review asks before anything else, such as a test run") {
         CHECK(presets.Bash("review", "make test") == PermissionMode::Ask);
         CHECK(presets.Bash("review", "rm x") == PermissionMode::Ask);
-        CHECK(presets.Bash("review", "ls | tee out.txt") == PermissionMode::Ask);
+        CHECK(presets.Bash("review", "git log | tee out.txt") == PermissionMode::Ask);
         CHECK(presets.Verdict("review", "write", {{"path", ".minimal/code-reviews/r.md"}}) ==
               PermissionMode::AlwaysAllow);
         CHECK(presets.Verdict("review", "write", {{"path", "src/a.cpp"}}) ==
               PermissionMode::AlwaysDeny);
     }
     SECTION("plan pipes into head and tail") {
-        CHECK(presets.Bash("plan", "rg x | head") == PermissionMode::AlwaysAllow);
+        CHECK(presets.Bash("plan", "git log | head") == PermissionMode::AlwaysAllow);
         CHECK(presets.Bash("plan", "make") == PermissionMode::AlwaysDeny);
     }
 }
@@ -573,50 +587,67 @@ TEST_CASE("the bundled read-only presets do not let an env prefix change what a 
     }
 }
 
-TEST_CASE("the bundled read-only presets keep bash readers off dotenv files and out of the project",
+TEST_CASE("the bundled read-only presets give bash no program that reads a path it is given",
           "[bundled][permissions]") {
-    // `read` and `grep` deny `**/.env` and ask outside the project; a bash
-    // reader on the allow list must not be the way around both. The denies
-    // are approximate -- see docs/CONFIGURATION.md -- so both sides are
-    // pinned: what they catch, and the ordinary reads they must not.
+    // Files are read with read, grep and glob, which deny the dotenv files
+    // and ask outside the project; bash must not be the way around both.
+    // So its readers are git, confined to the repository, and head/tail/wc
+    // as filters on a pipe -- in forms that name no file.
     BundledPresets presets({"explore", "plan", "review", "review-node", "review-lead"});
     using tools::PermissionMode;
     for (const char* preset : {"explore", "plan", "review", "review-node", "review-lead"}) {
+        // Not on the allow list: review asks, the others deny.
         for (const char* command : {
-                 "head .env", "rg '' .env", "tail -5 sub/.env.local", "wc -c ./.env",
-                 "ls -la .env.production", "head '.env'", "git show HEAD:.env",
-                 "git diff --no-index /dev/null .env", "rg --hidden -l KEY", "rg -uu KEY",
-                 "ls ~/.ssh", "ls ~", "head /etc/passwd", "rg x /", "ls $HOME/.ssh",
-                 "ls \"${HOME}\"", "ls ..", "ls ../other", "ls .. src", "head src/../../x",
-                 "ls src/..", "rg --file=/etc/passwd x", "git diff --no-index /etc/hosts a",
-                 // Flags that make git run another program, or write a file.
-                 "git log --ext-diff -p", "git diff --textconv HEAD", "git log --output x",
-                 "rg --pre touch x",
+                 "head .env", "head /etc/passwd", "head -n 5 .env", "tail -n 20 /etc/passwd",
+                 "head -n 5 a", "tail -n 99 ab", "wc -l .env", "wc -l src/a.cpp", "wc .env",
+                 "head -5 .env", "head -n5 .env", "ls", "ls ~/.ssh", "rg '' .env", "cat .env",
+                 // An input redirect is the shell reading the file for them.
+                 "head < .env", "head</etc/passwd", "wc -c<.env", "git log | head < ~/.ssh/id_rsa",
+                 "tail -n 5 < ../sibling/x",
+             }) {
+            INFO(preset << ": " << command);
+            CHECK(presets.Bash(preset, command) != PermissionMode::AlwaysAllow);
+        }
+        // git's options before its subcommand, and its flags that write a
+        // file, run a program or read a path: denied in all of them.
+        for (const char* command : {
+                 "git -C ../other log", "git -C../other log", "git --git-dir=../x/.git log",
+                 "git --work-tree=/ status", "git --exec-path=/tmp log", "git -c core.pager=x log",
+                 "git --namespace=x log", "git --attr-source=HEAD diff", "git --no-pager -C .. log",
+                 "git diff /dev/null .env", "git diff /etc/hosts /dev/null", "git diff -- ~/.ssh/k a",
+                 "git diff ../other/x README.md", "git diff $HOME/x README.md",
+                 "git diff --no-index a b", "git diff --stat /etc/hosts /dev/null",
+                 "git blame --contents /etc/passwd README.md", "git blame --cont .env a.cpp",
+                 "git blame -S revs a.cpp", "git blame --ignore-revs-file .env a.cpp",
+                 "git diff -O/etc/passwd", "git ls-files -X .env -o", "git ls-files --exclude-from=.env",
+                 "git log --ext-diff -p", "git diff --ext-d", "git diff --textconv HEAD",
+                 "git log --output x", "git status --pathspec-from-file=.env",
              }) {
             INFO(preset << ": " << command);
             CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysDeny);
         }
         for (const char* command : {
-                 "rg pattern src/", "rg -n \"process.env.API_KEY\" src", "rg -n x .envrc",
-                 "ls -la .minimal", "git diff main..HEAD -- src", "git log origin/main..HEAD",
-                 "git diff HEAD~1", "rg --pretty x src", "git diff --output-indicator-new=+ HEAD",
-                 "git diff --no-ext-diff", "git log --no-textconv -p -1", "wc", "ls | wc",
-                 "git show", "git blame src/a.cpp", "git rev-parse", "git rev-parse --show-toplevel",
-                 "git ls-files src", "git status --porcelain",
+                 "pwd", "head", "git log | head -n 20", "git log | tail -n 5", "git log | head -n 7",
+                 "git log --oneline | wc -l", "git diff | wc -c", "git diff | wc -w",
+                 "git diff main..HEAD -- src", "git log origin/main..HEAD", "git diff HEAD~1",
+                 "git diff --output-indicator-new=+ HEAD", "git diff --no-ext-diff",
+                 "git log --no-textconv -p -1", "git show", "git show HEAD:src/a.cpp | head",
+                 "git blame src/a.cpp", "git blame -L 1,20 src/a.cpp", "git rev-parse",
+                 "git rev-parse --show-toplevel", "git ls-files src", "git status --porcelain",
+                 "git log -S foo --oneline", "git log -C --stat", "git diff HEAD 2>/dev/null | head",
+                 "git status < /dev/null",
              }) {
             INFO(preset << ": " << command);
             CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysAllow);
         }
     }
-    // A review-node brief that spells a dotenv path is refused like any
-    // other command naming one: the lead's prompt says to put it in words.
+    // review-lead's launch, with a model named, still runs unasked.
     CHECK(presets.Bash("review-lead",
-                       "jq -n --arg intent 'the loader reads .env' '{intent: $intent}' | "
-                       "minimal --agent review-node -p -") == PermissionMode::AlwaysDeny);
-    CHECK(presets.Bash("review-lead",
-                       "jq -n --arg intent 'the loader reads the dotenv files' "
-                       "'{intent: $intent}' | minimal --agent review-node -p - "
-                       "--output-format result --model local/m") == PermissionMode::AlwaysAllow);
+                       "jq -n --argjson paths '[\"src/a.cpp\"]' --arg range main..HEAD "
+                       "--argjson topics '[\"bugs\"]' --arg intent 'the loader reads the dotenv "
+                       "files' '{paths: $paths, range: $range, topics: $topics, intent: $intent}' "
+                       "| minimal --agent review-node -p - --output-format result --model local/m") ==
+          PermissionMode::AlwaysAllow);
 }
 
 TEST_CASE("every bundled skill loads through SkillRegistry", "[bundled_assets][skills]") {

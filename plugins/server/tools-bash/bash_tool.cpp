@@ -458,10 +458,11 @@ public:
 
     // The scanner's verdict: an incomplete parse (`$X args`, `eval "$CMD"`) is
     // not what an allow rule on `git log` vouched for, so allow rules stay
-    // inert for it. An output redirect (`git log > f`) keeps them inert only
-    // while its target is unknown: a resolved target is reported through
-    // WritesFiles and judged as a write by `bash_redirect`, so the stages'
-    // allows no longer have to vouch for it.
+    // inert for it, nor is an input redirect from a file (`head < f`). An
+    // output redirect (`git log > f`) keeps them inert only while its target
+    // is unknown: a resolved target is reported through WritesFiles and
+    // judged as a write by `bash_redirect`, so the stages' allows no longer
+    // have to vouch for it.
     bool PatternAllowEligible(const nlohmann::json& input) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -469,7 +470,7 @@ public:
         }
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         if (scan.allow_eligible) return true;
-        const bool stages_eligible = scan.complete && !scan.stages.empty();
+        const bool stages_eligible = scan.complete && !scan.stages.empty() && !scan.reads_files;
         return stages_eligible && scan.writes_files && scan.write_targets_known;
     }
 

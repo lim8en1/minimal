@@ -667,8 +667,9 @@ outside the project asks (its `out_of_workdir`, as for `write`) even under
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level ones. A redirect that is not
 allowed outright is never covered by a session grant. A target the shell computes (`> $OUT`,
-`> ~/x`, `> *.log`), a redirect after a `cd` in the same command, or an
-**incomplete** parse (`$X args`, `eval "$CMD"`) makes allow rules inert for
+`> ~/x`, `> *.log`), a redirect after a `cd` in the same command, an input
+redirect from a file (`head < f`: the shell reads a file no stage names), or
+an **incomplete** parse (`$X args`, `eval "$CMD"`) makes allow rules inert for
 the whole command, while ask/deny rules still match the line and every
 stage. `time`/`coproc` in the command slot are
 demoted (their real program is the stage); a quoted spelling (`'time' make`)
@@ -740,24 +741,36 @@ one's normal work runs without a prompt:
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below), which is denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
-| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `jq -n …`, `minimal --agent review-node …` (never with `--dangerously-bypass`, `--resume` or `--server`) and `sleep …`; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `jq -n …` (never with a file option: `--rawfile`, `--slurpfile`, `--argfile`, `-f`/`--from-file`, `-L`), `minimal --agent review-node …` (never with `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`) and `sleep …`; the read-only deny list applies; anything else is denied |
 
-The **read-only programs** are `pwd`, `ls`, `wc`, `rg`, `head`, `tail` and
-`git` `status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse`, each
-alone or as a stage of a pipeline. The **read-only deny list** refuses what
-would let them write, run another program, or read what `read` and `grep`
-protect: git's `--output`, `--ext-diff` and `--textconv`, rg's `--pre`,
-`--hostname-bin`, `--hidden` and `-uu`, and any argument naming a dotenv file
-(`.env`, `x/.env.local`, `HEAD:.env`) or a path outside the project
-(absolute, `~`, `$HOME`, `..`). A stage with an env prefix (`VAR=x git diff`)
-or an `export` matches no allow. These are command-line rules, not a sandbox;
-they do not see a path the shell computes (`$TMPDIR`, a glob, `$(…)`'s
-output), a symlink in the project that points outside it, `git log -p` of a
-committed `.env`, rg's `-.` (`--hidden`) in a combined short flag, or a
-program the repository's own git config makes git run (`core.fsmonitor`,
-`diff.external`, a textconv driver). And they over-refuse: a search pattern
-that is an absolute path or names `.env` (`rg '/usr/lib' src`) is denied —
-search for it with `grep`.
+The read-only presets give `bash` **no program that reads a path it is
+given**: files are read with `read`, `grep` and `glob`, which deny the dotenv
+files and ask outside the project. The **read-only programs** are `pwd`;
+`git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`,
+which read the repository; and `head`, `tail` and `wc` as filters on a pipe,
+in the forms that name no file: bare, `head -n N` and `tail -n N` (N of one
+or two characters, so below 100), `wc -l`, `-c`, `-w`. Every stage of a
+pipeline must be one of them (`git log | head -n 20`). The **read-only deny
+list** refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
+`--work-tree`, `--exec-path`, …: `git -*`) and its flags that write a file,
+run another program or read a file it is given (`--output`, `--ext-diff`,
+`--textconv`, `--no-index`, `-O`, `--pathspec-from-file`, blame's
+`--contents`, `--ignore-revs-file` and `-S`, ls-files' `--exclude-from` and
+`-X`). `git diff` with two paths, one of them outside the repository, implies
+`--no-index`, so a `git diff` naming an absolute, `~`, `..`, `$…` or
+backquoted path is denied too.
+
+A stage with an env prefix (`VAR=x git diff`) or an `export` matches no
+allow, nor does a command with an input redirect from a file (`head < f`).
+These are command-line rules, not a sandbox. Not caught: git shows what the
+repository holds (`git show HEAD:.env` of a committed dotenv file), a program
+the repository's own git config makes git run (`core.fsmonitor`,
+`diff.external`, a textconv driver), in a project that is not a git
+repository `git diff a b` comparing two files in it, and review-lead's
+`jq -n` reading a file operand through `input`/`inputs` or printing the
+shell's environment (`$ENV`). Wrongly refused: a
+`git diff` line whose stderr goes to ` /dev/null` after a space (write
+`2>/dev/null`), and a `jq` brief whose text has ` -f` or ` -L` in it.
 
 Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
 (`tools: [{spawn_subagent: ask}]`).
