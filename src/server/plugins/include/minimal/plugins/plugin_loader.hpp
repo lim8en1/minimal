@@ -59,6 +59,9 @@ enum class LoadStatus {
     // propagate through LoadAll into main(), which has no handler, killing the
     // process without naming the plugin responsible.
     RegistrationThrew,
+    // Core refused the plugin's plugins.d file before any hook ran: it could
+    // not be read, or a plugin that takes no settings has keys in it.
+    ConfigRefused,
     DuplicateName,          // an already-loaded plugin reported the same name
 };
 
@@ -73,7 +76,27 @@ struct PluginConfigSymbols {
     bool (*reconfigure)(const nlohmann::json& config, std::string& error) = nullptr;
     void (*check)(const nlohmann::json& config, const ConfigCheckContext& context,
                   nlohmann::json& out) = nullptr;
+
+    // Whether the plugin reads settings of its own from its plugins.d file:
+    // any config symbol says so (MINIMAL_PLUGIN_CONFIG_SCHEMA defines schema
+    // and validate together; reconfigure and check are handed the file too).
+    // A plugin with none never parses the file, so nothing would refuse a
+    // key in it -- core does (CheckSettingsFreeConfig).
+    bool DeclaresSettings() const {
+        return schema != nullptr || validate != nullptr || reconfigure != nullptr ||
+               check != nullptr;
+    }
 };
+
+// The plugins.d member core owns, not the plugin: the operator's permission
+// slice for its tools. The loader lifts it out before any plugin parser runs.
+inline constexpr const char* kPluginPermissionsMember = "permissions";
+
+// For a plugin that declares no settings: "" when `config` (its whole
+// plugins.d file, `label`) holds only core's members and comments, else the
+// error naming the first other key -- the same outcome an unknown field has
+// in a plugin that parses its own file.
+std::string CheckSettingsFreeConfig(const nlohmann::json& config, const std::string& label);
 
 // What InspectPluginConfig found in one module.
 struct InspectedPlugin {

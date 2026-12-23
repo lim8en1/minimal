@@ -136,6 +136,12 @@ void PluginConfigEndpoint::AdoptSymbols(Entry& entry) {
             validate(next, error);
             return error;
         };
+    } else if (entry.inspected && !entry.symbols.DeclaresSettings()) {
+        // What the loader refuses in a settings-free plugin's file, refused
+        // before it is saved too. Not before Inspect: the symbols are unknown.
+        entry.validate = [label = entry.label](const json& next) {
+            return CheckSettingsFreeConfig(next, label);
+        };
     }
     // The permissions member is core's: the plugin's parser never sees it
     // (the loader strips it), so neither does its validator; the field joins
@@ -144,16 +150,22 @@ void PluginConfigEndpoint::AdoptSymbols(Entry& entry) {
     if (entry.schema.is_null()) {
         entry.schema = json{{"file", entry.label}, {"fields", json::array()}};
     }
-    if (entry.schema.contains("fields")) entry.schema["fields"].push_back(entry.permissions_field);
+    // Once: a disabled plugin is adopted twice (at startup with no symbols,
+    // then when Inspect opens it), and a settings-free one keeps the schema
+    // the first pass built.
+    if (entry.schema.contains("fields") &&
+        common::SchemaField(entry.schema, kPluginPermissionsMember) == nullptr) {
+        entry.schema["fields"].push_back(entry.permissions_field);
+    }
     entry.validate = [plugin = std::move(entry.validate),
                       permissions = entry.validate_permissions](const json& next) {
         json own = next;
-        if (own.is_object()) own.erase("permissions");
+        if (own.is_object()) own.erase(kPluginPermissionsMember);
         if (plugin) {
             if (std::string error = plugin(own); !error.empty()) return error;
         }
-        if (next.is_object() && next.contains("permissions") && permissions) {
-            return permissions(next.at("permissions"));
+        if (next.is_object() && next.contains(kPluginPermissionsMember) && permissions) {
+            return permissions(next.at(kPluginPermissionsMember));
         }
         return std::string();
     };
@@ -187,7 +199,7 @@ void PluginConfigEndpoint::StartCheck(const Entry& entry, const json& whole_file
     // The plugin's check never meets core's `permissions` member, as its
     // parser never does (the loader strips it).
     json file = whole_file;
-    if (file.is_object()) file.erase("permissions");
+    if (file.is_object()) file.erase(kPluginPermissionsMember);
     std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(checks_mutex_);
@@ -457,7 +469,7 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
         // The plugin's parser never meets core's `permissions` member: the
         // loader strips it at startup, and so does every other door here.
         json own = file;
-        if (own.is_object()) own.erase("permissions");
+        if (own.is_object()) own.erase(kPluginPermissionsMember);
         try {
             ok = entry.symbols.reconfigure(own, error);
         } catch (const std::exception& e) {

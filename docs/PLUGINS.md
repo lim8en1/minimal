@@ -192,7 +192,14 @@ Enablement is recorded in `<config>/plugins.json` (client:
   startup error naming the file it moved to.
 - Every bundled plugin parses its file strictly: an unknown field or a bad
   value is a startup error naming `plugins.d/<plugin>.json: <field>`. A
-  third-party plugin gets the same behaviour from the SDK's `config::Reader`
+  server plugin that exports none of the config symbols below
+  (`minimal_plugin_config_schema`, `minimal_plugin_validate_config` -- one
+  `MINIMAL_PLUGIN_CONFIG_SCHEMA` line defines both --,
+  `minimal_plugin_reconfigure`, `minimal_plugin_check_config`) takes no
+  settings: core refuses any key in its file other than `permissions` and
+  `"//"` comments, with the same outcome. A server plugin that reads its file
+  must therefore declare its schema. (A client plugin declares none; core
+  does not check its file.) A third-party plugin gets the same behaviour from the SDK's `config::Reader`
   (`minimal/common/config_reader.hpp`), labelled with
   `common::PluginConfigLabel` (`minimal/common/plugin_config_label.hpp`;
   further files of its own through `minimal/common/json_config_loader.hpp`),
@@ -367,7 +374,9 @@ object code.
 - `minimal_plugin_register_compaction_strategies`
 - `minimal_plugin_register_hook_points` — new veto-capable hook events
 - `minimal_plugin_config_schema` / `minimal_plugin_validate_config` — the
-  plugin's `plugins.d` schema and a dry-run check, both from its own parser:
+  plugin's `plugins.d` schema and a dry-run check, both from its own parser
+  -- optional only for a plugin that takes no settings: without any config
+  symbol, core refuses every key in the file but `permissions`:
   one `MINIMAL_PLUGIN_CONFIG_SCHEMA(label, parse)` line
   (`minimal/common/plugin_config_schema.hpp`). Called with no registration
   context (the `minimal plugin` CLI, the config view), so the parser must

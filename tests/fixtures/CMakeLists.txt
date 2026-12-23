@@ -66,4 +66,5 @@ set(MINIMAL_USER_PLUGIN_KIND server)
 minimal_add_user_plugin(fixture-user
     DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/fixtures-deployed"
     fixture_good.cpp)
+target_compile_definitions(fixture-user PRIVATE FIXTURE_GOOD_STEM="fixture-user")
 unset(MINIMAL_USER_PLUGIN_KIND)

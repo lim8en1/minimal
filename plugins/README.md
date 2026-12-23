@@ -18,9 +18,10 @@ Entries are configured in `plugins.json` (see
 
 Each plugin's own settings live in their own file beside it,
 `plugins.d/<name>.json` (e.g. `plugins.d/tools-fs.json`), passed to the plugin
-verbatim — core imposes no schema; each plugin owns its own, documented in its
-README, and every one treats a missing file or partial config as normal
-(defaults apply). The one member core reads is `"permissions"`: the
+verbatim — each plugin owns its schema, documented in its README, and every
+one treats a missing file or partial config as normal (defaults apply). A
+plugin that takes no settings declares no schema, and core refuses any key in
+its file but `"permissions"`. The one member core reads is `"permissions"`: the
 operator's permission rules for that plugin's tools, lifted out before the
 plugin sees the file. Every plugin that registers tools declares their
 defaults in its `permission.hpp` and lists the keys in its README's

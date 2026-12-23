@@ -2,9 +2,21 @@
 // The collision/alias tests need two plugins that actually collide: loading this
 // alongside fixture-good reproduces the exact shape of two plugins both claiming
 // `bash`, with the execute() result distinguishing which implementation won.
+#include "minimal/common/config_reader.hpp"
+#include "minimal/common/plugin_config_label.hpp"
+#include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 namespace {
+
+std::string ParseEcho(const nlohmann::json& config) {
+    minimal::config::Reader reader(
+        config, minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName,
+                                                   "fixture-collision"));
+    std::string echo = reader.String("echo_value", "collision ok");
+    reader.Finish();
+    return echo;
+}
 
 class FixtureTool : public minimal::tools::Tool {
 public:
@@ -26,6 +38,10 @@ private:
 
 }  // namespace
 
+MINIMAL_PLUGIN_CONFIG_SCHEMA(
+    minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName, "fixture-collision"),
+    [](const nlohmann::json& config) { (void)ParseEcho(config); })
+
 extern "C" {
 const char* minimal_plugin_abi_tag() { return minimal::common::AbiTag(); }
 const char* minimal_plugin_name() { return "fixture-collision"; }
@@ -36,13 +52,6 @@ void minimal_plugin_register_tools(
     const minimal::plugins::PluginRegistrationContext& context) {
     // Same config-echo contract as fixture-good; the default distinguishes
     // which implementation is alive in the collision/alias tests.
-    std::string echo = "collision ok";
-    if (context.config.is_object()) {
-        if (auto it = context.config.find("echo_value");
-            it != context.config.end() && it->is_string()) {
-            echo = it->get<std::string>();
-        }
-    }
-    registry.Register(std::make_unique<FixtureTool>(echo));
+    registry.Register(std::make_unique<FixtureTool>(ParseEcho(context.config)));
 }
 }
