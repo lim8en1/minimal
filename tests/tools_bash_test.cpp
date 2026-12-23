@@ -466,6 +466,11 @@ TEST_CASE("scanner stages: a statement that sets shell variables is a stage",
     // A command's own prefix is that command's stage, not one of its own.
     CHECK(ScanCommand("A=1 B=2 make").stages.size() == 1);
     CHECK(ScanCommand("export A=1 B=2").stages.size() == 1);
+    // The counter of an arithmetic for is not a statement; its body's are.
+    const auto counted = ScanCommand("for ((i=0; i<3; i++)); do echo $i; done");
+    CHECK(counted.complete);
+    CHECK((counted.stages == std::vector<std::string>{"echo $i"}));
+    CHECK(HasStage(ScanCommand("for ((i=0; i<3; i++)); do X=1; done"), "X=1"));
 }
 
 TEST_CASE("scanner stages: redirects are cut out of the stage, wherever they sit",
@@ -496,6 +501,12 @@ TEST_CASE("scanner stages: redirects are cut out of the stage, wherever they sit
     const auto written = ScanCommand("echo x > out.txt extra");
     CHECK(HasStage(written, "echo x extra"));
     CHECK((written.write_targets == std::vector<std::string>{"out.txt"}));
+    // So does a heredoc's start, and a negated command's redirect.
+    CHECK(HasStage(ScanCommand("head <<EOF -n 5\nx\nEOF"), "head -n 5"));
+    CHECK(HasStage(ScanCommand("cat <<'EOF' extra\nx\nEOF"), "cat extra"));
+    const auto negated = ScanCommand("! ls > /dev/null -la");
+    CHECK(negated.complete);
+    CHECK(HasStage(negated, "ls -la"));
     // After a compound statement the shell refuses such words: not understood.
     CHECK_FALSE(ScanCommand("{ ls; } > /dev/null -rf /").complete);
 }
@@ -821,7 +832,8 @@ TEST_CASE("a redirect is judged as a write by bash_redirect through the real gat
     CHECK(verdict("sort in.json > out/x").mode == PermissionMode::AlwaysDeny);
     // The dotenv rule holds for redirects as for the write tool.
     CHECK(verdict("jq . in.json > out/.env").mode == PermissionMode::AlwaysDeny);
-    // Outside the project folds out_of_workdir in -- bash's mode unless set.
+    // Outside the project folds out_of_workdir in: the stricter of it (ask)
+    // and bash's mode (deny here).
     CHECK(verdict("jq . in.json > /tmp/out/x.json").mode == PermissionMode::AlwaysDeny);
     // Unknown targets: no allow acts on the command at all.
     CHECK(verdict("jq . in.json > $OUT").mode == PermissionMode::AlwaysDeny);

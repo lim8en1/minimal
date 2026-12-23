@@ -662,8 +662,9 @@ the `bash_redirect` rule against its target's canonical absolute path (and
 `out_of_workdir` outside the project): `jq . in.json > out/x.json` passes when
 `"jq *"` allows the stage AND `bash_redirect: {allow: ["**/out/**"]}` allows
 the target. A target in the project no `bash_redirect` pattern matches gets
-`bash`'s own answer (so a config that never names it is unchanged there); one
-outside the project asks (its `out_of_workdir`, as for `write`) even under
+`bash`'s mode — its `default`, not the answer an allow pattern gave the
+command: under `review` (`default: ask`) `git diff > out.txt` asks though
+`git diff` is allowed. One outside the project asks (its `out_of_workdir`, as for `write`) even under
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level ones. A redirect that is not
 allowed outright is never covered by a session grant. A target the shell
@@ -716,7 +717,7 @@ lists the keys.
 | `tools-search` | `grep` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
-| | `bash_redirect` | bash's answer | path | a rule, not a tool: judges each file a command writes with `>`, `>>` or `&>` ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
+| | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_input` | ask | — | |
 | | `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |

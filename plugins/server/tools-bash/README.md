@@ -118,9 +118,9 @@ refines `bash`'s. Its patterns match the target's canonical absolute path
 (resolved against the shell's cwd, as for the write tool), and a target
 outside the project folds in its `out_of_workdir`. A command passes only when
 its stages pass `bash` AND every target passes `bash_redirect`. A target no
-pattern matches gets `bash`'s own answer inside the project, so a config
-that never names `bash_redirect` decides redirects there as it decides the
-command; outside the project it asks (`out_of_workdir`) even when `bash` is
+pattern matches gets `bash`'s mode inside the project -- its `default`, not
+the answer a `bash` allow pattern gave the command, so under `default: ask`
+an allowed `git diff > out.txt` still asks; outside the project it asks (`out_of_workdir`) even when `bash` is
 allowed, as a `write` there does, unless `bash` is stricter. `/dev/null` and fd duplications (`2>&1`)
 are not writes. A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`)
 or a redirect after a `cd` in the same command cannot be resolved: it could
