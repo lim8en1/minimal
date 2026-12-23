@@ -2177,7 +2177,9 @@ TEST_CASE("ForkSession carries the compaction checkpoint", "[session][fork]") {
     ForkFixture fx;
     const llm::Message summary =
         llm::Message{llm::Role::User, {llm::TextBlock{"[summary of everything before seq 2]"}}};
-    fx.db.SaveCompactionCheckpoint(fx.source, /*boundary_seq=*/1, summary);
+    fx.db.SaveCompactionCheckpoint(fx.source, /*boundary_seq=*/1, summary,
+                                   CompactionMeta{.tokens_before = 900, .tokens_after = 300,
+                                                  .reported_tokens_before = 850});
 
     // The checkpoint rides along verbatim: its seqs were copied verbatim too.
     const auto fork = fx.db.ForkSession(fx.source, "", std::nullopt);
@@ -2185,6 +2187,11 @@ TEST_CASE("ForkSession carries the compaction checkpoint", "[session][fork]") {
     REQUIRE(checkpoint.has_value());
     CHECK(checkpoint->boundary_seq == 1);
     CHECK(MessagesEqual(checkpoint->summary, summary));
+    // And the record's figures with it, the reported one included.
+    const auto records = fx.db.LoadCompactionRecords(fork.session_id, 0, 100);
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].meta.tokens_before == 900);
+    CHECK(records[0].meta.reported_tokens_before == 850);
 }
 
 TEST_CASE("a forked session's discard state is its own: rewind in the fork leaves the "
@@ -2212,7 +2219,8 @@ TEST_CASE("every compaction is a scrollback record positioned at its last messag
     const auto first_stamp =
         db.SaveCompactionCheckpoint(id, 1, first,
                                     CompactionMeta{.folded_messages = 2, .tokens_before = 700000,
-                                                   .tokens_after = 150000, .trigger = "auto"});
+                                                   .tokens_after = 150000, .trigger = "auto",
+                                                   .reported_tokens_before = 650000});
     db.AppendMessage(id, UserMsg("m3"));
     const llm::Message second{llm::Role::User, {llm::TextBlock{"second summary"}}};
     const auto second_stamp =
@@ -2233,6 +2241,7 @@ TEST_CASE("every compaction is a scrollback record positioned at its last messag
     CHECK(records[0].meta.folded_messages == 2);
     CHECK(records[0].meta.tokens_before == 700000);
     CHECK(records[0].meta.tokens_after == 150000);
+    CHECK(records[0].meta.reported_tokens_before == 650000);
     CHECK(records[0].meta.trigger == "auto");
     CHECK(MessagesEqual(records[0].summary, first));
     CHECK(records[1].at_seq == 3);
@@ -2364,6 +2373,40 @@ TEST_CASE("migration 11 carries a v10 checkpoint over as an active record",
     REQUIRE(records.size() == 1);
     CHECK(records[0].at_seq == 1);   // the only position a v10 row knows
     CHECK(llm::TextOf(records[0].summary) == "old summary");
+}
+
+TEST_CASE("migration 12 reads an existing v11 compaction row as none reported",
+          "[session][migrations][checkpoint]") {
+    TempDir dir;
+    const auto path = dir.path() / "v11.db";
+    std::string id;
+    {
+        SessionDatabase db(path);
+        id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        for (const char* text : {"m0", "m1"}) db.AppendMessage(id, UserMsg(text));
+        db.SaveCompactionCheckpoint(id, 0, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}},
+                                    CompactionMeta{.folded_messages = 1, .tokens_before = 900,
+                                                   .tokens_after = 300, .trigger = "auto"});
+    }
+    // Back to the v11 shape: v12 only added the column.
+    {
+        sqlite3* raw = RawOpen(path);
+        REQUIRE(sqlite3_exec(raw, "ALTER TABLE compactions DROP COLUMN reported_tokens_before;",
+                             nullptr, nullptr, nullptr) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, "PRAGMA user_version = 11;", nullptr, nullptr, nullptr) ==
+                SQLITE_OK);
+        sqlite3_close(raw);
+    }
+
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    const auto records = db.LoadCompactionRecords(id, 0, 100);
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].meta.tokens_before == 900);
+    CHECK(records[0].meta.tokens_after == 300);
+    CHECK(records[0].meta.reported_tokens_before == 0);
+    CHECK(db.LoadCompactionCheckpoint(id).has_value());
 }
 
 TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",

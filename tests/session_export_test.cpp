@@ -131,6 +131,24 @@ TEST_CASE("session-export: a compaction start writes its summary, then what foll
     CHECK(rendered.messages == 3);
 }
 
+TEST_CASE("session-export: a compaction's token figures are marked as estimates",
+          "[session_export][compaction]") {
+    Transcript transcript = Sample();
+    auto& compaction = transcript.compactions[1];
+    compaction.set_tokens_before(118'000);
+    compaction.set_tokens_after(40'000);
+    compaction.set_reported_tokens_before(110'000);
+    const std::string figures = "~118k -> ~40k tokens (estimated; last reported 110k)";
+
+    ExportOptions options;
+    options.compaction = 1;
+    CHECK(Contains(Render(transcript, options).document, figures));
+
+    const auto points = BuildStartPoints(transcript);
+    REQUIRE(points.size() == 2);
+    CHECK(Contains(points[1].label, figures));
+}
+
 TEST_CASE("session-export: start points skip compactions that folded nothing",
           "[session_export]") {
     const auto points = BuildStartPoints(Sample());

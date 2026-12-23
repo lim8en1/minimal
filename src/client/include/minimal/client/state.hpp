@@ -123,20 +123,16 @@ public:
         // snapshot's share of command_runs, for the status bar.
         std::string running_command;
 
-        // Status-bar occupancy from the LAST turn only (NOT cumulative — see ARCH).
-        int64_t input_tokens = 0;
-        int64_t output_tokens = 0;
-        // Also last-turn-only, also from Usage (TurnCompletedEvent), also
-        // discarded until now: cache hit/miss for the turn that just ran.
-        // Cumulative totals -- across turns, in $ -- are NOT tracked here;
-        // that's the bundled cost-tracker server plugin's job (it already
-        // does this, see plugins/server/cost-tracker), consumed by a paired
-        // client plugin rather than duplicated in core state.
-        int64_t cache_read_tokens = 0;
-        int64_t cache_write_tokens = 0;
-        // The four above are the server's bytes/4 estimate (a proxy that
-        // reports no usage, or the after-figure of a compaction), not a
-        // backend count: shown as such ("~").
+        // The status bar's context size: what the model received in the most
+        // recent request (input + cache read + cache creation), never a sum
+        // across requests. Cumulative totals -- across turns, in $ -- are
+        // NOT tracked here; that's the bundled cost-tracker server plugin's
+        // job, consumed by a paired client plugin.
+        int64_t context_tokens = 0;
+        // True when context_tokens came from the server's bytes/4 estimate
+        // (a proxy that reports no usage, or a compaction's after-figure)
+        // rather than a backend count: shown as such ("~") until a backend
+        // report replaces the figure.
         bool tokens_estimated = false;
 
         // Bumped whenever the persisted transcript changed in a way the chat
@@ -404,7 +400,9 @@ public:
     void OnNotice(const std::string& message);
 
     // Mid-turn usage (message_start/message_delta). Keeps {tokens} live
-    // during a turn; OnTurnCompleted still overwrites with the final tally.
+    // during a turn; OnTurnCompleted's final tally replaces it when that
+    // tally carries any context, and leaves it alone when it does not (a
+    // failed turn's zero usage).
     void OnUsage(const v1::UsageEvent& evt);
 
     // /-command outcome. Stored as a transient notice for the notice line;
@@ -656,9 +654,10 @@ public:
     void OnTurnCanceled(std::uint64_t turn_id, bool removed);
 
     // The server compacted this session's working context (CompactionEvent).
-    // Records it for the chat view's compaction row and resets the status
-    // bar's occupancy to the post-compaction size -- the next turn's usage
-    // would otherwise be the first sign the context shrank.
+    // Records it for the chat view's compaction row and, when it folded
+    // something, sets the status bar's context to the post-compaction
+    // estimate (marked "~") -- the next turn's usage would otherwise be the
+    // first sign the context shrank. A skipped one leaves the bar alone.
     void OnCompaction(const v1::CompactionEvent& evt);
 
     // Resolves an outstanding async scrollback refresh that came back EMPTY
@@ -769,11 +768,11 @@ private:
     // command). Running ones stay -- their command has not answered yet.
     void DropFinishedCommandRunsLocked();
 
-    int64_t input_tokens_ = 0;   // last turn occupancy
-    int64_t output_tokens_ = 0;
-    int64_t cache_read_tokens_ = 0;
-    int64_t cache_write_tokens_ = 0;
+    // Snapshot::context_tokens. Moved by usage reports only through
+    // RecordUsageLocked, so every report path applies the same rules.
+    int64_t context_tokens_ = 0;
     bool tokens_estimated_ = false;
+    void RecordUsageLocked(const v1::Usage& usage, bool estimated);
 };
 
 // ============================================================================

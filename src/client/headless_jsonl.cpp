@@ -231,6 +231,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["folded_messages"] = compaction.folded_messages();
             line["tokens_before"] = compaction.tokens_before();
             line["tokens_after"] = compaction.tokens_after();
+            line["reported_tokens_before"] = compaction.reported_tokens_before();
             line["summary"] = compaction.summary();
             line["skipped"] = compaction.skipped();
             if (!compaction.warning().empty()) line["warning"] = compaction.warning();

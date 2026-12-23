@@ -336,7 +336,7 @@ TEST_CASE("a compaction bumps both counters", "[session_state][invariants]") {
     const auto after = state.TakeSnapshot();
     CHECK(after.transcript_version == before.transcript_version + 1);
     CHECK(after.fetch_generation == before.fetch_generation + 1);
-    CHECK(after.input_tokens == 1000);
+    CHECK(after.context_tokens == 1000);
     REQUIRE(after.compactions->size() == 1);
 }
 

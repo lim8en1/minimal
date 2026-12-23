@@ -33,11 +33,7 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     status.focused = true;
     status.session_id = details.session_id;
     status.display_name = details.display_name;
-    // Cache tokens ARE occupancy: providers report input_tokens as the
-    // UNCACHED portion, so the four-field sum is what the server's
-    // compaction trigger (llm::context_occupancy) counts too.
-    status.tokens_used = details.input_tokens + details.output_tokens +
-                         details.cache_read_tokens + details.cache_write_tokens;
+    status.tokens_used = details.context_tokens;
     status.tokens_estimated = details.tokens_estimated;
     status.context_window = details.context_window_tokens;
     status.model = details.model;

@@ -132,6 +132,16 @@ Auto-compaction guards (manual `/compact` skips the first two):
 Notices and warnings render as compaction rows in the TUI, are kept in
 scrollback, and appear on the headless `compaction` JSONL line.
 
+A compaction row's before and after sizes are bytes/4 estimates of the whole
+context, and say so: `~118k -> ~40k tokens (estimated; last reported 110k)`.
+The last figure is what the backend counted for the last request before the
+fold — the status bar's basis, so the two line up; it is left out when the
+backend reported nothing. session-export words the figures the same way, and
+the JSONL line carries them as `tokens_before`, `tokens_after` and
+`reported_tokens_before`. After a compaction the bar shows the estimated
+size, marked `~`, until the next response reports real usage; a skipped
+compaction folded nothing and leaves the bar alone.
+
 ### `tools.*`
 
 Core's own limits on tool calls. Nothing else belongs here (an unknown key is
@@ -950,6 +960,13 @@ Core hook points (plugins may register more, e.g. `tools-bash.before_command`):
 | `core.subagent_completed` | `stop_reason` |
 | `core.permission_prompted` | `tool_name`, `permission_key`, `plugin` |
 
+A successful `core.post_compact` carries `folded_messages`,
+`context_tokens_before` and `context_tokens_after` -- both bytes/4 estimates of
+the whole context, so they compare -- and `reported_tokens_before`, the
+backend's own count of the last request's context (input + cache, the status
+bar's basis; `0` when none was reported). A failed or skipped attempt carries
+`error` or `skipped` instead.
+
 **Exit codes:** `0` = pass. `2` = block the emission (veto-capable points
 only; reason = first non-empty output line). Anything else **fails open** and
 logs — a broken hook never widens what the permission substrate allowed and
@@ -1124,6 +1141,14 @@ ascending by order, ties by id:
 | right | 20 | `agent` | session-status |
 | right | 30 | `permission_mode` | session-status |
 | right | 40 | `paused` | session-status |
+
+`tokens` is what the model received in the most recent request — input plus
+prompt-cache reads and writes, not the response's output (reasoning tokens
+are counted there and never sent back) — over the model's
+`context_window_tokens`. It only grows within a session, apart from
+compaction and rewind (a rewind keeps the figure until the next request
+reports the shorter context). A `~` marks a bytes/4 estimate: a backend that reports
+no usage, or the size after a compaction until the next report.
 
 An empty segment takes its separator with it; when the bar overflows, whole
 segments drop lowest-priority first (`version`, `session` … `permission_mode`

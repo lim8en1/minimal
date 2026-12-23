@@ -644,3 +644,26 @@ TEST_CASE("turn results, session rows and stored attribution are scrubbed too",
     v1::StoredMessage reparsed_message;
     CHECK(reparsed_message.ParseFromString(message.SerializeAsString()));
 }
+
+TEST_CASE("a compaction carries its estimates and the reported size, live and paged",
+          "[proto_convert][compaction]") {
+    // The live event and the scrollback record must agree: the client merges
+    // them, and a resumed row has to read like the live one did.
+    agent::CompactionEvent live;
+    live.tokens_before = 118'000;
+    live.tokens_after = 40'000;
+    live.reported_tokens_before = 110'000;
+    const auto live_out = ToProto("sess-1", agent::SessionEvent{live}).compaction();
+    CHECK(live_out.tokens_before() == 118'000);
+    CHECK(live_out.tokens_after() == 40'000);
+    CHECK(live_out.reported_tokens_before() == 110'000);
+
+    session::CompactionRecord record;
+    record.meta.tokens_before = 118'000;
+    record.meta.tokens_after = 40'000;
+    record.meta.reported_tokens_before = 110'000;
+    const v1::CompactionEvent paged = ToProto(record);
+    CHECK(paged.tokens_before() == 118'000);
+    CHECK(paged.tokens_after() == 40'000);
+    CHECK(paged.reported_tokens_before() == 110'000);
+}

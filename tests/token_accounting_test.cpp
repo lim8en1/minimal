@@ -124,3 +124,31 @@ TEST_CASE("negative usage cannot suppress the compaction trigger", "[token_accou
     CHECK(acc.last_occupancy() == 0);
     CHECK(acc.last_input_tokens() == -500);  // raw field preserved
 }
+
+TEST_CASE("request_context_tokens is what the model received, without output",
+          "[token_accounting]") {
+    // Output counts reasoning the next request never carries, so it is left
+    // out of the display basis -- and kept in occupancy, where over-counting
+    // is the safe direction for the compaction trigger.
+    CHECK(request_context_tokens(Usage{10, 5, 80, 5}) == 95);
+    CHECK(context_occupancy(Usage{10, 5, 80, 5}) == 100);
+    CHECK(request_context_tokens(Usage{-500, 10, -1000, -5}) == 0);
+}
+
+TEST_CASE("last_reported_context never passes an estimate off as a report",
+          "[token_accounting]") {
+    TokenAccumulator acc;
+    CHECK(acc.last_reported_context() == 0);
+
+    acc.RecordTurn(Usage{900, 40, 800, 10});
+    CHECK(acc.last_reported_context() == 1710);
+
+    // A seeded estimate (resume, a compaction's after-figure, a zero-usage
+    // proxy) is not the backend's count.
+    acc.SeedOccupancy(5000);
+    CHECK(acc.last_occupancy() == 5000);
+    CHECK(acc.last_reported_context() == 0);
+
+    acc.RecordTurn(Usage{1200, 30, 0, 0});
+    CHECK(acc.last_reported_context() == 1200);
+}

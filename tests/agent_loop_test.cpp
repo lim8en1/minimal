@@ -2209,6 +2209,10 @@ TEST_CASE("after an overflow, compaction elides tool results until its own reque
     CHECK(one_seen < 2000);
     CHECK(two_seen == 30000);
     CHECK(result.final_text == "done");
+    // The elision re-seeded the occupancy with an estimate; the report still
+    // carries what the backend counted for the last request that succeeded.
+    REQUIRE(h.compaction_events.size() == 1);
+    CHECK(h.compaction_events.front().reported_tokens_before == 10);
     // The persisted transcript keeps the full text.
     const auto* one = ResultFor(h.store, "tu1");
     REQUIRE(one != nullptr);
@@ -4549,11 +4553,51 @@ TEST_CASE("a successful compaction reports one CompactionEvent with before/after
     CHECK(event.tokens_before >= 100);
     CHECK(event.tokens_after > 0);
     CHECK(event.tokens_after < event.tokens_before);
+    // Beside the estimates, the backend's own count of the last request's
+    // context -- input + cache, not the 5 output tokens: the status bar's basis.
+    CHECK(event.reported_tokens_before == 10);
     CHECK(event.summary_text == "[summary]");
     // The record reached the store with the same figures.
     CHECK(h.store.checkpoint_meta.tokens_before == event.tokens_before);
+    CHECK(h.store.checkpoint_meta.reported_tokens_before == 10);
     CHECK(h.store.checkpoint_meta.folded_messages == 1);
     CHECK(event.at_seq == h.store.last_appended_seq());
+}
+
+TEST_CASE("post_compact's payload carries the estimates and the backend's count",
+          "[agent_loop][compaction][hooks]") {
+    // context_tokens_before/_after are the event's estimates (one basis);
+    // reported_tokens_before is the backend's count beside them, so an audit
+    // sink sees the same three figures the chat row does.
+    testing::TempDir arena;
+    const auto log = arena.path() / "post_compact.json";
+    minimal::config::HookActionConfig action;
+    action.on = minimal::hooks::kPostCompact;
+    action.command = "cat > '" + log.string() + "'";
+    minimal::config::HooksConfig hooks_config;
+    hooks_config.hooks.push_back(action);
+    hooks::HookDispatcher dispatcher{common::DefaultLogger()};
+    (void)dispatcher.Configure(hooks_config);
+
+    Harness h;
+    std::size_t seen_size = 0;
+    agent::LoopConfig config;
+    config.hooks = &dispatcher;
+    h.Build({}, config, RecordingCompactor(seen_size));
+    h.provider.PushResponse(TextResponse("ok"));
+    h.loop->RunTurn(UserText(std::string(400, 'x')));
+
+    REQUIRE(h.loop->CompactNow().has_value());
+    dispatcher.WaitForIdleForTesting();
+    REQUIRE(h.compaction_events.size() == 1);
+    const auto& event = h.compaction_events.front();
+    std::ifstream in(log);
+    const auto payload = nlohmann::json::parse(in);
+    CHECK(payload.at("trigger") == "manual");
+    CHECK(payload.at("context_tokens_before") == event.tokens_before);
+    CHECK(payload.at("context_tokens_after") == event.tokens_after);
+    // input 10 + no cache, without TextResponse's 5 output tokens.
+    CHECK(payload.at("reported_tokens_before") == 10);
 }
 
 TEST_CASE("a strategy's request tools ride main requests; a stray call gets its reply",
@@ -4665,6 +4709,9 @@ TEST_CASE("a trigger at or below the fixed context never compacts and says so on
     CHECK(h.compaction_events[0].warning.find("not above the fixed context") !=
           std::string::npos);
     CHECK(h.store.checkpoint_meta.skipped);
+    // No request had reported usage when the notice fired: no reported
+    // figure, rather than an estimate passed off as one.
+    CHECK(h.compaction_events[0].reported_tokens_before == 0);
 }
 
 TEST_CASE("an auto trigger firing right after an auto compaction halts with a notice",

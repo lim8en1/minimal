@@ -236,7 +236,9 @@ struct TabStatus {
     std::string session_id;
     std::string display_name;   // "" until the session is named
     bool read_only = false;     // a finished subagent's transcript tab
-    std::int64_t tokens_used = 0;      // context occupancy: input + output + cache
+    // What the model received in the last request: input + cache read +
+    // cache creation, no output (SessionState::Snapshot::context_tokens).
+    std::int64_t tokens_used = 0;
     bool tokens_estimated = false;     // tokens_used is an estimate, not a backend count
     std::int64_t context_window = 0;   // 0 = unknown
     // Effective values (what the session runs with) and desired ones (the

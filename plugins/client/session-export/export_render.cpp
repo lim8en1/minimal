@@ -339,6 +339,13 @@ std::string Heading(const v1::StoredMessage& stored, bool plain) {
     return plain ? "=== " + heading + " ===\n" : "## " + heading + "\n";
 }
 
+// The chat row's wording (client::CompactionTokenFigures): the same figures,
+// marked as estimates the same way, wherever a compaction is shown.
+std::string CompactionFigures(const v1::CompactionEvent& compaction) {
+    return client::CompactionTokenFigures(compaction.tokens_before(), compaction.tokens_after(),
+                                          compaction.reported_tokens_before());
+}
+
 // The first seq the export includes: everything after the compaction's
 // boundary, or every message.
 std::int64_t FirstSeq(const Transcript& transcript, const ExportOptions& options) {
@@ -366,6 +373,9 @@ std::vector<StartPoint> BuildStartPoints(const Transcript& transcript) {
         }
         label += "  ·  " + (compaction.trigger().empty() ? std::string("auto") : compaction.trigger());
         label += "  ·  " + std::to_string(compaction.folded_messages()) + " folded";
+        if (const std::string figures = CompactionFigures(compaction); !figures.empty()) {
+            label += "  ·  " + figures;
+        }
         if (const std::string preview = Preview(compaction.summary()); !preview.empty()) {
             label += "  ·  " + preview;
         }
@@ -394,7 +404,11 @@ Rendered Render(const Transcript& transcript, const ExportOptions& options) {
         if (const std::string when = Stamp(compaction.created_at_unix_ms()); !when.empty()) {
             heading += " " + when;
         }
-        heading += ", " + std::to_string(compaction.folded_messages()) + " messages)";
+        heading += ", " + std::to_string(compaction.folded_messages()) + " messages";
+        if (const std::string figures = CompactionFigures(compaction); !figures.empty()) {
+            heading += ", " + figures;
+        }
+        heading += ")";
         out += "\n" + (plain ? "=== " + heading + " ===\n" : "## " + heading + "\n");
         out += "\n" + TrimTrailingNewlines(compaction.summary()) + "\n";
     }

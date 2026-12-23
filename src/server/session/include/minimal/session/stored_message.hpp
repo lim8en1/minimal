@@ -28,8 +28,10 @@ struct StoredMessage {
 };
 
 // What a compaction reports alongside its checkpoint, for the scrollback row
-// a client renders. The token figures are whole-context sizes, both the
-// loop's bytes/4 estimate (one basis, so before/after compare).
+// a client renders. tokens_before/after are whole-context sizes, both the
+// loop's bytes/4 estimate (one basis, so before/after compare);
+// reported_tokens_before is the backend's count of the last request's context
+// before the fold (0 = none reported).
 struct CompactionMeta {
     std::int64_t folded_messages = 0;
     std::int64_t tokens_before = 0;
@@ -39,6 +41,7 @@ struct CompactionMeta {
     // folded: the record is a notice only, never a checkpoint.
     std::string warning;
     bool skipped = false;
+    std::int64_t reported_tokens_before = 0;
 };
 
 // What the store stamped on a new compaction record. The live event carries

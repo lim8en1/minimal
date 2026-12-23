@@ -213,18 +213,32 @@ std::string AssistantLabel(const std::string& agent, const std::string& model) {
     return "assistant";
 }
 
-std::string CompactionHeadline(const ChatRow& row) {
+std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_after,
+                                   int64_t reported_before) {
+    if (estimated_before <= 0 && estimated_after <= 0) return {};
     const auto tokens = [](int64_t n) { return common::CompactCount(n); };
+    // "~" alone was easy to read past: the bar beside it shows the backend's
+    // count, and the two disagree by the estimate's error. Saying so, and
+    // giving the before-figure in the bar's own basis, lets them line up.
+    std::string out = "~" + tokens(estimated_before) + " -> ~" + tokens(estimated_after) +
+                      " tokens (estimated";
+    if (reported_before > 0) out += "; last reported " + tokens(reported_before);
+    return out + ")";
+}
+
+std::string CompactionHeadline(const ChatRow& row) {
     std::string out = row.compaction_skipped ? "compaction skipped" : "context compacted";
     if (!row.compaction_trigger.empty()) out += " (" + row.compaction_trigger + ")";
     if (row.compaction_skipped) return out;
     if (row.compaction_folded_messages > 0) {
         out += ": " + std::to_string(row.compaction_folded_messages) + " messages summarized";
     }
-    if (row.compaction_tokens_before > 0 || row.compaction_tokens_after > 0) {
+    if (const std::string figures =
+            CompactionTokenFigures(row.compaction_tokens_before, row.compaction_tokens_after,
+                                   row.compaction_reported_tokens_before);
+        !figures.empty()) {
         out += row.compaction_folded_messages > 0 ? ", " : ": ";
-        out += "~" + tokens(row.compaction_tokens_before) + " -> ~" +
-               tokens(row.compaction_tokens_after) + " tokens";
+        out += figures;
     }
     return out;
 }
@@ -465,6 +479,7 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
                 row.compaction_folded_messages = evt.folded_messages();
                 row.compaction_tokens_before = evt.tokens_before();
                 row.compaction_tokens_after = evt.tokens_after();
+                row.compaction_reported_tokens_before = evt.reported_tokens_before();
                 row.compaction_trigger = evt.trigger();
                 row.compaction_warning = evt.warning();
                 row.compaction_skipped = evt.skipped();

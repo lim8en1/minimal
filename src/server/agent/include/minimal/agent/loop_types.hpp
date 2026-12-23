@@ -257,14 +257,18 @@ struct ToolLifecycleEvent {
 // One successful compaction, surfaced to the client as a CompactionEvent and
 // persisted beside the checkpoint so scrollback can render it after resume.
 // boundary_seq is the last transcript seq the summary replaced (-1 when the
-// loop has no persisted mapping -- direct-API loops). Token figures are the
-// whole-context occupancy before and the bytes/4 estimate after.
+// loop has no persisted mapping -- direct-API loops). tokens_before/after are
+// whole-context bytes/4 estimates (one basis, so they compare);
+// reported_tokens_before is the backend's own count of the last request's
+// context (llm::request_context_tokens), the status bar's basis, 0 when it
+// reported none.
 struct CompactionEvent {
     std::int64_t at_seq = -1;  // the last persisted seq when it ran
     std::int64_t boundary_seq = -1;
     std::int64_t folded_messages = 0;
     std::int64_t tokens_before = 0;
     std::int64_t tokens_after = 0;
+    std::int64_t reported_tokens_before = 0;
     std::string summary_text;
     std::string trigger;  // "auto" | "manual"
     std::int64_t created_at_unix_ms = 0;

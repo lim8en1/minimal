@@ -699,7 +699,7 @@ TEST_CASE("compactions interleave right after the message they ran at", "[chat_m
     CHECK(rows[3].kind == ChatRowKind::UserText);
     CHECK(client::CollapsedByDefault(rows[2]));
     CHECK(client::CompactionHeadline(rows[2]) ==
-          "context compacted (auto): 1 messages summarized, ~712k -> ~168k tokens");
+          "context compacted (auto): 1 messages summarized, ~712k -> ~168k tokens (estimated)");
 
     // Without compactions, the same page is untouched.
     CHECK(client::ChatRowsFromMessages(page).size() == 4);
@@ -719,4 +719,30 @@ TEST_CASE("a skipped compaction renders as a notice with its warning", "[chat_mo
     CHECK(rows[1].compaction_skipped);
     CHECK(rows[1].compaction_warning == "auto-compaction stopped: ...");
     CHECK(client::CompactionHeadline(rows[1]) == "compaction skipped (auto)");
+}
+
+TEST_CASE("a compaction row marks its figures as estimates beside the reported size",
+          "[chat_model][compaction]") {
+    // The status bar shows the backend's count; the row's before/after are
+    // bytes/4. The row says which is which, and gives the before-figure in
+    // the bar's basis so the two line up.
+    const std::vector<v1::StoredMessage> page = {MakeMessage(v1::ROLE_USER, {TextBlock("q")}, 0)};
+    v1::CompactionEvent compaction;
+    compaction.set_at_seq(0);
+    compaction.set_folded_messages(12);
+    compaction.set_tokens_before(118'000);
+    compaction.set_tokens_after(40'000);
+    compaction.set_reported_tokens_before(110'000);
+    compaction.set_trigger("auto");
+    const std::vector<v1::CompactionEvent> compactions = {compaction};
+
+    const auto rows = client::ChatRowsFromMessages(page, &compactions);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].compaction_reported_tokens_before == 110'000);
+    CHECK(client::CompactionHeadline(rows[1]) ==
+          "context compacted (auto): 12 messages summarized, ~118k -> ~40k tokens "
+          "(estimated; last reported 110k)");
+
+    CHECK(client::CompactionTokenFigures(0, 0, 5000).empty());
+    CHECK(client::CompactionTokenFigures(2000, 1000, 0) == "~2k -> ~1k tokens (estimated)");
 }
