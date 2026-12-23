@@ -305,13 +305,20 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 ### `provider_retry.*`
 
 How a model request that fails retryably is retried before the turn fails.
-Retryable: network failures, a stream cut off before its end, HTTP 408, 429
-and 5xx except 501 (Anthropic's `overloaded_error` included), and an error a
-backend reports inside a stream or a 200 response (OpenRouter's mid-stream
-errors) unless it names an auth, quota or request problem. Never retried:
-401/403 and other 4xx, which fail the turn at once, and an exhausted quota
-(OpenAI's `insufficient_quota`, sent as a 429). A request too large for the
-model's window is compacted and resent once, without spending a retry.
+Retryable: a transient network failure (the connection refused or not
+reached, a TLS handshake cut short, a timeout, a send or receive error
+mid-transfer), a stream cut off before its end, HTTP 408, 429 and 5xx except
+501 (Anthropic's `overloaded_error` included), and an error a backend reports
+inside a stream or a 200 response (OpenRouter's mid-stream errors) unless it
+names an auth, quota or request problem. Never retried: 401/403 and other
+4xx, which fail the turn at once; an exhausted quota (OpenAI's
+`insufficient_quota`, sent as a 429); and a network failure that recurs on
+every attempt -- a TLS certificate refused (verification, hostname, CA
+bundle, client certificate, pinned key) or a failure on this side (a
+malformed URL, a CR/LF in a configured header, a response past its size cap)
+-- which fails on the first attempt, its message ending "(not retried: it
+fails the same way on every attempt)". A request too large for the model's
+window is compacted and resent once, without spending a retry.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|

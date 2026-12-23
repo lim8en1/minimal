@@ -79,6 +79,12 @@ the listing.
 
 ## Notes
 
+- Errors: an `error.type` in the body classifies the failure (an
+  `overloaded_error` retries, an `invalid_request_error` does not). Below
+  HTTP, the rule is provider-openai's: a dropped connection, interrupted TLS
+  handshake or timeout retries; a TLS certificate that fails verification or
+  a request refused on this side (a malformed URL or header, a response past
+  its cap) fails the turn at once, saying it was not retried.
 - Thread-safety contract: same as provider-openai — instances are shared
   across concurrent sessions, so the implementation holds no mutable state
   across calls.

@@ -42,7 +42,8 @@ struct SystemOneOutcome {
 // defaults: max_retries 2, backoff 500ms doubling to 5s, jitter 0.25, retry
 // 408/429/5xx + connection/timeout errors, honor Retry-After up to a cap):
 //
-//   retryable     408, 429, 500..599 but 501; HttpError{ConnectFailed, Timeout, Other}
+//   retryable     408, 429, 500..599 but 501; HttpError{ConnectFailed,
+//                 TlsHandshakeFailed, Timeout, TransferFailed}
 //   non-retryable 401, 422, 501, any other status, unparseable body
 //   abort         is_cancelled() (checked before every attempt and during
 //                 every backoff sleep, in slices) or budget exhausted

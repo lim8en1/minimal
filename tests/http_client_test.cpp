@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "minimal/net/http_client.hpp"
+#include "minimal/net/curl_error.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -13,6 +14,8 @@
 #include <cstring>
 #include <string>
 #include <thread>
+
+#include <curl/curl.h>
 
 using namespace minimal::net;
 
@@ -180,7 +183,7 @@ TEST_CASE("a buffered response past the size cap aborts with an error", "[http_c
         (void)http.Get(request);
         FAIL("expected the body cap to abort the transfer");
     } catch (const HttpError& error) {
-        CHECK(error.kind() == HttpErrorKind::Other);
+        CHECK(error.kind() == HttpErrorKind::LocalFailure);
         // The server states the Content-Length, so Get's EARLY abort
         // (CURLOPT_MAXFILESIZE_LARGE at its own 8 MiB threshold, per mode
         // since the wrong-threshold fix) fires before any body byte arrives
@@ -189,6 +192,89 @@ TEST_CASE("a buffered response past the size cap aborts with an error", "[http_c
         CHECK(std::string(error.what()).find("response body exceeded 8 MiB") !=
               std::string::npos);
     }
+}
+
+TEST_CASE("a connection closed without a reply is a transient TransferFailed", "[http_client]") {
+    // An empty "response": the server reads the request and hangs up --
+    // CURLE_GOT_NOTHING, what a backend restarting under the request looks
+    // like. Retrying can help, so it must not land in LocalFailure.
+    LoopbackServer server({""});
+    HttpClient http;
+    HttpRequest request;
+    request.url = server.url();
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(10000);
+
+    try {
+        (void)http.Post(request);
+        FAIL("expected a transport error");
+    } catch (const HttpError& error) {
+        CHECK(error.kind() == HttpErrorKind::TransferFailed);
+    }
+}
+
+TEST_CASE("a CR or LF in a request header is a LocalFailure, refused before sending",
+          "[http_client]") {
+    HttpClient http;
+    HttpRequest request;
+    request.url = "http://127.0.0.1:1/models";  // never contacted
+    request.headers.push_back({"X-Tenant", "a\r\nInjected: yes"});
+
+    try {
+        (void)http.Post(request);
+        FAIL("expected the header to be refused");
+    } catch (const HttpError& error) {
+        CHECK(error.kind() == HttpErrorKind::LocalFailure);
+        CHECK(std::string(error.what()).find("contains CR or LF") != std::string::npos);
+    }
+}
+
+TEST_CASE("HttpErrorForCurlCode splits curl failures by whether a retry can help",
+          "[http_client]") {
+    // Each code's kind is what a caller's retry decision reads: TLS and the
+    // old catch-all Other used to mix transient and permanent causes.
+    const auto kind = [](CURLcode code) { return HttpErrorForCurlCode(code).kind(); };
+
+    CHECK(kind(CURLE_COULDNT_CONNECT) == HttpErrorKind::ConnectFailed);
+    CHECK(kind(CURLE_COULDNT_RESOLVE_HOST) == HttpErrorKind::ConnectFailed);
+    CHECK(kind(CURLE_COULDNT_RESOLVE_PROXY) == HttpErrorKind::ConnectFailed);
+    CHECK(kind(CURLE_OPERATION_TIMEDOUT) == HttpErrorKind::Timeout);
+
+    CHECK(kind(CURLE_SSL_CONNECT_ERROR) == HttpErrorKind::TlsHandshakeFailed);
+    for (const CURLcode code :
+         {CURLE_PEER_FAILED_VERIFICATION, CURLE_SSL_CACERT_BADFILE, CURLE_SSL_CERTPROBLEM,
+          CURLE_SSL_ISSUER_ERROR, CURLE_SSL_CRL_BADFILE, CURLE_SSL_PINNEDPUBKEYNOTMATCH,
+          CURLE_SSL_INVALIDCERTSTATUS, CURLE_SSL_CLIENTCERT}) {
+        INFO("curl code " << code);
+        CHECK(kind(code) == HttpErrorKind::TlsCertificateError);
+    }
+
+    for (const CURLcode code : {CURLE_SEND_ERROR, CURLE_RECV_ERROR, CURLE_GOT_NOTHING,
+                                CURLE_PARTIAL_FILE, CURLE_HTTP2, CURLE_HTTP2_STREAM}) {
+        INFO("curl code " << code);
+        CHECK(kind(code) == HttpErrorKind::TransferFailed);
+    }
+    // An unlisted code stays retryable, as every unnamed failure was before.
+    CHECK(kind(CURLE_WEIRD_SERVER_REPLY) == HttpErrorKind::TransferFailed);
+
+    for (const CURLcode code : {CURLE_UNSUPPORTED_PROTOCOL, CURLE_URL_MALFORMAT, CURLE_NOT_BUILT_IN,
+                                CURLE_FAILED_INIT, CURLE_OUT_OF_MEMORY, CURLE_BAD_FUNCTION_ARGUMENT,
+                                CURLE_UNKNOWN_OPTION, CURLE_SETOPT_OPTION_SYNTAX,
+                                CURLE_SSL_ENGINE_NOTFOUND, CURLE_SSL_ENGINE_SETFAILED,
+                                CURLE_SSL_ENGINE_INITFAILED, CURLE_SSL_CIPHER}) {
+        INFO("curl code " << code);
+        CHECK(kind(code) == HttpErrorKind::LocalFailure);
+    }
+}
+
+TEST_CASE("HttpErrorForCurlCode names the TLS failure in its message", "[http_client]") {
+    CHECK(std::string(HttpErrorForCurlCode(CURLE_PEER_FAILED_VERIFICATION).what())
+              .rfind("TLS certificate verification failed: ", 0) == 0);
+    CHECK(std::string(HttpErrorForCurlCode(CURLE_SSL_CONNECT_ERROR).what())
+              .rfind("TLS handshake failed: ", 0) == 0);
+    // Not "verification failed": the server wanted a certificate we lack.
+    CHECK(std::string(HttpErrorForCurlCode(CURLE_SSL_CLIENTCERT).what())
+              .rfind("TLS client certificate refused: ", 0) == 0);
 }
 
 namespace {

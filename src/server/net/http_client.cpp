@@ -1,4 +1,5 @@
 #include "minimal/net/http_client.hpp"
+#include "minimal/net/curl_error.hpp"
 
 #include <cctype>
 #include <chrono>
@@ -238,17 +239,19 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
 }
 
 [[noreturn]] void ThrowForCurlCode(CURLcode code, const TransferState& state) {
+    // Every cap below is deterministic: the same server sends the same
+    // oversized answer again, so they are LocalFailure, not worth a retry.
     if (code == CURLE_WRITE_ERROR && state.headers_exceeded_cap) {
-        throw HttpError(HttpErrorKind::Other,
+        throw HttpError(HttpErrorKind::LocalFailure,
                         "response headers exceeded 64 KiB; refusing to buffer them");
     }
     if (code == CURLE_WRITE_ERROR && state.body_exceeded_cap) {
         // Name the cap: "failed sending data" would send the reader debugging
         // their own request body instead of a server that never stopped.
         if (state.mode == Mode::Get) {
-            throw HttpError(HttpErrorKind::Other, "response body exceeds limit");
+            throw HttpError(HttpErrorKind::LocalFailure, "response body exceeds limit");
         }
-        throw HttpError(HttpErrorKind::Other,
+        throw HttpError(HttpErrorKind::LocalFailure,
                         "response body exceeded 64 MiB; refusing to buffer it");
     }
     if (code == CURLE_WRITE_ERROR && state.cancelled_by_sink) {
@@ -258,8 +261,6 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
         case CURLE_ABORTED_BY_CALLBACK:
             if (state.cancelled_by_abort) throw HttpError(HttpErrorKind::Cancelled, "aborted by caller");
             throw HttpError(HttpErrorKind::Timeout, "stream idle timeout exceeded");
-        case CURLE_OPERATION_TIMEDOUT:
-            throw HttpError(HttpErrorKind::Timeout, curl_easy_strerror(code));
         case CURLE_FILESIZE_EXCEEDED:
             // MAXFILESIZE_LARGE's abort carried no message of its own: it fell
             // to the generic curl_easy_strerror ("Exceeded the maximum amount
@@ -268,25 +269,79 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
             // of the ACTUAL mode: Get buffers at 8 MiB, Post/DELETE at 64 MiB
             // (the option below was once set to the Post cap for every mode,
             // so Get's early abort reported the wrong threshold).
-            throw HttpError(HttpErrorKind::Other,
+            throw HttpError(HttpErrorKind::LocalFailure,
                             state.mode == Mode::Get
                                 ? "response body exceeded 8 MiB (MAXFILESIZE abort)"
                                 : "response body exceeded 64 MiB (MAXFILESIZE abort)");
+        default:
+            throw HttpErrorForCurlCode(code);
+    }
+}
+
+}  // namespace
+
+// The codes a transfer's own state does not explain. Which side of the
+// transient/permanent line a code falls on is the point: TLS and Other used
+// to lump both together, so an expired certificate or a CR in a configured
+// header was retried for minutes by every caller that retries transport
+// failures.
+HttpError HttpErrorForCurlCode(int curl_code) {
+    const auto code = static_cast<CURLcode>(curl_code);
+    switch (code) {
+        case CURLE_OPERATION_TIMEDOUT:
+            return {HttpErrorKind::Timeout, curl_easy_strerror(code)};
         case CURLE_COULDNT_CONNECT:
         case CURLE_COULDNT_RESOLVE_HOST:
         case CURLE_COULDNT_RESOLVE_PROXY:
-            throw HttpError(HttpErrorKind::ConnectFailed, curl_easy_strerror(code));
+            return {HttpErrorKind::ConnectFailed, curl_easy_strerror(code)};
         case CURLE_SSL_CONNECT_ERROR:
-        case CURLE_PEER_FAILED_VERIFICATION:  // == CURLE_SSL_CACERT
+            // A handshake cut short -- a reset, a server mid-restart. A
+            // certificate it refused would have said so with one of the codes
+            // below.
+            return {HttpErrorKind::TlsHandshakeFailed,
+                    std::string("TLS handshake failed: ") + curl_easy_strerror(code)};
+        case CURLE_PEER_FAILED_VERIFICATION:  // == CURLE_SSL_CACERT; also a hostname mismatch
         case CURLE_SSL_CACERT_BADFILE:
         case CURLE_SSL_CERTPROBLEM:
-        case CURLE_SSL_CIPHER:
         case CURLE_SSL_ISSUER_ERROR:
-            throw HttpError(HttpErrorKind::TlsError, curl_easy_strerror(code));
+        case CURLE_SSL_CRL_BADFILE:
+        case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
+        case CURLE_SSL_INVALIDCERTSTATUS:
+            return {HttpErrorKind::TlsCertificateError,
+                    std::string("TLS certificate verification failed: ") + curl_easy_strerror(code)};
+        case CURLE_SSL_CLIENTCERT:
+            // The server asked for a certificate this side did not present:
+            // nothing was verified here, but it recurs all the same.
+            return {HttpErrorKind::TlsCertificateError,
+                    std::string("TLS client certificate refused: ") + curl_easy_strerror(code)};
+        case CURLE_UNSUPPORTED_PROTOCOL:
+        case CURLE_URL_MALFORMAT:
+        case CURLE_NOT_BUILT_IN:
+        case CURLE_FAILED_INIT:
+        case CURLE_OUT_OF_MEMORY:
+        case CURLE_BAD_FUNCTION_ARGUMENT:
+        case CURLE_UNKNOWN_OPTION:
+        case CURLE_SETOPT_OPTION_SYNTAX:
+        case CURLE_SSL_ENGINE_NOTFOUND:
+        case CURLE_SSL_ENGINE_SETFAILED:
+        case CURLE_SSL_ENGINE_INITFAILED:
+        case CURLE_SSL_CIPHER:  // a cipher list this build cannot use
+            return {HttpErrorKind::LocalFailure, curl_easy_strerror(code)};
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+        case CURLE_GOT_NOTHING:
+        case CURLE_PARTIAL_FILE:
+        case CURLE_HTTP2:
+        case CURLE_HTTP2_STREAM:
         default:
-            throw HttpError(HttpErrorKind::Other, curl_easy_strerror(code));
+            // Unlisted codes stay retryable, as everything here once was: a
+            // wasted retry is bounded by the caller's policy, while a
+            // transient failure misread as permanent fails a whole turn.
+            return {HttpErrorKind::TransferFailed, curl_easy_strerror(code)};
     }
 }
+
+namespace {
 
 // Configures `handle` for one POST transfer, performs it, and returns the
 // response. The caller owns the handle's lifetime; everything set here is
@@ -352,7 +407,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         // screening the response side applies to Set-Cookie/session ids.
         if (header.name.find_first_of("\r\n") != std::string::npos ||
             header.value.find_first_of("\r\n") != std::string::npos) {
-            throw HttpError(HttpErrorKind::Other,
+            throw HttpError(HttpErrorKind::LocalFailure,
                             "request header '" + header.name + "' contains CR or LF");
         }
         // curl_slist_append returns NULL on allocation failure; assigning it
@@ -361,7 +416,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
         auto* appended = curl_slist_append(headers_guard.list,
                                            (header.name + ": " + header.value).c_str());
         if (appended == nullptr) {
-            throw HttpError(HttpErrorKind::Other, "out of memory building request headers");
+            throw HttpError(HttpErrorKind::LocalFailure, "out of memory building request headers");
         }
         headers_guard.list = appended;
     }
@@ -373,7 +428,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     for (const auto& entry : request.pinned_resolves) {
         auto* appended = curl_slist_append(resolves_guard.list, entry.c_str());
         if (appended == nullptr) {
-            throw HttpError(HttpErrorKind::Other, "out of memory building resolve entries");
+            throw HttpError(HttpErrorKind::LocalFailure, "out of memory building resolve entries");
         }
         resolves_guard.list = appended;
     }
@@ -418,7 +473,7 @@ HttpResponse PerformRequest(const HttpRequest& request, Mode mode, const HttpHea
                             const HttpBodyChunkSink* on_chunk) {
     EnsureGlobalInit();
     CurlHandle curl;
-    if (!curl.handle) throw HttpError(HttpErrorKind::Other, "curl_easy_init failed");
+    if (!curl.handle) throw HttpError(HttpErrorKind::LocalFailure, "curl_easy_init failed");
     return ConfigureAndPerform(curl.handle, request, mode, on_headers, on_chunk);
 }
 
@@ -465,7 +520,7 @@ CURL* AsCurl(void* handle) { return static_cast<CURL*>(handle); }
 HttpSession::HttpSession() {
     EnsureGlobalInit();
     handle_ = curl_easy_init();
-    if (handle_ == nullptr) throw HttpError(HttpErrorKind::Other, "curl_easy_init failed");
+    if (handle_ == nullptr) throw HttpError(HttpErrorKind::LocalFailure, "curl_easy_init failed");
 }
 
 HttpSession::~HttpSession() {

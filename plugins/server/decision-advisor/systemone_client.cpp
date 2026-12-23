@@ -36,13 +36,16 @@ bool IsRetryableStatus(int status) {
 bool IsRetryableTransport(net::HttpErrorKind kind) {
     switch (kind) {
         case net::HttpErrorKind::ConnectFailed:
+        case net::HttpErrorKind::TlsHandshakeFailed:
         case net::HttpErrorKind::Timeout:
-        case net::HttpErrorKind::Other:
+        case net::HttpErrorKind::TransferFailed:
             return true;
         case net::HttpErrorKind::Cancelled:
             return false;  // a cancel is terminal everywhere: abstain
-        case net::HttpErrorKind::TlsError:
+        case net::HttpErrorKind::TlsCertificateError:
             return false;  // a bad certificate recurs on every attempt
+        case net::HttpErrorKind::LocalFailure:
+            return false;  // so does a request this side refuses to send
     }
     return false;
 }

@@ -80,8 +80,33 @@ TEST_CASE("ClassifyErrorEventData: non-JSON data falls back to ServerError with 
     CHECK(std::string(error.what()) == "something went wrong");
 }
 
-TEST_CASE("ClassifyTransportFailure: always Transport", "[anthropic_error]") {
-    const net::HttpError http_error(net::HttpErrorKind::ConnectFailed, "connection refused");
-    const auto error = ClassifyTransportFailure(http_error);
-    CHECK(error.category() == llm::LlmErrorCategory::Transport);
+TEST_CASE("ClassifyTransportFailure: a transient kind maps to retryable Transport",
+          "[anthropic_error]") {
+    for (const auto kind : {net::HttpErrorKind::ConnectFailed, net::HttpErrorKind::TlsHandshakeFailed,
+                            net::HttpErrorKind::Timeout, net::HttpErrorKind::TransferFailed}) {
+        const auto error = ClassifyTransportFailure(net::HttpError(kind, "connection refused"));
+        CHECK(error.category() == llm::LlmErrorCategory::Transport);
+        CHECK(error.is_retryable());
+        CHECK(std::string(error.what()) == "connection refused");
+    }
+}
+
+TEST_CASE("ClassifyTransportFailure: a certificate or local failure is not retried, and says so",
+          "[anthropic_error]") {
+    const auto tls = ClassifyTransportFailure(net::HttpError(
+        net::HttpErrorKind::TlsCertificateError,
+        "TLS certificate verification failed: SSL peer certificate or SSH remote key was not OK"));
+    CHECK(tls.category() == llm::LlmErrorCategory::RequestError);
+    CHECK_FALSE(tls.is_retryable());
+    CHECK(std::string(tls.what()) ==
+          "TLS certificate verification failed: SSL peer certificate or SSH remote key was not OK "
+          "(not retried: it fails the same way on every attempt)");
+
+    const auto local = ClassifyTransportFailure(
+        net::HttpError(net::HttpErrorKind::LocalFailure, "response body exceeded 64 MiB; refusing to buffer it"));
+    CHECK(local.category() == llm::LlmErrorCategory::RequestError);
+    CHECK_FALSE(local.is_retryable());
+    CHECK(std::string(local.what()) ==
+          "response body exceeded 64 MiB; refusing to buffer it "
+          "(not retried: it fails the same way on every attempt)");
 }

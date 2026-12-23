@@ -22,9 +22,12 @@ llm::LlmError ClassifyHttpFailure(int status, const std::string& body,
 // must not be silently swallowed by the reassembler.
 llm::LlmError ClassifyErrorEventData(std::string_view data);
 
-// Every HttpErrorKind other than Cancelled maps to LlmErrorCategory::Transport.
-// Cancelled is deliberately never passed here -- AnthropicProvider intercepts
-// it before classification and returns a partial ChatResponse instead.
+// A transient HttpErrorKind (connect, TLS handshake, timeout, broken
+// transfer) maps to LlmErrorCategory::Transport, which the loop retries; one
+// that recurs on every attempt (TlsCertificateError, LocalFailure) maps to
+// RequestError, with a message saying it was not retried. Cancelled is
+// deliberately never passed here -- AnthropicProvider intercepts it before
+// classification and returns a partial ChatResponse instead.
 llm::LlmError ClassifyTransportFailure(const net::HttpError& error);
 
 }  // namespace minimal::provider_anthropic
