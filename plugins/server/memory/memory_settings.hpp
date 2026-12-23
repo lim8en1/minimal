@@ -15,11 +15,6 @@ struct MemorySettings {
     // A save that would exceed it fails.
     int budget_tokens = kDefaultBudgetTokens;
     int max_body_bytes = kDefaultMaxBodyBytes;
-    // memory_save and memory_forget are FileWrite by default, so they follow
-    // the operator's write-permission policy: a saved entry outlives the
-    // session and, at global scope, follows the user into every project.
-    // false makes them prompt-free.
-    bool writes_prompt = true;
 };
 
 MemorySettings ParseMemorySettings(const nlohmann::json& config);

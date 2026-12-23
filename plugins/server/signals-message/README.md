@@ -23,7 +23,7 @@ spawned, or any other live session.
   most recently active sessions are scanned before the pattern applies, and
   the result says so when older ones were left out (no pattern reaches them).
 
-Gated twice: the sender by `message_session`'s permission (default Ask), the
+Gated twice: the sender by `message_session`'s permission (default allow), the
 receiver by its `sessions` subscription -- which this plugin registers for every
 session (top-level, resumed, subagent) when it loads. `search_sessions` is
 read-only.
@@ -37,14 +37,16 @@ own list until you add it.
 | Key | Default |
 |---|---|
 | `default` | -- (each tool's own) |
-| `message_session` | `ask` |
+| `message_session` | `allow` |
 | `search_sessions` | `allow` |
 
-A message lands in another session's conversation, so sending one asks;
-listing who is there to message changes nothing, so it is allowed. No
-patterns. Set by the operator in `plugins.d/signals-message.json`
-`"permissions"`, or per preset (`plugins: - signals-message: allow`, or
-`tools: - message_session: allow`). Defaults:
+A message changes nothing but the recipient's conversation, arrives framed
+with its sender, and the recipient decides what to do with it, so sending one
+does not ask: a confirmation on every message is one nobody reads. Listing
+who is there to message changes nothing. No patterns; an operator who wants
+sends gated sets `message_session: ask`. Set by the operator in `plugins.d/signals-message.json`
+`"permissions"`, or per preset (`plugins: - signals-message: ask`, or
+`tools: - message_session: deny`). Defaults:
 [permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration
