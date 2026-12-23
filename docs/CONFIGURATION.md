@@ -764,7 +764,7 @@ one's normal work runs without a prompt:
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below), which is denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
-| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `jq -n …` (never with a file option: `--rawfile`, `--slurpfile`, `--argfile`, `-f`/`--from-file`, `-L`), `minimal --agent review-node …` (never with `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`) and `sleep …`; the read-only deny list applies; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
 
 Under `helper`, `build` and `general` the preset trusts the model inside the
 project: the deny list is a guard on the command line against obvious
@@ -799,11 +799,11 @@ These are command-line rules, not a sandbox. Not caught: git shows what the
 repository holds (`git show HEAD:.env` of a committed dotenv file), a program
 the repository's own git config makes git run (`core.fsmonitor`,
 `diff.external`, a textconv driver), in a project that is not a git
-repository `git diff a b` comparing two files in it, and review-lead's
-`jq -n` reading a file operand through `input`/`inputs` or printing the
-shell's environment (`$ENV`). Wrongly refused: a
+repository `git diff a b` comparing two files in it, and a symlink the
+repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
+`--prompt-file` follows. Wrongly refused: a
 `git diff` line whose stderr goes to ` /dev/null` after a space (write
-`2>/dev/null`), and a `jq` brief whose text has ` -f` or ` -L` in it.
+`2>/dev/null`).
 
 Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
 (`tools: [{spawn_subagent: ask}]`).
