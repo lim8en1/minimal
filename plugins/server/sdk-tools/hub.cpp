@@ -137,7 +137,11 @@ std::vector<ToolsetDecl> ParseToolsets(const json& request) {
                                  {"input_schema", tool.input_schema}});
             decl.tools.push_back(std::move(tool));
         }
-        decl.fingerprint = canonical.dump();  // nlohmann objects are key-sorted
+        // Order-independent: objects are key-sorted by nlohmann, and the tools
+        // are sorted by name, so the same tools declared in any order match.
+        std::sort(canonical.begin(), canonical.end(),
+                  [](const json& a, const json& b) { return a.at("name") < b.at("name"); });
+        decl.fingerprint = canonical.dump();
         out.push_back(std::move(decl));
     }
     return out;
@@ -169,12 +173,20 @@ void Hub::Start() {
 }
 
 void Hub::Shutdown() {
+    std::thread watcher;
     {
         std::lock_guard<std::mutex> lock(watch_mu_);
         stopping_ = true;
+        watcher = std::move(watcher_);  // whoever takes it joins it, exactly once
     }
     watch_cv_.notify_all();
-    if (watcher_.joinable() && watcher_.get_id() != std::this_thread::get_id()) watcher_.join();
+    if (watcher.joinable()) {
+        if (watcher.get_id() == std::this_thread::get_id()) {
+            watcher.detach();
+        } else {
+            watcher.join();
+        }
+    }
     std::vector<std::string> tokens;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -190,9 +202,24 @@ void Hub::WatchLoop() {
         watch_cv_.wait_for(lock, settings_.watch_interval, [this] { return stopping_; });
         if (stopping_) break;
         lock.unlock();
-        WatchOnce();
+        try {
+            WatchOnce();
+        } catch (const std::exception& e) {  // a sink or the registry threw: keep watching
+            logger_.warn("sdk-tools: watcher pass failed: {}", e.what());
+        } catch (...) {
+            logger_.warn("sdk-tools: watcher pass failed");
+        }
         lock.lock();
     }
+}
+
+std::vector<std::string> Hub::ClosedConnections() const {
+    std::vector<std::string> closed;
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto& [token, connection] : connections_) {
+        if (!connection.sink || connection.sink->Closed()) closed.push_back(token);
+    }
+    return closed;
 }
 
 void Hub::WatchOnce() {
@@ -268,17 +295,19 @@ bool Hub::IsServed(const std::string& toolset) const {
 
 std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
     if (!sink) throw PluginRefusal("serve needs a subscription");
-    if (!request.is_object() || request.value("protocol", 0) != kProtocolVersion) {
-        throw PluginRefusal("unsupported sdk-tools protocol (this server speaks " +
-                            std::to_string(kProtocolVersion) + ")");
+    if (!request.is_object() || !request.contains("protocol") ||
+        !request.at("protocol").is_number_integer() ||
+        request.at("protocol").get<std::int64_t>() != kProtocolVersion) {
+        throw PluginRefusal("unsupported sdk-tools protocol: \"protocol\" must be " +
+                            std::to_string(kProtocolVersion) + ", the version this server speaks");
     }
     auto decls = ParseToolsets(request);
     // A client restarting with changed tools would otherwise be refused until
-    // the watcher noticed its previous connection is gone.
-    WatchOnce();
+    // the watcher noticed its previous connection is gone. Only the cheap
+    // Closed() check: no pushes to other clients on this client's thread.
+    for (const auto& gone : ClosedConnections()) Drop(gone, "the SDK client disconnected");
 
     const std::string token = NewToken();
-    std::vector<std::string> first_served;
     {
         std::lock_guard<std::mutex> lock(mu_);
         for (const auto& decl : decls) {
@@ -289,28 +318,47 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
                                     "SDK client");
             }
         }
+        // Registered (so a bind with the token works) but serving nothing yet:
+        // no call can be routed here before the client has its token.
         Connection connection;
         connection.token = token;
         connection.sink = sink;
         connection.last_push = Clock::now();
+        connections_.emplace(token, std::move(connection));
+    }
+    const json ready{{"type", "ready"}, {"token", token}, {"protocol", kProtocolVersion}};
+    if (!sink->Push(ready.dump())) {
+        Drop(token, "the SDK client disconnected");
+        return token;
+    }
+
+    std::vector<std::string> first_served;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto self = connections_.find(token);
+        if (self == connections_.end()) return token;  // dropped meanwhile
         for (auto& decl : decls) {
-            connection.toolsets.push_back(decl.name);
             auto& served = served_[decl.name];
+            // Re-checked: another client may have served the name, with
+            // different tools, between the check above and here.
+            if (!served.tokens.empty() && served.decl.fingerprint != decl.fingerprint) {
+                logger_.warn("sdk-tools: toolset '{}' was served with different tools first; "
+                             "this client does not serve it", decl.name);
+                continue;
+            }
+            self->second.toolsets.push_back(decl.name);
             if (served.tokens.empty()) {
                 first_served.push_back(decl.name);
                 served.decl = std::move(decl);
             }
             served.tokens.push_back(token);
         }
-        connections_.emplace(token, std::move(connection));
     }
     for (const auto& name : first_served) {
         Sync(name);
         Remember(name);
     }
     bound_cv_.notify_all();
-    const json ready{{"type", "ready"}, {"token", token}, {"protocol", kProtocolVersion}};
-    if (!sink->Push(ready.dump())) Drop(token, "the SDK client disconnected");
     return token;
 }
 
@@ -340,7 +388,10 @@ void Hub::Result(const json& request) {
         const json& content = request.contains("content") ? request.at("content") : json("");
         pending.result.content_text =
             content.is_string() ? content.get<std::string>() : content.dump();
-        pending.result.is_error = request.value("is_error", false);
+        if (request.contains("is_error") && !request.at("is_error").is_boolean()) {
+            throw PluginRefusal("\"is_error\" must be a boolean");
+        }
+        pending.result.is_error = request.contains("is_error") && request.at("is_error").get<bool>();
         if (request.contains("display") && request.at("display").is_object()) {
             pending.result.display = request.at("display");
         }
@@ -440,29 +491,34 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
     pending->wake = wake;
     std::string call_id;
     std::shared_ptr<plugins::PluginSubscriptionSink> sink;
-    {
-        std::unique_lock<std::mutex> lock(mu_);
-        const auto bind_deadline = start + settings_.bind_wait;
-        std::optional<std::string> route = RouteLocked(toolset, ctx.session_id);
-        while (!route && Clock::now() < bind_deadline && !cancelled()) {
-            bound_cv_.wait_until(lock, std::min(bind_deadline, Clock::now() + kWaitSlice));
-            route = RouteLocked(toolset, ctx.session_id);
-        }
-        if (!route) {
+    const auto bind_deadline = start + settings_.bind_wait;
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mu_);
             if (served_.count(toolset) == 0) {
                 return Error("no SDK client is serving toolset '" + toolset + "'");
             }
-            return Error("toolset '" + toolset +
-                         "' is served by several SDK clients, and none of them bound session " +
-                         ctx.session_id);
+            if (const auto route = RouteLocked(toolset, ctx.session_id)) {
+                auto& connection = connections_.at(*route);
+                call_id = "c" + std::to_string(++next_call_);
+                pending->token = *route;
+                calls_[call_id] = pending;
+                connection.calls.insert(call_id);
+                connection.last_push = Clock::now();
+                sink = connection.sink;
+                break;
+            }
+            // Several clients serve it and none bound this session (or an
+            // ancestor): wait a little for the bind to land.
+            const auto now = Clock::now();
+            if (now >= bind_deadline) {
+                return Error("toolset '" + toolset +
+                             "' is served by several SDK clients, and none of them bound "
+                             "session " + ctx.session_id);
+            }
+            bound_cv_.wait_until(lock, std::min(bind_deadline, now + kWaitSlice));
         }
-        auto& connection = connections_.at(*route);
-        call_id = "c" + std::to_string(++next_call_);
-        pending->token = *route;
-        calls_[call_id] = pending;
-        connection.calls.insert(call_id);
-        connection.last_push = Clock::now();
-        sink = connection.sink;
+        if (cancelled()) return Error("the call was cancelled");  // never under mu_
     }
 
     const json call{{"type", "call"},        {"call_id", call_id},
@@ -476,7 +532,8 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
         return Error("the SDK client serving toolset '" + toolset + "' disconnected");
     }
 
-    const auto deadline = start + settings_.call_timeout;
+    // The client's whole budget, from the moment it has the call.
+    const auto deadline = Clock::now() + settings_.call_timeout;
     bool was_cancelled = false;
     bool timed_out = false;
     {
@@ -550,6 +607,7 @@ void Hub::Drop(const std::string& token, const std::string& why) {
         connections_.erase(it);
     }
     for (const auto& token_ptr : wake) token_ptr->Notify();
+    bound_cv_.notify_all();  // calls waiting to route re-check (fail fast if now unserved)
     for (const auto& name : orphaned) Sync(name);
     if (sink) sink->End();
     logger_.info("sdk-tools: client dropped ({})", why);
