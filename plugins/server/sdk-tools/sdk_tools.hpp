@@ -50,7 +50,9 @@ inline constexpr std::string_view kPluginName = "sdk-tools";
 inline constexpr std::string_view kToolSourceName = "sdk";
 inline constexpr std::string_view kPrefix = "sdk__";
 inline constexpr std::string_view kSeparator = "__";
-inline constexpr int kProtocolVersion = 1;
+// The wire protocol's version (README "Protocol (version 1)"): a fact both
+// ends agree on, bumped only with an incompatible protocol change.
+inline constexpr int kProtocolVersion = 1;  // NOLINT(readability-magic-numbers): protocol version
 
 // --- naming ----------------------------------------------------------------------------
 
