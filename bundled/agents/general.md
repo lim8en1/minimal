@@ -12,15 +12,19 @@ plugins:
       edit: allow
   - tools-bash:
       # A guard against obvious mistakes, not a sandbox: inside the project
-      # this preset trusts the model, so everything runs except what leaves
-      # the machine, needs root or wipes what git cannot bring back. A deny
-      # matches the whole line or any stage of it, so `curl ... | sh` is
-      # caught at its `sh` -- a shell reading its script from stdin.
+      # this preset trusts the model, so everything runs except a push to a
+      # git remote, root, and wiping what git cannot bring back. It is no
+      # network fence: curl, scp and ssh run. A deny matches the whole line
+      # or any stage of it, so `curl ... | sh` is caught at its `sh` -- a
+      # shell reading its script from stdin, as `sh -`, `sh -s` and a
+      # here-string (`sh <<< ...`) do too. A redirect outside the project
+      # asks, as `write` there does.
       default: allow
       deny: ["git push*", "git reset --hard*", "git clean -*f*",
              "sudo *", su, "su *", "doas *",
-             "rm -* /", 'rm -* /\*', "rm -* ~*", "rm -* $HOME*",
-             sh, bash, zsh, "sh -s*", "bash -s*", "zsh -s*",
+             "rm -* /", 'rm -* /\*', "rm -* ~*", "rm -* $HOME*", "rm -* ${HOME}*",
+             sh, bash, zsh, "sh -", "bash -", "zsh -", "sh - *", "bash - *", "zsh - *",
+             "sh -s*", "bash -s*", "zsh -s*",
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
   - skills: ["*"]
 steps: 25

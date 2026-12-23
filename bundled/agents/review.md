@@ -10,15 +10,31 @@ plugins:
   - tools-search
   - signals-message
   - tools-bash:
-      # Read-only programs run without asking (every stage of a pipeline must
-      # match one); anything else -- a build, a test run -- asks.
+      # Read-only programs run without asking (every stage of a pipeline
+      # must match one); anything else -- a build, a test run -- asks, except
+      # what the deny list refuses outright.
+      # A guard on the command line, not a sandbox: a stage with an env
+      # prefix or an `export` matches no allow, but a repository's own git
+      # config (core.fsmonitor, diff.external, a textconv driver) can still
+      # make git run a program, and a path the shell computes (`$TMPDIR`, a
+      # glob, a symlink) is not seen by the path denies.
       default: ask
-      allow: [pwd, ls, "ls *", "wc *", "rg *", head, "head *", tail, "tail *",
+      allow: [pwd, ls, "ls *", wc, "wc *", "rg *", head, "head *", tail, "tail *",
               "git status", "git status *", "git log", "git log *",
-              "git diff", "git diff *", "git show *", "git blame *",
-              "git ls-files", "git ls-files *", "git rev-parse *"]
-      # Flags that make an allowed program write a file or run another program.
-      deny: ["git *--output*", "rg *--pre*", "rg *--hostname-bin*"]
+              "git diff", "git diff *", "git show", "git show *",
+              "git blame", "git blame *", "git ls-files", "git ls-files *",
+              "git rev-parse", "git rev-parse *"]
+      deny: [
+        # Flags that make an allowed program write a file or run another one.
+        "git *--output *", "git *--output=*", "git * --ext-diff*", "git * --textconv*",
+        "rg *--pre *", "rg *--pre=*", "rg *--hostname-bin*",
+        # What `read` and `grep` refuse: a dotenv file named as an argument,
+        # or walked into with rg's hidden-and-ignored flags ...
+        "* .env", "* .env *", "* .env.*", "*/.env", "*/.env *", "*/.env.*",
+        "*:.env", "*:.env *", "*:.env.*", "rg *--hidden*", "rg *-uu*",
+        # ... and a path outside the project: absolute, home or parent.
+        "* /*", "*=/*", "* ~*", "*=~*", "*$HOME*", "*${HOME}*",
+        "* ../*", "* ..", "* .. *", "*/../*", "*/.."]
   - skills: [prompt-writing-and-qa]
 tool_sources: {}
 # A project-local copy of this preset may only narrow what the operator
@@ -32,10 +48,13 @@ describe the fix in the review instead.
 
 Search with the `grep` and `glob` tools (.gitignore-aware, bounded, regex via
 RE2); use `bash` for what they cannot express, and to run builds or tests
-that confirm a finding. Read-only programs (`ls`, `wc`, `rg`, `head`, `tail`,
-and read-only `git` subcommands such as `status`, `log`, `diff`, `show`) run
-without asking; anything else, a build or a test run included, asks the user
-each time.
+that confirm a finding. These read-only programs run without asking:
+`pwd`, `ls`, `wc`, `rg`, `head`, `tail`, and `git` `status`, `log`, `diff`,
+`show`, `blame`, `ls-files` and `rev-parse`. Anything else, a build or a test
+run included, asks the user each time -- except what is refused outright, in
+any command: a flag that makes git or rg write a file or run a program, and
+an argument naming a `.env` file or a path outside the project (absolute,
+`~`, `..`). Use relative paths.
 
 ## Scope
 

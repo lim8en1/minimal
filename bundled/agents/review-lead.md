@@ -14,16 +14,33 @@ plugins:
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
   - tools-bash:
-      # Read-only programs, plus launching review-node runs -- nothing else.
-      # Every stage of a pipeline must match an allow.
+      # Read-only programs, plus launching review-node runs -- nothing
+      # else. Every stage of a pipeline must match an allow.
+      # A guard on the command line, not a sandbox: a stage with an env
+      # prefix or an `export` matches no allow, but a repository's own git
+      # config (core.fsmonitor, diff.external, a textconv driver) can still
+      # make git run a program, and a path the shell computes (`$TMPDIR`, a
+      # glob, a symlink) is not seen by the path denies.
       default: deny
-      allow: [pwd, ls, "ls *", "wc *", "rg *", head, "head *", tail, "tail *",
+      allow: [pwd, ls, "ls *", wc, "wc *", "rg *", head, "head *", tail, "tail *",
               "git status", "git status *", "git log", "git log *",
-              "git diff", "git diff *", "git show *", "git blame *",
-              "git ls-files", "git ls-files *", "git rev-parse *",
+              "git diff", "git diff *", "git show", "git show *",
+              "git blame", "git blame *", "git ls-files", "git ls-files *",
+              "git rev-parse", "git rev-parse *",
               "jq -n *", "minimal --agent review-node *", "sleep *"]
-      deny: ["git *--output*", "rg *--pre*", "rg *--hostname-bin*",
-             "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*"]
+      deny: [
+        # Flags that make an allowed program write a file or run another one.
+        "git *--output *", "git *--output=*", "git * --ext-diff*", "git * --textconv*",
+        "rg *--pre *", "rg *--pre=*", "rg *--hostname-bin*",
+        # What `read` and `grep` refuse: a dotenv file named as an argument,
+        # or walked into with rg's hidden-and-ignored flags ...
+        "* .env", "* .env *", "* .env.*", "*/.env", "*/.env *", "*/.env.*",
+        "*:.env", "*:.env *", "*:.env.*", "rg *--hidden*", "rg *-uu*",
+        # ... and a path outside the project: absolute, home or parent.
+        "* /*", "*=/*", "* ~*", "*=~*", "*$HOME*", "*${HOME}*",
+        "* ../*", "* ..", "* .. *", "*/../*", "*/..",
+        # A launch is of review-node, headless, on a fresh server.
+        "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*"]
 tool_sources: {}
 # A project-local copy of this preset may only narrow what the operator
 # allows, so there the review-file carve-out and the launches ask instead.
@@ -67,7 +84,11 @@ write is the review itself.
    the `intent` says what the change is for and what to judge it against --
    code it names to judge against goes in `paths` too, or the unit will not
    read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
-   "prompt quality".
+   "prompt quality". `bash` refuses a command that names a `.env` file or a
+   path outside the project (absolute, `~`, `..`), the brief's text
+   included: keep `paths` repo-relative, and in the `intent` name such a
+   file in words ("the dotenv files", "the system cron directory") rather
+   than spelling its path.
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
    they gave) to every launch; otherwise pass none. Launch the first 4 units,
