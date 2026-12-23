@@ -1,0 +1,165 @@
+// The permission model for sdk__ tools.
+//
+// Operator slice (plugins.d/sdk-tools.json "permissions"):
+//   {"default": mode, "toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
+// Preset slice (a preset's `plugins: - sdk-tools: {...}` entry):
+//   {"toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
+// Each side answers on its own -- the operator's most specific rule (tool,
+// then toolset, then default), and the preset's (tool, then toolset) when it
+// has one. The preset's answer wins when the preset is trusted; an untrusted
+// (project-local) preset's answer applies only where it is STRICTER than the
+// operator's whole answer, so it can never widen what the operator decided,
+// whichever key either side named. Defaults: permission.hpp.
+
+#include <initializer_list>
+#include <optional>
+#include <stdexcept>
+#include <unordered_map>
+
+#include "permission.hpp"
+#include "sdk_tools.hpp"
+
+namespace minimal::sdk_tools {
+
+namespace {
+
+using tools::PermissionMode;
+using ModeMap = std::unordered_map<std::string, PermissionMode>;
+
+PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) {
+    if (value.is_string()) {
+        if (auto mode = tools::mode_from_name(value.get<std::string>())) return *mode;
+    }
+    throw std::runtime_error(where + " must be \"allow\", \"ask\" or \"deny\"");
+}
+
+void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::string_view> known,
+                      const std::string& where) {
+    if (slice.is_null()) return;
+    if (!slice.is_object()) throw std::runtime_error(where + " must be an object");
+    for (const auto& [key, value] : slice.items()) {
+        (void)value;
+        if (key.rfind("//", 0) == 0) continue;
+        if (std::find(known.begin(), known.end(), key) == known.end()) {
+            throw std::runtime_error(where + ": unknown key '" + key + "'");
+        }
+    }
+}
+
+ModeMap ParseModeMap(const nlohmann::json& slice, const char* key, const std::string& where) {
+    ModeMap out;
+    if (!slice.is_object() || !slice.contains(key)) return out;
+    const auto& value = slice.at(key);
+    if (!value.is_object()) throw std::runtime_error(where + " must be a map of {name: mode}");
+    for (const auto& [name, mode] : value.items()) {
+        out[name] = ParseMode(mode, where + " '" + name + "'");
+    }
+    return out;
+}
+
+struct Policy {
+    PermissionMode default_mode = kDefaultToolsetMode;
+    ModeMap operator_toolsets;
+    ModeMap operator_tools;
+    ModeMap preset_toolsets;  // verbatim: folded with the operator's answer at resolve
+    ModeMap preset_tools;
+    bool preset_trusted = true;
+};
+
+const PermissionMode* Find(const ModeMap& rules, const std::string& key) {
+    const auto it = rules.find(key);
+    return it == rules.end() ? nullptr : &it->second;
+}
+
+class SdkPermissionModel final : public tools::PermissionModel {
+public:
+    bool Claims(std::string_view permission_key) const override {
+        return !ToolsetOf(permission_key).empty();
+    }
+
+    tools::PermissionLayer BuildLayer(const nlohmann::json& operator_slice,
+                                      const nlohmann::json& preset_slice,
+                                      bool preset_trusted) const override {
+        RequireKnownKeys(operator_slice, {"default", "toolsets", "tools"},
+                         "plugins.d/sdk-tools.json: permissions");
+        RequireKnownKeys(preset_slice, {"toolsets", "tools"}, "plugins: sdk-tools");
+        Policy policy;
+        if (operator_slice.is_object() && operator_slice.contains("default")) {
+            policy.default_mode = ParseMode(operator_slice.at("default"), "sdk-tools default");
+        }
+        policy.operator_toolsets = ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets");
+        policy.operator_tools = ParseModeMap(operator_slice, "tools", "sdk-tools tools");
+        policy.preset_toolsets = ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets");
+        policy.preset_tools = ParseModeMap(preset_slice, "tools", "sdk-tools tools");
+        policy.preset_trusted = preset_trusted;
+        return std::make_shared<const Policy>(std::move(policy));
+    }
+
+    tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
+        static const Policy kDefault;
+        const auto& policy =
+            query.layer != nullptr ? *static_cast<const Policy*>(query.layer) : kDefault;
+        const std::string key(query.permission_key);
+        const std::string toolset = ToolsetOf(key);
+
+        // The operator's whole answer.
+        tools::PermissionAnswer answer{policy.default_mode,
+                                       tools::rule_text("sdk-tools default", key,
+                                                        policy.default_mode)};
+        if (const auto* mode = Find(policy.operator_tools, key)) {
+            answer = {*mode, tools::rule_text("plugins.d/sdk-tools.json", key, *mode)};
+        } else if (const auto* set_mode = Find(policy.operator_toolsets, toolset)) {
+            answer = {*set_mode,
+                      tools::rule_text("plugins.d/sdk-tools.json toolset", toolset, *set_mode)};
+        }
+        // The preset's answer, when it speaks.
+        std::optional<tools::PermissionAnswer> preset;
+        if (const auto* mode = Find(policy.preset_tools, key)) {
+            preset = tools::PermissionAnswer{*mode, tools::rule_text("preset", key, *mode)};
+        } else if (const auto* set_mode = Find(policy.preset_toolsets, toolset)) {
+            preset = tools::PermissionAnswer{
+                *set_mode, tools::rule_text("preset sdk-tools toolset", toolset, *set_mode)};
+        }
+        // Deny < Ask < Allow: an untrusted preset only ever narrows.
+        if (preset && (policy.preset_trusted || preset->mode < answer.mode)) {
+            if (!policy.preset_trusted) preset->why = "project preset: " + preset->why;
+            return *preset;
+        }
+        return answer;
+    }
+
+    std::string Describe(const void* layer) const override {
+        if (layer == nullptr) return {};
+        const auto& policy = *static_cast<const Policy*>(layer);
+        std::string out = "default=" + std::string(tools::mode_name(policy.default_mode));
+        const auto list = [&out](const ModeMap& rules, std::string_view prefix) {
+            for (const auto& [name, mode] : rules) {
+                out += " " + std::string(prefix) + name + "=" + std::string(tools::mode_name(mode));
+            }
+        };
+        list(policy.operator_toolsets, "");
+        list(policy.operator_tools, "");
+        list(policy.preset_toolsets, policy.preset_trusted ? "preset:" : "project-preset:");
+        list(policy.preset_tools, policy.preset_trusted ? "preset:" : "project-preset:");
+        return out;
+    }
+
+    nlohmann::json DescribeSlice() const override {
+        return nlohmann::json{
+            {"path", "permissions"},
+            {"type", "json"},
+            {"default", {{"default", std::string(tools::mode_name(kDefaultToolsetMode))}}},
+            {"doc", "SDK tools: \"default\" for a toolset no rule names, \"toolsets\": "
+                    "{<toolset>: mode}, \"tools\": {sdk__<toolset>__<tool>: mode}. A preset's "
+                    "`plugins:` entry sets \"toolsets\" and \"tools\"."},
+            {"apply", "restart"}};
+    }
+};
+
+}  // namespace
+
+std::shared_ptr<const tools::PermissionModel> MakePermissionModel() {
+    return std::make_shared<const SdkPermissionModel>();
+}
+
+}  // namespace minimal::sdk_tools
