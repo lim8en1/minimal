@@ -28,9 +28,10 @@ receiver by its `sessions` subscription -- which this plugin registers for every
 session (top-level, resumed, subagent) when it loads. `search_sessions` is
 read-only.
 
-A preset gets both tools by listing `"signals-message"` in its `plugins`; the
-bundled presets do. A preset seeded into your config dir before that keeps its
-own list until you add it.
+A preset gets both tools by listing `"signals-message"` in its `plugins`; of
+the bundled presets, helper, build, plan and review do, and general through
+its `tools: ["*"]` (explore, review-node and review-lead do not). A preset
+seeded into your config dir before that keeps its own list until you add it.
 
 ## Permissions
 

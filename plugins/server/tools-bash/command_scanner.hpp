@@ -60,7 +60,8 @@ struct ScanResult {
     // One entry per `command` node the tree contains (top level and nested:
     // subshells, substitutions, do-groups), in tree order -- the text of the
     // whole simple command without its redirects, `time`/`coproc` in the
-    // command slot demoted to what follows them. This is what per-stage
+    // command slot demoted to what follows them -- plus one per statement
+    // that sets shell variables (below), as written. This is what per-stage
     // pattern matching runs over: "git *" should match the stage `git status`
     // of `git status | wc -l`, not the whole line.
     //
@@ -74,7 +75,8 @@ struct ScanResult {
     // allow written for `git diff *` must not vouch for it. Allowing such a
     // stage takes a pattern that spells the assignment. The statements that
     // change the shell's own variables -- `export X=y`, `X=y`, `unset X` --
-    // are stages too, so the allow conjunction has to cover them as well.
+    // are stages too, so the allow conjunction has to cover them as well;
+    // the arithmetic counter of `for ((i=0; ...))` is not one.
     std::vector<std::string> stages;
     // The stages that had an env prefix, without it (`FOO=1 sudo x` ->
     // `sudo x`): for ask/deny matching ONLY, so a deny anchored at the

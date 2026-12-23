@@ -94,8 +94,8 @@ struct ProbeTool {
 };
 
 // The tools and probes the old engine was asked about (the snapshot
-// generator's, verbatim), plus memory_forget: its verdicts in the snapshot
-// are memory_save's, the category the two shared.
+// generator's, verbatim), plus memory_forget, which the generator never
+// probed: its expected verdicts are memory_save's (see the test below).
 constexpr ProbeTool kTools[] = {
     {"read", true},      {"write", true},          {"edit", true},
     {"grep", true},      {"glob", true},           {"bash"},
@@ -160,7 +160,14 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
     CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
 
-    const nlohmann::json expected = ReadJson(kData / "verdicts.json");
+    nlohmann::json expected = ReadJson(kData / "verdicts.json");
+    // memory_forget was not probed when the snapshot was recorded; in the
+    // old engine it had memory_save's category in every config, so its old
+    // verdict is memory_save's. Derived here rather than written into the
+    // recorded file, which holds only what the old engine answered.
+    for (auto& [preset, probes] : expected.items()) {
+        if (probes.contains("memory_save {}")) probes["memory_forget {}"] = probes["memory_save {}"];
+    }
     const nlohmann::json operator_slices = OperatorSlices(config.path());
     std::vector<std::string> unexpected;
     for (const auto& entry : std::filesystem::directory_iterator(config.path() / "agents")) {

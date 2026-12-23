@@ -304,9 +304,11 @@ public:
             } else if (type == "variable_assignment" || type == "variable_assignments") {
                 // A command's own env prefix is part of that command's stage;
                 // a declaration's assignments are part of the declaration.
+                // The counter of `for ((i=0; ...))` is arithmetic, not a
+                // statement.
                 const std::string_view parent = ts_node_type(ts_node_parent(node));
                 if (parent != "command" && parent != "declaration_command" &&
-                    parent != "variable_assignments") {
+                    parent != "variable_assignments" && !InArithmeticForHeader(node)) {
                     RecordStateStage(node);
                 }
             }
@@ -424,6 +426,16 @@ private:
         bool prefix;  // a leading variable_assignment
     };
 
+    // Inside the `((...))` header of a C-style for, not its body.
+    static bool InArithmeticForHeader(TSNode node) {
+        for (TSNode up = ts_node_parent(node); !ts_node_is_null(up); up = ts_node_parent(up)) {
+            const std::string_view type = ts_node_type(up);
+            if (type == "c_style_for_statement") return true;
+            if (type == "do_group" || type == "compound_statement") return false;
+        }
+        return false;
+    }
+
     static bool IsRedirect(std::string_view type) {
         return type == "file_redirect" || type == "herestring_redirect" ||
                type == "heredoc_redirect";
@@ -432,9 +444,22 @@ private:
     // The grammar lets a file redirect's destination run on over several
     // words (`> /dev/null -rf /`), but the shell takes one: the rest are the
     // command's arguments, and a rule has to see them. A closing `>&-` takes
-    // no destination, so every word after it is the command's.
+    // no destination, so every word after it is the command's. A heredoc
+    // takes the words after its start the same way (`head <<EOF -n 5`).
     void AppendStrayWords(TSNode redirect, std::vector<Piece>& pieces) const {
-        if (std::string_view(ts_node_type(redirect)) != "file_redirect") return;
+        const std::string_view kind = ts_node_type(redirect);
+        if (kind == "heredoc_redirect") {
+            bool raw = false;
+            const std::uint32_t all = ts_node_child_count(redirect);
+            for (std::uint32_t i = 0; i < all; ++i) {
+                const char* field = ts_node_field_name_for_child(redirect, i);
+                if (field == nullptr || std::string_view(field) != "argument") continue;
+                pieces.push_back({ts_node_child(redirect, i), raw, false});
+                raw = true;
+            }
+            return;
+        }
+        if (kind != "file_redirect") return;
         bool skip_destination = true;
         const std::uint32_t all = ts_node_child_count(redirect);
         for (std::uint32_t i = 0; i < all; ++i) {
@@ -480,6 +505,8 @@ private:
             }
             if (type == "redirected_statement") {
                 last = ts_node_child_by_field_name(last, "body", 4);
+            } else if (type == "negated_command") {
+                last = ts_node_named_child(last, 0);  // `! ls > /dev/null -la`
             } else if (type == "pipeline" || type == "list") {
                 last = ts_node_named_child(last, ts_node_named_child_count(last) - 1);
             } else {

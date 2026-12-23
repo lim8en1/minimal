@@ -8,12 +8,12 @@
 // router, the subscriptions, and the injection machinery; this plugin only
 // DELIVERS, through the service it Finds lazily at execute time.
 //
-// Its default is Ask (permission.hpp), and that is deliberate: the tool reaches
-// no filesystem and no process, but its content lands in another session's
-// context unbidden, and the receiving side's subscription (every session's
-// while this plugin is enabled -- it registers the default) is an opt-in to
-// receive, not to whatever any sender may push. "Inject into another agent's
-// context" is a write, just not to a file.
+// Its default is allow (permission.hpp): the tool reaches no filesystem and no
+// process, and its content lands in another session's context only framed
+// with its sender, for the recipient to weigh. The receiving side's
+// subscription (every session's while this plugin is enabled -- it registers
+// the default) is the gate on that end. An operator who treats "inject into
+// another agent's context" as a write sets `message_session: ask`.
 //
 // DEGRADE: a host without the service (null registry or Find miss) answers
 // with a clear error result -- a runtime condition, not a crash.
