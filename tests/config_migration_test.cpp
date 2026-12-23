@@ -92,12 +92,13 @@ struct ProbeTool {
 };
 
 // The tools and probes the old engine was asked about (the snapshot
-// generator's, verbatim).
+// generator's, verbatim), plus memory_forget: its verdicts in the snapshot
+// are memory_save's, the category the two shared.
 constexpr ProbeTool kTools[] = {
     {"read", true},      {"write", true},          {"edit", true},
     {"grep", true},      {"glob", true},           {"bash"},
     {"python_exec"},     {"python_interrupt"},     {"memory_read"},
-    {"memory_save"},     {"checklist"},            {"ask_user"},
+    {"memory_save"},     {"memory_forget"},        {"checklist"},     {"ask_user"},
     {"submit_result"},   {"report_failure"},       {"message_session"},
     {"web_fetch", false, true}, {"web_search", false, true}, {"spawn_subagent"},
 };
@@ -344,6 +345,77 @@ TEST_CASE("an empty permissions.json still keeps learned skills denied", "[confi
     const auto report = startup::MigrateConfig(config.path(), models, false);
     CHECK(report.errors.empty());
     CHECK(OperatorSlices(config.path())["skills"] == nlohmann::json{{"@learned", "deny"}});
+}
+
+namespace {
+
+// What plugins.d alone answers for `tool` after a migration.
+tools::PermissionMode OperatorMode(const tools::PermissionModelRegistry& models,
+                                   const std::filesystem::path& config, const std::string& tool) {
+    const auto policy = models.BuildPolicy(OperatorSlices(config), nlohmann::json::object(), true);
+    return policy.mode_for(tool, tools::PatternSubjects{}, false);
+}
+
+}  // namespace
+
+TEST_CASE("memory's removed writes_prompt keeps its old answer and leaves the file",
+          "[config_migration]") {
+    // `writes_prompt: false` made memory_save and memory_forget free; the
+    // frozen table only knows the default (a file write), so a
+    // `file_write: ask` config turned prompt-free saves into prompts. And the
+    // plugin now refuses a file that still sets the key.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto memory_json = [](const testing::TempDir& config) {
+        return ReadJson(config.path() / "plugins.d" / "memory.json");
+    };
+    using tools::PermissionMode;
+
+    SECTION("false, with permissions.json: they stay allowed") {
+        testing::TempDir config;
+        CopyTree(kData / "old", config.path());
+        WriteFile(config.path() / "plugins.d" / "memory.json",
+                  R"({"budget_tokens": 3000, "writes_prompt": false})");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        CHECK(AnyContains(report.notes, "dropped the removed writes_prompt (false)"));
+        const auto doc = memory_json(config);
+        CHECK_FALSE(doc.contains("writes_prompt"));
+        CHECK(doc.at("budget_tokens") == 3000);
+        CHECK_FALSE(doc.contains("permissions"));
+        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::AlwaysAllow);
+        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::AlwaysAllow);
+    }
+    SECTION("true, with permissions.json: file_write's ask is kept") {
+        testing::TempDir config;
+        CopyTree(kData / "old", config.path());
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": true})");
+        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        CHECK_FALSE(memory_json(config).contains("writes_prompt"));
+        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::Ask);
+        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::Ask);
+    }
+    SECTION("true, migrated before: the ask the plugin's default gave is written out") {
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "memory.json",
+                  R"({"writes_prompt": true, "permissions": {"memory_forget": "deny"}})");
+        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        const auto doc = memory_json(config);
+        CHECK_FALSE(doc.contains("writes_prompt"));
+        CHECK(doc.at("permissions") ==
+              nlohmann::json{{"memory_forget", "deny"}, {"memory_save", "ask"}});
+        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::Ask);
+        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::AlwaysDeny);
+        // And the re-run has nothing left to do.
+        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+    }
+    SECTION("false, migrated before: only the key goes") {
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": false})");
+        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        CHECK(memory_json(config) == nlohmann::json::object());
+        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::AlwaysAllow);
+    }
 }
 
 TEST_CASE("pattern rules the new layout cannot hold are reported", "[config_migration]") {

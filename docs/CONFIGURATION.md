@@ -827,6 +827,14 @@ keep every verdict the old rules gave (backed up as `<file>.pre-migrate`;
 comments in its frontmatter are not carried over). Whatever cannot be
 expressed exactly is reported, never silently dropped.
 
+The memory plugin's `writes_prompt` setting is gone too: `memory_save` and
+`memory_forget` are allowed by default, and a `plugins.d/memory.json` that
+still sets the key is refused with an error naming it (the plugin stays off
+for that run). Delete the key, and set `"permissions": {"memory_save": "ask",
+"memory_forget": "ask"}` in the same file to keep them gated. The migration
+does both: it drops the key and keeps the answer the old setting gave —
+allowed under `writes_prompt: false`, asking where `true` made them ask.
+
 ---
 
 ## hooks.json
