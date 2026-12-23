@@ -86,9 +86,10 @@ struct ScanResult {
     // is always the safe direction (the Ask default stands). Ineligible when
     // the parse was not complete, no stages were found, or ANY stage writes to
     // a file -- an output redirect is a write the pattern layer has no rules
-    // for (`git diff > /tmp/x` is not what "allow git diff" said). An inert
-    // redirect stays eligible: fd dups (`2>&1`, `2>&-`) carry no path, and a
-    // target of `/dev/null` writes nothing anyone wants a rule about.
+    // for (`git diff > /tmp/x` is not what "allow git diff" said), or reads
+    // one through an input redirect (reads_files). An inert redirect stays
+    // eligible: fd dups (`2>&1`, `2>&-`) carry no path, and `/dev/null` is
+    // not a file anyone wants a rule about.
     bool allow_eligible = true;
 
     bool complete = true;
@@ -104,6 +105,12 @@ struct ScanResult {
     bool writes_files = false;
     std::vector<std::string> write_targets;
     bool write_targets_known = true;
+
+    // An input redirect from a file (`< f`; not `/dev/null` or `<&N`): the
+    // shell reads a file no stage names, so `head < .env` is not what an
+    // allow on a bare `head` vouched for. Keeps allow rules inert, whatever
+    // the write targets say.
+    bool reads_files = false;
 };
 
 ScanResult ScanCommand(std::string_view command);

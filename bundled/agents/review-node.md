@@ -15,28 +15,35 @@ plugins:
       prompt-writing-and-qa: preload
   - tools-bash:
       # Read-only programs only; it runs unattended, so nothing asks.
-      # A guard on the command line, not a sandbox: a stage with an env
-      # prefix or an `export` matches no allow, but a repository's own git
+      # No program that reads a path it is given: files are read with
+      # read, grep and glob, which deny the dotenv files and ask outside the
+      # project. What runs is pwd, git confined to the repository, and head,
+      # tail and wc as filters on a pipe (no allow names a file operand).
+      # Every stage of a pipeline must match an allow; a stage with an env
+      # prefix or an `export`, or a redirect from a file, matches none.
+      # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
-      # make git run a program, and a path the shell computes (`$TMPDIR`, a
-      # glob, a symlink) is not seen by the path denies.
+      # make git run a program, and git shows what the repository holds, a
+      # committed dotenv file included.
       default: deny
-      allow: [pwd, ls, "ls *", wc, "wc *", "rg *", head, "head *", tail, "tail *",
+      allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
+              "wc -l", "wc -c", "wc -w",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
               "git rev-parse", "git rev-parse *"]
       deny: [
-        # Flags that make an allowed program write a file or run another one.
-        "git *--output *", "git *--output=*", "git * --ext-diff*", "git * --textconv*",
-        "rg *--pre *", "rg *--pre=*", "rg *--hostname-bin*",
-        # What `read` and `grep` refuse: a dotenv file named as an argument,
-        # or walked into with rg's hidden-and-ignored flags ...
-        "* .env", "* .env *", "* .env.*", "*/.env", "*/.env *", "*/.env.*",
-        "*:.env", "*:.env *", "*:.env.*", "rg *--hidden*", "rg *-uu*",
-        # ... and a path outside the project: absolute, home or parent.
-        "* /*", "*=/*", "* ~*", "*=~*", "*$HOME*", "*${HOME}*",
-        "* ../*", "* ..", "* .. *", "*/../*", "*/.."]
+        # git's options before its subcommand: another repository, work tree
+        # or exec path, or config that runs a program.
+        "git -*",
+        # Flags that make git write a file or run another program ...
+        "git *--output *", "git *--output=*", "git *--ext-*", "git *--textc*",
+        # ... or read a file it is given. With a path outside the repository,
+        # `git diff a b` implies --no-index and compares any two files.
+        "git *--no-index*", "git diff* /*", "git diff* ~*", "git diff*../*", "git diff* ..",
+        "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
+        "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
+        "git ls-files*--exclude-f*", "git ls-files*-X*"]
 tool_config:
   node:
     # The brief: anything else is rejected before the model runs (exit 65).
@@ -106,17 +113,20 @@ many are left, so make each one count:
   -- the code around each change, the searches you need -- not one per
   round.
 - View code with `read` and an `offset`/`limit` around the lines you need,
-  never `rg -A`/`-B`/`-C` or `rg ... | head`; search with the `grep` tool.
-  Read a stretch once, not again in slices.
+  and search with the `grep` tool. Read a stretch once, not again in
+  slices.
 - Read outside `paths` only a file the `intent` names, or the one caller or
   callee a specific finding depends on. A problem you notice outside scope
   goes in the `detail` of a related finding, or nowhere.
 - `bash` runs only `git` (`status`, `log`, `diff`, `show`, `blame`,
-  `ls-files`, `rev-parse`), `rg`, `ls`, `wc`, `head`, `tail` and `pwd`, and
-  every stage of a pipeline must be one of them: `cd`, `cat`, `sed`, `grep`,
-  `echo` and every other program are refused there, as are a variable set
-  in front of a command and any argument naming a `.env` file or a path
-  outside the project (absolute, `~`, `..`) -- use repo-relative paths.
+  `ls-files`, `rev-parse`) and `pwd`, with `head`, `tail` and `wc` as
+  filters on a pipe (bare, `head -n N`/`tail -n N` with N below 100,
+  `wc -l`), and every stage of a pipeline must be one of them: `cd`, `cat`,
+  `ls`, `rg`, `sed`, `grep`, `echo` and every other program are refused
+  there, as are a variable set in front of a command, a redirect from or
+  into a file, an option before git's subcommand (`git -C`), and a git
+  flag that writes a file, runs a program or reads a path outside the
+  repository. Files are read with `read`, `grep` and `glob` only.
 
 When a path in scope is a prompt -- a preset, a skill, a tool description, a
 task text -- review it by the prompt-writing checklist in your instructions, as well as for

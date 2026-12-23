@@ -205,7 +205,7 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     if (has_allow && rule.mode != PermissionMode::AlwaysAllow) {
         if (!subjects.allow_eligible) {
             why += "; allow patterns cannot vouch for this input (a shell command that writes "
-                   "a file with `>`, or that cannot be read in full)";
+                   "a file with `>` or reads one with `<`, or that cannot be read in full)";
         } else if (!unmatched.empty()) {
             why += "; no allow pattern matches ";
             for (std::size_t i = 0; i < unmatched.size(); ++i) {

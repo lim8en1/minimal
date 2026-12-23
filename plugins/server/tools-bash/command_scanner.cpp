@@ -161,6 +161,38 @@ std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view sr
     return RedirectWrite{};  // operator with no recognizable destination: assume a write
 }
 
+// An input redirect that opens a file (`< f`, `<f`): the shell reads it on
+// the command's behalf, and no stage names it -- `head < .env` stages as a
+// bare `head`. `<&N` duplicates a descriptor and `< /dev/null` reads
+// nothing; anything else, computed targets included, is a read.
+bool RedirectReadsFile(TSNode redirect, std::string_view src) {
+    std::optional<std::string_view> input_op;
+    const std::uint32_t all = ts_node_child_count(redirect);
+    for (std::uint32_t i = 0; i < all; ++i) {
+        const TSNode child = ts_node_child(redirect, i);
+        if (ts_node_is_named(child)) continue;
+        const std::string_view op = NodeText(child, src);
+        if (op == "<" || op == "<&") {
+            input_op = op;
+            break;
+        }
+    }
+    if (!input_op) return false;
+    const std::uint32_t n = ts_node_named_child_count(redirect);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const TSNode child = ts_node_named_child(redirect, i);
+        const std::string type = ts_node_type(child);
+        if (type == "file_descriptor") continue;
+        const std::string_view text = NodeText(child, src);
+        if (*input_op == "<&" && !text.empty() &&
+            text.find_first_not_of("0123456789") == std::string_view::npos) {
+            return false;  // <&N: fd duplication
+        }
+        return !(type == "word" && text == "/dev/null");
+    }
+    return true;
+}
+
 // The node kinds a command_name (or one of its children) may be built from
 // while still spelling a literal program. Anything else -- simple_expansion,
 // command_substitution, variable_name, ... -- means the program is computed,
@@ -274,6 +306,9 @@ public:
                     } else {
                         out_.write_targets_known = false;
                     }
+                } else if (RedirectReadsFile(node, src_)) {
+                    out_.allow_eligible = false;
+                    out_.reads_files = true;
                 }
             }
             if (type == "command_name") {

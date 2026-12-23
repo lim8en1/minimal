@@ -363,8 +363,9 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
                "`VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of "
                "its own. A redirect into a file (`>`, `>>`, `&>`) is a write: its target path must also be "
                "allowed by the shell's redirect rule above. A target the shell computes "
-               "(`> $OUT`, `> ~/x`), a redirect after a `cd` in the same command, and a command "
-               "that cannot be read in full (`eval`, a command held in a variable) are denied.\n";
+               "(`> $OUT`, `> ~/x`), a redirect after a `cd` in the same command, a redirect "
+               "from a file (`< f`), and a command that cannot be read in full (`eval`, a "
+               "command held in a variable) are denied.\n";
     }
     if (narrowed) {
         out += "\nRules set above this session (the operator's for a project preset, the parent "

@@ -124,7 +124,8 @@ command; outside the project it asks (`out_of_workdir`) even when `bash` is
 allowed, as a `write` there does, unless `bash` is stricter. `/dev/null` and fd duplications (`2>&1`)
 are not writes. A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`)
 or a redirect after a `cd` in the same command cannot be resolved, so no allow
-acts on that command at all. A redirect that is not allowed outright always
+acts on that command at all; nor does one on a command with an input redirect
+from a file (`head < f`), since the shell reads a file no stage names. A redirect that is not allowed outright always
 asks (or is denied): a session grant on a program never covers where its
 output goes.
 
