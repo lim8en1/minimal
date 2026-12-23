@@ -5,6 +5,8 @@
 #include <tree_sitter/parser.h>  // the vendored grammar's tree_sitter_bash()
 
 #include <algorithm>
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -48,6 +50,17 @@ bool IsReservedWord(std::string_view word) {
 // being a program themselves. Handled alongside IsReservedWord below.
 bool IsProgramWrapper(std::string_view word) {
     return word == "command" || word == "builtin";
+}
+
+// `NAME=value` as the shell reads it in front of a program: an identifier,
+// then `=`.
+bool IsAssignmentWord(std::string_view word) {
+    const auto eq = word.find('=');
+    if (eq == std::string_view::npos || eq == 0) return false;
+    if (std::isdigit(static_cast<unsigned char>(word.front())) != 0) return false;
+    return std::all_of(word.begin(), word.begin() + static_cast<std::ptrdiff_t>(eq), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    });
 }
 
 struct ParserDeleter {
@@ -370,8 +383,15 @@ public:
             const std::string_view name = Trim(NodeText(program->node, src_));
             if (name.find_first_of("'\"") == std::string_view::npos && IsReservedWord(name)) {
                 // `time`/`coproc`: not the program.
-                const auto next = pieces.erase(program);
+                auto next = pieces.erase(program);
                 if (next != pieces.end()) next->raw_join = false;
+                // The grammar reads `time FOO=1 sudo x` as arguments of
+                // `time`, but the shell gives FOO=1 to sudo as an env prefix:
+                // marked as one, so the stage keeps it and a deny on `sudo *`
+                // still sees the program word.
+                for (; next != pieces.end() && IsAssignmentWord(NodeText(next->node, src_)); ++next) {
+                    next->prefix = true;
+                }
             }
         }
         // The stage is the WHOLE remainder of the command node -- program and

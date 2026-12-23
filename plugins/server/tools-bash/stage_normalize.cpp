@@ -132,10 +132,14 @@ std::size_t PeelWrapper(const std::vector<std::string>& words, std::size_t at,
 }
 
 // git's global options sit before the subcommand (`git -C dir push`): the
-// index of the subcommand's word, past them and the values they take.
+// index of the subcommand's word, past them and the values they take. git
+// matches these options exactly (no abbreviations), so the list is whole;
+// `--exec-path` takes a value only as `--exec-path=x`, but counting the next
+// word as one can only drop a variant of a git that prints and exits.
 std::size_t GitSubcommand(const std::vector<std::string>& words, std::size_t at) {
-    static constexpr std::array<std::string_view, 6> kTakesValue{
-        "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"};
+    static constexpr std::array<std::string_view, 9> kTakesValue{
+        "-C",          "-c",           "--git-dir",      "--work-tree", "--namespace",
+        "--config-env", "--exec-path", "--super-prefix", "--attr-source"};
     std::size_t i = at + 1;
     while (i < words.size() && !words[i].empty() && words[i][0] == '-') {
         const bool takes_value =
@@ -143,6 +147,37 @@ std::size_t GitSubcommand(const std::vector<std::string>& words, std::size_t at)
         i += takes_value ? 2 : 1;
     }
     return i;
+}
+
+// The shells a script can be piped into.
+bool IsShell(std::string_view program) {
+    return program == "sh" || program == "bash" || program == "zsh" || program == "dash" ||
+           program == "ksh";
+}
+
+// Whether a shell's words leave it reading its script from stdin: no `-c`
+// (a command string) and no operand (a script file), or `-s`, which reads
+// stdin whatever follows. Options are `-x`/`+x` and clusters (`-eu`), with
+// `-o`/`+o`/`-O` taking the next word as their name, and long ones
+// (`--norc`; `--rcfile`/`--init-file` take a value). `-` and `--` end the
+// options: an operand after them is still a script file (`sh - x` runs x).
+bool ReadsScriptFromStdin(const std::vector<std::string>& words, std::size_t at) {
+    for (std::size_t i = at + 1; i < words.size(); ++i) {
+        const std::string& word = words[i];
+        if (word == "-" || word == "--") return i + 1 >= words.size();
+        if (word.size() > 2 && word[0] == '-' && word[1] == '-') {
+            if (word == "--rcfile" || word == "--init-file") ++i;
+            continue;
+        }
+        if (word.size() > 1 && (word[0] == '-' || word[0] == '+')) {
+            if (word[0] == '-' && word.find('c') != std::string::npos) return false;
+            if (word[0] == '-' && word.find('s') != std::string::npos) return true;
+            if (word.back() == 'o' || word.back() == 'O') ++i;
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -169,6 +204,11 @@ std::vector<std::string> NormalizedStageVariants(std::string_view stage) {
             // `git -C dir push` -> `git push`, for rules on `git push*`.
             const std::size_t sub = GitSubcommand(words, at);
             if (sub > at + 1 && sub < words.size()) add("git " + Join(words, sub));
+            break;
+        }
+        if (IsShell(by_basename[0])) {
+            // `curl ... | sh -x`: the bare shell, for rules on `sh`.
+            if (ReadsScriptFromStdin(words, at)) add(by_basename[0]);
             break;
         }
         const Wrapper* wrapper = FindWrapper(Basename(words[at]));

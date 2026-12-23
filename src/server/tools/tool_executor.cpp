@@ -205,20 +205,26 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     //     folded like everything above. A write that is not allowed outright
     //     is not a binary's to wave through either: a grant on `jq` vouches
     //     for running jq, never for where its output lands.
+    //     A target the tool cannot resolve (`> ~/.bashrc`, `> $OUT`) could be
+    //     anywhere: it is judged as a write outside the project to an unknown
+    //     path, so it is never freer than that, however freely the tool runs.
     bool write_restricts = false;
     if (mode != PermissionMode::AlwaysDeny && claimant == nullptr) {
-        const auto writes = tool.write_rule().empty()
-                                ? std::vector<std::filesystem::path>{}
-                                : tool.WritesFiles(input, ctx);
-        if (!writes.empty()) {
+        const auto writes =
+            tool.write_rule().empty() ? Tool::FileWrites{} : tool.WritesFiles(input, ctx);
+        if (!writes.paths.empty() || writes.unresolved) {
             const std::string write_key = registry_.SiblingKey(permission_key, tool.write_rule());
             const auto judge = [&](const PermissionPolicy& policy, std::string_view who) {
-                for (const auto& target : writes) {
+                // One target: its path when resolved, nullopt when not.
+                const auto judge_one = [&](const std::optional<std::filesystem::path>& target) {
                     const ConfineResult where =
-                        confine(ctx.project_root, target.string(), /*must_exist=*/false);
+                        target ? confine(ctx.project_root, target->string(), /*must_exist=*/false)
+                               : ConfineResult{};
                     PatternSubjects path_subject;
-                    path_subject.whole =
-                        where.ok ? where.absolute_path.string() : target.string();
+                    if (target) {
+                        path_subject.whole =
+                            where.ok ? where.absolute_path.string() : target->string();
+                    }
                     std::string write_why;
                     PermissionMode target_mode =
                         policy.mode_for(write_key, path_subject, /*subject_is_path=*/true,
@@ -236,10 +242,15 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                     }
                     if (target_mode != PermissionMode::AlwaysAllow) write_restricts = true;
                     tighten(target_mode, [&] {
-                        return std::string(who) + "writes `" + target.string() + "`: " +
-                               write_why;
+                        return std::string(who) +
+                               (target ? "writes `" + target->string() + "`"
+                                       : std::string("writes a file whose path the command "
+                                                     "computes")) +
+                               ": " + write_why;
                     });
-                }
+                };
+                for (const auto& target : writes.paths) judge_one(target);
+                if (writes.unresolved) judge_one(std::nullopt);
             };
             judge(policy_, "");
             if (policy_ceiling_) judge(*policy_ceiling_, "parent session: ");

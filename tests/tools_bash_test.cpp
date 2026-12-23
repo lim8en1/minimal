@@ -423,6 +423,13 @@ TEST_CASE("scanner stages: an env prefix stays in the stage, and is dropped for 
     const auto timed = ScanCommand("time make all");
     REQUIRE(timed.stages.size() == 1);
     CHECK(HasStage(timed, "make all"));
+    // After a demoted keyword, NAME=value words are still the env prefix.
+    const auto timed_prefix = ScanCommand("time FOO=1 BAR=x sudo make install");
+    CHECK(HasStage(timed_prefix, "FOO=1 BAR=x sudo make install"));
+    CHECK((timed_prefix.unprefixed_stages == std::vector<std::string>{"sudo make install"}));
+    // Not an assignment: an argument (`time ./x=1`), or after the program.
+    CHECK(ScanCommand("time ./x=1 go").unprefixed_stages.empty());
+    CHECK(ScanCommand("time make X=1").unprefixed_stages.empty());
 }
 
 TEST_CASE("scanner stages: substitutions and bodies contribute their stages too",
@@ -844,6 +851,44 @@ TEST_CASE("a redirect that is not allowed outright is never covered by a grant",
     CHECK_FALSE(written.ask_grantable);
 }
 
+TEST_CASE("a redirect target the shell computes is judged as a write outside the project",
+          "[tools_bash][redirect][integration]") {
+    // `> ~/.bashrc` names no path the scan can resolve, so it could be
+    // anywhere: `bash: allow` must not wave it through where `write` to the
+    // same file would ask.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::AlwaysAllowPermissionChecker checker;
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    using tools::PermissionMode;
+
+    const auto open = BashPolicy({{"default", "allow"}});
+    tools::ToolExecutor executor(registry, checker, open, {}, tools::PermissionRunMode::Normal);
+    const auto verdict = [&](const std::string& command) {
+        return *executor.Explain(std::string("bash"), {{"command", command}}, ctx);
+    };
+    for (const char* unresolved : {"echo x > ~/.bashrc", "echo x > $OUT", "make > *.log",
+                                   "cd sub && echo x > f", "(cd sub; echo x > f)"}) {
+        INFO(unresolved);
+        const auto answer = verdict(unresolved);
+        CHECK(answer.mode == PermissionMode::Ask);
+        CHECK_FALSE(answer.ask_grantable);  // a grant on echo never covers it
+        CHECK(answer.reason.find("computes") != std::string::npos);
+    }
+    CHECK(verdict("echo x > out.txt").mode == PermissionMode::AlwaysAllow);
+    CHECK(verdict("echo x").mode == PermissionMode::AlwaysAllow);
+
+    // An operator who allows redirects outside the project allows these too.
+    const auto anywhere =
+        BashPolicy({{"default", "allow"}, {"bash_redirect", {{"out_of_workdir", "allow"}}}});
+    tools::ToolExecutor free(registry, checker, anywhere, {}, tools::PermissionRunMode::Normal);
+    CHECK(free.Explain(std::string("bash"), {{"command", "echo x > $OUT"}}, ctx)->mode ==
+          PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("stage variants unquote, strip paths and peel wrappers",
           "[tools_bash][stages][normalize]") {
     using tools_bash::NormalizedStageVariants;
@@ -872,6 +917,30 @@ TEST_CASE("stage variants unquote, strip paths and peel wrappers",
               "git reset --hard"));
     CHECK(has(NormalizedStageVariants("git -C sub log --grep push"), "git log --grep push"));
     CHECK(NormalizedStageVariants("git push").empty());
+    // Every option git takes a separate value for, so none hides `push`.
+    for (const char* global : {"--exec-path /x", "--super-prefix x/", "--attr-source HEAD",
+                               "--namespace n", "--work-tree /", "--config-env a=B"}) {
+        INFO(global);
+        CHECK(has(NormalizedStageVariants(std::string("git ") + global + " push"), "git push"));
+    }
+    // A shell given no script reads it from stdin: the bare shell, for `sh`.
+    for (const char* stdin_shell :
+         {"sh -x", "bash -e", "/bin/bash -eu", "sh -s arg", "sh -es", "bash -o pipefail",
+          "bash +o pipefail -x", "bash -O extglob", "zsh --norc", "bash --rcfile rc -i",
+          "sh -", "sh --", "sudo sh -x", "env A=1 dash -e"}) {
+        INFO(stdin_shell);
+        const auto variants = NormalizedStageVariants(stdin_shell);
+        CHECK((has(variants, "sh") || has(variants, "bash") || has(variants, "zsh") ||
+               has(variants, "dash")));
+    }
+    // Given a command string or a script file, it does not.
+    for (const char* scripted :
+         {"sh -c 'make'", "bash -ec 'make'", "bash -x run.sh", "sh - run.sh", "sh -- run.sh",
+          "bash -o pipefail run.sh", "bash --rcfile rc run.sh", "sh run.sh arg"}) {
+        INFO(scripted);
+        const auto variants = NormalizedStageVariants(scripted);
+        CHECK_FALSE((has(variants, "sh") || has(variants, "bash")));
+    }
 }
 
 TEST_CASE("a deny rule catches the respellings of its program through the real gate",

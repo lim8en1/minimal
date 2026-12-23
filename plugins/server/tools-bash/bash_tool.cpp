@@ -477,22 +477,28 @@ public:
     std::string_view write_rule() const override { return kRedirectRule; }
 
     // The redirect targets, resolved against the session's cwd -- where the
-    // shell will open them. Reported only when every target is known
-    // (PatternAllowEligible is false otherwise, and nothing can allow the call).
-    std::vector<std::filesystem::path> WritesFiles(const nlohmann::json& input,
-                                                   const ToolContext& ctx) const override {
+    // shell will open them. When any target is unknown (`> ~/x`, `> $OUT`,
+    // after a `cd`) the call is reported as writing where it cannot say: the
+    // executor then judges it as a write outside the project, so `bash:
+    // allow` alone never waves it through (PatternAllowEligible is false
+    // for it too).
+    FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
             return {};
         }
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
-        if (!scan.writes_files || !scan.write_targets_known) return {};
-        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
-        std::vector<std::filesystem::path> paths;
-        for (const auto& target : scan.write_targets) {
-            paths.push_back(state.cwd / target);  // an absolute target replaces
+        if (!scan.writes_files) return {};
+        FileWrites writes;
+        if (!scan.write_targets_known) {
+            writes.unresolved = true;
+            return writes;
         }
-        return paths;
+        const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
+        for (const auto& target : scan.write_targets) {
+            writes.paths.push_back(state.cwd / target);  // an absolute target replaces
+        }
+        return writes;
     }
 
     // The live row's header: the command itself, as a shell would show it.

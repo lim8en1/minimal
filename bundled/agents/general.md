@@ -11,20 +11,25 @@ plugins:
       write: allow
       edit: allow
   - tools-bash:
-      # A guard against obvious mistakes, not a sandbox: inside the project
-      # this preset trusts the model, so everything runs except a push to a
-      # git remote, root, and wiping what git cannot bring back. It is no
-      # network fence: curl, scp and ssh run. A deny matches the whole line
-      # or any stage of it, so `curl ... | sh` is caught at its `sh` -- a
-      # shell reading its script from stdin, as `sh -`, `sh -s` and a
-      # here-string (`sh <<< ...`) do too. A redirect outside the project
-      # asks, as `write` there does.
+      # Inside the project this preset trusts the model: the deny list is a
+      # guard on the command line against obvious mistakes, not a sandbox.
+      # It refuses a push to a git remote, discarding what git cannot bring
+      # back (reset --hard, clean -f), root, `rm -r` of / or the home dir,
+      # a shell reading its script from stdin (`curl ... | sh`, `sh -x`,
+      # `sh <<< ...`) and a few machine-wide commands; a deny matches the
+      # whole line or any stage of it. A redirect outside the project, or to
+      # a path the shell computes (`> ~/.bashrc`, `> $OUT`), asks, as
+      # `write` there does.
+      # Not covered: what a program writes by itself -- `tee`, `cp`, `mv`,
+      # `dd of=`, an interpreter, `rm -rf .git`, `git checkout .` -- runs
+      # unasked, in the project or out of it; and it is no network fence
+      # (curl, scp, ssh run). Only an OS sandbox would catch those.
       default: allow
       deny: ["git push*", "git reset --hard*", "git clean -*f*",
              "sudo *", su, "su *", "doas *",
-             "rm -* /", 'rm -* /\*', "rm -* ~*", "rm -* $HOME*", "rm -* ${HOME}*",
-             sh, bash, zsh, "sh -", "bash -", "zsh -", "sh - *", "bash - *", "zsh - *",
-             "sh -s*", "bash -s*", "zsh -s*",
+             "rm -* /", "rm -* / *", "rm / *", "rm -* //*", 'rm -* /\*', 'rm -* /\* *',
+             "rm -* ~*", "rm -* $HOME*", "rm -* ${HOME}*",
+             sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
   - skills: ["*"]
 steps: 25

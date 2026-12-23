@@ -666,22 +666,27 @@ the target. A target in the project no `bash_redirect` pattern matches gets
 outside the project asks (its `out_of_workdir`, as for `write`) even under
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level ones. A redirect that is not
-allowed outright is never covered by a session grant. A target the shell computes (`> $OUT`,
-`> ~/x`, `> *.log`), a redirect after a `cd` in the same command, an input
-redirect from a file (`head < f`: the shell reads a file no stage names), or
-an **incomplete** parse (`$X args`, `eval "$CMD"`) makes allow rules inert for
-the whole command, while ask/deny rules still match the line and every
-stage. `time`/`coproc` in the command slot are
-demoted (their real program is the stage); a quoted spelling (`'time' make`)
-is not a keyword and stays in the stage. **ask/deny rules also see normalized
+allowed outright is never covered by a session grant. A target the shell
+computes (`> $OUT`, `> ~/x`, `> *.log`) or a redirect after a `cd` in the same
+command could be anywhere: it is judged as a write outside the project to an
+unknown path — so it asks even under `bash: allow` (its `out_of_workdir`) —
+and no allow rule acts on the command. An input redirect from a file
+(`head < f`: the shell reads a file no stage names) or an **incomplete** parse
+(`$X args`, `eval "$CMD"`) also makes allow rules inert for the whole command,
+while ask/deny rules still match the line and every stage. `time`/`coproc` in
+the command slot are demoted (their real program is the stage, and a
+`NAME=value` after them is its env prefix: `time FOO=1 sudo x`); a quoted
+spelling (`'time' make`) is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — the stage without its env prefix, words
 unquoted, the program by its basename, and wrapper programs (`sudo`, `env`,
 `command`, `builtin`, `exec`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`,
 `ionice`, `xargs`) peeled off with their flags (`command -v x` only looks `x`
-up, so it is not peeled), and git's global options dropped before its
-subcommand — so a `"rm *"` deny also catches `FOO=1 rm x`, `/bin/rm x`,
-`'rm' x`, `\rm x`, `sudo rm x` and `ls | xargs rm -f`, and `"git push*"`
-catches `git -C dir push`. Allow
+up, so it is not peeled), git's global options dropped before its
+subcommand, and a shell given no script — no `-c`, no script file (`sh -x`,
+`bash -eu`, `sh -s arg`) — as the bare shell — so a `"rm *"` deny also
+catches `FOO=1 rm x`, `/bin/rm x`, `'rm' x`, `\rm x`, `sudo rm x` and
+`ls | xargs rm -f`, `"git push*"` catches `git -C dir push` and
+`git --exec-path=x push`, and `"sh"` catches `curl … | sh -x`. Allow
 rules never see these spellings (they could only widen through them). Still
 a guardrail against mistakes, not a boundary: `sh -c 'rm x'`, `$(echo rm) x`
 and `find -exec rm` stay out of reach of any string rule, and rules judge the
@@ -711,7 +716,7 @@ lists the keys.
 | `tools-search` | `grep` | allow | path | `out_of_workdir`: ask. Denies `**/.env`, `**/.env.*` |
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
-| | `bash_redirect` | bash's answer | path | a rule, not a tool: judges each file a command writes with `>`, `>>` or `&>` ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed. Denies `**/.env`, `**/.env.*` as for `write` |
+| | `bash_redirect` | bash's answer | path | a rule, not a tool: judges each file a command writes with `>`, `>>` or `&>` ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_input` | ask | — | |
 | | `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
@@ -737,11 +742,21 @@ one's normal work runs without a prompt:
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|
-| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after `git -C dir`), `sudo`/`su`/`doas`, `rm -r` of `/` or the home dir, a shell reading its script from stdin (`curl … \| sh`, `sh -`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project asks. A guard against mistakes, not a sandbox, and no network fence: `curl`, `scp`, `ssh` run |
+| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or the home dir, a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below), which is denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `jq -n …` (never with a file option: `--rawfile`, `--slurpfile`, `--argfile`, `-f`/`--from-file`, `-L`), `minimal --agent review-node …` (never with `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`) and `sleep …`; the read-only deny list applies; anything else is denied |
+
+Under `helper`, `build` and `general` the preset trusts the model inside the
+project: the deny list is a guard on the command line against obvious
+mistakes, not a sandbox. It does not cover what a program writes by itself:
+`tee`, `cp`, `mv`, `dd of=…`, an interpreter (`python -c …`), `rm -rf .git`,
+`rm -rf *` or `git checkout .` run unasked, in the project or outside it — only
+a shell redirect is judged as a write. Nor is it a network fence: `curl`,
+`scp`, `ssh` run. A deny also matches the whole command line, so `rm -r x &&
+ls /` is refused with `rm -r /`. The complete fix for all of this is an OS
+sandbox around the shell, which minimal does not have yet.
 
 The read-only presets give `bash` **no program that reads a path it is
 given**: files are read with `read`, `grep` and `glob`, which deny the dotenv
