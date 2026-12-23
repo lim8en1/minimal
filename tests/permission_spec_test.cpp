@@ -311,8 +311,21 @@ TEST_CASE("a refining rule follows its sibling until it is set itself", "[permis
         CHECK(pattern.mode == PermissionMode::AlwaysDeny);
     }
 
-    const auto trusting = resolve(json{{"bash", "allow"}});
-    CHECK(trusting.at("bash_redirect").call.mode == PermissionMode::AlwaysAllow);
+    // A redirect outside the project is a write there: it asks however
+    // freely bash runs, as the write tool does.
+    for (const json& open : {json{{"bash", "allow"}}, json{{"default", "allow"}}}) {
+        const auto trusting = resolve(open);
+        CHECK(trusting.at("bash_redirect").call.mode == PermissionMode::AlwaysAllow);
+        CHECK(trusting.at("bash_redirect").outside->mode == PermissionMode::Ask);
+        CHECK(trusting.at("bash_redirect").outside->source == "tools-bash default");
+    }
+    // `out_of_workdir` with patterns but no mode keeps that floor.
+    const auto patterned = resolve(json{{"default", "allow"},
+                                        {"out_of_workdir", {{"allow", {"/tmp/**"}}}}});
+    CHECK(patterned.at("bash_redirect").outside->mode == PermissionMode::Ask);
+    // Set outright, it is the operator's answer.
+    const auto outward = resolve(json{{"default", "allow"}, {"out_of_workdir", "allow"}});
+    CHECK(outward.at("bash_redirect").outside->mode == PermissionMode::AlwaysAllow);
 
     const auto own = resolve(json{{"default", "allow"},
                                   {"bash_redirect", {{"default", "ask"}, {"allow", {"**/out/**"}}}},

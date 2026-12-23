@@ -17,8 +17,10 @@ inline constexpr std::string_view kRedirectRule = "bash_redirect";
 // bash_redirect judges each file a command writes with `>`, `>>` or `&>`:
 // its patterns match the target's canonical absolute path, outside the
 // project folds in `out_of_workdir`, and the dotenv files are denied as for
-// the write tool. It refines bash (mode_of): a target no pattern matches
-// gets bash's own answer, so a config that never names it is unchanged.
+// the write tool. It refines bash (mode_of): a target in the project no
+// pattern matches gets bash's own answer, so a config that never names it is
+// unchanged there; outside the project it asks (or is denied, where bash is)
+// even when bash itself is allowed.
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;

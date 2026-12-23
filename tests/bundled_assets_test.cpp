@@ -452,6 +452,12 @@ TEST_CASE("the bundled helper, build and general presets work in the project wit
             // A redirect is still a write: outside the project it asks, a
             // dotenv file stays denied.
             CHECK(presets.Bash(preset, "echo x > .env") == PermissionMode::AlwaysDeny);
+            for (const char* outside : {"echo x > /etc/cron.d/x", "make >> /tmp/build.log",
+                                        "echo x > ../sibling.txt", "ls 2> /var/tmp/err"}) {
+                INFO(outside);
+                CHECK(presets.Bash(preset, outside) == PermissionMode::Ask);
+            }
+            CHECK(presets.Bash(preset, "echo x > out/sub.txt") == PermissionMode::AlwaysAllow);
         }
         SECTION(std::string(preset) + ": the deny list is denied, alone or as one stage") {
             for (const char* command : {

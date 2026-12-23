@@ -62,10 +62,13 @@ struct ToolPermissionSpec {
     std::vector<std::string> deny;
     // A rule that refines a sibling's rather than standing alone (bash_redirect
     // refines bash): only its OWN tool-level keys apply to it -- plugin-level
-    // keys are the sibling's -- and while no layer sets its `default` (or
-    // `out_of_workdir`), its mode (and its outside-the-project mode) is the
-    // sibling's resolved mode. So a config that never names it answers exactly
-    // as the sibling would, and its patterns only ever add to that.
+    // keys are the sibling's -- and while no layer sets its `default`, its
+    // mode is the sibling's resolved mode. So inside the project a config
+    // that never names it answers exactly as the sibling would, and its
+    // patterns only ever add to that. While no layer sets its
+    // `out_of_workdir` mode, outside the project it answers the stricter of
+    // the spec's `out_of_workdir` and the sibling's mode: a write outside
+    // asks however freely the sibling runs, as it does for the write tool.
     std::string mode_of;
 };
 
