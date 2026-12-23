@@ -61,6 +61,14 @@ inline constexpr std::size_t kStreamSendQueueCap = 256;
 inline constexpr std::size_t kRpcQueueCapacity = 64;
 inline constexpr std::size_t kStreamCloserQueueCapacity = 1024;
 
+// --- headless prompt input ------------------------------------------------------
+
+// The largest prompt `-p -` (stdin) or `--prompt-file` reads: past any model's
+// context window (2M tokens at ~4 bytes each), far below the wire's
+// kMaxWireMessageBytes. It stops a wrong file -- a log, a device -- before it
+// is read into memory and sent.
+inline constexpr std::size_t kMaxHeadlessPromptBytes = 8 * common::kMiB;
+
 // --- `minimal status-bar` ---------------------------------------------------------
 
 // The width a sample render is measured against when stdout is not a

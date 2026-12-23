@@ -84,6 +84,9 @@ std::string UsageText() {
            "\n"
            "  -p, --print PROMPT        run one turn headlessly and exit; '-p -' reads the\n"
            "                              prompt from stdin\n"
+           "      --prompt-file PATH    as -p, with the file's content as the prompt,\n"
+           "                              verbatim (not with -p; PATH is relative to\n"
+           "                              where minimal started, as --server is)\n"
            "      --resume SESSION_ID   open a stored session: attach to it in the TUI\n"
            "                              (or run one headless turn with -p); it keeps its\n"
            "                              stored preset and project_root\n"
@@ -228,6 +231,30 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             if (!has_inline && sanitized.size() > 1 && sanitized.front() == '/') {
                 parsed.headless.command = SplitCommand(sanitized);
             }
+        } else if (name == "--prompt-file") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--prompt-file needs a path";
+                return parsed;
+            }
+            // Refused, not last-wins: a launch rule that allows one brief
+            // file (review-lead's) must not be outvoted by a second
+            // --prompt-file appended after it.
+            if (!parsed.headless.prompt_file.empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--prompt-file given twice: a run has one prompt";
+                return parsed;
+            }
+            headless = true;
+            // Resolved here, before --workdir moves the process: like
+            // --server, a relative path stays relative to where minimal was
+            // started.
+            const std::string expanded = ExpandTilde(*value);
+            std::error_code ec;
+            const auto absolute = std::filesystem::absolute(expanded, ec);
+            parsed.headless.prompt_file = ec ? expanded : absolute.lexically_normal().string();
         } else if (name == "--server") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -429,13 +456,19 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         parsed.error = "-p needs a non-empty prompt";
         return parsed;
     }
+    // Two prompts, one turn: neither wins silently.
+    if (prompt_set && !parsed.headless.prompt_file.empty()) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--prompt-file cannot be combined with -p: a run has one prompt";
+        return parsed;
+    }
     // --list-sessions is a standalone action: it reads, it runs no turn and
     // opens no session, so the session-shaping flags are refused rather than
     // silently ignored.
     if (list_sessions) {
         if (headless) {
             parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--list-sessions cannot be combined with -p";
+            parsed.error = "--list-sessions cannot be combined with -p or --prompt-file";
             return parsed;
         }
         if (!parsed.headless.resume_session_id.empty()) {
