@@ -728,18 +728,36 @@ lists the keys.
 
 The dotenv denies are the default **`deny` list**: a layer that sets `deny`
 replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
-(the bundled `plan` and `review` presets do).
+(the bundled `plan`, `review` and `review-lead` presets do, for `write` and
+`edit`).
 
 The bundled presets set their own slices over these defaults, so that each
 one's normal work runs without a prompt:
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|
-| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f`, `sudo`/`su`/`doas`, `rm -r` of `/` or the home dir, a shell reading stdin (`curl … \| sh`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot` — a guard against mistakes, not a sandbox |
-| `review` | `.minimal/code-reviews/**` only | read-only programs (`ls`, `wc`, `rg`, `head`, `tail`, read-only `git`); anything else asks |
-| `plan` | `.minimal/plans/**` only | the same read-only programs; anything else is denied |
-| `explore`, `review-node` | not offered | the same read-only programs; anything else is denied |
-| `review-lead` | `.minimal/code-reviews/**` only | the same read-only programs, plus launching `review-node` runs |
+| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after `git -C dir`), `sudo`/`su`/`doas`, `rm -r` of `/` or the home dir, a shell reading its script from stdin (`curl … \| sh`, `sh -`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project asks. A guard against mistakes, not a sandbox, and no network fence: `curl`, `scp`, `ssh` run |
+| `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below), which is denied |
+| `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
+| `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
+| `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `jq -n …`, `minimal --agent review-node …` (never with `--dangerously-bypass`, `--resume` or `--server`) and `sleep …`; anything else is denied |
+
+The **read-only programs** are `pwd`, `ls`, `wc`, `rg`, `head`, `tail` and
+`git` `status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse`, each
+alone or as a stage of a pipeline. The **read-only deny list** refuses what
+would let them write, run another program, or read what `read` and `grep`
+protect: git's `--output`, `--ext-diff` and `--textconv`, rg's `--pre`,
+`--hostname-bin`, `--hidden` and `-uu`, and any argument naming a dotenv file
+(`.env`, `x/.env.local`, `HEAD:.env`) or a path outside the project
+(absolute, `~`, `$HOME`, `..`). A stage with an env prefix (`VAR=x git diff`)
+or an `export` matches no allow. These are command-line rules, not a sandbox;
+they do not see a path the shell computes (`$TMPDIR`, a glob, `$(…)`'s
+output), a symlink in the project that points outside it, `git log -p` of a
+committed `.env`, rg's `-.` (`--hidden`) in a combined short flag, or a
+program the repository's own git config makes git run (`core.fsmonitor`,
+`diff.external`, a textconv driver). And they over-refuse: a search pattern
+that is an absolute path or names `.env` (`rg '/usr/lib' src`) is denied —
+search for it with `grep`.
 
 Core's `spawn_subagent` has no `plugins.d` file; set it from a preset
 (`tools: [{spawn_subagent: ask}]`).
