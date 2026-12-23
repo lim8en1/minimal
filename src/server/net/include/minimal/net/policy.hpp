@@ -28,4 +28,10 @@ inline constexpr std::size_t kMaxHeaderBytes = 64 * common::kKiB;
 // fails instead of growing until the idle timeout.
 inline constexpr std::size_t kMaxSsePendingBytes = common::kMiB;
 
+// curl's own account of a failed transfer (CURLOPT_ERRORBUFFER) as it goes
+// into an HttpError message: one line of a log or a status bar. curl writes
+// at most CURL_ERROR_SIZE (256) bytes today; the cap is ours so a curl that
+// grows that buffer cannot grow our messages.
+inline constexpr std::size_t kMaxCurlErrorDetailBytes = 256;
+
 }  // namespace minimal::net
