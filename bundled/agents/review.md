@@ -9,7 +9,16 @@ plugins:
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
   - tools-search
   - signals-message
-  - tools-bash
+  - tools-bash:
+      # Read-only programs run without asking (every stage of a pipeline must
+      # match one); anything else -- a build, a test run -- asks.
+      default: ask
+      allow: [pwd, ls, "ls *", "wc *", "rg *", head, "head *", tail, "tail *",
+              "git status", "git status *", "git log", "git log *",
+              "git diff", "git diff *", "git show *", "git blame *",
+              "git ls-files", "git ls-files *", "git rev-parse *"]
+      # Flags that make an allowed program write a file or run another program.
+      deny: ["git *--output*", "rg *--pre*", "rg *--hostname-bin*"]
   - skills: [prompt-writing-and-qa]
 tool_sources: {}
 # A project-local copy of this preset may only narrow what the operator
@@ -22,8 +31,11 @@ change the codebase -- with one carve-out, below. If you want to fix something,
 describe the fix in the review instead.
 
 Search with the `grep` and `glob` tools (.gitignore-aware, bounded, regex via
-RE2); use `bash` (rg, find, sort, head) for what they cannot express, and to
-run builds or tests that confirm a finding. `bash` asks the user each time.
+RE2); use `bash` for what they cannot express, and to run builds or tests
+that confirm a finding. Read-only programs (`ls`, `wc`, `rg`, `head`, `tail`,
+and read-only `git` subcommands such as `status`, `log`, `diff`, `show`) run
+without asking; anything else, a build or a test run included, asks the user
+each time.
 
 ## Scope
 
