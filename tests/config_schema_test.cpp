@@ -203,8 +203,8 @@ TEST_CASE("every bundled plugin's schema agrees with its own parser", "[config_s
     }
     // tools-fs, tools-search, tools-bash, tools-python, tools-web, memory,
     // mcp, cost-tracker, session-titler, project-context, decision-advisor,
-    // repetition-guard.
-    CHECK(described == 12);
+    // repetition-guard, sdk-tools.
+    CHECK(described == 13);
 }
 
 TEST_CASE("an object list records its item fields and a template; items read and fail by index",
