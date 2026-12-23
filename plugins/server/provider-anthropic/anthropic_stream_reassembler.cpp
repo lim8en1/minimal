@@ -243,12 +243,10 @@ llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_t
             llm::ToolUseBlock tool_use;
             tool_use.id = block.id;
             tool_use.name = block.name;
-            if (!block.input_json.empty() && !llm::JsonDepthWithinLimit(block.input_json)) {
-                throw AnthropicParseError("tool-use input exceeds the JSON nesting limit");
-            }
             // Input that is not valid JSON (cut by max_tokens, or written
-            // broken) keeps the call, marked, for the loop to answer with
-            // an error -- same posture as provider-openai.
+            // broken) or nests past the depth limit keeps the call, marked,
+            // for the loop to answer with an error -- same posture as
+            // provider-openai.
             llm::ParseToolArguments(tool_use, block.input_json);
             // Cancellation tolerance: a stream the SINK cut mid-arguments
             // reports Cancelled, and the truncated call carries no decision

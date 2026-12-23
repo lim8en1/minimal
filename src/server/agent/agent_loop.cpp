@@ -773,7 +773,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         const bool output_limit_cut_call =
             response.stop_reason == llm::StopReason::MaxTokens &&
             std::any_of(tool_uses.begin(), tool_uses.end(),
-                        [](const llm::ToolUseBlock* use) { return use->malformed_input.has_value(); });
+                        [](const llm::ToolUseBlock* use) {
+                            return use->malformed_input.has_value() || use->input_too_deep;
+                        });
         const bool tool_round =
             !final_round &&
             (response.stop_reason == llm::StopReason::ToolUse || output_limit_cut_call) &&

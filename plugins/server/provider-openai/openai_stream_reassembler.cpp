@@ -369,14 +369,11 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
             llm::ToolUseBlock tool_use;
             tool_use.id = block.id;
             tool_use.name = block.name;
-            if (!block.arguments_json.empty() &&
-                !llm::JsonDepthWithinLimit(block.arguments_json)) {
-                throw OpenAiParseError("tool-call arguments exceed the JSON nesting limit");
-            }
             // Arguments that are not valid JSON (cut by the output limit,
-            // or written broken) keep the call, marked: the loop answers it
-            // with an error the model can act on, instead of the whole
-            // response failing as a parse error no retry fixes.
+            // or written broken) or that nest past the depth limit keep the
+            // call, marked: the loop answers it with an error the model can
+            // act on, instead of the whole response failing as a parse error
+            // no retry fixes.
             llm::ParseToolArguments(tool_use, block.arguments_json);
             // Cancellation tolerance: a stream the SINK cut (the user hit
             // cancel while tool-call arguments were mid-JSON) must report

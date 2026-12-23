@@ -3,6 +3,8 @@
 #include "openai_response.hpp"
 #include "openai_stream_reassembler.hpp"
 
+#include "minimal/llm/policy.hpp"
+
 #include <string>
 
 using namespace minimal;
@@ -283,6 +285,33 @@ TEST_CASE("a tool call cut by the output limit is kept, marked with where it was
     REQUIRE(block.malformed_input.has_value());
     // The arguments were 33 bytes, cut inside a string.
     CHECK(block.malformed_input->starts_with("parsing stopped at byte 33 of 33 received: "));
+}
+
+TEST_CASE("a tool call whose arguments nest past the depth limit is kept, marked, unparsed",
+          "[openai_stream][malformed_tool_call]") {
+    // Thrown as a ParseError, one such call failed the whole turn.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    nlohmann::json chunk = nlohmann::json::parse(
+        R"({"id":"c1","model":"m","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call1","function":{"name":"write","arguments":""}}]},"finish_reason":null}]})");
+    chunk["choices"][0]["delta"]["tool_calls"][0]["function"]["arguments"] =
+        std::string(llm::kMaxJsonDepth + 1, '[');
+    REQUIRE(reassembler.FeedFrame(chunk.dump(), sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c1","model":"m","choices":[{"delta":{},"finish_reason":"tool_calls"}]})", sink));
+
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 1);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.id == "call1");
+    CHECK(block.input == nlohmann::json::object());
+    CHECK(block.input_too_deep);
+    REQUIRE(block.malformed_input.has_value());
+    CHECK(block.malformed_input->find(std::to_string(llm::kMaxJsonDepth)) != std::string::npos);
+    // The cancel path drops it, as it drops any malformed call.
+    CHECK(reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true).content.empty());
 }
 
 TEST_CASE("completed(): finish_reason and [DONE] mark completion; a bare cut does not",

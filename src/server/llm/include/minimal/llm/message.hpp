@@ -10,6 +10,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/llm/json_depth.hpp"
+#include "minimal/llm/policy.hpp"
+
 namespace minimal::llm {
 
 enum class Role { User, Assistant };
@@ -35,22 +38,49 @@ struct ToolUseBlock {
     nlohmann::json input;
     // Set by the provider when the call's arguments were not valid JSON (an
     // output limit cut them off, or the model wrote them broken): where the
-    // parse stopped, how much arrived, and why (ParseToolArguments). `input`
-    // is then an empty object, which replays on both wire formats. The loop
+    // parse stopped, how much arrived, and why (ParseToolArguments) -- or,
+    // with input_too_deep, the nesting limit they passed. `input` is then an
+    // empty object, which replays on both wire formats. The loop
     // answers such a call with an error result instead of running it, so a
     // broken call costs one round, not the whole response. Live state only:
     // the session store keeps `input` and the answer, which say the same.
     std::optional<std::string> malformed_input = std::nullopt;
+    // Set with malformed_input when the arguments nest deeper than
+    // kMaxJsonDepth: refused unparsed (the parser recurses once per level),
+    // they may well be valid JSON, so the answer asks for flatter arguments
+    // rather than valid ones. Live state only, like malformed_input.
+    bool input_too_deep = false;
 };
 
+// Marks a call whose arguments nest past kMaxJsonDepth, refused unparsed:
+// an empty input, input_too_deep, and malformed_input naming the limit.
+// ParseToolArguments calls it for arguments that arrive as text; a provider
+// whose wire carries them as a JSON value inside the body (Anthropic's
+// non-streaming response) calls it for the call its body scan found too deep.
+inline void MarkToolInputTooDeep(ToolUseBlock& block) {
+    block.input = nlohmann::json::object();
+    block.input_too_deep = true;
+    block.malformed_input = "more than " + std::to_string(kMaxJsonDepth) +
+                            " levels of nested objects and arrays; the limit is " +
+                            std::to_string(kMaxJsonDepth);
+}
+
 // A tool call's raw arguments into `block.input`: empty text is an empty
-// object; text that is not valid JSON is an empty object plus
-// malformed_input. Shared by every provider so the marker reads the same
-// whichever backend produced the call.
+// object; text that is not valid JSON, or nests past kMaxJsonDepth, is an
+// empty object plus malformed_input. Shared by every provider (with
+// MarkToolInputTooDeep where the arguments arrive as a JSON value) so the
+// marker reads the same whichever backend produced the call -- and so the
+// depth guard keeps the call too: thrown as a ParseError, one over-nested
+// call failed the whole turn, its text and its other calls with it.
 inline void ParseToolArguments(ToolUseBlock& block, std::string_view arguments) {
     block.input = nlohmann::json::object();
     block.malformed_input.reset();
+    block.input_too_deep = false;
     if (arguments.empty()) return;
+    if (!JsonDepthWithinLimit(arguments)) {
+        MarkToolInputTooDeep(block);
+        return;
+    }
     try {
         block.input = nlohmann::json::parse(arguments);
     } catch (const nlohmann::json::parse_error& error) {

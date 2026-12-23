@@ -9,8 +9,9 @@ namespace minimal::llm {
 // Cheap pre-parse nesting guard for wire JSON. nlohmann's parser is recursive
 // descent with no depth limit: ~1 MiB of '[' (the SSE frame cap) reaches a
 // nesting depth that overflows the call stack -- a crash reachable from any
-// hostile or broken gateway. Callers parse only when this returns true and
-// classify the refusal as a parse error; parse() itself still validates the
+// hostile or broken gateway. Callers parse only when this returns true; a
+// refused body is a parse error, a refused tool call's arguments a marked call
+// (ParseToolArguments, MarkToolInputTooDeep); parse() itself still validates the
 // document, so this is purely a resource guard (tracking nesting depth, not
 // validating brace matching -- an unbalanced close is tolerated and simply
 // ignored, since a malformed document fails in parse() anyway).

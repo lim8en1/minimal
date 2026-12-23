@@ -3,6 +3,8 @@
 #include "anthropic_response.hpp"
 #include "anthropic_stream_reassembler.hpp"
 
+#include "minimal/llm/policy.hpp"
+
 using namespace minimal;
 using namespace minimal::provider_anthropic;
 
@@ -298,6 +300,39 @@ TEST_CASE("AnthropicStreamReassembler: tool_use input cut by max_tokens is kept,
     REQUIRE(block.malformed_input.has_value());
     CHECK(block.malformed_input->starts_with("parsing stopped at byte 12 of 12 received: "));
     // A cancelled stream drops it instead: there is no next round to answer it.
+    CHECK(reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true).content.empty());
+}
+
+TEST_CASE("tool-use input nested past the depth limit is kept, marked, unparsed",
+          "[anthropic_stream][malformed_tool_call]") {
+    // Thrown as a ParseError, one such call failed the whole turn.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"message_start","message":{"id":"msg_4","model":"m","usage":{}}})", sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,)"
+        R"("content_block":{"type":"tool_use","id":"toolu_1","name":"write","input":{}}})",
+        sink));
+    nlohmann::json delta = nlohmann::json::parse(
+        R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}})");
+    delta["delta"]["partial_json"] = std::string(llm::kMaxJsonDepth + 1, '[');
+    REQUIRE(reassembler.FeedFrame(delta.dump(), sink));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":0})", sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"message_delta","delta":{"stop_reason":"tool_use"}})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"message_stop"})", sink));
+
+    const llm::ChatResponse response = reassembler.Finalize();
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 1);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.id == "toolu_1");
+    CHECK(block.input == nlohmann::json::object());
+    CHECK(block.input_too_deep);
+    REQUIRE(block.malformed_input.has_value());
+    CHECK(block.malformed_input->find(std::to_string(llm::kMaxJsonDepth)) != std::string::npos);
     CHECK(reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true).content.empty());
 }
 
