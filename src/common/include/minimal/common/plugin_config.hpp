@@ -32,8 +32,9 @@ struct PluginFileCandidate {
     PluginProvenance provenance = PluginProvenance::User;
     bool enabled = false;
     // The plugin's own configuration, verbatim from its plugins.d file ({}
-    // when the file does not exist). Core imposes no schema -- each plugin
-    // owns the shape of its own file.
+    // when the file does not exist). Each plugin owns the shape of its own
+    // file; the server loader refuses keys only in the file of a plugin that
+    // declares no settings (CheckSettingsFreeConfig).
     nlohmann::json config = nlohmann::json::object();
     // Set when the plugins.d file exists but could not be read (invalid JSON,
     // not an object, unreadable), fully worded. The loader fails the plugin

@@ -21,8 +21,11 @@
 //   minimal_plugin_register_compaction_strategies
 //   minimal_plugin_register_hook_points         -- new veto-capable hook events
 //
-// Config reaches you as context.config: the verbatim "config" object on this
-// plugin's entry in plugins.json.
+// Config reaches you as context.config: the object in plugins.d/<name>.json.
+// To read it, declare its schema with one MINIMAL_PLUGIN_CONFIG_SCHEMA line
+// (minimal/common/plugin_config_schema.hpp) over your config::Reader parser:
+// a plugin with no config symbol takes no settings, and core refuses every
+// key in its file but "permissions".
 
 #include <memory>
 #include <string>
@@ -74,7 +77,7 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("@PLUGIN_NAME@")
 void minimal_plugin_register_tools(
     minimal::tools::ToolRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
-    (void)context;  // context.config is this plugin's own config object
+    (void)context;  // context.config: read it only with a declared schema (above)
     registry.Register(std::make_unique<HelloTool>());
 }
 

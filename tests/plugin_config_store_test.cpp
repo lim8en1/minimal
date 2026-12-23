@@ -343,6 +343,36 @@ TEST_CASE("minimal-server plugin: a field that does nothing in the current mode 
     CHECK_FALSE(show.at("unused").contains("search.api_url"));
 }
 
+TEST_CASE("minimal-server plugin lists a settings-free plugin's stray key as the server would",
+          "[plugin_cli]") {
+    // tool-ask takes no settings: the server refuses this file at load, so
+    // the listing must not show it as merely "1 set".
+    TempDir dir;
+    std::filesystem::create_directories(dir.path() / "plugins.d");
+    std::ofstream(dir.path() / "plugins.d" / "tool-ask.json") << R"({"permisions": {}})";
+    std::ofstream(dir.path() / "plugins.d" / "checklist.json") << R"({"permissions": {}})";
+
+    const auto result = RunCli(dir.path(), "--json");
+    REQUIRE(result.code == 0);
+    const json list = json::parse(result.output);
+    const auto row_of = [&](const std::string& name) {
+        for (const auto& row : list) {
+            if (row.at("name") == name) return row;
+        }
+        return json();
+    };
+    const json stray = row_of("tool-ask");
+    REQUIRE(stray.is_object());
+    INFO(stray.dump());
+    REQUIRE(stray.contains("error"));
+    CHECK(stray.at("error").get<std::string>().find(
+              "plugins.d/tool-ask.json: permisions: unknown field") != std::string::npos);
+    const json clean = row_of("checklist");  // permissions alone is core's
+    REQUIRE(clean.is_object());
+    INFO(clean.dump());
+    CHECK_FALSE(clean.contains("error"));
+}
+
 TEST_CASE("minimal-server plugin --json: list and show are machine-readable", "[plugin_cli]") {
     TempDir dir;
     REQUIRE(RunCli(dir.path(), "set tools-bash shell /bin/zsh").code == 0);

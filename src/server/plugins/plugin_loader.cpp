@@ -13,7 +13,9 @@
 #include <iterator>
 
 #include "minimal/common/abi_tag.hpp"
+#include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/plugin_config_label.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 namespace minimal::plugins {
@@ -219,6 +221,7 @@ std::string_view ToString(LoadStatus status) {
         case LoadStatus::MissingRequiredSymbol: return "missing required symbol";
         case LoadStatus::AbiMismatch:           return "abi mismatch";
         case LoadStatus::RegistrationThrew:     return "registration threw";
+        case LoadStatus::ConfigRefused:         return "config refused";
         case LoadStatus::DuplicateName:         return "duplicate name";
     }
     return "unknown";
@@ -433,9 +436,22 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     // same way its own parser refusing a value does: running it with {}
     // would silently drop every setting the user wrote.
     if (candidate.config_error) {
-        record.status = LoadStatus::RegistrationThrew;
+        record.status = LoadStatus::ConfigRefused;
         record.error = *candidate.config_error;
         return record;
+    }
+    // A plugin that parses its own file refuses an unknown key itself; one
+    // that declares no settings never reads the file, so a typo in it would
+    // be silently ignored. Refused here, with the same outcome.
+    if (!record.config.DeclaresSettings()) {
+        const std::string error = CheckSettingsFreeConfig(
+            candidate.config,
+            common::PluginConfigLabel(common::kPluginConfigDirName, candidate.file.stem().string()));
+        if (!error.empty()) {
+            record.status = LoadStatus::ConfigRefused;
+            record.error = error;
+            return record;
+        }
     }
 
     // Everything the registration hooks see: the shared settings.json `tools`
@@ -447,7 +463,7 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     // permission slice for this plugin's tools (permission_spec.hpp) -- so it
     // is lifted out before the plugin's own parser could refuse it.
     context.config = candidate.config.is_object() ? candidate.config : nlohmann::json::object();
-    if (auto it = context.config.find("permissions"); it != context.config.end()) {
+    if (auto it = context.config.find(kPluginPermissionsMember); it != context.config.end()) {
         operator_permission_slices_[record.name] = *it;
         context.config.erase(it);
     }
@@ -606,6 +622,22 @@ void PluginLoader::DescribeProjectContent(const std::filesystem::path& project_r
         }
         out.insert(out.end(), found.begin(), found.end());
     }
+}
+
+std::string CheckSettingsFreeConfig(const nlohmann::json& config, const std::string& label) {
+    if (!config.is_object()) return {};  // discovery already refused a non-object file
+    try {
+        config::Reader reader(config, label);
+        for (const auto& [key, unused] : config.items()) {
+            (void)unused;
+            if (config::IsCommentKey(key) || key == kPluginPermissionsMember) continue;
+            reader.Fail(key, std::string("unknown field -- this plugin takes no settings (known: ") +
+                                 kPluginPermissionsMember + ")");
+        }
+    } catch (const config::ConfigError& error) {
+        return error.what();
+    }
+    return {};
 }
 
 InspectedPlugin InspectPluginConfig(const std::filesystem::path& file) {

@@ -758,7 +758,7 @@ TEST_CASE("an unreadable plugins.d file fails its plugin, naming the file",
     const auto records = h.loader.LoadAll({candidate});
 
     REQUIRE(records.size() == 1);
-    CHECK(records.front().status == LoadStatus::RegistrationThrew);
+    CHECK(records.front().status == LoadStatus::ConfigRefused);
     CHECK(records.front().name == "fixture-good");
     CHECK(records.front().error.find("plugins.d/fixture-good.json") != std::string::npos);
     CHECK(h.tool_registry.size() == 0);  // no hook ran
@@ -783,6 +783,97 @@ TEST_CASE("a plugins.d file's permissions member is lifted out before the plugin
     tools::ToolContext ctx(common::DefaultLogger());
     REQUIRE(h.tool_registry.Find("fixture_config_values") != nullptr);
     CHECK(h.tool_registry.Find("fixture_config_values")->execute({}, ctx).content_text == "7 fast");
+}
+
+TEST_CASE("a settings-free plugin's plugins.d file with a stray key fails the plugin, naming both",
+          "[plugin_loader][config]") {
+    // A plugin that declares no schema never parses its file, so a typo
+    // there was silently ignored; it is the same error as in any other
+    // plugin's file now.
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-minimal");
+    candidate.config = {{"permissions", {{"default", "deny"}}}, {"permisions", "deny"}};
+    const auto records = h.loader.LoadAll({candidate});
+
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().status == LoadStatus::ConfigRefused);
+    CHECK(records.front().name == "fixture-minimal");  // named, so it can be disabled
+    const std::string& error = records.front().error;
+    INFO(error);
+    CHECK(error.find("plugins.d/fixture-minimal.json") != std::string::npos);
+    CHECK(error.find("permisions") != std::string::npos);
+    CHECK(error.find("unknown field") != std::string::npos);
+    CHECK(error.find("takes no settings") != std::string::npos);
+    CHECK(h.loader.OperatorPermissionSlices().empty());  // refused before anything was kept
+}
+
+TEST_CASE("a settings-free plugin's file may hold core's permissions member and comments",
+          "[plugin_loader][config][permission]") {
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-minimal");
+    candidate.config = {{"// why", "the operator's note"}, {"permissions", {{"default", "deny"}}}};
+    const auto records = h.loader.LoadAll({candidate});
+
+    REQUIRE(records.size() == 1);
+    INFO(records.front().error);
+    CHECK(records.front().status == LoadStatus::Loaded);
+    CHECK(h.loader.OperatorPermissionSlices() ==
+          nlohmann::json{{"fixture-minimal", {{"default", "deny"}}}});
+}
+
+TEST_CASE("a plugin that reads its own settings still answers for its own file",
+          "[plugin_loader][config]") {
+    // Core's check is only for plugins that declare no schema: one that does
+    // keeps its own parser's message (its known fields), not core's.
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-config");
+    candidate.config = {{"limit", 7}, {"limt", 8}};
+    const auto records = h.loader.LoadAll({candidate});
+
+    REQUIRE(records.size() == 1);
+    const std::string& error = records.front().error;
+    INFO(error);
+    CHECK(records.front().status == LoadStatus::RegistrationThrew);
+    CHECK(error.find("plugins.d/fixture-config.json: limt: unknown field (known: ") !=
+          std::string::npos);
+    CHECK(error.find("takes no settings") == std::string::npos);
+
+    // And its settings still reach it.
+    Harness fresh;
+    PluginCandidate good = Enabled("fixture-good");
+    good.config = {{"echo_value", "configured"}};
+    REQUIRE(fresh.loader.LoadAll({good}).front().ok());
+    tools::ToolContext ctx(common::DefaultLogger());
+    CHECK(fresh.tool_registry.Find("fixture_tool")->execute({}, ctx).content_text == "configured");
+}
+
+TEST_CASE("CheckSettingsFreeConfig accepts only core's members", "[plugin_loader][config]") {
+    const std::string label = "plugins.d/tasks.json";
+    CHECK(plugins::CheckSettingsFreeConfig(nlohmann::json::object(), label).empty());
+    CHECK(plugins::CheckSettingsFreeConfig({{"permissions", {{"default", "ask"}}}}, label).empty());
+    CHECK(plugins::CheckSettingsFreeConfig({{"//", "note"}}, label).empty());
+    CHECK(plugins::CheckSettingsFreeConfig({{"max_tasks", 3}}, label) ==
+          "plugins.d/tasks.json: max_tasks: unknown field -- this plugin takes no settings "
+          "(known: permissions)");
+}
+
+TEST_CASE("any config symbol says a plugin reads its own settings", "[plugin_loader][config]") {
+    // reconfigure and check are handed the whole file: a plugin exporting
+    // either alone reads settings, and its keys are its own to judge.
+    plugins::PluginConfigSymbols none;
+    CHECK_FALSE(none.DeclaresSettings());
+    plugins::PluginConfigSymbols schema;
+    schema.schema = [](nlohmann::json&) {};
+    CHECK(schema.DeclaresSettings());
+    plugins::PluginConfigSymbols validate;
+    validate.validate = [](const nlohmann::json&, std::string&) {};
+    CHECK(validate.DeclaresSettings());
+    plugins::PluginConfigSymbols reconfigure;
+    reconfigure.reconfigure = [](const nlohmann::json&, std::string&) { return true; };
+    CHECK(reconfigure.DeclaresSettings());
+    plugins::PluginConfigSymbols check;
+    check.check = [](const nlohmann::json&, const plugins::ConfigCheckContext&, nlohmann::json&) {};
+    CHECK(check.DeclaresSettings());
 }
 
 TEST_CASE("a throwing plugin's registrations are rolled back out of the registries",
@@ -1171,7 +1262,7 @@ TEST_CASE("the plugins endpoint applies a live change at once and holds a restar
     TempDir config_dir;
     Harness h;
     const std::vector<PluginCandidate> candidates = {Enabled("fixture-config"),
-                                                     Enabled("fixture-good")};
+                                                     Enabled("fixture-minimal")};
     const auto records = h.loader.LoadAll(candidates);
     REQUIRE(records[0].ok());
     plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates);
@@ -1185,7 +1276,7 @@ TEST_CASE("the plugins endpoint applies a live change at once and holds a restar
     REQUIRE(list.size() == 2);
     CHECK(list[0].at("name") == "fixture-config");
     CHECK(list[0].at("configurable") == true);
-    CHECK(list[1].at("configurable") == false);  // fixture-good exports no schema
+    CHECK(list[1].at("configurable") == false);  // fixture-minimal exports no schema
 
     // Live: written, and the running plugin has it -- no restart.
     auto answer = CallJson(endpoint, "set", {{"name", "fixture-config"}, {"key", "limit"},
@@ -1254,6 +1345,103 @@ TEST_CASE("a live change reaches the plugin without the file's permissions membe
     tools::ToolContext ctx(common::DefaultLogger());
     CHECK(h.tool_registry.Find("fixture_config_values")->execute({}, ctx).content_text ==
           "9 fast");
+}
+
+TEST_CASE("the plugins endpoint refuses to save a settings-free plugin's file with a stray key",
+          "[plugin_loader][config_endpoint][permissions]") {
+    // The loader would refuse the file at the next start, so the save is
+    // refused now, with the loader's message.
+    TempDir config_dir;
+    std::filesystem::create_directories(config_dir.path() / "plugins.d");
+    std::ofstream(config_dir.path() / "plugins.d" / "fixture-minimal.json")
+        << R"({"permisions": {"default": "deny"}})";
+    Harness h;
+    const std::vector<PluginCandidate> candidates = {Enabled("fixture-minimal")};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    plugins::PermissionsField permissions;
+    permissions.describe = [](const std::string&) {
+        return nlohmann::json{{"path", "permissions"}, {"type", "json"}, {"apply", "restart"}};
+    };
+    permissions.validate = [](const std::string&, const nlohmann::json&) { return std::string(); };
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates, {}, nullptr, {},
+                                           permissions);
+
+    const auto answer = CallJson(endpoint, "set", {{"name", "fixture-minimal"},
+                                                   {"key", "permissions"},
+                                                   {"value", {{"default", "ask"}}}});
+    INFO(answer.dump());
+    REQUIRE(answer.contains("error"));
+    CHECK(answer.at("error").get<std::string>().find(
+              "plugins.d/fixture-minimal.json: permisions: unknown field") != std::string::npos);
+    CHECK(common::ReadFileOrEmpty(config_dir.path() / "plugins.d" / "fixture-minimal.json")
+              .find("\"permissions\"") == std::string::npos);  // nothing written
+}
+
+TEST_CASE("the plugins endpoint saves and clears a settings-free plugin's permissions",
+          "[plugin_loader][config_endpoint][permissions]") {
+    // The allowed side of the rule above: `permissions` alone is core's, so
+    // setting and unsetting it on a clean file both go through.
+    TempDir config_dir;
+    Harness h;
+    const std::vector<PluginCandidate> candidates = {Enabled("fixture-minimal")};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    plugins::PermissionsField permissions;
+    permissions.describe = [](const std::string&) {
+        return nlohmann::json{{"path", "permissions"}, {"type", "json"}, {"apply", "restart"}};
+    };
+    permissions.validate = [](const std::string&, const nlohmann::json&) { return std::string(); };
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates, {}, nullptr, {},
+                                           permissions);
+    const auto file = config_dir.path() / "plugins.d" / "fixture-minimal.json";
+
+    auto answer = CallJson(endpoint, "set", {{"name", "fixture-minimal"}, {"key", "permissions"},
+                                             {"value", {{"default", "ask"}}}});
+    INFO(answer.dump());
+    CHECK_FALSE(answer.contains("error"));
+    CHECK(nlohmann::json::parse(common::ReadFileOrEmpty(file)) ==
+          nlohmann::json{{"permissions", {{"default", "ask"}}}});
+    // Described once, not once per adoption.
+    const auto described = CallJson(endpoint, "describe", {{"name", "fixture-minimal"}});
+    std::size_t fields = 0;
+    for (const auto& field : described.at("schema").at("fields")) {
+        if (field.value("path", "") == "permissions") ++fields;
+    }
+    CHECK(fields == 1);
+
+    answer = CallJson(endpoint, "unset", {{"name", "fixture-minimal"}, {"key", "permissions"}});
+    INFO(answer.dump());
+    CHECK_FALSE(answer.contains("error"));
+    CHECK_FALSE(std::filesystem::exists(file));  // nothing configured: no file
+}
+
+TEST_CASE("the plugins endpoint describes a disabled settings-free plugin's permissions once",
+          "[plugin_loader][config_endpoint][permissions]") {
+    // Adopted twice -- at startup with no symbols, then when a request
+    // opens it -- the permissions field was pushed on both passes.
+    TempDir config_dir;
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-minimal");
+    candidate.enabled = false;
+    const std::vector<PluginCandidate> candidates = {candidate};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].status == LoadStatus::Disabled);
+    plugins::PermissionsField permissions;
+    permissions.describe = [](const std::string&) {
+        return nlohmann::json{{"path", "permissions"}, {"type", "json"}, {"apply", "restart"}};
+    };
+    permissions.validate = [](const std::string&, const nlohmann::json&) { return std::string(); };
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates, {}, nullptr, {},
+                                           permissions);
+
+    const auto described = CallJson(endpoint, "describe", {{"name", "fixture-minimal"}});
+    INFO(described.dump());
+    std::size_t fields = 0;
+    for (const auto& field : described.at("schema").at("fields")) {
+        if (field.value("path", "") == "permissions") ++fields;
+    }
+    CHECK(fields == 1);
 }
 
 TEST_CASE("the plugins endpoint: a field unused in the current mode has no effect",

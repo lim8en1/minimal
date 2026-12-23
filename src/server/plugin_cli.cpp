@@ -130,6 +130,12 @@ int List(const std::filesystem::path& config_dir, bool as_json) {
                 path, common::PluginConfigLabel(common::kPluginConfigDirName, plugin.name));
             // flatten() of {} is one empty-key entry, not zero.
             row["set"] = config.empty() ? 0 : config.flatten().size();
+            // What the server would refuse at load, said here too.
+            if (inspected.error.empty() && !inspected.config.DeclaresSettings()) {
+                const std::string refused = plugins::CheckSettingsFreeConfig(
+                    config, common::PluginConfigLabel(common::kPluginConfigDirName, plugin.name));
+                if (!refused.empty()) row["error"] = refused;
+            }
         } catch (const std::exception& error) {
             row["error"] = error.what();
         }

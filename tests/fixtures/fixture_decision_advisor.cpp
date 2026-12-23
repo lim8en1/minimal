@@ -13,12 +13,25 @@
 #include <utility>
 
 #include "minimal/common/logger.hpp"
+#include "minimal/common/plugin_config_label.hpp"
+#include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_advisor.hpp"
 
 #include "advisor.hpp"
 #include "settings.hpp"
+
+// It reads its plugins.d slice, so it declares the schema the shipped plugin
+// does -- else the loader would refuse every key in that slice. Under the
+// shipped plugin's label: that is the one ParseSettings' reader records and
+// names in its errors.
+MINIMAL_PLUGIN_CONFIG_SCHEMA(
+    minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName, "decision-advisor"),
+    [](const nlohmann::json& config) {
+        (void)minimal::decision_advisor::ParseSettings(
+            minimal::decision_advisor::LoadBundledSettings(DECISION_ADVISOR_BUNDLED_FILE), config);
+    })
 
 extern "C" {
 

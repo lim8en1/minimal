@@ -97,10 +97,13 @@ struct PluginRegistrationContext {
     // This plugin's own configuration, verbatim: the object in its own file,
     // <config dir>/plugins.d/<stem>.json --
     //   plugins.d/tools-bash.json:  {"timeout_s": 30}
-    // -- and only this plugin's. Core imposes no schema here; the plugin owns
-    // its file's shape, and labels its messages with
+    // -- and only this plugin's, without core's `permissions` member. The
+    // plugin owns its file's shape, and labels its messages with
     // common::PluginConfigLabel(kPluginConfigDirName, "<name>"). Empty when the
-    // file does not exist (a runtime condition, not an error).
+    // file does not exist (a runtime condition, not an error). A plugin that
+    // reads it must declare its schema (MINIMAL_PLUGIN_CONFIG_SCHEMA, or any
+    // other config symbol below): one with none takes no settings, and core
+    // refuses any key in its file but `permissions` and "//" comments.
     nlohmann::json config = nlohmann::json::object();
 
     // The cross-plugin service registry, for plugins that CONSUME another

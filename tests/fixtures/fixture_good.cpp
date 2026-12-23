@@ -1,7 +1,27 @@
 // A well-formed plugin: correct ABI tag, registers one tool and one provider kind.
+#include "minimal/common/config_reader.hpp"
+#include "minimal/common/plugin_config_label.hpp"
+#include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
+// The module's stem, which names its plugins.d file: this source is also
+// built as fixture-user (tests/fixtures/CMakeLists.txt).
+#ifndef FIXTURE_GOOD_STEM
+#define FIXTURE_GOOD_STEM "fixture-good"
+#endif
+
 namespace {
+
+// Its one setting, read strictly: a plugin that reads its plugins.d file
+// declares a schema, or the loader refuses every key in it.
+std::string ParseEcho(const nlohmann::json& config) {
+    minimal::config::Reader reader(
+        config, minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName,
+                                                   FIXTURE_GOOD_STEM));
+    std::string echo = reader.String("echo_value", "fixture ok");
+    reader.Finish();
+    return echo;
+}
 
 class FixtureContributor : public minimal::agent::ContextContributor {
 public:
@@ -69,6 +89,10 @@ public:
 
 }  // namespace
 
+MINIMAL_PLUGIN_CONFIG_SCHEMA(
+    minimal::common::PluginConfigLabel(minimal::common::kPluginConfigDirName, FIXTURE_GOOD_STEM),
+    [](const nlohmann::json& config) { (void)ParseEcho(config); })
+
 extern "C" {
 const char* minimal_plugin_abi_tag() { return minimal::common::AbiTag(); }
 const char* minimal_plugin_name() { return "fixture-good"; }
@@ -80,14 +104,7 @@ void minimal_plugin_register_tools(
     // The plugin's own config slice, echoed back through the tool so the
     // loader tests can observe per-plugin config delivery through a real
     // dlopen -- including that a context carries ONLY this plugin's slice.
-    std::string echo = "fixture ok";
-    if (context.config.is_object()) {
-        if (auto it = context.config.find("echo_value");
-            it != context.config.end() && it->is_string()) {
-            echo = it->get<std::string>();
-        }
-    }
-    registry.Register(std::make_unique<FixtureTool>(echo));
+    registry.Register(std::make_unique<FixtureTool>(ParseEcho(context.config)));
 }
 void minimal_plugin_register_provider_factories(
     minimal::llm::ProviderFactoryRegistry& registry,
