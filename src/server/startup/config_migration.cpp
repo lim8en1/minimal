@@ -718,7 +718,9 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         Json slice = Json::object();
         for (const auto& tool : spec.tools) {
             // A refining rule (bash_redirect) had no category: unset, it
-            // answers as its sibling does, which is what the old engine did.
+            // answers as its sibling does in the project, which is what the
+            // old engine did. Outside it asks even where bash is allowed --
+            // stricter than the old engine on purpose, as for `write`.
             if (!tool.mode_of.empty()) continue;
             std::string note;
             const Desired desired =

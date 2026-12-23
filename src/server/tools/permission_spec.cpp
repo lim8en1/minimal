@@ -243,9 +243,18 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
             rule.call.mode = sibling->second.call.mode;
             rule.call.source = sibling->second.call.source;
         }
+        // Outside the project it is a write there, as for the write tool:
+        // never looser than the spec's `out_of_workdir`, whatever the sibling
+        // allows -- `bash: allow` must not let `> /etc/x` through unasked --
+        // nor looser than the sibling itself.
         if (rule.outside && rule.outside->source.empty()) {
-            rule.outside->mode = sibling->second.call.mode;
-            rule.outside->source = sibling->second.call.source;
+            const PermissionMode own = rule.outside->mode;
+            if (sibling->second.call.mode < own) {
+                rule.outside->mode = sibling->second.call.mode;
+                rule.outside->source = sibling->second.call.source;
+            } else {
+                rule.outside->source = default_source;
+            }
         }
     }
     return out;
