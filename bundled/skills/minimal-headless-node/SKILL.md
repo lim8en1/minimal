@@ -6,9 +6,13 @@ description: Run a minimal node preset as a pipeline step (JSON in, schema-check
 See `minimal-headless` for flags and permissions.
 
 ```sh
-jq -n --arg t "$text" '{text: $t}' \
-  | minimal --agent node-extract -p - --output-format result
+minimal --agent node-extract --prompt-file input.json --output-format result
 ```
+
+The input is the file's content, verbatim: write the JSON document alone to
+the file (e.g. with `write`), nothing around it. `-p -` reads it from stdin
+instead. Where your own instructions name the file's place or the launch
+line, theirs win over this example.
 
 stdout is the result, one JSON line; a JSON line there is the result
 whatever the exit code. stderr carries `[session <id>]` and any reason.
@@ -19,7 +23,8 @@ ceiling: with a result on stdout, the node submitted it on its last round
 (use it; it may be partial), without one it ran out first · 8 a plugin
 stopped it (a spend limit, a repeating loop), reason on stderr · 3 model
 or provider error (an `error:` line on stderr), or, without one, the model
-refused or its output was filtered · 69 no server.
+refused or its output was filtered · 64 usage: the input file missing,
+empty or over 8 MiB, or a bad flag (reason on stderr) · 69 no server.
 
 After 2 with no result, or 3 with an `error:` line, `minimal --resume "$id"
 -p "continue" --output-format result` (the id from `[session <id>]`) gives

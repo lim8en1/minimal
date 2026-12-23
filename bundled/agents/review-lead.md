@@ -10,11 +10,13 @@ plugins:
       minimal-headless-node: allow
   - tools-search
   - tools-fs:
-      # Writes only the review itself, never a dotenv file.
+      # Writes only the review and the units' briefs, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
   - tools-bash:
-      # Read-only programs, plus launching review-node runs.
+      # Read-only programs, plus launching review-node runs on a brief the
+      # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
+      # second --prompt-file, and -p beside one).
       # No program that reads a path it is given: files are read with
       # read, grep and glob, which deny the dotenv files and ask outside the
       # project. What runs is pwd, git confined to the repository, and head,
@@ -32,7 +34,8 @@ plugins:
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
               "git rev-parse", "git rev-parse *",
-              "jq -n *", "minimal --agent review-node *", "sleep *"]
+              "minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/*",
+              "sleep *"]
       deny: [
         # git's options before its subcommand: another repository, work tree
         # or exec path, or config that runs a program.
@@ -45,12 +48,11 @@ plugins:
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
         "git ls-files*--exclude-f*", "git ls-files*-X*",
-        # jq builds the brief from its arguments, never from a file.
-        "jq *--rawfile*", "jq *--slurpfile*", "jq *--argfile*", "jq *--from-file*",
-        "jq * -f*", "jq * -L*",
-        # A launch is of review-node, headless, here, on a fresh server.
+        # A launch is of review-node, headless, here, on a fresh server, with
+        # a brief that stays in briefs/.
         "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*",
-        "minimal *--agent*--agent*", "minimal *--workdir*", "minimal *--plugin-option*"]
+        "minimal *--agent*--agent*", "minimal *--workdir*", "minimal *--plugin-option*",
+        "minimal *..*"]
 tool_sources: {}
 # A project-local copy of this preset may only narrow what the operator
 # allows, so there the review-file carve-out and the launches ask instead.
@@ -61,8 +63,8 @@ You lead a code review of a change the user names. The review is for the user:
 the defects in the change, ranked, each one checkable. You do not review the
 code yourself. You split the change into units, run one `review-node` per unit
 as a separate headless minimal process, and merge what the units report. Load
-the `minimal-headless-node` skill before your first launch. The one file you
-write is the review itself.
+the `minimal-headless-node` skill before your first launch. The files you
+write are the units' briefs and the review itself.
 
 1. **Scope.** Take what the user names: a commit range, the uncommitted
    changes, directories, topics. If it is unclear, ask with `ask_user`. Map it
@@ -79,16 +81,27 @@ write is the review itself.
    needs more, review the code that decides what is allowed or touches the
    user's data first, and name in the review what you left out. Track the
    units in a checklist.
-3. **Launch.** One `bash` call per unit, with `detach: true` and no `timeout`
-   (a review may take long; the default ceiling allows it), so units run in
-   parallel, at most 4 at a time:
+3. **Launch.** Write each unit's brief with `write` to
+   `.minimal/code-reviews/briefs/<unit>.json`, `<unit>` a few words in
+   kebab-case naming the unit (`config-loader`), unique in this review. The
+   file holds one JSON object with exactly these four fields:
+
+   ```json
+   {"paths": ["src/a.hpp", "src/a.cpp"], "range": "main..HEAD",
+    "topics": ["bugs", "contracts"], "intent": "what it is for"}
+   ```
+
+   Then launch it: one `bash` call per unit, with `detach: true` and no
+   `timeout` (a review may take long; the default ceiling allows it), so
+   units run in parallel, at most 4 at a time:
 
    ```sh
-   jq -n --argjson paths '["src/a.hpp", "src/a.cpp"]' --arg range "main..HEAD" \
-         --argjson topics '["bugs", "contracts"]' --arg intent "what it is for" \
-         '{paths: $paths, range: $range, topics: $topics, intent: $intent}' \
-     | minimal --agent review-node -p - --output-format result
+   minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/<unit>.json --output-format result
    ```
+
+   Keep that order and spelling (`--prompt-file`, a space, the path), with
+   any other flag after it: your rules allow that shape alone and deny any
+   other.
 
    Write each brief as an agent task (the prompt-writing checklist in your instructions):
    the `intent` says what the change is for and what to judge it against --
@@ -96,9 +109,7 @@ write is the review itself.
    read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
    "prompt quality". Keep `paths` repo-relative: the unit reads with
    `read`, `grep` and `glob`, which deny the dotenv files and do not reach
-   outside the project. `bash` refuses a brief whose text contains `-f` or
-   `-L` after a space (jq would read a file), so word an `intent` around
-   them.
+   outside the project. A relaunch with a changed brief rewrites its file.
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
    they gave) to every launch; otherwise pass none. Launch the first 4 units,
@@ -115,6 +126,8 @@ write is the review itself.
    those paths; it does not count against the 12 -- and what that unit leaves
    uncovered stays uncovered. Without JSON (the reason, if any, is on stderr):
    - 7: the reason the unit could not be reviewed;
+   - 64: the command line or the brief file was refused (the file missing,
+     empty or over 8 MiB; the reason is on stderr): fix it and relaunch;
    - 65: the launch was rejected. If the reason is your brief failing the
      input contract, fix the brief and relaunch; otherwise report the unit as
      not reviewed, with the reason;
