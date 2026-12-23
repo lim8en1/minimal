@@ -269,12 +269,20 @@ public:
 
     // Those files, for one call (`jq ... > out.json`): each judged by
     // write_rule() and folded most-restrictively over the call's mode,
-    // outside-the-project rule included. Absolute, or relative to the project
-    // root. Only targets the tool could resolve are reported: one it cannot
-    // (`> $OUT`) must keep PatternAllowEligible false instead, so no allow
-    // rule acts on the call. Empty: nothing else is written this time.
-    virtual std::vector<std::filesystem::path> WritesFiles(const nlohmann::json& input,
-                                                           const ToolContext& ctx) const {
+    // outside-the-project rule included. Empty: nothing else is written
+    // this time.
+    struct FileWrites {
+        // The targets the tool resolved: absolute, or relative to the
+        // project root.
+        std::vector<std::filesystem::path> paths;
+        // The call also writes where the tool cannot say (bash: `> $OUT`,
+        // `> ~/x`, a redirect after a `cd`). Judged as a write outside the
+        // project to an unknown path, so it is never freer than that --
+        // `bash: allow` does not let `> ~/.bashrc` through unasked. The tool
+        // keeps PatternAllowEligible false for such a call too.
+        bool unresolved = false;
+    };
+    virtual FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const {
         (void)input;
         (void)ctx;
         return {};

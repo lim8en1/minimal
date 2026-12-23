@@ -48,8 +48,8 @@ bool AliasedTool::PatternAllowEligible(const nlohmann::json& input) const {
 
 // Without this forward an aliased bash's redirects would go unjudged while its
 // stages, now eligible, rode an allow.
-std::vector<std::filesystem::path> AliasedTool::WritesFiles(const nlohmann::json& input,
-                                                            const ToolContext& ctx) const {
+Tool::FileWrites AliasedTool::WritesFiles(const nlohmann::json& input,
+                                          const ToolContext& ctx) const {
     return inner_->WritesFiles(input, ctx);
 }
 

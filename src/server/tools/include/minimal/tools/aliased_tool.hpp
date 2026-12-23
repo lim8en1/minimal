@@ -32,8 +32,7 @@ public:
     std::optional<std::vector<std::string>> PatternStages(const nlohmann::json& input) const override;
     bool PatternAllowEligible(const nlohmann::json& input) const override;
     std::string_view write_rule() const override { return inner_->write_rule(); }
-    std::vector<std::filesystem::path> WritesFiles(const nlohmann::json& input,
-                                                   const ToolContext& ctx) const override;
+    FileWrites WritesFiles(const nlohmann::json& input, const ToolContext& ctx) const override;
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override;
     std::string_view config_namespace() const override;
     bool parallel_safe() const override;
