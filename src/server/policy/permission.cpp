@@ -173,10 +173,10 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
         }
     } else {
         for (const auto& stage : subjects.stages) judge(stage, /*can_allow=*/true);
-        // The whole line is judged even for ONE stage: a stage drops the
-        // command's env prefix and leading reserved word (`FOO=1 ls /` stages
-        // as `ls /`), so `deny: ["FOO=1 *"]` or `["time *"]` can only ever
-        // match the line.
+        // The whole line is judged even for ONE stage: a stage may drop part
+        // of what was written (bash: a leading reserved word, `time make`
+        // stages as `make`), so `deny: ["time *"]` can only ever match the
+        // line.
         if (subjects.whole) judge(*subjects.whole, false);
         if (subjects.stages.size() > 1) allow_why = "every command matches an allow pattern";
     }

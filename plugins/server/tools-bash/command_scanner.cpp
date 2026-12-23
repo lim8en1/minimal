@@ -252,7 +252,19 @@ public:
             stack.pop_back();
             const std::string type = ts_node_type(node);
             const std::uint32_t n = ts_node_named_child_count(node);
+            if (type == "redirected_statement") AttributeStrayWords(node);
             if (type == "command") RecordStage(node);
+            if (type == "declaration_command" || type == "unset_command") {
+                RecordStateStage(node);
+            } else if (type == "variable_assignment" || type == "variable_assignments") {
+                // A command's own env prefix is part of that command's stage;
+                // a declaration's assignments are part of the declaration.
+                const std::string_view parent = ts_node_type(ts_node_parent(node));
+                if (parent != "command" && parent != "declaration_command" &&
+                    parent != "variable_assignments") {
+                    RecordStateStage(node);
+                }
+            }
             if (type == "file_redirect") {
                 if (const auto write = RedirectWrites(node, src_)) {
                     out_.allow_eligible = false;
@@ -284,50 +296,173 @@ public:
 
     // One stage per `command` node, wherever the grammar puts one -- top level,
     // pipeline stage, subshell, do-group, command substitution. Stage text is
-    // the node's raw text with leading variable_assignments stripped (an env
-    // prefix is not part of the program a rule names) and a reserved word in
-    // the command slot (`time`, `coproc`) dropped the same way command_words
-    // demotes it. Substitution stages included: the allow conjunction must
-    // cover EVERY program the parse names, which is exactly the grant model.
+    // the node's words: its redirects cut out, a reserved word in the command
+    // slot (`time`, `coproc`) dropped the same way command_words demotes it,
+    // and its env prefix kept (see ScanResult::stages for why; the stage
+    // without the prefix goes to unprefixed_stages, for ask/deny only).
+    // Substitution stages included: the allow conjunction must cover EVERY
+    // program the parse names, which is exactly the grant model.
     void RecordStage(TSNode node) {
         const std::uint32_t n = ts_node_named_child_count(node);
-        std::uint32_t first = 0;
-        while (first < n &&
-               std::string_view(ts_node_type(ts_node_named_child(node, first))) ==
-                   "variable_assignment") {
-            ++first;
+        std::vector<Piece> pieces;
+        bool cut = true;  // nothing before the first piece to join to
+        bool any_word = false;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(node, i);
+            const std::string_view type = ts_node_type(child);
+            if (IsRedirect(type)) {
+                AppendStrayWords(child, pieces);
+                cut = true;
+                continue;
+            }
+            const bool prefix = !any_word && type == "variable_assignment";
+            any_word = any_word || !prefix;
+            pieces.push_back({child, !cut, prefix});
+            cut = false;
         }
-        if (first < n &&
-            std::string_view(ts_node_type(ts_node_named_child(node, first))) ==
-                "command_name") {
+        // The stray words of a redirect after the command (Run, below).
+        for (auto& [id, words] : stray_) {
+            if (id != node.id) continue;
+            if (!words.empty()) words.front().raw_join = false;
+            pieces.insert(pieces.end(), words.begin(), words.end());
+        }
+        const auto program = std::find_if(pieces.begin(), pieces.end(),
+                                          [](const Piece& piece) { return !piece.prefix; });
+        if (program != pieces.end() &&
+            std::string_view(ts_node_type(program->node)) == "command_name") {
             // A quoted spelling ('time' make) is NOT the reserved word -- trim
             // before comparing, or a quoted program name would be demoted.
-            const std::string_view name = Trim(NodeText(ts_node_named_child(node, first), src_));
-            if (name.find_first_of("'\"") != std::string_view::npos) {
-                // Quoted: treat as a program argument word, never a keyword.
-            } else if (IsReservedWord(name)) {
-                ++first;  // `time`/`coproc`: not the program
+            const std::string_view name = Trim(NodeText(program->node, src_));
+            if (name.find_first_of("'\"") == std::string_view::npos && IsReservedWord(name)) {
+                // `time`/`coproc`: not the program.
+                const auto next = pieces.erase(program);
+                if (next != pieces.end()) next->raw_join = false;
             }
         }
-        if (first >= n) return;  // bare assignments: no stage to speak of
         // The stage is the WHOLE remainder of the command node -- program and
         // arguments -- not just the program word: "git status" must come out
         // of `git status -C x`, or argument-bearing rules could never match.
-        // Named children only, so inter-child trivia (the space between words)
-        // is skipped and the span starts at the first meaningful child.
-        const TSNode first_child = ts_node_named_child(node, first);
-        const TSNode last_child = ts_node_named_child(node, n - 1);
-        const std::string_view span(
-            src_.substr(ts_node_start_byte(first_child),
-                        ts_node_end_byte(last_child) - ts_node_start_byte(first_child)));
-        const std::string_view trimmed = Trim(span);
-        if (trimmed.empty()) return;
-        if (std::find(out_.stages.begin(), out_.stages.end(), trimmed) == out_.stages.end()) {
-            out_.stages.emplace_back(trimmed);
-        }
+        const std::string bare = JoinPieces(pieces, /*with_prefix=*/false);
+        if (bare.empty()) return;  // bare assignments: no stage to speak of
+        const bool prefixed = pieces.front().prefix;
+        AddUnique(out_.stages, prefixed ? JoinPieces(pieces, true) : bare);
+        if (prefixed) AddUnique(out_.unprefixed_stages, bare);
+    }
+
+    // A statement that changes the shell's variables (`export X=y`, `X=y`,
+    // `unset X`): a stage of its own, whole, so an allow list that does not
+    // name it keeps the command from running unprompted. An exported value
+    // reaches every later program -- in this call and, through the persisted
+    // session env, in later calls too.
+    void RecordStateStage(TSNode node) {
+        const std::string text(Trim(NodeText(node, src_)));
+        if (!text.empty()) AddUnique(out_.stages, text);
     }
 
 private:
+    // One word of a stage: a named child of the command (or of one of its
+    // redirects), and whether it follows the previous piece with nothing cut
+    // out between them -- then the text between them is kept as written.
+    struct Piece {
+        TSNode node;
+        bool raw_join;
+        bool prefix;  // a leading variable_assignment
+    };
+
+    static bool IsRedirect(std::string_view type) {
+        return type == "file_redirect" || type == "herestring_redirect" ||
+               type == "heredoc_redirect";
+    }
+
+    // The grammar lets a file redirect's destination run on over several
+    // words (`> /dev/null -rf /`), but the shell takes one: the rest are the
+    // command's arguments, and a rule has to see them. A closing `>&-` takes
+    // no destination, so every word after it is the command's.
+    void AppendStrayWords(TSNode redirect, std::vector<Piece>& pieces) const {
+        if (std::string_view(ts_node_type(redirect)) != "file_redirect") return;
+        bool skip_destination = true;
+        const std::uint32_t all = ts_node_child_count(redirect);
+        for (std::uint32_t i = 0; i < all; ++i) {
+            const TSNode child = ts_node_child(redirect, i);
+            if (ts_node_is_named(child)) continue;
+            const std::string_view op = NodeText(child, src_);
+            if (op == ">&-" || op == "<&-") skip_destination = false;
+        }
+        bool raw = false;
+        const std::uint32_t n = ts_node_named_child_count(redirect);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(redirect, i);
+            if (std::string_view(ts_node_type(child)) == "file_descriptor") continue;
+            if (skip_destination) {
+                skip_destination = false;
+                continue;
+            }
+            pieces.push_back({child, raw, false});
+            raw = true;
+        }
+    }
+
+    // A redirect after a statement (`ls | rm > /dev/null -r /`) is the whole
+    // statement's in this grammar, but the shell gives it -- and its stray
+    // words -- to the last simple command: they are that command's
+    // arguments, recorded before its stage is (a parent is visited first).
+    // A compound statement takes no words after its redirect: the shell
+    // refuses the line, and the scan does not claim to have understood it.
+    void AttributeStrayWords(TSNode statement) {
+        std::vector<Piece> words;
+        const std::uint32_t n = ts_node_named_child_count(statement);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(statement, i);
+            if (IsRedirect(ts_node_type(child))) AppendStrayWords(child, words);
+        }
+        if (words.empty()) return;
+        TSNode last = ts_node_child_by_field_name(statement, "body", 4);
+        while (!ts_node_is_null(last)) {
+            const std::string_view type = ts_node_type(last);
+            if (type == "command") {
+                stray_.emplace_back(last.id, std::move(words));
+                return;
+            }
+            if (type == "redirected_statement") {
+                last = ts_node_child_by_field_name(last, "body", 4);
+            } else if (type == "pipeline" || type == "list") {
+                last = ts_node_named_child(last, ts_node_named_child_count(last) - 1);
+            } else {
+                break;
+            }
+        }
+        out_.complete = false;
+    }
+
+    static void AddUnique(std::vector<std::string>& into, std::string text) {
+        if (std::find(into.begin(), into.end(), text) == into.end()) {
+            into.push_back(std::move(text));
+        }
+    }
+
+    // The pieces' source text. Neighbours keep the text between them as
+    // written (`a  "b"`); where something was cut out (a redirect, a demoted
+    // keyword) one space joins what is left, so the stage reads as if the
+    // cut part was never there.
+    std::string JoinPieces(const std::vector<Piece>& pieces, bool with_prefix) const {
+        std::string out;
+        const Piece* previous = nullptr;
+        for (const Piece& piece : pieces) {
+            if (piece.prefix && !with_prefix) continue;
+            if (previous != nullptr) {
+                if (piece.raw_join) {
+                    const auto from = ts_node_end_byte(previous->node);
+                    out.append(src_.substr(from, ts_node_start_byte(piece.node) - from));
+                } else {
+                    out += ' ';
+                }
+            }
+            out.append(NodeText(piece.node, src_));
+            previous = &piece;
+        }
+        return std::string(Trim(out));
+    }
+
     // Returns true when the name was handled as a literal (recorded, or
     // reserved-word arguments recorded); false means "computed, not named" and
     // the CALLER descends into the children on the shared stack.
@@ -406,6 +541,8 @@ private:
 
     std::string_view src_;
     ScanResult& out_;
+    // Stray redirect words by the command they belong to (AttributeStrayWords).
+    std::vector<std::pair<const void*, std::vector<Piece>>> stray_;
 };
 
 }  // namespace

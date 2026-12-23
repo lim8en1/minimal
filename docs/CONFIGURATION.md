@@ -639,8 +639,14 @@ paths it is a component boundary.
 
 **Bash stages.** The scanner (tree-sitter-bash) decomposes the command line
 into one subject per `command` node — pipeline stages, `;`/`&&`/`||` list
-members, subshell and `$(...)` bodies, `env-prefix` command after the
-assignments. Rules apply per mode:
+members, subshell and `$(...)` bodies — plus one per statement that sets the
+shell's variables (`export X=y`, `X=y`, `unset X`). A stage is the command's
+words without its redirects, wherever they sit: `> /dev/null rm -rf /` stages
+as `rm -rf /`, `sh <<< "$s"` as `sh`. An **env prefix stays in the stage**:
+`GIT_EXTERNAL_DIFF=x git diff` makes git run `x`, so it does not match `git
+diff *` — allowing a prefixed command takes a pattern that spells the
+assignment (`"GIT_PAGER=cat git log *"`), and otherwise it gets the rule's
+default. Rules apply per mode:
 
 - **allow**: a conjunction — *every* stage must be won by an allow rule, or
   no allow applies at all. `"git status" + "wc *"` covers `git status | wc
@@ -665,14 +671,20 @@ the whole command, while ask/deny rules still match the line and every
 stage. `time`/`coproc` in the command slot are
 demoted (their real program is the stage); a quoted spelling (`'time' make`)
 is not a keyword and stays in the stage. **ask/deny rules also see normalized
-spellings** of every stage — words unquoted, the program by its basename, and
-wrapper programs (`sudo`, `env`, `command`, `builtin`, `exec`, `nice`,
-`nohup`, `time`, `timeout`, `stdbuf`, `ionice`, `xargs`) peeled off with
-their flags — so a `"rm *"` deny also catches `/bin/rm x`, `'rm' x`, `\rm x`,
-`sudo rm x` and `ls | xargs rm -f`. Allow rules never see these spellings
-(they could only widen through them). Still a guardrail against mistakes, not
-a boundary: `sh -c 'rm x'`, `$(echo rm) x` and `find -exec rm` stay out of
-reach of any string rule.
+spellings** of every stage — the stage without its env prefix, words
+unquoted, the program by its basename, and wrapper programs (`sudo`, `env`,
+`command`, `builtin`, `exec`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`,
+`ionice`, `xargs`) peeled off with their flags (`command -v x` only looks `x`
+up, so it is not peeled), and git's global options dropped before its
+subcommand — so a `"rm *"` deny also catches `FOO=1 rm x`, `/bin/rm x`,
+`'rm' x`, `\rm x`, `sudo rm x` and `ls | xargs rm -f`, and `"git push*"`
+catches `git -C dir push`. Allow
+rules never see these spellings (they could only widen through them). Still
+a guardrail against mistakes, not a boundary: `sh -c 'rm x'`, `$(echo rm) x`
+and `find -exec rm` stay out of reach of any string rule, and rules judge the
+command text, not the shell's environment — a variable a program reads (from
+the seeded env, or exported by an earlier call the session's rules allowed)
+is not in the text.
 
 **Walks honor path rules per file.** A path rule is matched against the path a
 call names, and for `grep`/`glob` that is the directory the walk starts from.

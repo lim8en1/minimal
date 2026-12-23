@@ -403,11 +403,19 @@ TEST_CASE("scanner stages: one per command node, whole stage text", "[tools_bash
     CHECK(HasStage(result, "head -5"));
 }
 
-TEST_CASE("scanner stages: env-prefix assignments are not part of the stage",
+TEST_CASE("scanner stages: an env prefix stays in the stage, and is dropped for ask/deny",
           "[tools_bash][scanner][stages]") {
+    // `GIT_EXTERNAL_DIFF=x git diff` makes git run x: an allow on `git diff *`
+    // must not vouch for it, so the prefix is part of what allow rules see.
     const auto result = ScanCommand("MINIMAL_CONFIG_DIR=/tmp/x ./server --listen s");
     REQUIRE(result.stages.size() == 1);
-    CHECK(HasStage(result, "./server --listen s"));
+    CHECK(HasStage(result, "MINIMAL_CONFIG_DIR=/tmp/x ./server --listen s"));
+    // Without it, for deny rules anchored at the program word.
+    CHECK((result.unprefixed_stages == std::vector<std::string>{"./server --listen s"}));
+    CHECK(ScanCommand("git diff").unprefixed_stages.empty());
+    const auto two = ScanCommand("A=1 B='x y' make all");
+    CHECK(HasStage(two, "A=1 B='x y' make all"));
+    CHECK((two.unprefixed_stages == std::vector<std::string>{"make all"}));
     // A quoted reserved-word spelling stays in the stage.
     const auto quoted = ScanCommand("'time' make all");
     CHECK(HasStage(quoted, "'time' make all"));
@@ -425,8 +433,64 @@ TEST_CASE("scanner stages: substitutions and bodies contribute their stages too"
     CHECK(HasStage(subst, "make -j$(nproc) all"));
     CHECK(HasStage(subst, "nproc"));
     const auto assign = ScanCommand("X=$(rm -rf /) ls");
-    CHECK(HasStage(assign, "ls"));
+    CHECK(HasStage(assign, "X=$(rm -rf /) ls"));
     CHECK(HasStage(assign, "rm -rf /"));
+}
+
+TEST_CASE("scanner stages: a statement that sets shell variables is a stage",
+          "[tools_bash][scanner][stages]") {
+    // An exported value reaches every later program, in this call and --
+    // through the persisted env -- in later ones: the allow conjunction must
+    // cover it like a command.
+    for (const auto& [command, stage] : std::vector<std::pair<std::string, std::string>>{
+             {"export GIT_EXTERNAL_DIFF=x; git diff", "export GIT_EXTERNAL_DIFF=x"},
+             {"GIT_EXTERNAL_DIFF=x; git diff", "GIT_EXTERNAL_DIFF=x"},
+             {"A=1 B=2; git diff", "A=1 B=2"},
+             {"readonly R=1; git diff", "readonly R=1"},
+             {"unset GIT_DIR; git diff", "unset GIT_DIR"},
+         }) {
+        CAPTURE(command);
+        const auto scan = ScanCommand(command);
+        CHECK(scan.complete);
+        CHECK(HasStage(scan, stage));
+        CHECK(HasStage(scan, "git diff"));
+        CHECK(scan.stages.size() == 2);
+    }
+    // A command's own prefix is that command's stage, not one of its own.
+    CHECK(ScanCommand("A=1 B=2 make").stages.size() == 1);
+    CHECK(ScanCommand("export A=1 B=2").stages.size() == 1);
+}
+
+TEST_CASE("scanner stages: redirects are cut out of the stage, wherever they sit",
+          "[tools_bash][scanner][stages]") {
+    // A rule names a program and its words. A redirect in front of the
+    // program used to lead the stage (`> /dev/null rm -rf /`), so no rule
+    // anchored at the program word matched it.
+    for (const auto& [command, stage] : std::vector<std::pair<std::string, std::string>>{
+             {"> /dev/null rm -rf /", "rm -rf /"},
+             {"2>&1 sudo rm -rf /", "sudo rm -rf /"},
+             {"sh <<< 'echo hi'", "sh"},
+             {"rm -rf / <<< x", "rm -rf /"},
+             {"rm -rf / 2>&1", "rm -rf /"},
+             {"git  diff   HEAD", "git  diff   HEAD"},  // the words as written
+             {"FOO=1 > x time make all", "FOO=1 make all"},
+         }) {
+        CAPTURE(command);
+        const auto scan = ScanCommand(command);
+        CHECK((scan.stages == std::vector<std::string>{stage}));
+    }
+    // The grammar runs a redirect's destination on over the words after it;
+    // the shell takes one, and the rest are the command's arguments.
+    CHECK(HasStage(ScanCommand("rm > /dev/null -rf /"), "rm -rf /"));
+    CHECK(HasStage(ScanCommand("rm -f > /dev/null -r /"), "rm -f -r /"));
+    CHECK(HasStage(ScanCommand("ls | rm 2>/dev/null -rf /"), "rm -rf /"));
+    CHECK(HasStage(ScanCommand("ls && rm > /dev/null -rf /"), "rm -rf /"));
+    CHECK(HasStage(ScanCommand("ls >&- foo"), "ls foo"));
+    const auto written = ScanCommand("echo x > out.txt extra");
+    CHECK(HasStage(written, "echo x extra"));
+    CHECK((written.write_targets == std::vector<std::string>{"out.txt"}));
+    // After a compound statement the shell refuses such words: not understood.
+    CHECK_FALSE(ScanCommand("{ ls; } > /dev/null -rf /").complete);
 }
 
 TEST_CASE("allow eligibility: output redirects disqualify, inert ones do not",
@@ -603,6 +667,45 @@ TEST_CASE("staged pattern allow runs a pipeline unprompted through the real gate
     CHECK(checker.seen.size() == 1);
 }
 
+TEST_CASE("an allow pattern does not vouch for a stage with an env prefix",
+          "[tools_bash][stages][integration]") {
+    // `GIT_EXTERNAL_DIFF=x git diff HEAD~1` runs x. It used to stage as
+    // `git diff HEAD~1` and ride `git diff *`; now it takes the rule's
+    // default unless an allow pattern spells the assignment.
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_bash::MakeBashTool(f.settings, f.store, f.background));
+    testing::AlwaysAllowPermissionChecker checker;
+    const auto policy = BashPolicy({{"default", "deny"},
+                                    {"allow", {"git diff", "git diff *", "GIT_PAGER=cat git log *"}},
+                                    {"deny", nlohmann::json::array({"sudo *"})}});
+    tools::ToolExecutor executor(registry, checker, policy, {}, tools::PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    auto verdict = [&](const std::string& command) {
+        return executor.Explain(std::string("bash"), {{"command", command}}, ctx)->mode;
+    };
+    using tools::PermissionMode;
+    CHECK(verdict("git diff HEAD~1") == PermissionMode::AlwaysAllow);
+    for (const char* command :
+         {"GIT_EXTERNAL_DIFF=touch git diff HEAD~1", "env GIT_EXTERNAL_DIFF=touch git diff",
+          "export GIT_EXTERNAL_DIFF=touch; git diff", "GIT_EXTERNAL_DIFF=touch; git diff",
+          "export GIT_EXTERNAL_DIFF=touch && git diff HEAD~1", "GIT_PAGER=less git log -1"}) {
+        INFO(command);
+        CHECK(verdict(command) == PermissionMode::AlwaysDeny);
+    }
+    // An allow that names the assignment is the operator's to write.
+    CHECK(verdict("GIT_PAGER=cat git log -1") == PermissionMode::AlwaysAllow);
+    // The deny side still sees the program word behind the prefix.
+    const auto trusting = BashPolicy({{"default", "allow"}, {"deny", {"sudo *"}}});
+    tools::ToolExecutor open(registry, checker, trusting, {}, tools::PermissionRunMode::Normal);
+    CHECK(open.Explain(std::string("bash"), {{"command", "FOO=1 sudo make install"}}, ctx)->mode ==
+          PermissionMode::AlwaysDeny);
+    CHECK(open.Explain(std::string("bash"), {{"command", "FOO=1 make"}}, ctx)->mode ==
+          PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scanner][redirect]") {
     using Targets = std::vector<std::string>;
     const auto jq = ScanCommand("jq -r '.[] | .name' in.json > out/names.txt");
@@ -712,6 +815,17 @@ TEST_CASE("stage variants unquote, strip paths and peel wrappers",
     CHECK(has(NormalizedStageVariants("sudo nice -n 5 rm x"), "rm x"));
     // Only spellings that differ; a plain stage has none.
     CHECK(NormalizedStageVariants("rm -rf x").empty());
+    // `command -v` looks a program up and runs nothing: no `bash` to deny.
+    CHECK_FALSE(has(NormalizedStageVariants("command -v bash"), "bash"));
+    CHECK_FALSE(has(NormalizedStageVariants("command -V bash"), "bash"));
+    CHECK(has(NormalizedStageVariants("command -p bash"), "bash"));
+    // git's global options do not hide its subcommand from `git push*`.
+    CHECK(has(NormalizedStageVariants("git -C sub push"), "git push"));
+    CHECK(has(NormalizedStageVariants("git -c a=b --no-pager push origin"), "git push origin"));
+    CHECK(has(NormalizedStageVariants("sudo /usr/bin/git --git-dir x reset --hard"),
+              "git reset --hard"));
+    CHECK(has(NormalizedStageVariants("git -C sub log --grep push"), "git log --grep push"));
+    CHECK(NormalizedStageVariants("git push").empty());
 }
 
 TEST_CASE("a deny rule catches the respellings of its program through the real gate",
@@ -734,7 +848,8 @@ TEST_CASE("a deny rule catches the respellings of its program through the real g
     };
     for (const std::string command :
          {"/bin/rm -rf x", "'rm' -rf x", "command rm -rf x", "sudo rm -rf x",
-          "ls | xargs rm -f", "env A=1 rm x"}) {
+          "ls | xargs rm -f", "env A=1 rm x", "A=1 rm x", "A=1 sudo rm x",
+          "> /dev/null rm x", "rm > /dev/null x"}) {
         INFO(command);
         CHECK(verdict(command) == tools::PermissionMode::AlwaysDeny);
     }

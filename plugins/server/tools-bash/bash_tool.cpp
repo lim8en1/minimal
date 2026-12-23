@@ -437,14 +437,20 @@ public:
 
     // Alternate spellings of every stage (stage_normalize.hpp), for ask/deny
     // rules only: `"rm *": deny` also catches `/bin/rm`, `'rm'`, `sudo rm`,
-    // `command rm`, `xargs rm`.
+    // `command rm`, `xargs rm` -- and `FOO=1 rm`, through the stage without
+    // its env prefix.
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
             return {};
         }
+        const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         std::vector<std::string> out;
-        for (const auto& stage : ScanCommand(input.at("command").get<std::string>()).stages) {
+        for (const auto& stage : scan.stages) {
+            for (auto& variant : NormalizedStageVariants(stage)) out.push_back(std::move(variant));
+        }
+        for (const auto& stage : scan.unprefixed_stages) {
+            out.push_back(stage);
             for (auto& variant : NormalizedStageVariants(stage)) out.push_back(std::move(variant));
         }
         return out;

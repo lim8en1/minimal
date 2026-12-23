@@ -103,10 +103,14 @@ command that did not ask for a timeout.
 
 `bash`'s rule takes command patterns, matched against the command line and
 each of its stages (pipeline members, `;`/`&&`/`||` list members, `$(...)`
-bodies): an `allow` must cover every stage, and a `deny` on any stage wins.
-Among matching patterns a deny wins, else the most specific one. `bash` has
-no `out_of_workdir`: which paths a command touches cannot be known without
-running it.
+bodies, and statements that set shell variables such as `export X=y`): an
+`allow` must cover every stage, and a `deny` on any stage wins. Among
+matching patterns a deny wins, else the most specific one. A stage is the
+command's words without its redirects (`> /dev/null rm -rf /` is `rm -rf /`);
+an env prefix stays in it, because `GIT_EXTERNAL_DIFF=x git diff` runs `x`:
+`git diff *` does not allow it, and ask/deny patterns also match the stage
+without the prefix. `bash` has no `out_of_workdir`: which paths a command
+touches cannot be known without running it.
 
 Output redirects are the exception: a file a command writes with `>`, `>>`,
 `&>` or `>|` is judged as a write by **`bash_redirect`**, a path rule that
