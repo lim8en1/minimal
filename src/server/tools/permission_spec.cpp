@@ -350,7 +350,9 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
         out += "\nA shell command is allowed only when every command in it matches an allowed "
                "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
                "`$(...)` or backtick substitution (backticks inside double quotes included). A "
-               "redirect into a file (`>`, `>>`, `&>`) is a write: its target path must also be "
+               "variable set in front of a command (`VAR=x cmd`) is part of that command, so "
+               "`VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of "
+               "its own. A redirect into a file (`>`, `>>`, `&>`) is a write: its target path must also be "
                "allowed by the shell's redirect rule above. A target the shell computes "
                "(`> $OUT`, `> ~/x`), a redirect after a `cd` in the same command, and a command "
                "that cannot be read in full (`eval`, a command held in a variable) are denied.\n";

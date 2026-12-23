@@ -58,12 +58,28 @@ namespace minimal::tools_bash {
 struct ScanResult {
     std::vector<std::string> command_words;  // in first-appearance order, deduplicated
     // One entry per `command` node the tree contains (top level and nested:
-    // subshells, substitutions, do-groups), in tree order -- the trimmed text
-    // of the whole simple command, leading `variable_assignment`s stripped and
-    // `time`/`coproc` in the command slot demoted to what follows them. This
-    // is what per-stage pattern matching runs over: "git *" should match the
-    // stage `git status` of `git status | wc -l`, not the whole line.
+    // subshells, substitutions, do-groups), in tree order -- the text of the
+    // whole simple command without its redirects, `time`/`coproc` in the
+    // command slot demoted to what follows them. This is what per-stage
+    // pattern matching runs over: "git *" should match the stage `git status`
+    // of `git status | wc -l`, not the whole line.
+    //
+    // Redirects are not part of a stage (`> /dev/null rm -rf /` stages as
+    // `rm -rf /`, `sh <<< "$s"` as `sh`): a rule names a program and its
+    // words, and wherever a redirect sits it is judged on its own -- a write
+    // by `bash_redirect`, an input as nothing at all.
+    //
+    // An env prefix IS part of the stage (`GIT_EXTERNAL_DIFF=x git diff`):
+    // it changes what the program does -- that one makes git run x -- so an
+    // allow written for `git diff *` must not vouch for it. Allowing such a
+    // stage takes a pattern that spells the assignment. The statements that
+    // change the shell's own variables -- `export X=y`, `X=y`, `unset X` --
+    // are stages too, so the allow conjunction has to cover them as well.
     std::vector<std::string> stages;
+    // The stages that had an env prefix, without it (`FOO=1 sudo x` ->
+    // `sudo x`): for ask/deny matching ONLY, so a deny anchored at the
+    // program word still catches the prefixed spelling.
+    std::vector<std::string> unprefixed_stages;
     // Whether an `allow` pattern rule may act on `stages`. This is the PERMIT
     // direction of the old reject-the-metacharacters scanner: it does not gate
     // execution, only whether a config allow can skip the prompt, so failure

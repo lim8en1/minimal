@@ -105,6 +105,11 @@ std::size_t PeelWrapper(const std::vector<std::string>& words, std::size_t at,
         const std::string& word = words[i];
         if (word == "--") return i + 1;
         if (!word.empty() && word[0] == '-') {
+            // `command -v bash` / `-V` asks where bash is; it runs nothing,
+            // so there is no wrapped program to peel to.
+            if (wrapper.name == "command" && word.find_first_of("vV") != std::string::npos) {
+                return words.size();
+            }
             const bool takes_value =
                 std::find(wrapper.value_flags.begin(), wrapper.value_flags.end(), word) !=
                 wrapper.value_flags.end();
@@ -124,6 +129,20 @@ std::size_t PeelWrapper(const std::vector<std::string>& words, std::size_t at,
         return i;
     }
     return words.size();
+}
+
+// git's global options sit before the subcommand (`git -C dir push`): the
+// index of the subcommand's word, past them and the values they take.
+std::size_t GitSubcommand(const std::vector<std::string>& words, std::size_t at) {
+    static constexpr std::array<std::string_view, 6> kTakesValue{
+        "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"};
+    std::size_t i = at + 1;
+    while (i < words.size() && !words[i].empty() && words[i][0] == '-') {
+        const bool takes_value =
+            std::find(kTakesValue.begin(), kTakesValue.end(), words[i]) != kTakesValue.end();
+        i += takes_value ? 2 : 1;
+    }
+    return i;
 }
 
 }  // namespace
@@ -146,6 +165,12 @@ std::vector<std::string> NormalizedStageVariants(std::string_view stage) {
         by_basename[0] = Basename(by_basename[0]);
         add(Join(by_basename, 0));  // `/bin/rm x` -> `rm x`
 
+        if (by_basename[0] == "git") {
+            // `git -C dir push` -> `git push`, for rules on `git push*`.
+            const std::size_t sub = GitSubcommand(words, at);
+            if (sub > at + 1 && sub < words.size()) add("git " + Join(words, sub));
+            break;
+        }
         const Wrapper* wrapper = FindWrapper(Basename(words[at]));
         if (wrapper == nullptr) break;
         at = PeelWrapper(words, at, *wrapper);

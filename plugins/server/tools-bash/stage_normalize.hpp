@@ -12,8 +12,10 @@ namespace minimal::tools_bash {
 // `'rm' x`, `\rm x`, `command rm x`, `sudo rm x` and `xargs rm`. This returns
 // the forms a rule author means by "rm": the words unquoted, the program
 // named by its basename, and each wrapper program (sudo, env, command,
-// xargs, timeout, nice, ...) peeled off with its own flags. Only spellings
-// that DIFFER from the stage are returned.
+// xargs, timeout, nice, ...) peeled off with its own flags (`command -v x`
+// is a lookup, not a wrapper: it peels to nothing), and git's global options
+// dropped before its subcommand (`git -C dir push` -> `git push`). Only
+// spellings that DIFFER from the stage are returned.
 //
 // Restrictive-only by construction: the policy folds these into ask/deny
 // matching and never into the allow conjunction, so a normalization mistake
