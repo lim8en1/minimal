@@ -113,6 +113,14 @@ TEST_CASE("memory settings parse strictly with defaults", "[memory]") {
     CHECK(ParseMemorySettings({{"budget_tokens", 500}}).budget_tokens == 500);
     CHECK_THROWS(ParseMemorySettings({{"budget_tokens", 1}}));
     CHECK_THROWS(ParseMemorySettings({{"strategy", "auto"}}));  // the old schema is gone
+    // A removed key is refused by name, with what to do instead -- not as an
+    // unknown field that reads like a typo.
+    for (const bool value : {true, false}) {
+        CHECK_THROWS_WITH(ParseMemorySettings({{"writes_prompt", value}}),
+                          ContainsSubstring("writes_prompt: was removed") &&
+                              ContainsSubstring("Delete the key") &&
+                              ContainsSubstring("\"memory_save\": \"ask\""));
+    }
 }
 
 TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it by name",

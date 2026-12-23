@@ -13,6 +13,17 @@ MemorySettings ParseMemorySettings(const nlohmann::json& config) {
     constexpr int kIntMax = std::numeric_limits<int>::max();
     constexpr auto kLive = config::ApplyPolicy::kLive;
 
+    // Removed, not ignored: the key used to make saves prompt-free, and a
+    // config still setting it says what the operator expected. Naming it
+    // beats the generic unknown-field error, which reads like a typo.
+    if (reader.Has("writes_prompt")) {
+        reader.Fail("writes_prompt",
+                    "was removed -- memory_save and memory_forget are allowed by default now. "
+                    "Delete the key; to keep them gated, set \"permissions\": {\"memory_save\": "
+                    "\"ask\", \"memory_forget\": \"ask\"} in this file "
+                    "(minimal-server --migrate-config does both)");
+    }
+
     // Live: both are read per use.
     reader.Describe("budget_tokens",
                     {"Estimated tokens saved entries may spend in each session's context "

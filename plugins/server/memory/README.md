@@ -112,6 +112,13 @@ and deletion. `/memory status` answers in text.
 Both apply live.
 An invalid config disables the plugin for that run, and `/memory` says why.
 
+`writes_prompt` was removed: saving and forgetting are allowed by default now
+(see Permissions). A file that still sets it is refused with an error naming
+the key -- delete it, and set `memory_save`/`memory_forget` to `ask` under
+`"permissions"` to keep them gated. `minimal-server --migrate-config` does
+this for you: it drops the key and, when the old config prompted, writes the
+`ask` rules.
+
 ## Permissions
 
 | Key | Default |
