@@ -80,6 +80,15 @@ llm::ChatResponse AnthropicProvider::Complete(const llm::ChatRequest& request) {
     try {
         http_response = http_.Post(http_request);
     } catch (const net::HttpError& error) {
+        // A cancel is the caller's own decision, not a transport loss: as in
+        // StreamComplete, it comes back as an (empty) Cancelled response --
+        // classified Transport, a retry policy would re-issue the request
+        // the user just stopped.
+        if (error.kind() == net::HttpErrorKind::Cancelled) {
+            llm::ChatResponse cancelled;
+            cancelled.stop_reason = llm::StopReason::Cancelled;
+            return cancelled;
+        }
         throw ClassifyTransportFailure(error);
     }
 

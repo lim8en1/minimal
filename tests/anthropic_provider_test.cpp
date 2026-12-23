@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,19 @@ std::string Frame(const nlohmann::json& data) {
 }
 
 }  // namespace
+
+TEST_CASE("AnthropicProvider::Complete: a cancel is a Cancelled response, not a Transport error",
+          "[anthropic_provider][invariant]") {
+    // Classified Transport, a retry policy would back off and re-issue the
+    // request the user had just stopped.
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", "{}")},
+                              std::chrono::milliseconds(1500));
+    Request fixture;
+    fixture.request.should_abort = [] { return true; };
+    const llm::ChatResponse response = ProviderFor(server).Complete(fixture.request);
+    CHECK(response.stop_reason == llm::StopReason::Cancelled);
+    CHECK(response.content.empty());
+}
 
 TEST_CASE("AnthropicProvider::StreamComplete: input past the depth limit keeps the call, marked",
           "[anthropic_provider][malformed_tool_call]") {
