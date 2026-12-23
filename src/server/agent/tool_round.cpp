@@ -12,12 +12,23 @@ namespace minimal::agent {
 
 namespace {
 
-// The answer to a call whose arguments were not valid JSON. Read by the model
-// that made the call: what happened to it, why, and what to send instead.
+// The answer to a call whose arguments were not valid JSON, or nested too
+// deeply to parse. Read by the model that made the call: what happened to it,
+// why, and what to send instead.
 std::string MalformedCallAnswer(const llm::ToolUseBlock& use, bool output_limit_reached) {
+    // A provider filling the block by hand may set the flag without the
+    // reason (PLUGINS.md invites hand-built blocks): the answer still reads.
+    const std::string reason = use.malformed_input ? " (" + *use.malformed_input + ")" : "";
+    if (use.input_too_deep) {
+        // Checked first: such arguments were refused whole, not cut, so the
+        // output-limit advice below would be wrong even on a MaxTokens stop.
+        return "The call to `" + use.name + "` was not run: its arguments nest too deeply" +
+               reason +
+               ". Send the call again with flatter arguments: fewer levels of nested objects "
+               "and arrays.";
+    }
     std::string text = "The call to `" + use.name +
-                       "` was not run: its arguments were not valid JSON (" +
-                       *use.malformed_input + ").";
+                       "` was not run: its arguments were not valid JSON" + reason + ".";
     if (output_limit_reached) {
         text += " Your response reached its output token limit while writing them, which cut "
                 "the call off. Send the call again with smaller arguments: split large content "
@@ -173,7 +184,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             prepared.denial =
                 llm::ToolResultBlock{use->id, {llm::TextBlock{*refuse_unless_ends_turn}}, true};
             denied_for_input = true;
-        } else if (use->malformed_input) {
+        } else if (use->malformed_input || use->input_too_deep) {
             // Arguments that did not parse: the provider kept the call with
             // an empty input, which no tool may run as if the model had sent
             // it. Answered before any gate -- there is nothing to ask about.

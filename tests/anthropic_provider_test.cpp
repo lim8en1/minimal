@@ -1,0 +1,105 @@
+// AnthropicProvider's glue, end to end against a loopback server: the parsers
+// and classifiers are tested on their own (anthropic_*_test.cpp); these pin
+// what only the glue decides.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "anthropic_provider.hpp"
+#include "loopback_http_server.hpp"
+#include "minimal/llm/policy.hpp"
+
+using namespace minimal;
+using minimal::test::HttpResponseOf;
+using minimal::test::LoopbackHttpServer;
+
+namespace {
+
+struct Request {
+    std::vector<llm::Message> messages{llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
+    llm::ChatRequest request;
+
+    Request() {
+        request.model = "m";
+        request.max_tokens = 1024;
+        request.messages = messages;
+    }
+};
+
+provider_anthropic::AnthropicProvider ProviderFor(const LoopbackHttpServer& server) {
+    llm::ProviderConfig config;
+    config.base_url = server.url("");
+    return provider_anthropic::AnthropicProvider(config);
+}
+
+std::string Frame(const nlohmann::json& data) {
+    return "event: " + data.at("type").get<std::string>() + "\ndata: " + data.dump() + "\n\n";
+}
+
+}  // namespace
+
+TEST_CASE("AnthropicProvider::StreamComplete: input past the depth limit keeps the call, marked",
+          "[anthropic_provider][malformed_tool_call]") {
+    // Thrown as a ParseError (non-retryable), one over-nested call failed the
+    // whole turn -- its text and its other calls with it; marked, the loop
+    // answers it and the turn goes on.
+    nlohmann::json delta = nlohmann::json::parse(
+        R"({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}})");
+    delta["delta"]["partial_json"] = std::string(llm::kMaxJsonDepth + 1, '[');
+    const std::string body =
+        Frame(nlohmann::json::parse(
+            R"({"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":1}}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"writing it"}})")) +
+        Frame(nlohmann::json::parse(R"({"type":"content_block_stop","index":0})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"write","input":{}}})")) +
+        Frame(delta) + Frame(nlohmann::json::parse(R"({"type":"content_block_stop","index":1})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}})")) +
+        Frame(nlohmann::json::parse(R"({"type":"message_stop"})"));
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+    Request fixture;
+
+    const llm::ChatResponse response = ProviderFor(server).StreamComplete(
+        fixture.request, [](const llm::StreamEvent&) { return true; });
+
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "writing it");
+    const auto& use = std::get<llm::ToolUseBlock>(response.content[1]);
+    CHECK(use.id == "toolu_1");
+    CHECK(use.input == nlohmann::json::object());
+    CHECK(use.input_too_deep);
+    CHECK(use.malformed_input.has_value());
+}
+
+TEST_CASE("AnthropicProvider::Complete: input past the depth limit keeps the call, marked",
+          "[anthropic_provider][malformed_tool_call]") {
+    // The non-streaming wire carries the input as a JSON value, not a string:
+    // the body's own depth guard used to refuse the whole response.
+    const std::string body =
+        R"({"id":"msg_1","model":"m","content":[{"type":"text","text":"writing it"},)"
+        R"({"type":"tool_use","id":"toolu_1","name":"write","input":)" +
+        std::string(llm::kMaxJsonDepth + 1, '[') + std::string(llm::kMaxJsonDepth + 1, ']') +
+        R"(}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":5}})";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", body)});
+    Request fixture;
+
+    const llm::ChatResponse response = ProviderFor(server).Complete(fixture.request);
+
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "writing it");
+    const auto& use = std::get<llm::ToolUseBlock>(response.content[1]);
+    CHECK(use.id == "toolu_1");
+    CHECK(use.input == nlohmann::json::object());
+    CHECK(use.input_too_deep);
+    CHECK(use.malformed_input.has_value());
+}

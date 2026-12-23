@@ -3817,6 +3817,130 @@ TEST_CASE("a call the output limit cut off is answered, and the turn goes on",
     CHECK(text.find("smaller arguments") != std::string::npos);
 }
 
+namespace {
+
+// What every provider now hands back for arguments past the depth limit
+// (llm::ParseToolArguments, which both providers' paths share).
+llm::ToolUseBlock TooDeepUse(std::string id, std::string name) {
+    llm::ToolUseBlock use{std::move(id), std::move(name), nlohmann::json::object()};
+    llm::ParseToolArguments(use, std::string(llm::kMaxJsonDepth + 1, '['));
+    return use;
+}
+
+}  // namespace
+
+TEST_CASE("a call whose arguments nest past the depth limit is answered, and the turn goes on",
+          "[agent_loop][malformed_tool_call]") {
+    // The depth guard ran before the marked-call path and threw a ParseError:
+    // the whole turn failed, and no retry could fix it.
+    Harness h;
+    FakeTool& write = h.AddTool("write");
+    FakeTool& read = h.AddTool("read");
+    h.Build();
+
+    llm::ChatResponse round;
+    round.content.push_back(llm::ToolUseBlock{"u1", "read", {{"path", "a"}}});
+    round.content.push_back(TooDeepUse("u2", "write"));
+    round.stop_reason = llm::StopReason::ToolUse;
+    h.provider.PushResponse(std::move(round));
+    h.provider.PushResponse(TextResponse("flattened"));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(write.calls.empty());
+    CHECK(read.calls.size() == 1);
+    REQUIRE(h.provider.requests().size() == 2);
+    AssertAllToolUsesAnswered(h.provider.requests()[1].messages, "after the too-deep call");
+    const auto& answer = ResultOf(h.store.messages[2], 1);
+    CHECK(answer.tool_use_id == "u2");
+    CHECK(answer.is_error);
+    const std::string text = TextOfResult(answer);
+    CHECK(text.find("`write` was not run") != std::string::npos);
+    CHECK(text.find("nest too deeply") != std::string::npos);
+    CHECK(text.find("the limit is " + std::to_string(llm::kMaxJsonDepth)) != std::string::npos);
+    CHECK(text.find("flatter arguments") != std::string::npos);
+    CHECK(text.find("not valid JSON") == std::string::npos);
+}
+
+TEST_CASE("a too-deep call on an output-limit stop is not blamed on the limit",
+          "[agent_loop][malformed_tool_call]") {
+    // Refused whole rather than cut: "the output limit cut the call off"
+    // would send the model splitting content that was never the problem.
+    Harness h;
+    h.AddTool("write");
+    h.Build();
+
+    llm::ChatResponse response;
+    response.content.push_back(TooDeepUse("u1", "write"));
+    response.stop_reason = llm::StopReason::MaxTokens;
+    h.provider.PushResponse(std::move(response));
+    h.provider.PushResponse(TextResponse("flattened"));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    const std::string text = TextOfResult(ResultOf(h.store.messages[2], 0));
+    CHECK(text.find("flatter arguments") != std::string::npos);
+    CHECK(text.find("output token limit") == std::string::npos);
+}
+
+TEST_CASE("a too-deep call is answered before the permission gate, beside a deny-and-stop",
+          "[agent_loop][malformed_tool_call][permissions]") {
+    // Every call of the gated tool asks: a too-deep call that reached the
+    // gate would raise a prompt for arguments nobody could read. One after
+    // the stop is answered as stopped, like any call there.
+    Harness h;
+    auto owned = std::make_unique<ScriptedPermissionChecker>(std::vector<tools::PermissionResponse>{
+        {tools::PermissionDecision::Deny, {}, {}, /*stop_turn=*/true}});
+    auto* checker = owned.get();
+    h.checker_override = std::move(owned);
+    auto& tool = AddGatedTool(h);
+    llm::ChatResponse round;
+    round.content.push_back(TooDeepUse("u1", "gated"));
+    round.content.push_back(llm::ToolUseBlock{"u2", "gated", nlohmann::json::object()});
+    round.content.push_back(TooDeepUse("u3", "gated"));
+    round.stop_reason = llm::StopReason::ToolUse;
+    h.provider.PushResponse(std::move(round));
+    h.Build();
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::Cancelled);
+    CHECK(checker->asked == 1);   // u2 alone
+    CHECK(tool.calls.empty());
+    const auto& results_message = h.store.messages[2];
+    REQUIRE(results_message.content.size() == 3);
+    CHECK(ResultText(results_message, 0).find("nest too deeply") != std::string::npos);
+    CHECK(ResultText(results_message, 2).find("not run: the user stopped the turn") !=
+          std::string::npos);
+}
+
+TEST_CASE("a call a provider flagged too deep without a reason is still answered, not run",
+          "[agent_loop][malformed_tool_call]") {
+    // A provider may fill the block by hand: the flag alone must gate it.
+    Harness h;
+    FakeTool& write = h.AddTool("write");
+    h.Build();
+    llm::ToolUseBlock use{"u1", "write", nlohmann::json::object()};
+    use.input_too_deep = true;
+    llm::ChatResponse round;
+    round.content.push_back(std::move(use));
+    round.stop_reason = llm::StopReason::ToolUse;
+    h.provider.PushResponse(std::move(round));
+    h.provider.PushResponse(TextResponse("flattened"));
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(write.calls.empty());
+    const auto& answer = ResultOf(h.store.messages[2], 0);
+    CHECK(answer.is_error);
+    CHECK(TextOfResult(answer) ==
+          "The call to `write` was not run: its arguments nest too deeply. Send the call again "
+          "with flatter arguments: fewer levels of nested objects and arrays.");
+}
+
 TEST_CASE("a throwing lifecycle sink costs the event, never the tool result",
           "[agent_loop][invariant]") {
     // execute_one's sink calls are the one seam on the §12.2 path that ran

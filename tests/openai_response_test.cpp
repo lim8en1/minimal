@@ -276,16 +276,31 @@ TEST_CASE("ParseNonStreamingResponse: several calls, and calls without an id or 
     CHECK(std::get<llm::ToolUseBlock>(response.content[1]).input == nlohmann::json{{"b", 2}});
 }
 
-TEST_CASE("ParseNonStreamingResponse: deeply nested arguments are refused, not recursed",
-          "[openai_response][invariant]") {
+TEST_CASE("ParseNonStreamingResponse: deeply nested arguments keep the call, marked, unparsed",
+          "[openai_response][invariant][malformed_tool_call]") {
     // The arguments are a JSON string inside the body, so the body's own
     // depth guard skipped them; parsed unguarded they overflowed the stack.
+    // Refused as a ParseError they failed the whole turn; kept and marked,
+    // the loop answers the call and the model can send flatter arguments.
     const std::string deep(llm::kMaxJsonDepth * 4, '[');
     nlohmann::json body = nlohmann::json::parse(
         R"({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[
-            {"id":"call_1","function":{"name":"read","arguments":""}}]}}]})");
+            {"id":"call_1","function":{"name":"read","arguments":""}},
+            {"id":"call_2","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]}}]})");
     body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = deep;
-    CHECK_THROWS_AS(ParseNonStreamingResponse(body), OpenAiParseError);
+    const llm::ChatResponse response = ParseNonStreamingResponse(body);
+    REQUIRE(response.content.size() == 2);
+    const auto& block = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(block.id == "call_1");
+    CHECK(block.input == nlohmann::json::object());
+    CHECK(block.input_too_deep);
+    REQUIRE(block.malformed_input.has_value());
+    CHECK(block.malformed_input->find(std::to_string(llm::kMaxJsonDepth)) != std::string::npos);
+    // The other call is untouched.
+    const auto& other = std::get<llm::ToolUseBlock>(response.content[1]);
+    CHECK(other.input == nlohmann::json{{"path", "a"}});
+    CHECK_FALSE(other.malformed_input.has_value());
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
 }
 
 TEST_CASE("ParseNonStreamingResponse: an in-band failure is the backend's error, classified",

@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+
 #include "anthropic_response.hpp"
+#include "minimal/llm/policy.hpp"
 
 using namespace minimal;
 using namespace minimal::provider_anthropic;
@@ -108,4 +111,82 @@ TEST_CASE("ParseNonStreamingResponse: malformed shape raises AnthropicParseError
          "[anthropic_response]") {
     const auto body = nlohmann::json::parse(R"({"content": [{"type": "tool_use"}]})");
     CHECK_THROWS_AS(ParseNonStreamingResponse(body), AnthropicParseError);
+}
+
+namespace {
+
+// `levels` nested arrays, valid JSON: past kMaxJsonDepth at kMaxJsonDepth + 1.
+std::string Nested(std::size_t levels) {
+    return std::string(levels, '[') + std::string(levels, ']');
+}
+
+}  // namespace
+
+TEST_CASE("ParseNonStreamingResponseBody: a tool input past the depth limit keeps the call, marked",
+          "[anthropic_response][malformed_tool_call]") {
+    // This wire carries tool input as a JSON value, so the whole-body guard
+    // used to refuse the response -- its text and its other calls with it.
+    const std::string deep = Nested(llm::kMaxJsonDepth + 1);
+    const std::string body =
+        R"({"id":"msg_1","content":[{"type":"text","text":"writing it"},)"
+        R"({"type":"tool_use","id":"toolu_1","name":"write","input":{"a":)" + deep + "}},"
+        R"({"type":"tool_use","id":"toolu_2","name":"read","input":{"path":"[[{"}},)"
+        R"({"type":"tool_use","id":"toolu_3","name":"write","input":)" + deep + "}],"
+        R"("stop_reason":"tool_use","usage":{"input_tokens":7}})";
+
+    const auto response = ParseNonStreamingResponseBody(body);
+
+    CHECK(response.id == "msg_1");
+    CHECK(response.stop_reason == llm::StopReason::ToolUse);
+    CHECK(response.usage.input_tokens == 7);
+    REQUIRE(response.content.size() == 4);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "writing it");
+    for (const std::size_t at : {std::size_t{1}, std::size_t{3}}) {
+        const auto& use = std::get<llm::ToolUseBlock>(response.content[at]);
+        INFO(use.id);
+        CHECK(use.input == nlohmann::json::object());
+        CHECK(use.input_too_deep);
+        REQUIRE(use.malformed_input.has_value());
+        CHECK(use.malformed_input->find("the limit is 512") != std::string::npos);
+    }
+    // A string holding brackets is not nesting; the sibling runs as sent.
+    const auto& sibling = std::get<llm::ToolUseBlock>(response.content[2]);
+    CHECK_FALSE(sibling.input_too_deep);
+    CHECK_FALSE(sibling.malformed_input.has_value());
+    CHECK(sibling.input == nlohmann::json{{"path", "[[{"}});
+}
+
+TEST_CASE("ParseNonStreamingResponseBody: depth within the limit parses as before",
+          "[anthropic_response]") {
+    const std::string body =
+        R"({"content":[{"type":"tool_use","id":"t","name":"n","input":{"a":)" +
+        Nested(llm::kMaxJsonDepth - 4) + "}}]}";
+    const auto response = ParseNonStreamingResponseBody(body);
+    REQUIRE(response.content.size() == 1);
+    const auto& use = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK_FALSE(use.input_too_deep);
+    CHECK(use.input.contains("a"));
+}
+
+TEST_CASE("ParseNonStreamingResponseBody: past the depth limit outside a tool input is refused",
+          "[anthropic_response]") {
+    const std::string deep = Nested(llm::kMaxJsonDepth + 1);
+    for (const std::string& body : {
+             // Outside the content array.
+             R"({"content":[],"usage":)" + deep + "}",
+             // In a block, but not its input.
+             R"({"content":[{"type":"tool_use","id":"t","name":"n","extra":)" + deep + "}]}",
+             // An `input` on a block that is not a tool call.
+             R"({"content":[{"type":"text","text":"x","input":)" + deep + "}]}",
+             // An escaped key: decoding it is the parser's job, not the scan's.
+             R"({"content":[{"type":"tool_use","id":"t","name":"n","inp\u0075t":)" + deep + "}]}",
+             // A top level that is not an object.
+             "[" + deep + "]",
+             // Unbalanced.
+             R"({"content":[{"type":"tool_use","id":"t","name":"n","input":)" +
+                 std::string(llm::kMaxJsonDepth + 1, '['),
+         }) {
+        INFO(body.substr(0, 80));
+        CHECK_THROWS_AS(ParseNonStreamingResponseBody(body), AnthropicParseError);
+    }
 }

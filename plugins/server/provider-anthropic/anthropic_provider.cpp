@@ -6,7 +6,6 @@
 #include "anthropic_request.hpp"
 #include "anthropic_response.hpp"
 #include "anthropic_stream_reassembler.hpp"
-#include "minimal/llm/json_depth.hpp"
 #include "minimal/net/sse_parser.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/http_status.hpp"
@@ -89,10 +88,8 @@ llm::ChatResponse AnthropicProvider::Complete(const llm::ChatRequest& request) {
     }
 
     try {
-        if (!llm::JsonDepthWithinLimit(http_response.body)) {
-            throw AnthropicParseError("response exceeds the JSON nesting limit");
-        }
-        return ParseNonStreamingResponse(nlohmann::json::parse(http_response.body));
+        // The depth guard runs inside: a tool input past it is kept, marked.
+        return ParseNonStreamingResponseBody(http_response.body);
     } catch (const AnthropicParseError& error) {
         RethrowParseErrorAsLlmError(error);
     } catch (const nlohmann::json::exception& error) {

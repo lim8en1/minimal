@@ -266,6 +266,9 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_error_mapping.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_variant_params.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_model_catalog.cpp"
+    # The glue too, as for provider-openai.
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_provider.cpp"
+    anthropic_provider_test.cpp
     anthropic_model_catalog_test.cpp
     anthropic_request_test.cpp
     anthropic_response_test.cpp

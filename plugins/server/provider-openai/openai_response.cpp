@@ -5,7 +5,6 @@
 #include <limits>
 #include <random>
 
-#include "minimal/llm/json_depth.hpp"
 #include "openai_error_mapping.hpp"
 
 namespace minimal::provider_openai {
@@ -163,12 +162,10 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body) {
                 arguments = function.at("arguments").get<std::string>();
             }
             // A JSON-encoded string inside the body, so the body's own depth
-            // guard skipped it; the parser would recurse once per level.
-            if (!llm::JsonDepthWithinLimit(arguments)) {
-                throw OpenAiParseError("tool-call arguments exceed the JSON nesting limit");
-            }
-            // Not valid JSON: kept, marked, answered with an error by the
-            // loop (llm::ToolUseBlock::malformed_input), as when streamed.
+            // guard skipped it; ParseToolArguments applies it before parsing.
+            // Not valid JSON, or too deep: kept, marked, answered with an
+            // error by the loop (llm::ToolUseBlock::malformed_input), as when
+            // streamed.
             llm::ParseToolArguments(block, arguments);
             response.content.push_back(std::move(block));
             ++tool_calls;
