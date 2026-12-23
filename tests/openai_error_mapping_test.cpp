@@ -48,15 +48,37 @@ TEST_CASE("ClassifyHttpFailure: falls back to a generic message when body isn't 
     CHECK(std::string(error.what()) == "HTTP 500");
 }
 
-TEST_CASE("ClassifyTransportFailure: every non-Cancelled kind maps to Transport", "[openai_error_mapping]") {
-    CHECK(ClassifyTransportFailure(net::HttpError(net::HttpErrorKind::ConnectFailed, "x")).category() ==
-          llm::LlmErrorCategory::Transport);
-    CHECK(ClassifyTransportFailure(net::HttpError(net::HttpErrorKind::TlsError, "x")).category() ==
-          llm::LlmErrorCategory::Transport);
-    CHECK(ClassifyTransportFailure(net::HttpError(net::HttpErrorKind::Timeout, "x")).category() ==
-          llm::LlmErrorCategory::Transport);
-    CHECK(ClassifyTransportFailure(net::HttpError(net::HttpErrorKind::Other, "x")).category() ==
-          llm::LlmErrorCategory::Transport);
+TEST_CASE("ClassifyTransportFailure: a transient kind maps to retryable Transport",
+          "[openai_error_mapping]") {
+    for (const auto kind : {net::HttpErrorKind::ConnectFailed, net::HttpErrorKind::TlsHandshakeFailed,
+                            net::HttpErrorKind::Timeout, net::HttpErrorKind::TransferFailed}) {
+        const llm::LlmError error = ClassifyTransportFailure(net::HttpError(kind, "x"));
+        CHECK(error.category() == llm::LlmErrorCategory::Transport);
+        CHECK(error.is_retryable());
+        CHECK(std::string(error.what()) == "x");
+    }
+}
+
+TEST_CASE("ClassifyTransportFailure: a certificate or local failure is not retried, and says so",
+          "[openai_error_mapping][invariant]") {
+    // Retried, these backed off max_retries times (minutes) before failing
+    // the turn with the very message the first attempt had.
+    const llm::LlmError tls = ClassifyTransportFailure(net::HttpError(
+        net::HttpErrorKind::TlsCertificateError,
+        "TLS certificate verification failed: SSL peer certificate or SSH remote key was not OK"));
+    CHECK(tls.category() == llm::LlmErrorCategory::RequestError);
+    CHECK_FALSE(tls.is_retryable());
+    CHECK(std::string(tls.what()) ==
+          "TLS certificate verification failed: SSL peer certificate or SSH remote key was not OK "
+          "(not retried: it fails the same way on every attempt)");
+
+    const llm::LlmError local = ClassifyTransportFailure(
+        net::HttpError(net::HttpErrorKind::LocalFailure, "request header 'X-Tenant' contains CR or LF"));
+    CHECK(local.category() == llm::LlmErrorCategory::RequestError);
+    CHECK_FALSE(local.is_retryable());
+    CHECK(std::string(local.what()) ==
+          "request header 'X-Tenant' contains CR or LF "
+          "(not retried: it fails the same way on every attempt)");
 }
 
 TEST_CASE("ClassifyHttpFailure: 408 is retryable, not a dead-end RequestError",

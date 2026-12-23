@@ -643,6 +643,9 @@ target_compile_definitions(minimal_tests PRIVATE
 # fixture (support/fake_http_mcp_server.hpp).
 find_package(httplib CONFIG REQUIRED)
 target_link_libraries(minimal_tests PRIVATE httplib::httplib)
+# CURLcode names for the curl-code -> HttpErrorKind mapping test (core links
+# curl privately, so its headers do not reach the tests otherwise).
+target_link_libraries(minimal_tests PRIVATE CURL::libcurl)
 # The bundled grammar set's parsers (syntax_grammars.cpp is compiled in).
 target_link_libraries(minimal_tests PRIVATE
     tsgrammar_cpp tsgrammar_python tsgrammar_javascript tsgrammar_typescript tsgrammar_bash

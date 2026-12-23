@@ -137,7 +137,7 @@ field. Restore a deleted file from `bundled/`.
 | `model` | per profile | The model id sent in the body. Pin the versioned id (`jev-1.13.0` / `typesafe/jev-1.13`) once you tune thresholds — aliases move. |
 | `request_timeout_ms` | `2000` (`llama`: `5000`) | Per-attempt transfer cap. The healthy call is 0.1–0.5 s. Must not exceed `budget_ms`. |
 | `budget_ms` | `2000` (`llama`: `5000`) | Total wall clock for one advisor call: attempts **and** backoff sleeps. When it runs out the advisor abstains. Keep below the host's `permissions.advisor_timeout_ms` in settings.json (default 30 s), which stays the outer ceiling. |
-| `retry.max_retries` | `2` | Retries after the first attempt, on 408/429/5xx, timeouts and connection failures (the TypeSafe SDK's retryable set). 401/422, 501 (llama-server: not a decision model) and malformed bodies never retry — they recur, and the warn line is how you find out. |
+| `retry.max_retries` | `2` | Retries after the first attempt, on 408/429/5xx, timeouts, connection failures, interrupted TLS handshakes and transfers broken mid-way (the TypeSafe SDK's retryable set). 401/422, 501 (llama-server: not a decision model), malformed bodies, TLS certificate failures and requests refused locally (a bad URL or header, a response past its cap) never retry — they recur, and the warn line is how you find out. |
 | `retry.backoff_initial_ms` / `retry.backoff_max_ms` | `100` / `2000` | Exponential backoff, doubling per attempt. |
 | `retry.jitter` | `0.25` | Fraction of each delay subtracted at random (0 = deterministic; the tests rely on that). |
 | `retry.retry_after_cap_ms` | `1000` | A server `Retry-After` is honored up to this — never past the budget. |
@@ -157,9 +157,10 @@ What stays in code is protocol or representation, not tuning:
   `answers.action.choice`/`probabilities` out, `Authorization: Bearer`,
   `Retry-After`/`retry-after-ms`. The option set `{allow, deny, review}` is
   what the decision rule acts on; the rubric must match it.
-- **Which failures retry**: 408, 429 and 5xx except 501; connection failures
-  and timeouts. HTTP semantics (TypeSafe's SDK policy), plus llama-server's
-  501 for a model that no retry fixes.
+- **Which failures retry**: 408, 429 and 5xx except 501; connection failures,
+  interrupted TLS handshakes, transfers broken mid-way, and timeouts. HTTP
+  semantics (TypeSafe's SDK policy), plus llama-server's 501 for a model that
+  no retry fixes.
 - **The 25 ms cancel poll** during backoff sleeps: the longest a cancel waits
   to be noticed, below what anyone waiting on a prompt perceives.
 - **200 characters** of a server's error quoted in the warn line, so it stays

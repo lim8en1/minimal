@@ -339,6 +339,23 @@ llm::LlmError ClassifyInBandError(const json& document) {
 }
 
 llm::LlmError ClassifyTransportFailure(const net::HttpError& error) {
+    switch (error.kind()) {
+        case net::HttpErrorKind::TlsCertificateError:
+        case net::HttpErrorKind::LocalFailure:
+            // Resending cannot change these, so they are not Transport: an
+            // expired certificate or a CR in a configured header was retried
+            // max_retries times, backing off to a minute, before the turn
+            // failed with the same message. The message says why it stopped.
+            return llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                 std::string(error.what()) +
+                                     " (not retried: it fails the same way on every attempt)");
+        case net::HttpErrorKind::ConnectFailed:
+        case net::HttpErrorKind::TlsHandshakeFailed:
+        case net::HttpErrorKind::Timeout:
+        case net::HttpErrorKind::Cancelled:
+        case net::HttpErrorKind::TransferFailed:
+            break;
+    }
     return llm::LlmError(llm::LlmErrorCategory::Transport, error.what());
 }
 

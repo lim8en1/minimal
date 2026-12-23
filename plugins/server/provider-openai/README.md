@@ -94,6 +94,14 @@ stands in for the status, so 429 and 5xx retry. Where a gateway names the
 upstream cause (OpenRouter's `error.metadata.provider_name` and
 `error.metadata.raw`) it is appended to the message, the raw part capped.
 
+A failure below HTTP retries when resending can help — a refused or dropped
+connection, an interrupted TLS handshake, a timeout, a transfer broken
+mid-way — and does not when it cannot: a TLS certificate that fails
+verification (expired, wrong host, unknown CA) or a request refused on this
+side (a malformed URL, a CR or LF in a configured header, a response past its
+64 MiB cap). Those fail the turn at once, the message ending "(not retried:
+it fails the same way on every attempt)".
+
 ### Response shapes
 
 Beyond `content` and `tool_calls`, the parser reads reasoning

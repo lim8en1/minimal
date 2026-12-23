@@ -315,7 +315,10 @@ object code.
   `llm::ParseToolArguments` (`minimal/llm/message.hpp`): arguments that are
   not valid JSON leave the call in the response with an empty `input` and
   `malformed_input` set, and the loop answers it with an error instead of
-  running it -- not a `ParseError` that loses the whole response
+  running it -- not a `ParseError` that loses the whole response. A transport
+  failure (`net::HttpError`) carries a kind that says whether resending can
+  help: map `TlsCertificateError` and `LocalFailure` to a non-retryable
+  category, the rest (`Cancelled` aside) to `Transport`
 - `minimal_plugin_register_session_observer` — fire-and-forget session events
 - `minimal_plugin_register_commands` — `/`-commands. A command that runs
   something slow before it answers (commands-md's source scripts) reports it

@@ -67,8 +67,10 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
             case net::HttpErrorKind::ConnectFailed:
                 result.problem = "cannot connect to " + HostOf(url) + " (" + error.what() + ")";
                 break;
-            case net::HttpErrorKind::TlsError:
-                result.problem = "TLS failed with " + HostOf(url) + " (" + error.what() + ")";
+            case net::HttpErrorKind::TlsHandshakeFailed:
+            case net::HttpErrorKind::TlsCertificateError:
+                // The message names the TLS failure itself (handshake or certificate).
+                result.problem = HostOf(url) + ": " + error.what();
                 break;
             case net::HttpErrorKind::Timeout:
                 result.problem = HostOf(url) + " did not answer in time";
@@ -76,7 +78,8 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
             case net::HttpErrorKind::Cancelled:
                 result.problem = "cancelled";
                 break;
-            case net::HttpErrorKind::Other:
+            case net::HttpErrorKind::TransferFailed:
+            case net::HttpErrorKind::LocalFailure:
                 result.problem = error.what();
                 break;
         }

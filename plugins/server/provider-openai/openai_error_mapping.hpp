@@ -38,10 +38,13 @@ llm::LlmError ClassifyErrorEventData(std::string_view data);
 bool CarriesError(const nlohmann::json& document);
 llm::LlmError ClassifyInBandError(const nlohmann::json& document);
 
-// Every HttpErrorKind other than Cancelled maps to LlmErrorCategory::Transport.
-// Cancelled is deliberately never passed here -- both OpenAiProvider entry
-// points intercept it before classification and return a partial
-// ChatResponse with StopReason::Cancelled instead.
+// A transient HttpErrorKind (connect, TLS handshake, timeout, broken
+// transfer) maps to LlmErrorCategory::Transport, which the loop retries; one
+// that recurs on every attempt (TlsCertificateError, LocalFailure) maps to
+// RequestError, with a message saying it was not retried. Cancelled is
+// deliberately never passed here -- both OpenAiProvider entry points
+// intercept it before classification and return a partial ChatResponse with
+// StopReason::Cancelled instead.
 llm::LlmError ClassifyTransportFailure(const net::HttpError& error);
 
 }  // namespace minimal::provider_openai

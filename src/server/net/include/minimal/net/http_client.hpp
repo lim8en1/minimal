@@ -55,11 +55,35 @@ struct HttpResponse {
     std::vector<HttpHeader> headers;
 };
 
-enum class HttpErrorKind { ConnectFailed, TlsError, Timeout, Cancelled, Other };
+// Split by whether the same request can succeed when sent again, because that
+// is the question every caller's retry decision asks:
+//   ConnectFailed        no connection: refused, DNS, proxy. Transient.
+//   TlsHandshakeFailed   the TLS handshake broke off. Transient.
+//   TlsCertificateError  a certificate was refused or unusable: verification,
+//                        hostname, CA bundle, client cert, pinned key.
+//                        Recurs on every attempt.
+//   Timeout              connect, total, or idle limit. Transient.
+//   Cancelled            the caller's own abort (should_abort, or a sink).
+//   TransferFailed       the exchange broke mid-way (send/receive error,
+//                        empty reply, HTTP/2 stream reset) -- and any curl
+//                        failure not named elsewhere. Transient.
+//   LocalFailure         this side refused before or during the exchange: a
+//                        malformed URL or header, a body past its cap, an
+//                        option or TLS engine this build rejects, an
+//                        allocation or init failure. Recurs on every attempt.
+enum class HttpErrorKind {
+    ConnectFailed,
+    TlsHandshakeFailed,
+    TlsCertificateError,
+    Timeout,
+    Cancelled,
+    TransferFailed,
+    LocalFailure,
+};
 
 // A buffered response past kMaxResponseBodyBytes (GET) or kMaxPostBodyBytes
-// (Post) aborts with HttpError{Other} rather than buffering unboundedly
-// (net/policy.hpp).
+// (Post) aborts with HttpError{LocalFailure} rather than buffering
+// unboundedly (net/policy.hpp).
 
 // Transport-level failure only -- a non-2xx status is NOT an error here. It
 // comes back via HttpResponse::status so the caller can classify it against
@@ -96,7 +120,7 @@ public:
     // GET with a buffered response body. Same timeout semantics as Post():
     // request_timeout > 0 caps the whole transfer, 0 is uncapped. The body is
     // buffered (bounded by an internal 8 MiB cap -- larger responses throw
-    // HttpError{Other}). Used by model catalogs (track N).
+    // HttpError{LocalFailure}). Used by model catalogs (track N).
     HttpResponse Get(const HttpRequest& request) const;
 
     // DELETE, carrying request.body when it is non-empty (dbgd's session
