@@ -9,10 +9,13 @@
 
 namespace minimal::signals_message {
 
-// A message lands in another session's conversation: ask. Listing who is
-// there to message changes nothing: allow.
+// Both are free. A message changes nothing but the recipient's conversation,
+// arrives framed with its sender, and the recipient decides what to do with
+// it -- confirming each one is a prompt nobody reads. Listing who is there
+// changes nothing. An operator who wants sends gated sets
+// `message_session: ask`.
 inline tools::PermissionSpec MakePermissionSpec() {
-    return {.tools = {{"message_session", tools::PermissionMode::Ask},
+    return {.tools = {{"message_session", tools::PermissionMode::AlwaysAllow},
                       {"search_sessions", tools::PermissionMode::AlwaysAllow}}};
 }
 

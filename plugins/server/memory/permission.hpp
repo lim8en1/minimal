@@ -9,15 +9,15 @@
 
 namespace minimal::memory {
 
-// Reading memory is free. Saving and forgetting ask while saved memory is
-// written into the system prompt (`writes_prompt`, the default) -- a save
-// then steers every later turn -- and are free otherwise.
-inline tools::PermissionSpec MakePermissionSpec(bool writes_prompt) {
+// All three are free: the memory is the agent's own, every entry is a file
+// under .minimal/memory/ (or the global dir) the user can read and delete in
+// /memory, and a prompt on each save is a confirmation nobody reads. An
+// operator who wants saves gated sets `memory_save: ask`.
+inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PermissionMode;
-    const PermissionMode write = writes_prompt ? PermissionMode::Ask : PermissionMode::AlwaysAllow;
     return {.tools = {{"memory_read", PermissionMode::AlwaysAllow},
-                      {"memory_save", write},
-                      {"memory_forget", write}}};
+                      {"memory_save", PermissionMode::AlwaysAllow},
+                      {"memory_forget", PermissionMode::AlwaysAllow}}};
 }
 
 }  // namespace minimal::memory

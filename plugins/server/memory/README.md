@@ -82,9 +82,7 @@ so; the next save there fails until something is forgotten.
 | `memory_read` | An entry's full text by name; optional `scope`/`type` pick one of several entries sharing the name (a global and a project entry can), which is otherwise refused. |
 | `memory_forget` | Deletes an entry by name; the same optional `scope`/`type`. |
 
-`memory_save` and `memory_forget` are `FileWrite` by default, so they follow
-the operator's write-permission policy; `writes_prompt: false` makes them
-prompt-free. The bundled `build`/`helper` presets take all three
+All three run without a prompt by default (see Permissions). The bundled `build`/`helper` presets take all three
 (`plugins: [memory]`); `plan`/`review`/`explore` take `memory_read`.
 
 ## Trust
@@ -107,12 +105,11 @@ and deletion. `/memory status` answers in text.
 ```json
 {
   "budget_tokens": 3000,
-  "max_body_bytes": 16384,
-  "writes_prompt": true
+  "max_body_bytes": 16384
 }
 ```
 
-`budget_tokens` and `max_body_bytes` apply live; `writes_prompt` on restart.
+Both apply live.
 An invalid config disables the plugin for that run, and `/memory` says why.
 
 ## Permissions
@@ -121,11 +118,13 @@ An invalid config disables the plugin for that run, and `/memory` says why.
 |---|---|
 | `default` | -- (each tool's own) |
 | `memory_read` | `allow` |
-| `memory_save` | `ask` while `writes_prompt` is true (the default), else `allow` |
-| `memory_forget` | same as `memory_save` |
+| `memory_save` | `allow` |
+| `memory_forget` | `allow` |
 
-Saving and forgetting ask while saved memory is written into the system
-prompt: a save then steers every later turn. No tool takes patterns.
+The memory is the agent's own: every entry is a file the user can read and
+delete in `/memory`, so confirming each save or forget is a prompt nobody
+reads. An operator who wants them gated sets `memory_save: ask` (and
+`memory_forget`). No tool takes patterns.
 
 Set by the operator in `plugins.d/memory.json` `"permissions"`, or per preset
 (`plugins: - memory: {...}`, or `tools: - memory_save: allow`). Defaults:

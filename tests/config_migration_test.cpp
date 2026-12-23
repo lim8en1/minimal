@@ -69,7 +69,7 @@ void RegisterAll(tools::PermissionModelRegistry& models) {
     spec("tools-search", tools_search::MakePermissionSpec());
     spec("tools-bash", tools_bash::MakePermissionSpec());
     spec("tools-python", tools_python::MakePermissionSpec());
-    spec("memory", memory::MakePermissionSpec(/*writes_prompt=*/true));
+    spec("memory", memory::MakePermissionSpec());
     spec("checklist", checklist::MakePermissionSpec());
     spec("tool-ask", tool_ask::MakePermissionSpec());
     spec("node", node::MakePermissionSpec());

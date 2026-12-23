@@ -110,7 +110,6 @@ TEST_CASE("memory settings parse strictly with defaults", "[memory]") {
     const auto defaults = ParseMemorySettings(nlohmann::json::object());
     CHECK(defaults.budget_tokens == kDefaultBudgetTokens);
     CHECK(defaults.max_body_bytes == kDefaultMaxBodyBytes);
-    CHECK(defaults.writes_prompt);
     CHECK(ParseMemorySettings({{"budget_tokens", 500}}).budget_tokens == 500);
     CHECK_THROWS(ParseMemorySettings({{"budget_tokens", 1}}));
     CHECK_THROWS(ParseMemorySettings({{"strategy", "auto"}}));  // the old schema is gone
@@ -122,10 +121,9 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
     auto save = MakeMemorySaveTool(f.rt);
     auto read = MakeMemoryReadTool(f.rt);
     auto forget = MakeMemoryForgetTool(f.rt);
-    // The plugin's spec, not the tools, says how they are permissioned: with
-    // the default writes_prompt a save (and a forget) reaches the system
-    // prompt, so it asks; a read is harmless.
-    const auto spec = minimal::memory::MakePermissionSpec(MemorySettings{}.writes_prompt);
+    // The plugin's spec, not the tools, says how they are permissioned: the
+    // memory is the agent's own, so none of the three asks.
+    const auto spec = minimal::memory::MakePermissionSpec();
     auto mode_of = [&](std::string_view tool) {
         for (const auto& entry : spec.tools) {
             if (entry.tool == tool) return entry.mode;
@@ -133,8 +131,8 @@ TEST_CASE("memory_save writes a fact file; memory_read and memory_forget find it
         FAIL("no spec entry for " << tool);
         return minimal::tools::PermissionMode::AlwaysDeny;
     };
-    CHECK(mode_of(save->spec().name) == minimal::tools::PermissionMode::Ask);
-    CHECK(mode_of(forget->spec().name) == minimal::tools::PermissionMode::Ask);
+    CHECK(mode_of(save->spec().name) == minimal::tools::PermissionMode::AlwaysAllow);
+    CHECK(mode_of(forget->spec().name) == minimal::tools::PermissionMode::AlwaysAllow);
     CHECK(mode_of(read->spec().name) == minimal::tools::PermissionMode::AlwaysAllow);
 
     const auto saved = f.Run(*save, Fact("deploy-target", "the service runs on fly.io: app adr-prod",
@@ -428,7 +426,7 @@ TEST_CASE("the section says when memory is over budget", "[memory]") {
     Fixture f;
     auto save = MakeMemorySaveTool(f.rt);
     REQUIRE_FALSE(f.Run(*save, Fact("a", std::string(150, 'a'))).is_error);
-    f.rt->live->Set(MemorySettings{10, kDefaultMaxBodyBytes, true});
+    f.rt->live->Set(MemorySettings{10, kDefaultMaxBodyBytes});
     // Below the floor ParseMemorySettings enforces, set directly: a budget
     // lowered after saving (or a global save made elsewhere) overflows.
     CHECK_THAT(RenderMemorySection(*f.rt, f.session_root), ContainsSubstring("over budget"));

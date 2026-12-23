@@ -53,6 +53,8 @@ constexpr OldTool kOldTools[] = {
     {"python_input", OldCategory::kExecute},
     {"python_output", OldCategory::kReadOnly},
     {"memory_read", OldCategory::kReadOnly},
+    {"memory_save", OldCategory::kFileWrite},
+    {"memory_forget", OldCategory::kFileWrite},
     {"checklist", OldCategory::kReadOnly},
     {"ask_user", OldCategory::kReadOnly},
     {"submit_result", OldCategory::kReadOnly},
@@ -284,9 +286,7 @@ struct Desired {
 
 OldCategory CategoryOf(const std::string& tool, const tools::ToolPermissionSpec& spec) {
     if (const OldTool* old = FindOld(tool)) return old->category;
-    // memory_save / memory_forget followed `writes_prompt` exactly as their
-    // spec default does now; a tool the frozen table does not know had no
-    // category to keep.
+    // A tool the frozen table does not know had no category to keep.
     return spec.mode == PermissionMode::AlwaysAllow ? OldCategory::kReadOnly
                                                     : OldCategory::kFileWrite;
 }
