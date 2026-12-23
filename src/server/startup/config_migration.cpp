@@ -672,6 +672,32 @@ void NoteHomelessPatterns(const std::map<std::string, std::vector<Rule>>& patter
 
 std::string JsonText(const Json& doc) { return doc.dump(2) + "\n"; }
 
+// The memory plugin's spec as it stood when `writes_prompt` went: all three
+// tools allowed. The plugin refuses a memory.json that still sets the key,
+// so on the very config this migrates it is not loaded and registered no
+// spec; its tools' old answers are carried over against this one instead.
+tools::PermissionSpec FrozenMemorySpec() {
+    return {.tools = {{"memory_read", PermissionMode::AlwaysAllow},
+                      {"memory_save", PermissionMode::AlwaysAllow},
+                      {"memory_forget", PermissionMode::AlwaysAllow}}};
+}
+
+// Whether an earlier --migrate-config run rewrote this config dir: it leaves
+// a backup of every file it rewrote (Backup), permissions.json's included.
+bool MigratedBefore(const std::filesystem::path& config_dir) {
+    std::error_code ec;
+    if (std::filesystem::exists(config_dir / ("permissions.json" + std::string(kBackupSuffix)), ec)) {
+        return true;
+    }
+    for (const char* dir : {"agents", "plugins.d"}) {
+        for (auto it = std::filesystem::directory_iterator(config_dir / dir, ec);
+             !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+            if (it->path().extension() == kBackupSuffix) return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
@@ -708,7 +734,9 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // write tools' old category, and the plugin now refuses a file that sets
     // it, so it is read here and dropped below.
     const auto memory_path = config_dir / "plugins.d" / "memory.json";
+    const std::string memory_label = "plugins.d/memory.json";
     std::optional<bool> writes_prompt;
+    bool memory_unreadable = false;  // reported once, here
     if (std::filesystem::exists(memory_path, ec)) {
         try {
             const Json doc = ReadJson(memory_path);
@@ -717,9 +745,20 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                 writes_prompt = it->get<bool>();
             }
         } catch (const std::exception& e) {
-            report.errors.push_back(memory_path.string() + ": " + e.what());
+            report.errors.push_back(memory_label + ": " + e.what());
+            memory_unreadable = true;
         }
     }
+    // The spec owners whose tools' old answers are carried over: the loaded
+    // ones, plus memory's frozen spec when the plugin did not load.
+    const tools::PermissionSpec frozen_memory = FrozenMemorySpec();
+    const bool memory_frozen = models.FindSpec("memory") == nullptr &&
+                               (have_permissions || writes_prompt.has_value());
+    std::vector<std::string> spec_owners = models.SpecOwners();
+    if (memory_frozen) spec_owners.emplace_back("memory");
+    const auto spec_of = [&](const std::string& owner) -> const tools::PermissionSpec& {
+        return memory_frozen && owner == "memory" ? frozen_memory : *models.FindSpec(owner);
+    };
 
     // The operator's new slices, plugin -> slice. Without a permissions.json
     // there is nothing to carry over: the operator's slices are whatever
@@ -729,6 +768,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         for (auto it = std::filesystem::directory_iterator(config_dir / "plugins.d", ec);
              !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
             if (it->path().extension() != ".json") continue;
+            if (memory_unreadable && it->path() == memory_path) continue;
             try {
                 const Json doc = ReadJson(it->path());
                 if (doc.contains("permissions")) {
@@ -739,8 +779,8 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             }
         }
     }
-    for (const auto& owner : have_permissions ? models.SpecOwners() : std::vector<std::string>{}) {
-        const tools::PermissionSpec& spec = *models.FindSpec(owner);
+    for (const auto& owner : have_permissions ? spec_owners : std::vector<std::string>{}) {
+        const tools::PermissionSpec& spec = spec_of(owner);
         const auto baseline = tools::ResolveSpec(spec, owner, nullptr, nullptr);
         Json slice = Json::object();
         for (const auto& tool : spec.tools) {
@@ -755,8 +795,15 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                            FindOld(tool.tool) != nullptr && FindOld(tool.tool)->dotenv, nullptr,
                            global, note);
             if (!note.empty()) report.notes.push_back("permissions.json: " + note);
-            const Json keys = DiffTool(desired, tool, baseline.at(tool.tool), report.notes,
-                                       "permissions.json");
+            Json keys = DiffTool(desired, tool, baseline.at(tool.tool), report.notes,
+                                 "permissions.json");
+            // Written even when it matches today's default: a later run
+            // finds no rule on a migrated config's memory write tools only
+            // where the old default (ask) left none to write.
+            if (keys.empty() && owner == "memory" && IsMemoryWrite(tool.tool) &&
+                desired.patterns.empty()) {
+                keys = Name(desired.mode);
+            }
             if (!keys.empty()) slice[tool.tool] = keys;
         }
         if (slice.empty()) continue;
@@ -771,19 +818,24 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     }
     const std::map<std::string, Json> existing = have_permissions ? std::map<std::string, Json>{}
                                                                   : operator_slices;
-    // A config migrated before `writes_prompt` went had no rule to write for
-    // the memory write tools: they asked by the plugin's own default while it
-    // was true. That default is allow now, so the ask is written out -- unless
-    // the operator's slice already rules on them.
+    // Without a permissions.json there is no category diff to carry the
+    // memory write tools' old answer: the plugin's own default, ask while
+    // `writes_prompt` was true (or unset), allow while false. On an old
+    // config -- it still sets the key, or an earlier run migrated it -- that
+    // answer is written out, unless the operator's slice already rules on
+    // them. The default is allow now; the rule also tells a later run the
+    // answer was kept.
     Json memory_gate = Json::object();
-    if (!have_permissions && writes_prompt == true) {
+    if (!have_permissions && !memory_unreadable &&
+        (writes_prompt.has_value() || MigratedBefore(config_dir))) {
+        const char* old_answer = writes_prompt == false ? "allow" : "ask";
         const Json& slice =
             operator_slices.count("memory") ? operator_slices.at("memory") : Json::object();
         // A whole-slice shorthand (`"permissions": "ask"`) or a plugin-level
         // `default` already rules on both.
         if (slice.is_null() || (slice.is_object() && !slice.contains("default"))) {
             for (const char* tool : {"memory_save", "memory_forget"}) {
-                if (!slice.is_object() || !slice.contains(tool)) memory_gate[tool] = "ask";
+                if (!slice.is_object() || !slice.contains(tool)) memory_gate[tool] = old_answer;
             }
         }
         if (!memory_gate.empty()) {
@@ -866,14 +918,16 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         writes.emplace_back(path, JsonText(doc));
     }
 
-    if (writes_prompt) {
+    if (writes_prompt || !memory_gate.empty()) {
         // The key goes either way (the plugin refuses it); the old answer is
         // kept through `permissions` -- the category diff above, or
         // memory_gate.
         try {
             auto pending = std::find_if(writes.begin(), writes.end(),
                                         [&](const auto& write) { return write.first == memory_path; });
-            Json doc = pending != writes.end() ? Json::parse(pending->second) : ReadJson(memory_path);
+            Json doc = pending != writes.end() ? Json::parse(pending->second)
+                       : std::filesystem::exists(memory_path, ec) ? ReadJson(memory_path)
+                                                                  : Json::object();
             doc.erase("writes_prompt");
             for (const auto& [tool, mode] : memory_gate.items()) doc["permissions"][tool] = mode;
             if (pending != writes.end()) {
@@ -881,13 +935,32 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             } else {
                 writes.emplace_back(memory_path, JsonText(doc));
             }
-            report.notes.push_back(
-                std::string("plugins.d/memory.json: dropped the removed writes_prompt (") +
-                (*writes_prompt ? "true" : "false") + "); memory_save and memory_forget " +
-                (*writes_prompt ? "keep asking where they asked before"
-                                : "stay allowed, as they were"));
+            // Said from what the file now holds, not from what was meant.
+            std::string kept;
+            bool gated = false;
+            const Json* permissions = doc.contains("permissions") ? &doc.at("permissions") : nullptr;
+            for (const char* tool : {"memory_save", "memory_forget"}) {
+                if (permissions != nullptr && permissions->is_object() && permissions->contains(tool)) {
+                    const Json& rule = permissions->at(tool);
+                    kept += std::string(kept.empty() ? "" : ", ") + tool + ": " + rule.dump();
+                    gated = gated || rule != "allow";
+                }
+            }
+            std::string note = memory_label + ": ";
+            note += writes_prompt ? "dropped the removed writes_prompt (" +
+                                        std::string(*writes_prompt ? "true" : "false") + "); "
+                                  : std::string("writes_prompt was removed; ");
+            if (kept.empty()) {
+                note += permissions != nullptr
+                            ? "memory_save and memory_forget follow this file's \"permissions\""
+                            : "memory_save and memory_forget take the plugin's default, allow";
+            } else {
+                note += "the memory write tools keep their old answer (" + kept + ")";
+                if (gated) note += "; set them to \"allow\" to drop the prompt";
+            }
+            report.notes.push_back(note);
         } catch (const std::exception& e) {
-            report.errors.push_back(memory_path.string() + ": " + e.what());
+            report.errors.push_back(memory_label + ": " + e.what());
         }
     }
 
@@ -953,8 +1026,8 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             const OldLayer preset = ParseOldPreset(node, models, report.notes, file);
             NoteHomelessPatterns(preset.patterns, models, file, report.notes);
             Placement placement;
-            for (const auto& owner : models.SpecOwners()) {
-                const tools::PermissionSpec& spec = *models.FindSpec(owner);
+            for (const auto& owner : spec_owners) {
+                const tools::PermissionSpec& spec = spec_of(owner);
                 const tools::StandardSlice from_operator = tools::ParseStandardSlice(
                     spec, operator_json.contains(owner) ? operator_json.at(owner) : nullptr,
                     "plugins.d/" + owner + ".json: permissions");
