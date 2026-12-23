@@ -9,6 +9,7 @@
 // prompt, and then reported that it could not reach the DEFAULT socket. Each
 // symptom pointed away from the cause.
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -486,6 +487,50 @@ TEST_CASE("a bare dash prompt reads stdin; --print=- is the literal text", "[cli
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK_FALSE(parsed.headless.prompt_from_stdin);
         CHECK(parsed.headless.prompt == "hello");
+    }
+}
+
+TEST_CASE("a prompt file (--prompt-file) is a headless prompt", "[client_args][prompt_file]") {
+    SECTION("headless, the path resolved against where minimal started") {
+        const auto parsed = Parse({"--prompt-file", "briefs/a.json", "--agent", "review-node",
+                                   "--output-format", "result", "--workdir", "elsewhere"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+        CHECK(parsed.headless.prompt_file ==
+              (std::filesystem::current_path() / "briefs/a.json").lexically_normal().string());
+        CHECK(parsed.headless.prompt.empty());
+        CHECK_FALSE(parsed.headless.prompt_from_stdin);
+        CHECK_FALSE(parsed.headless.command.has_value());
+        CHECK(parsed.headless.result_only);
+    }
+    SECTION("with --resume") {
+        const auto parsed = Parse({"--resume", "01X", "--prompt-file=/tmp/next.md"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+        CHECK(parsed.headless.prompt_file == "/tmp/next.md");
+        CHECK(parsed.headless.resume_session_id == "01X");
+    }
+    SECTION("not with -p, in either order") {
+        for (const auto& args : {std::vector<const char*>{"-p", "x", "--prompt-file", "a"},
+                                 std::vector<const char*>{"--prompt-file", "a", "-p", "-"}}) {
+            const auto parsed = Parse(args);
+            REQUIRE(parsed.action == ParsedArgs::Action::Error);
+            CHECK(parsed.error.find("cannot be combined with -p") != std::string::npos);
+        }
+    }
+    SECTION("once: a second one does not replace the first") {
+        const auto parsed = Parse({"--prompt-file", "a", "--prompt-file", "/etc/passwd"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("twice") != std::string::npos);
+    }
+    SECTION("needs a path") {
+        CHECK(Parse({"--prompt-file"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"--prompt-file="}).action == ParsedArgs::Action::Error);
+    }
+    SECTION("not with --list-sessions") {
+        CHECK(Parse({"--list-sessions", "--prompt-file", "a"}).action ==
+              ParsedArgs::Action::Error);
+    }
+    SECTION("documented") {
+        CHECK(UsageText().find("--prompt-file PATH") != std::string::npos);
     }
 }
 

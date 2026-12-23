@@ -125,6 +125,31 @@ void CloseCancelPipe() {
     g_cancel_pipe[0] = g_cancel_pipe[1] = -1;
 }
 
+struct PromptRead {
+    std::string text;
+    bool too_large = false;
+    int error = 0;  // errno of a failed read
+};
+
+// Reads `in` to EOF, or to one byte past kMaxHeadlessPromptBytes: a stream
+// that never ends (a device, a pipe left open) stops there too.
+PromptRead ReadPrompt(std::FILE* in) {
+    PromptRead read;
+    std::vector<char> chunk(BUFSIZ);
+    while (true) {
+        errno = 0;
+        const std::size_t got = std::fread(chunk.data(), 1, chunk.size(), in);
+        read.text.append(chunk.data(), got);
+        if (read.text.size() > kMaxHeadlessPromptBytes) {
+            read.too_large = true;
+            return read;
+        }
+        if (got < chunk.size()) break;
+    }
+    if (std::ferror(in)) read.error = errno != 0 ? errno : EIO;
+    return read;
+}
+
 // Text mode's stdout. A provider request that fails mid-stream is retried, and
 // the retry streams its response again from the start: printed live, a pipe
 // would get the failed attempt's fragment and then the whole response after
@@ -272,19 +297,45 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // `-p -`: the prompt is stdin, read here (ParseArgs stays pure) and BEFORE
     // connecting, so an empty pipe fails as a usage error without spawning or
     // dialling a server.
+    // `--prompt-file PATH` is the same read from a file.
     HeadlessOptions options = parsed_options;
-    if (options.prompt_from_stdin) {
-        std::string input((std::istreambuf_iterator<char>(std::cin)),
-                          std::istreambuf_iterator<char>());
-        if (!std::cin.eof() && std::cin.fail()) {
-            std::fprintf(stderr, "could not read the prompt from stdin\n");
+    if (options.prompt_from_stdin || !options.prompt_file.empty()) {
+        const bool from_file = !options.prompt_file.empty();
+        const std::string source =
+            from_file ? "--prompt-file " + options.prompt_file : std::string("-p -");
+        std::FILE* in = stdin;
+        if (from_file) {
+            // fopen opens a directory on Linux and fails only on the read:
+            // named here, it is not a puzzling "Is a directory" read error.
+            std::error_code ec;
+            if (std::filesystem::is_directory(options.prompt_file, ec)) {
+                std::fprintf(stderr, "%s: is a directory\n", source.c_str());
+                return kUsage;
+            }
+            in = std::fopen(options.prompt_file.c_str(), "rb");
+            if (in == nullptr) {
+                std::fprintf(stderr, "%s: %s\n", source.c_str(), std::strerror(errno));
+                return kUsage;
+            }
+        }
+        const auto read = ReadPrompt(in);
+        if (from_file) std::fclose(in);
+        if (read.error != 0) {
+            std::fprintf(stderr, "%s: could not read the prompt: %s\n", source.c_str(),
+                         std::strerror(read.error));
+            return kUsage;
+        }
+        if (read.too_large) {
+            std::fprintf(stderr, "%s: the prompt is larger than %zu MiB\n", source.c_str(),
+                         kMaxHeadlessPromptBytes / common::kMiB);
             return kUsage;
         }
         // Same repair as an argv prompt (ParseArgs): the server rejects
         // invalid UTF-8 in a proto3 string outright.
-        options.prompt = common::ScrubUtf8(input);
+        options.prompt = common::ScrubUtf8(read.text);
         if (options.prompt.find_first_not_of(" \t\r\n") == std::string::npos) {
-            std::fprintf(stderr, "-p -: stdin was empty\n");
+            std::fprintf(stderr, "%s: %s\n", source.c_str(),
+                         from_file ? "the file is empty" : "stdin was empty");
             return kUsage;
         }
     }

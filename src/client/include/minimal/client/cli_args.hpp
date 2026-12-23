@@ -33,6 +33,10 @@ struct HeadlessOptions {
     // stays pure). `--print=-` is the literal text "-", the '=' form's usual
     // "this really is text" meaning.
     bool prompt_from_stdin = false;
+    // `--prompt-file PATH`: the prompt is the file's content, read when the
+    // run starts, verbatim as `-p -` reads stdin. Absolute: resolved at parse,
+    // against where minimal started (as --server is), not --workdir.
+    std::string prompt_file;
     std::string server;  // already a gRPC target; empty means the default socket
     std::string agent_preset;
     // "<provider>/<model>", validated at parse so a typo fails before a server
@@ -84,8 +88,8 @@ struct ParsedArgs {
     // .minimal/, the commands listed, where --list-sessions looks). For a
     // caller that cannot cd first (an agent's tool call). Tilde-expanded, not
     // yet checked: main changes into it before anything else runs. Other
-    // relative paths on the command line (--server) stay relative to where
-    // minimal was started. Empty: the current directory.
+    // relative paths on the command line (--server, --prompt-file) stay
+    // relative to where minimal was started. Empty: the current directory.
     std::string workdir;
     // Set when action == Error. Already formatted for stderr, possibly several
     // lines: the second line is usually the fix, which is the part that was

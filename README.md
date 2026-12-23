@@ -88,9 +88,10 @@ seeding): **[BUILD.md](BUILD.md)**.
 | Flag | Description |
 |---|---|
 | `-p, --print PROMPT` | headless: run until the session is idle (turns woken by detached work included), print the last turn's output; a prompt starting with `/` runs a command; `-p -` reads the prompt from stdin. Text streams live on a terminal; on a pipe each response is printed once complete, so a response retried after a failed request is not printed twice |
+| `--prompt-file PATH` | as `-p`, with the file's content as the prompt, verbatim (as `-p -` reads stdin; not a command, no shell quoting); not with `-p`, and given once. `PATH` is relative to where `minimal` started, as `--server` is, not to `--workdir`. A missing, unreadable or empty file, or one over 8 MiB (the `-p -` limit too), exits 64 |
 | `--resume SESSION_ID` | open a stored session: attach to it in the TUI (or run one headless turn with `-p`); it keeps its project_root, and the preset and model it last ran (`/agent`, `/model` choices persist) |
 | `--list-sessions` | list stored sessions for the current project (`--all-dirs` for every project); `--output-format json` prints the same list for scripts |
-| `--workdir DIR` | run as if started in `DIR`: the new session's project root (`AGENTS.md` and its trust, `.minimal/`, commands, `--list-sessions` scope), for a caller that cannot `cd` first; other relative paths (`--server`) stay relative to where `minimal` started; not with `--resume` |
+| `--workdir DIR` | run as if started in `DIR`: the new session's project root (`AGENTS.md` and its trust, `.minimal/`, commands, `--list-sessions` scope), for a caller that cannot `cd` first; other relative paths (`--server`, `--prompt-file`) stay relative to where `minimal` started; not with `--resume` |
 | `--server TARGET` | socket path or gRPC target (default `unix://<data dir>/server.sock`) |
 | `--agent PRESET` | agent preset (file stem of `agents/<name>.md`); with `--resume` it replaces the stored preset, durably (requires `-p`) -- the way back into a session whose preset was deleted |
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |

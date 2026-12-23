@@ -9,9 +9,14 @@ current directory -- `cd` there first). Write the prompt as a complete task.
 
 ```sh
 minimal -p "task" [--agent PRESET] [--model PROVIDER/MODEL]
-minimal -p - < task.md --output-format jsonl > run.jsonl
+minimal --prompt-file task.md --output-format jsonl > run.jsonl
 minimal --resume "$id" -p "next step"   # keeps its preset, model and root
 ```
+
+`--prompt-file PATH` sends the file's content as written -- no shell quoting,
+no command-line length limit, a leading `/` stays prompt text; `-p -` does the
+same from stdin. Either is capped at 8 MiB; a missing, empty or oversized
+prompt exits 64. Pass `--prompt-file` once and never beside `-p`.
 
 Without `--model` the run uses `settings.json` `default_model`; pass it to pin one.
 

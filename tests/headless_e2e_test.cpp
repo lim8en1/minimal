@@ -45,6 +45,7 @@
 #include "temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/session_support.hpp"
+#include "minimal/agent/turn_gate.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/client/session_client.hpp"
@@ -63,6 +64,8 @@
 #include "tasks_observer.hpp"
 #include "wait_tasks_tool.hpp"
 #include "../plugins/server/tasks/permission.hpp"
+#include "../plugins/server/node/input_gate.hpp"
+#include "../plugins/server/node/schema_cache.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -198,7 +201,8 @@ struct HeadlessFixture {
                                     .providers = &providers,
                                     .commands = &commands,
                                     .observers = observers.get(),
-                                    .hooks = hook_dispatcher.get()},
+                                    .hooks = hook_dispatcher.get(),
+                                    .turn_gates = turn_gates.get()},
             *db, loop_config, common::DefaultLogger(), attach_guard);
         if (title) {
             support.Wire(*sessions, *db, *presets);
@@ -255,6 +259,8 @@ struct HeadlessFixture {
     // Optional hook dispatcher (track O). Set BEFORE Start(); wired through the
     // same SessionRegistry funnel main uses.
     std::unique_ptr<minimal::hooks::HookDispatcher> hook_dispatcher;
+    // Optional turn gates (the node plugin's input gate). Set BEFORE Start().
+    std::unique_ptr<agent::TurnGateRegistry> turn_gates;
     std::vector<Step> steps;
     // The permission specs every preset resolves against. Empty unless a test
     // registers one BEFORE Start(): then no tool has a rule, so every call asks
@@ -325,8 +331,10 @@ std::string Slurp(const std::filesystem::path& path) {
 
 ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::string>& extra,
                     std::chrono::seconds timeout = 30s,
-                    const std::function<void(pid_t, const std::filesystem::path&)>& during = {}) {
+                    const std::function<void(pid_t, const std::filesystem::path&)>& during = {},
+                    const std::filesystem::path& stdin_from = {}) {
     const auto out_path = fixture.dir / "client.out";
+    const std::string in_path = stdin_from.empty() ? std::string("/dev/null") : stdin_from.string();
     const auto err_path = fixture.dir / "client.err";
     std::vector<std::string> args = {MINIMAL_HEADLESS_CLIENT, "--server",
                                      fixture.socket.string(), "--no-autospawn",
@@ -354,7 +362,7 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
     const pid_t pid = fork();
     REQUIRE(pid >= 0);
     if (pid == 0) {
-        const int in = open("/dev/null", O_RDONLY);
+        const int in = open(in_path.c_str(), O_RDONLY);
         const int out = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         const int err = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (in < 0 || out < 0 || err < 0 || chdir(work.c_str()) != 0) _exit(127);
@@ -1467,6 +1475,170 @@ TEST_CASE("minimal --workdir that cannot be entered is a usage error", "[headles
     CHECK(run.exit_code == 64);
     CHECK(run.err.find("--workdir no/such/dir") != std::string::npos);
     CHECK(fixture.provider_attempts->load() == 0);
+}
+
+TEST_CASE("minimal --prompt-file sends the file's content as the prompt, verbatim",
+          "[headless][prompt_file]") {
+    // What the shell would mangle or a command-line checker refuse -- quotes,
+    // `$`, ` -f`, a leading '/' (a command, from -p) -- reaches the session
+    // as written.
+    HeadlessFixture fixture;
+    // One reply per run; each session's provider starts from this snapshot.
+    for (int run = 0; run < 3; ++run) {
+        fixture.Script(testing::TextResponse("hello"),
+                       TextStream("hello", llm::StopReason::EndTurn));
+    }
+    fixture.Start();
+    const std::string brief = "/not-a-command\n{\"intent\": \"read '$HOME' -f -L\"}\n";
+    fixture.Write("work/briefs/task.md", brief);
+    const auto first_prompt = [&](const std::string& session_id, std::size_t index) {
+        const auto loaded = fixture.db->LoadMessages(session_id);
+        REQUIRE(loaded.size() > index);
+        return std::get<llm::TextBlock>(loaded[index].message.content.front()).text;
+    };
+
+    const auto run = RunClient(fixture, {"--prompt-file", "briefs/task.md",
+                                         "--output-format", "jsonl"});
+    CHECK(run.exit_code == 0);
+    const auto first_line = nlohmann::json::parse(run.out.substr(0, run.out.find('\n')));
+    const std::string session_id = first_line.value("session_id", "");
+    REQUIRE_FALSE(session_id.empty());
+    CHECK(first_prompt(session_id, 0) == brief);
+
+    SECTION("a resumed session's next prompt") {
+        fixture.Write("work/briefs/next.md", "and again?");
+        const auto resumed =
+            RunClient(fixture, {"--resume", session_id, "--prompt-file", "briefs/next.md"});
+        CHECK(resumed.exit_code == 0);
+        CHECK(SessionIdFrom(resumed) == session_id);
+        CHECK(first_prompt(session_id, 2) == "and again?");
+    }
+    SECTION("relative to where minimal started, not --workdir") {
+        std::filesystem::create_directories(fixture.dir / "task");
+        const auto moved =
+            RunClient(fixture, {"--workdir", "../task", "--prompt-file", "briefs/task.md"});
+        CHECK(moved.exit_code == 0);
+        const std::string moved_id = SessionIdFrom(moved);
+        REQUIRE_FALSE(moved_id.empty());
+        CHECK(first_prompt(moved_id, 0) == brief);
+    }
+}
+
+TEST_CASE("a --prompt-file that cannot be the prompt is a usage error, before any turn",
+          "[headless][prompt_file]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    fixture.Write("work/blank.md", " \n\t\n");
+    fixture.Write("work/huge.md", std::string(client::kMaxHeadlessPromptBytes + 1, 'x'));
+    std::filesystem::create_directories(fixture.dir / "work" / "a-dir");
+
+    const auto usage_error = [&](const std::vector<std::string>& args,
+                                 const std::string& message) {
+        INFO(args.back());
+        const auto run = RunClient(fixture, args);
+        CHECK(run.exit_code == 64);
+        CHECK(run.err.find(message) != std::string::npos);
+    };
+    usage_error({"--prompt-file", "missing.md"}, "missing.md: No such file or directory");
+    usage_error({"--prompt-file", "a-dir"}, "a-dir: is a directory");
+    usage_error({"--prompt-file", "blank.md"}, "blank.md: the file is empty");
+    usage_error({"--prompt-file", "huge.md"}, "huge.md: the prompt is larger than 8 MiB");
+    usage_error({"--prompt-file", "blank.md", "-p", "hi"}, "cannot be combined with -p");
+    usage_error({"-p", "hi", "--prompt-file", "blank.md"}, "cannot be combined with -p");
+    // Root reads a mode-000 file anyway.
+    if (geteuid() != 0) {
+        fixture.Write("work/locked.md", "secret");
+        std::filesystem::permissions(fixture.dir / "work" / "locked.md",
+                                     std::filesystem::perms::none);
+        usage_error({"--prompt-file", "locked.md"}, "locked.md: Permission denied");
+    }
+    CHECK(fixture.provider_attempts->load() == 0);
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());
+}
+
+TEST_CASE("stdin (-p -) and --prompt-file read the same prompt the same way",
+          "[headless][prompt_file]") {
+    HeadlessFixture fixture;
+    // One reply per run.
+    for (int run = 0; run < 2; ++run) {
+        fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
+    }
+    fixture.Start();
+    const auto first_prompt = [&](const ClientRun& run) {
+        const std::string session_id = SessionIdFrom(run);
+        REQUIRE_FALSE(session_id.empty());
+        const auto loaded = fixture.db->LoadMessages(session_id);
+        REQUIRE_FALSE(loaded.empty());
+        return std::get<llm::TextBlock>(loaded[0].message.content.front()).text;
+    };
+    // Invalid UTF-8 is repaired on either source (the server would reject
+    // it), and a prompt of exactly the cap is not refused.
+    const std::string broken = "caf\xff /not-a-command";
+    const std::string repaired = common::ScrubUtf8(broken);
+    REQUIRE(repaired != broken);
+    fixture.Write("work/broken.md", broken);
+    std::string at_cap(client::kMaxHeadlessPromptBytes, 'x');
+    fixture.Write("work/at-cap.md", at_cap);
+
+    SECTION("stdin") {
+        const auto piped = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/broken.md");
+        CHECK(piped.exit_code == 0);
+        CHECK(first_prompt(piped) == repaired);
+        const auto full = RunClient(fixture, {"-p", "-"}, 60s, {}, fixture.dir / "work/at-cap.md");
+        CHECK(full.exit_code == 0);
+        CHECK(first_prompt(full).size() == at_cap.size());
+    }
+    SECTION("a file") {
+        const auto read = RunClient(fixture, {"--prompt-file", "broken.md"});
+        CHECK(read.exit_code == 0);
+        CHECK(first_prompt(read) == repaired);
+        const auto full = RunClient(fixture, {"--prompt-file", "at-cap.md"}, 60s);
+        CHECK(full.exit_code == 0);
+        CHECK(first_prompt(full).size() == at_cap.size());
+    }
+}
+
+TEST_CASE("a stdin prompt (-p -) that is empty or oversized is refused before any turn",
+          "[headless][prompt_file]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    fixture.Write("work/blank.md", " \n");
+    fixture.Write("work/huge.md", std::string(client::kMaxHeadlessPromptBytes + 1, 'x'));
+
+    const auto empty = RunClient(fixture, {"-p", "-"});
+    CHECK(empty.exit_code == 64);
+    CHECK(empty.err.find("-p -: stdin was empty") != std::string::npos);
+    const auto blank = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/blank.md");
+    CHECK(blank.exit_code == 64);
+    CHECK(blank.err.find("-p -: stdin was empty") != std::string::npos);
+    const auto huge = RunClient(fixture, {"-p", "-"}, 30s, {}, fixture.dir / "work/huge.md");
+    CHECK(huge.exit_code == 64);
+    CHECK(huge.err.find("-p -: the prompt is larger than 8 MiB") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == 0);
+}
+
+TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
+          "[headless][prompt_file][node]") {
+    HeadlessFixture fixture;
+    fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
+    fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\ntool_config:\n"
+                  "  node: {input_schema: {type: object, required: [text], properties: "
+                  "{text: {type: string}}}}\n---\nYou are a node.\n");
+    fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
+    fixture.Start();
+    // JSON a command line could not carry unquoted, as a lead writes it.
+    fixture.Write("work/good.json", R"({"text": "it's \"quoted\", $HOME -f"})");
+    fixture.Write("work/bad.json", R"({"paths": ["src/a.cpp"]})");
+
+    const auto good = RunClient(fixture, {"--prompt-file", "good.json"});
+    CHECK(good.exit_code == 0);
+    CHECK(good.out.find("ok") != std::string::npos);
+
+    const auto bad = RunClient(fixture, {"--prompt-file", "bad.json"});
+    CHECK(bad.exit_code == 65);
+    CHECK(bad.err.find("input schema") != std::string::npos);
 }
 
 TEST_CASE("an untrusted directory's notice does not fail a minimal -p run",
