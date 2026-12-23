@@ -58,7 +58,9 @@ const std::filesystem::path kData =
     std::filesystem::path(MINIMAL_TESTS_DATA_DIR) / "permission_migration";
 
 // Every bundled plugin's spec and model, as the server registers them.
-void RegisterAll(tools::PermissionModelRegistry& models) {
+// Without memory's when its memory.json still sets `writes_prompt`: the
+// plugin refuses that file, so on the config being migrated it is not loaded.
+void RegisterAll(tools::PermissionModelRegistry& models, bool with_memory = true) {
     models.RegisterSpec(agent::MakePermissionSpec());  // core
     const auto spec = [&models](const char* plugin, tools::PermissionSpec value) {
         models.SetAttribution(plugin);
@@ -69,7 +71,7 @@ void RegisterAll(tools::PermissionModelRegistry& models) {
     spec("tools-search", tools_search::MakePermissionSpec());
     spec("tools-bash", tools_bash::MakePermissionSpec());
     spec("tools-python", tools_python::MakePermissionSpec());
-    spec("memory", memory::MakePermissionSpec());
+    if (with_memory) spec("memory", memory::MakePermissionSpec());
     spec("checklist", checklist::MakePermissionSpec());
     spec("tool-ask", tool_ask::MakePermissionSpec());
     spec("node", node::MakePermissionSpec());
@@ -360,61 +362,151 @@ tools::PermissionMode OperatorMode(const tools::PermissionModelRegistry& models,
 
 TEST_CASE("memory's removed writes_prompt keeps its old answer and leaves the file",
           "[config_migration]") {
-    // `writes_prompt: false` made memory_save and memory_forget free; the
-    // frozen table only knows the default (a file write), so a
-    // `file_write: ask` config turned prompt-free saves into prompts. And the
-    // plugin now refuses a file that still sets the key.
-    tools::PermissionModelRegistry models;
-    RegisterAll(models);
+    // `writes_prompt: false` made memory_save and memory_forget free; true
+    // (the default, so also an unset key) made them file writes, asked by
+    // default. Both are allowed by default now, and the plugin refuses a file
+    // that still sets the key -- so on such a config it is not loaded while
+    // the migration runs (`loaded_without_memory`).
+    tools::PermissionModelRegistry all;
+    RegisterAll(all);
+    tools::PermissionModelRegistry without_memory;
+    RegisterAll(without_memory, /*with_memory=*/false);
     const auto memory_json = [](const testing::TempDir& config) {
         return ReadJson(config.path() / "plugins.d" / "memory.json");
     };
     using tools::PermissionMode;
+    const auto modes = [&](const testing::TempDir& config) {
+        return std::pair{OperatorMode(all, config.path(), "memory_save"),
+                         OperatorMode(all, config.path(), "memory_forget")};
+    };
+    const auto both = [](PermissionMode mode) { return std::pair{mode, mode}; };
 
     SECTION("false, with permissions.json: they stay allowed") {
         testing::TempDir config;
         CopyTree(kData / "old", config.path());
         WriteFile(config.path() / "plugins.d" / "memory.json",
                   R"({"budget_tokens": 3000, "writes_prompt": false})");
-        const auto report = startup::MigrateConfig(config.path(), models, false);
+        const auto report = startup::MigrateConfig(config.path(), without_memory, false);
         REQUIRE(report.errors.empty());
         CHECK(AnyContains(report.notes, "dropped the removed writes_prompt (false)"));
+        CHECK_FALSE(AnyContains(report.notes, "drop the prompt"));
         const auto doc = memory_json(config);
         CHECK_FALSE(doc.contains("writes_prompt"));
         CHECK(doc.at("budget_tokens") == 3000);
-        CHECK_FALSE(doc.contains("permissions"));
-        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::AlwaysAllow);
-        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::AlwaysAllow);
+        CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+        // The explicit rules keep a re-run from taking the unset tools for
+        // asking ones.
+        CHECK(startup::MigrateConfig(config.path(), all, false).files.empty());
+        CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+    }
+    SECTION("false, with permissions.json: read_only's answer is what they had") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"fallback": {"read_only": "ask"}, "plugins": {"skills": {"@learned": "allow"}}})");
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": false})");
+        const auto report = startup::MigrateConfig(config.path(), without_memory, false);
+        REQUIRE(report.errors.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
+        CHECK(AnyContains(report.notes, R"(memory_save: {"default":"ask"})"));
+    }
+    SECTION("false, with a per-tool override: the override is kept") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"per_tool_overrides": {"memory_forget": "deny"}})");
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": false})");
+        REQUIRE(startup::MigrateConfig(config.path(), without_memory, false).errors.empty());
+        CHECK(modes(config) == std::pair{PermissionMode::AlwaysAllow, PermissionMode::AlwaysDeny});
     }
     SECTION("true, with permissions.json: file_write's ask is kept") {
         testing::TempDir config;
         CopyTree(kData / "old", config.path());
         WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": true})");
-        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        const auto report = startup::MigrateConfig(config.path(), without_memory, false);
+        REQUIRE(report.errors.empty());
         CHECK_FALSE(memory_json(config).contains("writes_prompt"));
-        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::Ask);
-        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::Ask);
+        CHECK(modes(config) == both(PermissionMode::Ask));
+        CHECK(AnyContains(report.notes, "drop the prompt"));
+    }
+    SECTION("absent, with permissions.json: the default true, so file_write's ask") {
+        testing::TempDir config;
+        CopyTree(kData / "old", config.path());
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+        REQUIRE(startup::MigrateConfig(config.path(), all, false).errors.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
+        CHECK(memory_json(config).at("budget_tokens") == 3000);
+    }
+    SECTION("absent, no memory.json, with permissions.json: the same") {
+        testing::TempDir config;
+        CopyTree(kData / "old", config.path());
+        REQUIRE(startup::MigrateConfig(config.path(), all, false).errors.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
     }
     SECTION("true, migrated before: the ask the plugin's default gave is written out") {
         testing::TempDir config;
         WriteFile(config.path() / "plugins.d" / "memory.json",
                   R"({"writes_prompt": true, "permissions": {"memory_forget": "deny"}})");
-        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        REQUIRE(startup::MigrateConfig(config.path(), without_memory, false).errors.empty());
         const auto doc = memory_json(config);
         CHECK_FALSE(doc.contains("writes_prompt"));
         CHECK(doc.at("permissions") ==
               nlohmann::json{{"memory_forget", "deny"}, {"memory_save", "ask"}});
-        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::Ask);
-        CHECK(OperatorMode(models, config.path(), "memory_forget") == PermissionMode::AlwaysDeny);
+        CHECK(modes(config) == std::pair{PermissionMode::Ask, PermissionMode::AlwaysDeny});
         // And the re-run has nothing left to do.
-        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+        CHECK(startup::MigrateConfig(config.path(), all, false).files.empty());
     }
-    SECTION("false, migrated before: only the key goes") {
+    SECTION("false, migrated before: the key goes, the allow is written") {
         testing::TempDir config;
         WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": false})");
-        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
-        CHECK(memory_json(config) == nlohmann::json::object());
-        CHECK(OperatorMode(models, config.path(), "memory_save") == PermissionMode::AlwaysAllow);
+        REQUIRE(startup::MigrateConfig(config.path(), without_memory, false).errors.empty());
+        CHECK(memory_json(config) ==
+              nlohmann::json{{"permissions", {{"memory_save", "allow"}, {"memory_forget", "allow"}}}});
+        CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+        CHECK(startup::MigrateConfig(config.path(), all, false).files.empty());
+    }
+    SECTION("absent, migrated by an earlier run: they keep asking") {
+        // An earlier migration (against a memory spec that asked by default)
+        // wrote no rule for them; its backups say it ran.
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json.pre-migrate", "{}");
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        REQUIRE(report.errors.empty());
+        CHECK(AnyContains(report.notes, "writes_prompt was removed"));
+        CHECK(modes(config) == both(PermissionMode::Ask));
+        CHECK(memory_json(config).at("budget_tokens") == 3000);
+        CHECK(startup::MigrateConfig(config.path(), all, false).files.empty());
+    }
+    SECTION("absent, migrated before, a rule already there: left as it is") {
+        testing::TempDir config;
+        WriteFile(config.path() / "agents" / "x.md.pre-migrate", "---\nname: x\n---\n");
+        WriteFile(config.path() / "plugins.d" / "memory.json",
+                  R"({"permissions": {"memory_save": "allow", "memory_forget": "allow"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        REQUIRE(report.errors.empty());
+        CHECK(report.files.empty());
+        CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+    }
+    SECTION("absent, never migrated: a new config is not touched") {
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(report.errors.empty());
+        CHECK(report.files.empty());
+        CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+    }
+    SECTION("a malformed key is one error, named by its config-relative path") {
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"writes_prompt": "yes"})");
+        const auto report = startup::MigrateConfig(config.path(), without_memory, false);
+        REQUIRE(report.errors.size() == 1);
+        CHECK(report.errors.front().rfind("plugins.d/memory.json: ", 0) == 0);
+        CHECK(memory_json(config).at("writes_prompt") == "yes");
+    }
+    SECTION("an unreadable memory.json is reported once") {
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "memory.json", "{not json");
+        const auto report = startup::MigrateConfig(config.path(), without_memory, false);
+        CHECK(report.errors.size() == 1);
     }
 }
 

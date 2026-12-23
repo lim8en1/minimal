@@ -876,10 +876,19 @@ expressed exactly is reported, never silently dropped.
 The memory plugin's `writes_prompt` setting is gone too: `memory_save` and
 `memory_forget` are allowed by default, and a `plugins.d/memory.json` that
 still sets the key is refused with an error naming it (the plugin stays off
-for that run). Delete the key, and set `"permissions": {"memory_save": "ask",
-"memory_forget": "ask"}` in the same file to keep them gated. The migration
-does both: it drops the key and keeps the answer the old setting gave —
-allowed under `writes_prompt: false`, asking where `true` made them ask.
+on every start until the key is gone). Delete the key, and set
+`"permissions": {"memory_save": "ask", "memory_forget": "ask"}` in the same
+file to keep them gated. The migration drops the key and keeps the old
+answer for both tools in `plugins.d/memory.json`:
+
+- with `writes_prompt: false`, the answer `permissions.json`'s `read_only`
+  gave them (allowed, unless it said otherwise);
+- otherwise (`true`, or the key absent: it defaulted to `true`), the answer
+  `file_write` gave them — ask, unless `permissions.json` said otherwise — on
+  any config the migration recognises as old: one with a `permissions.json`,
+  one whose `memory.json` still sets the key, or one an earlier run migrated
+  (it left `*.pre-migrate` backups). A `memory.json` that already rules on
+  either tool keeps its rule. Set them to `"allow"` to drop the prompt.
 
 ---
 

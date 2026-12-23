@@ -114,10 +114,14 @@ An invalid config disables the plugin for that run, and `/memory` says why.
 
 `writes_prompt` was removed: saving and forgetting are allowed by default now
 (see Permissions). A file that still sets it is refused with an error naming
-the key -- delete it, and set `memory_save`/`memory_forget` to `ask` under
+the key, and the plugin stays off on every start until the key is gone --
+delete it, and set `memory_save`/`memory_forget` to `ask` under
 `"permissions"` to keep them gated. `minimal-server --migrate-config` does
-this for you: it drops the key and, when the old config prompted, writes the
-`ask` rules.
+this for you: it drops the key and keeps both tools at `ask` on an old config
+(a `permissions.json`, the key still set, or an earlier migration's
+`*.pre-migrate` backups) unless the file said `"writes_prompt": false` or
+`permissions.json` gave file writes another answer
+([docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#upgrading-from-permissionsjson)).
 
 ## Permissions
 
