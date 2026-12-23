@@ -4,11 +4,15 @@
 //   {"default": mode, "toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
 // Preset slice (a preset's `plugins: - sdk-tools: {...}` entry):
 //   {"toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
-// The most specific rule wins: tool, then toolset, then default. A preset's
-// rule replaces the operator's for the same key when the preset is trusted,
-// and may only narrow it otherwise. Defaults: permission.hpp.
+// Each side answers on its own -- the operator's most specific rule (tool,
+// then toolset, then default), and the preset's (tool, then toolset) when it
+// has one. The preset's answer wins when the preset is trusted; an untrusted
+// (project-local) preset's answer applies only where it is STRICTER than the
+// operator's whole answer, so it can never widen what the operator decided,
+// whichever key either side named. Defaults: permission.hpp.
 
 #include <initializer_list>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -55,15 +59,16 @@ ModeMap ParseModeMap(const nlohmann::json& slice, const char* key, const std::st
 
 struct Policy {
     PermissionMode default_mode = kDefaultToolsetMode;
-    ModeMap toolsets;
-    ModeMap tools;
+    ModeMap operator_toolsets;
+    ModeMap operator_tools;
+    ModeMap preset_toolsets;  // verbatim: folded with the operator's answer at resolve
+    ModeMap preset_tools;
+    bool preset_trusted = true;
 };
 
-void Overlay(ModeMap& base, const ModeMap& preset, bool trusted) {
-    for (const auto& [key, mode] : preset) {
-        const auto it = base.find(key);
-        base[key] = trusted || it == base.end() ? mode : tools::most_restrictive(mode, it->second);
-    }
+const PermissionMode* Find(const ModeMap& rules, const std::string& key) {
+    const auto it = rules.find(key);
+    return it == rules.end() ? nullptr : &it->second;
 }
 
 class SdkPermissionModel final : public tools::PermissionModel {
@@ -82,12 +87,11 @@ public:
         if (operator_slice.is_object() && operator_slice.contains("default")) {
             policy.default_mode = ParseMode(operator_slice.at("default"), "sdk-tools default");
         }
-        policy.toolsets = ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets");
-        policy.tools = ParseModeMap(operator_slice, "tools", "sdk-tools tools");
-        Overlay(policy.toolsets, ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets"),
-                preset_trusted);
-        Overlay(policy.tools, ParseModeMap(preset_slice, "tools", "sdk-tools tools"),
-                preset_trusted);
+        policy.operator_toolsets = ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets");
+        policy.operator_tools = ParseModeMap(operator_slice, "tools", "sdk-tools tools");
+        policy.preset_toolsets = ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets");
+        policy.preset_tools = ParseModeMap(preset_slice, "tools", "sdk-tools tools");
+        policy.preset_trusted = preset_trusted;
         return std::make_shared<const Policy>(std::move(policy));
     }
 
@@ -96,21 +100,31 @@ public:
         const auto& policy =
             query.layer != nullptr ? *static_cast<const Policy*>(query.layer) : kDefault;
         const std::string key(query.permission_key);
-        tools::PermissionAnswer answer;
-        if (const auto tool = policy.tools.find(key); tool != policy.tools.end()) {
-            answer.mode = tool->second;
-            answer.why = "sdk-tools tool " + key + "=" + std::string(tools::mode_name(answer.mode));
-            return answer;
-        }
         const std::string toolset = ToolsetOf(key);
-        if (const auto rule = policy.toolsets.find(toolset); rule != policy.toolsets.end()) {
-            answer.mode = rule->second;
-            answer.why =
-                "sdk-tools toolset " + toolset + "=" + std::string(tools::mode_name(answer.mode));
-            return answer;
+
+        // The operator's whole answer.
+        tools::PermissionAnswer answer{policy.default_mode,
+                                       tools::rule_text("sdk-tools default", key,
+                                                        policy.default_mode)};
+        if (const auto* mode = Find(policy.operator_tools, key)) {
+            answer = {*mode, tools::rule_text("plugins.d/sdk-tools.json", key, *mode)};
+        } else if (const auto* set_mode = Find(policy.operator_toolsets, toolset)) {
+            answer = {*set_mode,
+                      tools::rule_text("plugins.d/sdk-tools.json toolset", toolset, *set_mode)};
         }
-        answer.mode = policy.default_mode;
-        answer.why = "sdk-tools default=" + std::string(tools::mode_name(answer.mode));
+        // The preset's answer, when it speaks.
+        std::optional<tools::PermissionAnswer> preset;
+        if (const auto* mode = Find(policy.preset_tools, key)) {
+            preset = tools::PermissionAnswer{*mode, tools::rule_text("preset", key, *mode)};
+        } else if (const auto* set_mode = Find(policy.preset_toolsets, toolset)) {
+            preset = tools::PermissionAnswer{
+                *set_mode, tools::rule_text("preset sdk-tools toolset", toolset, *set_mode)};
+        }
+        // Deny < Ask < Allow: an untrusted preset only ever narrows.
+        if (preset && (policy.preset_trusted || preset->mode < answer.mode)) {
+            if (!policy.preset_trusted) preset->why = "project preset: " + preset->why;
+            return *preset;
+        }
         return answer;
     }
 
@@ -118,12 +132,15 @@ public:
         if (layer == nullptr) return {};
         const auto& policy = *static_cast<const Policy*>(layer);
         std::string out = "default=" + std::string(tools::mode_name(policy.default_mode));
-        for (const auto& [name, mode] : policy.toolsets) {
-            out += " " + name + "=" + std::string(tools::mode_name(mode));
-        }
-        for (const auto& [name, mode] : policy.tools) {
-            out += " " + name + "=" + std::string(tools::mode_name(mode));
-        }
+        const auto list = [&out](const ModeMap& rules, std::string_view prefix) {
+            for (const auto& [name, mode] : rules) {
+                out += " " + std::string(prefix) + name + "=" + std::string(tools::mode_name(mode));
+            }
+        };
+        list(policy.operator_toolsets, "");
+        list(policy.operator_tools, "");
+        list(policy.preset_toolsets, policy.preset_trusted ? "preset:" : "project-preset:");
+        list(policy.preset_tools, policy.preset_trusted ? "preset:" : "project-preset:");
         return out;
     }
 

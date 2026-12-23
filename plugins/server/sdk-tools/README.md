@@ -32,15 +32,18 @@ All payloads are JSON over `PluginSubscribe` / `PluginCall` with plugin name
                           "input_schema": {"type": "object", "properties": {...}}}]}]}
 ```
 
-Names use `[A-Za-z0-9_-]`, no `__`, no trailing `_`; the full tool name is at
-most 64 characters. Several clients may serve one toolset only with identical
-declarations; a different declaration under a served name is refused.
+`"protocol"` is required and must be `1`, the version this server speaks;
+any other value is refused with a message naming it. Names use
+`[A-Za-z0-9_-]`, no `__`, no trailing `_`; the full tool name is at most 64
+characters. Several clients may serve one toolset only with identical
+declarations (the order tools are listed in does not matter); a different
+declaration under a served name is refused.
 
 The subscription then pushes:
 
 | Push | Meaning |
 |---|---|
-| `{"type":"ready","token":T,"protocol":1}` | first; `T` identifies this client in every call |
+| `{"type":"ready","token":T,"protocol":1}` | first, before any call (the toolsets are published only after it); `T` identifies this client in every call |
 | `{"type":"call","call_id","session_id","tool_use_id","toolset","tool","input"}` | run a tool |
 | `{"type":"cancel","call_id"}` | the turn was cancelled, or the call timed out: stop, no answer needed |
 | `{"type":"heartbeat"}` | liveness; ignore |
@@ -60,7 +63,8 @@ dropped; a toolset it was the last server of is unpublished.
 **Routing.** Tool groups are global, so each call is routed by its session:
 the client that bound the session, else the client that bound its nearest
 ancestor (subagents), else the toolset's only server. With several servers
-and no binding the call waits `bind_wait_ms` for one, then fails.
+and no binding the call waits `bind_wait_ms` for one, then fails; a call to a
+toolset no client serves fails at once.
 
 ## Configuration
 
@@ -88,5 +92,7 @@ every `sdk__` tool defaults to **allow** (`kDefaultToolsetMode` in
 ```
 
 A preset's `plugins: - sdk-tools: {toolsets: {...}, tools: {...}}` entry sets
-the same rules; an untrusted (project-local) preset may only narrow them. The
-most specific rule wins: tool, then toolset, then default.
+the same rules. Each side answers with its most specific rule (tool, then
+toolset, then -- for the operator -- default); a trusted preset's answer wins,
+and an untrusted (project-local) preset's answer applies only where it is
+stricter than the operator's, so it can narrow but never widen.

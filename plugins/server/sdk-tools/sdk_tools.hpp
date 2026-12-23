@@ -157,6 +157,8 @@ private:
                                            const std::string& session_id) const;
     Connection& ConnectionFor(const nlohmann::json& request);
 
+    // Tokens whose sink reports closed (a cheap check, no pushes).
+    std::vector<std::string> ClosedConnections() const;
     // Republish one toolset's group to match served_ (empty when unserved).
     void Sync(const std::string& toolset);
     void Remember(const std::string& toolset);
