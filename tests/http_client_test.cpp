@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -12,10 +13,25 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 
 #include <curl/curl.h>
+
+#ifdef MINIMAL_TEST_HAVE_OPENSSL
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+// The server's key generation (EVP_EC_gen) is 3.0 API; CMake asks for 3.0,
+// and this holds the line should the headers found disagree.
+#if OPENSSL_VERSION_MAJOR < 3
+#undef MINIMAL_TEST_HAVE_OPENSSL
+#endif
+#endif
+
+#include "minimal/net/policy.hpp"
 
 using namespace minimal::net;
 
@@ -276,6 +292,285 @@ TEST_CASE("HttpErrorForCurlCode names the TLS failure in its message", "[http_cl
     CHECK(std::string(HttpErrorForCurlCode(CURLE_SSL_CLIENTCERT).what())
               .rfind("TLS client certificate refused: ", 0) == 0);
 }
+
+TEST_CASE("HttpErrorForCurlCode says what curl's error buffer says, after the kind's prefix",
+          "[http_client]") {
+    // curl_easy_strerror names the code ("SSL peer certificate or SSH remote
+    // key was not OK"); the transfer's error buffer names the cause.
+    CHECK(std::string(HttpErrorForCurlCode(CURLE_PEER_FAILED_VERIFICATION,
+                                           "SSL certificate problem: certificate has expired")
+                          .what()) ==
+          "TLS certificate verification failed: SSL certificate problem: certificate has expired");
+    CHECK(std::string(HttpErrorForCurlCode(CURLE_SSL_CONNECT_ERROR, "wrong version number").what()) ==
+          "TLS handshake failed: wrong version number");
+    // A kind without a prefix: the detail is the message.
+    const HttpError connect = HttpErrorForCurlCode(
+        CURLE_COULDNT_CONNECT,
+        "Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server");
+    CHECK(connect.kind() == HttpErrorKind::ConnectFailed);
+    CHECK(std::string(connect.what()) ==
+          "Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server");
+
+    // No detail, or only blanks: curl's text for the code.
+    for (const std::string_view detail : {std::string_view(), std::string_view(" \n\t ")}) {
+        CHECK(std::string(HttpErrorForCurlCode(CURLE_PEER_FAILED_VERIFICATION, detail).what()) ==
+              std::string("TLS certificate verification failed: ") +
+                  curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION));
+    }
+}
+
+TEST_CASE("SanitizeCurlErrorDetail keeps a message one bounded line", "[http_client]") {
+    // One line: a CR/LF would split a log record or a status line.
+    CHECK(SanitizeCurlErrorDetail("SSL certificate problem:\r\ncertificate has expired\n") ==
+          "SSL certificate problem:  certificate has expired");
+    // Ill-formed UTF-8 is scrubbed, not passed on.
+    CHECK(SanitizeCurlErrorDetail("bad \xC3 byte") == "bad \xEF\xBF\xBD byte");
+
+    // Bounded, and never cut through a character -- whatever the cap's
+    // parity: the prefix puts an é's lead byte exactly at the last kept byte.
+    CHECK(SanitizeCurlErrorDetail(std::string(4 * kMaxCurlErrorDetailBytes, 'x')).size() ==
+          kMaxCurlErrorDetailBytes);
+    std::string wide(kMaxCurlErrorDetailBytes - 1, 'a');
+    for (std::size_t i = 0; i < kMaxCurlErrorDetailBytes; ++i) wide += "\xC3\xA9";  // é
+    const std::string cut = SanitizeCurlErrorDetail(wide);
+    CHECK(cut == std::string(kMaxCurlErrorDetailBytes - 1, 'a'));  // the straddling é dropped whole
+}
+
+TEST_CASE("SanitizeCurlErrorDetail redacts credentials whatever the password holds",
+          "[http_client][invariant]") {
+    // A password may hold anything a URL's userinfo can, escaped or not: a
+    // credential leaking into a log is the failure that matters, so every
+    // case below must lose "s3cret" entirely.
+    const char* const passwords[] = {"s3cret",      "s3:cret",   "s3/cret",  "s3?cret",
+                                     "s3#cret",     "s3%40cret", "s3 cret",  "s3@cret",
+                                     "pa(s3cret)s", "s3,cret",   "s3'cret]", "s3://cret"};
+    for (const char* password : passwords) {
+        const std::string url = std::string("http://alice:") + password + "@proxy:3128/x";
+        for (const std::string& message :
+             {"Unsupported proxy scheme for '" + url + "'", "Failed to reach " + url,
+              "Could not use \"" + url + "\" (proxy)"}) {
+            const std::string sanitized = SanitizeCurlErrorDetail(message);
+            INFO(message << " -> " << sanitized);
+            CHECK(sanitized.find("cret") == std::string::npos);
+            CHECK(sanitized.find("alice") == std::string::npos);
+            CHECK(sanitized.find("@proxy:3128") != std::string::npos);  // the host stays
+        }
+        // Scheme-less, as a proxy setting is quoted.
+        const std::string bare =
+            std::string("Unsupported proxy syntax in 'alice:") + password + "@proxy:3128'";
+        INFO(bare << " -> " << SanitizeCurlErrorDetail(bare));
+        CHECK(SanitizeCurlErrorDetail(bare) == "Unsupported proxy syntax in '***@proxy:3128'");
+    }
+
+    CHECK(SanitizeCurlErrorDetail("Unsupported proxy scheme for 'socks9://alice:s3cret@proxy:1080'") ==
+          "Unsupported proxy scheme for 'socks9://***@proxy:1080'");
+    // Two URLs: each loses its own userinfo, the text between them stays.
+    CHECK(SanitizeCurlErrorDetail("see http://u@host/x and https://u:p@h:8443/a") ==
+          "see http://***@host/x and https://***@h:8443/a");
+    // A query may carry a key.
+    CHECK(SanitizeCurlErrorDetail("GET https://api.example/search?key=SECRET failed") ==
+          "GET https://api.example/search?*** failed");
+    // A "://" inside a query does not start a URL that hides the userinfo.
+    CHECK(SanitizeCurlErrorDetail("in 'alice:s3cret@proxy/p?next=http://x/y'") ==
+          "in '***@proxy/p?next=http://x/y'");
+    // No '@', no query: untouched.
+    CHECK(SanitizeCurlErrorDetail("Failed to connect to 127.0.0.1:1 after 0 ms") ==
+          "Failed to connect to 127.0.0.1:1 after 0 ms");
+}
+
+namespace {
+
+// A loopback port nothing listens on: bound (so no one else takes it while
+// it is read), then closed. A connection to it is refused at once.
+int UnusedLoopbackPort() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    const bool bound = ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+                       ::getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) == 0;
+    ::close(fd);
+    REQUIRE(bound);
+    return ntohs(address.sin_port);
+}
+
+}  // namespace
+
+TEST_CASE("a refused connection's message comes from curl's error buffer", "[http_client]") {
+    // Both handle paths: a one-shot HttpClient and a reused HttpSession,
+    // whose handle outlives the transfer that owned the buffer -- so each of
+    // its failures must report its own target, not the previous one's.
+    const auto request_to = [](int port) {
+        HttpRequest request;
+        request.url = "http://127.0.0.1:" + std::to_string(port) + "/models";
+        request.connect_timeout = std::chrono::milliseconds(500);
+        return request;
+    };
+    const auto port_named = [](const std::string& message, int port) {
+        return message.find("127.0.0.1:" + std::to_string(port)) != std::string::npos ||
+               message.find("port " + std::to_string(port)) != std::string::npos;
+    };
+    const std::string generic = curl_easy_strerror(CURLE_COULDNT_CONNECT);
+
+    const int first = UnusedLoopbackPort();
+    try {
+        (void)HttpClient{}.Get(request_to(first));
+        FAIL("expected a transport error");
+    } catch (const HttpError& error) {
+        INFO(error.what());
+        CHECK(error.kind() == HttpErrorKind::ConnectFailed);
+        CHECK(std::string(error.what()) != generic);
+        CHECK(port_named(error.what(), first));
+    }
+
+    HttpSession session;
+    for (const int port : {first, UnusedLoopbackPort()}) {
+        try {
+            (void)session.Post(request_to(port));
+            FAIL("expected a transport error");
+        } catch (const HttpError& error) {
+            INFO(error.what());
+            CHECK(error.kind() == HttpErrorKind::ConnectFailed);
+            CHECK(port_named(error.what(), port));
+        }
+    }
+    // And the reused handle still serves a good transfer after them.
+    LoopbackServer server({SimpleResponse(R"({"ok":true})")});
+    HttpRequest good;
+    good.url = server.url();
+    good.connect_timeout = std::chrono::milliseconds(2000);
+    good.request_timeout = std::chrono::milliseconds(2000);
+    CHECK(session.Post(good).status == 200);
+}
+
+#ifdef MINIMAL_TEST_HAVE_OPENSSL
+
+namespace {
+
+struct FdCloser {
+    void operator()(const int* fd) const {
+        if (*fd >= 0) ::close(*fd);
+        delete fd;
+    }
+};
+using OwnedFd = std::unique_ptr<int, FdCloser>;
+
+// A loopback TLS server presenting a freshly generated self-signed
+// certificate to one connection. Nothing trusts it, so a client verifying
+// the peer fails the handshake -- what an untrusted backend certificate
+// looks like on the wire. Every resource is owned, so a REQUIRE failing
+// halfway through the constructor leaks nothing.
+class SelfSignedTlsServer {
+public:
+    SelfSignedTlsServer() {
+        key_.reset(EVP_EC_gen("P-256"));
+        REQUIRE(key_ != nullptr);
+        cert_.reset(X509_new());
+        REQUIRE(cert_ != nullptr);
+        X509* cert = cert_.get();
+        X509_set_version(cert, 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+        constexpr long kDaySeconds = 24L * 60 * 60;
+        X509_gmtime_adj(X509_getm_notBefore(cert), -kDaySeconds);
+        X509_gmtime_adj(X509_getm_notAfter(cert), kDaySeconds);
+        X509_NAME* name = X509_get_subject_name(cert);
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>("127.0.0.1"), -1, -1, 0);
+        X509_set_issuer_name(cert, name);
+        X509_set_pubkey(cert, key_.get());
+        REQUIRE(X509_sign(cert, key_.get(), EVP_sha256()) > 0);
+        ctx_.reset(SSL_CTX_new(TLS_server_method()));
+        REQUIRE(ctx_ != nullptr);
+        REQUIRE(SSL_CTX_use_certificate(ctx_.get(), cert) == 1);
+        REQUIRE(SSL_CTX_use_PrivateKey(ctx_.get(), key_.get()) == 1);
+
+        listen_fd_.reset(new int(::socket(AF_INET, SOCK_STREAM, 0)));
+        REQUIRE(*listen_fd_ >= 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE(::bind(*listen_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        REQUIRE(::listen(*listen_fd_, 1) == 0);
+        socklen_t length = sizeof(address);
+        REQUIRE(::getsockname(*listen_fd_, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this] { Serve(); });
+    }
+
+    // Wakes the worker and joins it BEFORE the descriptor closes: closed
+    // first, its number could be reused under the worker's accept().
+    ~SelfSignedTlsServer() {
+        ::shutdown(*listen_fd_, SHUT_RDWR);
+        if (thread_.joinable()) thread_.join();
+    }
+
+    std::string url() const { return "https://127.0.0.1:" + std::to_string(port_) + "/v1/models"; }
+
+private:
+    void Serve() {
+        // poll() bounds the wait for a client on every platform (SO_RCVTIMEO
+        // does not bound accept() on Linux); the destructor's shutdown()
+        // wakes it early.
+        constexpr int kWaitMs = 5000;
+        pollfd waiting{*listen_fd_, POLLIN, 0};
+        if (::poll(&waiting, 1, kWaitMs) <= 0) return;
+        const OwnedFd fd(new int(::accept(*listen_fd_, nullptr, nullptr)));
+        if (*fd < 0) return;
+        timeval tv{5, 0};  // and the handshake, should the client stall in it
+        (void)::setsockopt(*fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        (void)::setsockopt(*fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+        const std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_new(ctx_.get()), &SSL_free);
+        if (ssl == nullptr || SSL_set_fd(ssl.get(), *fd) != 1) return;
+        (void)SSL_accept(ssl.get());  // the client refuses the certificate mid-handshake
+    }
+
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key_{nullptr, &EVP_PKEY_free};
+    std::unique_ptr<X509, decltype(&X509_free)> cert_{nullptr, &X509_free};
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx_{nullptr, &SSL_CTX_free};
+    OwnedFd listen_fd_{new int(-1)};
+    int port_ = 0;
+    std::thread thread_;
+};
+
+}  // namespace
+
+TEST_CASE("an untrusted certificate is named by its cause, not curl's generic text",
+          "[http_client][tls]") {
+    SelfSignedTlsServer server;
+    HttpRequest request;
+    request.url = server.url();
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(5000);
+
+    try {
+        (void)HttpClient{}.Get(request);
+        FAIL("expected the certificate to be refused");
+    } catch (const HttpError& error) {
+        const std::string message = error.what();
+        INFO(message);
+        CHECK(error.kind() == HttpErrorKind::TlsCertificateError);
+        // What every backend reports: the prefix, then a cause of its own
+        // rather than the code's generic text, on one line.
+        const std::string prefix = "TLS certificate verification failed: ";
+        CHECK(message.rfind(prefix, 0) == 0);
+        CHECK(message.size() > prefix.size());
+        CHECK(message != prefix + curl_easy_strerror(CURLE_PEER_FAILED_VERIFICATION));
+        CHECK(message.find('\n') == std::string::npos);
+#if !defined(__APPLE__)
+        // OpenSSL's own wording -- "self-signed" (3.x). Not asserted on Apple
+        // builds: curl there may verify through Security.framework, whose
+        // wording is its own.
+        CHECK(message.find("self") != std::string::npos);
+#endif
+    }
+}
+
+#endif  // MINIMAL_TEST_HAVE_OPENSSL
 
 namespace {
 

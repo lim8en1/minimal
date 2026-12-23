@@ -649,6 +649,15 @@ target_link_libraries(minimal_tests PRIVATE httplib::httplib)
 # CURLcode names for the curl-code -> HttpErrorKind mapping test (core links
 # curl privately, so its headers do not reach the tests otherwise).
 target_link_libraries(minimal_tests PRIVATE CURL::libcurl)
+# A loopback TLS server with a self-signed certificate, so the http client's
+# TLS error messages are tested against a real handshake. OpenSSL is already
+# in the dependency graph (curl, grpc); the server needs 3.0's key API
+# (EVP_EC_gen). Without it, or with an older one, those tests compile out.
+find_package(OpenSSL 3.0 QUIET)
+if(OpenSSL_FOUND)
+    target_link_libraries(minimal_tests PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(minimal_tests PRIVATE MINIMAL_TEST_HAVE_OPENSSL=1)
+endif()
 # The bundled grammar set's parsers (syntax_grammars.cpp is compiled in).
 target_link_libraries(minimal_tests PRIVATE
     tsgrammar_cpp tsgrammar_python tsgrammar_javascript tsgrammar_typescript tsgrammar_bash

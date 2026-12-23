@@ -1,8 +1,11 @@
 #include "minimal/net/http_client.hpp"
 #include "minimal/net/curl_error.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
+#include <vector>
 
 #include <curl/curl.h>
 
@@ -10,10 +13,11 @@
 #if defined(__linux__)
 #include <linux/sockios.h>
 #include <sys/ioctl.h>
+#endif
 
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/net/policy.hpp"
-#endif
 
 namespace minimal::net {
 
@@ -113,6 +117,24 @@ struct TransferState {
     // RAM from a misbehaving proxy.
     std::size_t header_bytes = 0;
     bool headers_exceeded_cap = false;
+
+    // CURLOPT_ERRORBUFFER: curl's own account of a failure, which names the
+    // cause where curl_easy_strerror names only the code. Set on the handle
+    // for this transfer alone (see ErrorBufferScope).
+    char error_buffer[CURL_ERROR_SIZE] = {};
+};
+
+// The handle must not keep a pointer into a TransferState that is gone: a
+// reused handle (HttpSession) outlives it, and curl may write the buffer at
+// any later call on the handle, cleanup included.
+struct ErrorBufferScope {
+    CURL* handle;
+    ErrorBufferScope(CURL* handle_in, char* buffer) : handle(handle_in) {
+        curl_easy_setopt(handle, CURLOPT_ERRORBUFFER, buffer);
+    }
+    ~ErrorBufferScope() { curl_easy_setopt(handle, CURLOPT_ERRORBUFFER, nullptr); }
+    ErrorBufferScope(const ErrorBufferScope&) = delete;
+    ErrorBufferScope& operator=(const ErrorBufferScope&) = delete;
 };
 
 // Called lazily on the first body byte rather than by detecting the blank
@@ -274,32 +296,173 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
                                 ? "response body exceeded 8 MiB (MAXFILESIZE abort)"
                                 : "response body exceeded 64 MiB (MAXFILESIZE abort)");
         default:
-            throw HttpErrorForCurlCode(code);
+            // Bounded even if curl ever filled the buffer without its NUL.
+            throw HttpErrorForCurlCode(
+                code, std::string_view(state.error_buffer,
+                                       ::strnlen(state.error_buffer, sizeof(state.error_buffer))));
     }
 }
 
+// Where curl's messages delimit a value they cite: ASCII whitespace (never a
+// byte of a multi-byte character, whatever the locale), quotes and brackets.
+bool IsCitationBoundary(char c) {
+    return common::IsAsciiSpace(c) || c == '\'' || c == '"' || c == '(' || c == ')' || c == '<' ||
+           c == '>' || c == '[' || c == ']';
+}
+
+bool IsAsciiAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+bool IsSchemeChar(char c) {
+    return IsAsciiAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
+}
+
+// A URL a message cites: where its scheme begins and where its authority
+// does (just past "://").
+struct CitedUrl {
+    std::size_t scheme;
+    std::size_t authority;
+};
+
+// Every "scheme://" that begins a URL: the scheme starts the text or follows
+// a citation boundary. A "://" inside a query ("?next=http://x") or a
+// password does not start one -- it belongs to the URL or credential around it.
+std::vector<CitedUrl> CitedUrls(std::string_view text) {
+    std::vector<CitedUrl> urls;
+    for (std::size_t at = text.find("://"); at != std::string_view::npos;
+         at = text.find("://", at + 1)) {
+        std::size_t begin = at;
+        while (begin > 0 && IsSchemeChar(text[begin - 1])) --begin;
+        if (begin == at || !IsAsciiAlpha(text[begin])) continue;
+        if (begin > 0 && !IsCitationBoundary(text[begin - 1])) continue;
+        urls.push_back({begin, at + 3});
+    }
+    return urls;
+}
+
+// `text` with every credential-shaped span replaced by "***". Conservative by
+// design -- an error message losing a path or an e-mail's local part costs
+// little, a leaked password a great deal:
+//   - a URL's userinfo is everything from its "://" to the LAST '@' before
+//     the next cited URL: a password may hold ':', '/', '?', '#', spaces and
+//     even a raw '@', so where its authority ends cannot be told from it;
+//   - its query, which may carry a key ("?api_key=..."), up to the next
+//     boundary;
+//   - before the first URL, a scheme-less "user:pass@host" (curl quotes a
+//     proxy setting verbatim): back from its last '@' to the opening quote
+//     when it is quoted, else to the previous whitespace. (An unquoted one
+//     whose password holds a space cannot be told from prose.)
+std::string RedactCredentials(std::string_view text) {
+    struct Cut {
+        std::size_t begin;
+        std::size_t end;
+    };
+    std::vector<Cut> cuts;
+    const std::vector<CitedUrl> urls = CitedUrls(text);
+    const std::size_t first_url = urls.empty() ? text.size() : urls.front().scheme;
+
+    for (std::size_t from = 0;;) {
+        const std::size_t at = text.find('@', from);
+        if (at == std::string_view::npos || at >= first_url) break;
+        std::size_t begin = 0;
+        std::size_t end = first_url;
+        const std::size_t quote = text.substr(0, at).find_last_of("'\"");
+        const bool quoted =
+            quote != std::string_view::npos &&
+            std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(quote) + 1,
+                       text[quote]) % 2 == 1;
+        if (quoted) {
+            begin = quote + 1;
+            end = std::min(text.find(text[quote], at), first_url);
+        } else {
+            // Back to whitespace, not to any boundary: a quote or bracket
+            // here may be the password's own ("'u:p'w]@h"), never a reason
+            // to stop short of the user name.
+            for (std::size_t i = at; i > 0; --i) {
+                if (common::IsAsciiSpace(text[i - 1])) {
+                    begin = i;
+                    break;
+                }
+            }
+            if (begin < at && IsCitationBoundary(text[begin])) ++begin;  // its opener stays
+            for (std::size_t i = at; i < first_url; ++i) {
+                if (common::IsAsciiSpace(text[i])) {
+                    end = i;
+                    break;
+                }
+            }
+        }
+        const std::size_t last_at = text.substr(0, end).rfind('@');
+        if (last_at > begin) cuts.push_back({begin, last_at});
+        from = std::max(end, last_at + 1);
+    }
+
+    for (std::size_t k = 0; k < urls.size(); ++k) {
+        const std::size_t after = urls[k].authority;
+        const std::size_t bound = k + 1 < urls.size() ? urls[k + 1].scheme : text.size();
+        std::size_t host = after;
+        const std::size_t at = text.substr(0, bound).rfind('@');
+        if (at != std::string_view::npos && at >= after) {
+            if (at > after) cuts.push_back({after, at});
+            host = at + 1;
+        }
+        std::size_t url_end = host;
+        while (url_end < bound && !IsCitationBoundary(text[url_end])) ++url_end;
+        const std::size_t query = text.substr(0, url_end).find('?', host);
+        if (query != std::string_view::npos && query + 1 < url_end) {
+            cuts.push_back({query + 1, url_end});
+        }
+    }
+
+    std::string out;
+    std::size_t copied = 0;
+    for (const Cut& cut : cuts) {
+        out.append(text.substr(copied, cut.begin - copied));
+        out += "***";
+        copied = cut.end;
+    }
+    out.append(text.substr(copied));
+    return out;
+}
+
 }  // namespace
+
+std::string SanitizeCurlErrorDetail(std::string_view detail) {
+    std::string line = common::ScrubUtf8(RedactCredentials(detail));
+    for (char& c : line) {
+        // ASCII controls (below space, and DEL) -- not iscntrl, whose answer
+        // for bytes past ASCII depends on the locale. One line: no CR/LF, no
+        // terminal escapes.
+        if (static_cast<unsigned char>(c) < ' ' || c == '\x7f') c = ' ';
+    }
+    const std::size_t first = line.find_first_not_of(' ');
+    if (first == std::string::npos) return {};
+    line = line.substr(first, line.find_last_not_of(' ') - first + 1);
+    return common::TruncateUtf8Bytes(line, kMaxCurlErrorDetailBytes);
+}
 
 // The codes a transfer's own state does not explain. Which side of the
 // transient/permanent line a code falls on is the point: TLS and Other used
 // to lump both together, so an expired certificate or a CR in a configured
 // header was retried for minutes by every caller that retries transport
 // failures.
-HttpError HttpErrorForCurlCode(int curl_code) {
+HttpError HttpErrorForCurlCode(int curl_code, std::string_view detail) {
     const auto code = static_cast<CURLcode>(curl_code);
+    // curl's account of this transfer when it gave one, else the code's text.
+    const std::string sanitized = SanitizeCurlErrorDetail(detail);
+    const std::string cause = sanitized.empty() ? curl_easy_strerror(code) : sanitized;
     switch (code) {
         case CURLE_OPERATION_TIMEDOUT:
-            return {HttpErrorKind::Timeout, curl_easy_strerror(code)};
+            return {HttpErrorKind::Timeout, cause};
         case CURLE_COULDNT_CONNECT:
         case CURLE_COULDNT_RESOLVE_HOST:
         case CURLE_COULDNT_RESOLVE_PROXY:
-            return {HttpErrorKind::ConnectFailed, curl_easy_strerror(code)};
+            return {HttpErrorKind::ConnectFailed, cause};
         case CURLE_SSL_CONNECT_ERROR:
             // A handshake cut short -- a reset, a server mid-restart. A
             // certificate it refused would have said so with one of the codes
             // below.
             return {HttpErrorKind::TlsHandshakeFailed,
-                    std::string("TLS handshake failed: ") + curl_easy_strerror(code)};
+                    std::string("TLS handshake failed: ") + cause};
         case CURLE_PEER_FAILED_VERIFICATION:  // == CURLE_SSL_CACERT; also a hostname mismatch
         case CURLE_SSL_CACERT_BADFILE:
         case CURLE_SSL_CERTPROBLEM:
@@ -308,12 +471,12 @@ HttpError HttpErrorForCurlCode(int curl_code) {
         case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
         case CURLE_SSL_INVALIDCERTSTATUS:
             return {HttpErrorKind::TlsCertificateError,
-                    std::string("TLS certificate verification failed: ") + curl_easy_strerror(code)};
+                    std::string("TLS certificate verification failed: ") + cause};
         case CURLE_SSL_CLIENTCERT:
             // The server asked for a certificate this side did not present:
             // nothing was verified here, but it recurs all the same.
             return {HttpErrorKind::TlsCertificateError,
-                    std::string("TLS client certificate refused: ") + curl_easy_strerror(code)};
+                    std::string("TLS client certificate refused: ") + cause};
         case CURLE_UNSUPPORTED_PROTOCOL:
         case CURLE_URL_MALFORMAT:
         case CURLE_NOT_BUILT_IN:
@@ -326,7 +489,7 @@ HttpError HttpErrorForCurlCode(int curl_code) {
         case CURLE_SSL_ENGINE_SETFAILED:
         case CURLE_SSL_ENGINE_INITFAILED:
         case CURLE_SSL_CIPHER:  // a cipher list this build cannot use
-            return {HttpErrorKind::LocalFailure, curl_easy_strerror(code)};
+            return {HttpErrorKind::LocalFailure, cause};
         case CURLE_SEND_ERROR:
         case CURLE_RECV_ERROR:
         case CURLE_GOT_NOTHING:
@@ -337,7 +500,7 @@ HttpError HttpErrorForCurlCode(int curl_code) {
             // Unlisted codes stay retryable, as everything here once was: a
             // wasted retry is bounded by the caller's policy, while a
             // transient failure misread as permanent fails a whole turn.
-            return {HttpErrorKind::TransferFailed, curl_easy_strerror(code)};
+            return {HttpErrorKind::TransferFailed, cause};
     }
 }
 
@@ -358,6 +521,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     state.idle_timeout = request.idle_timeout;
     state.first_byte_timeout = request.first_byte_timeout;
     state.last_progress = std::chrono::steady_clock::now();
+    const ErrorBufferScope error_buffer(handle, state.error_buffer);
 
     curl_easy_setopt(handle, CURLOPT_URL, request.url.c_str());
     if (mode == Mode::Get) {
