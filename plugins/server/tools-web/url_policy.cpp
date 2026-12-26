@@ -138,6 +138,18 @@ std::optional<std::string> HostOf(const std::string& url) {
     return ToLower(parsed->host);
 }
 
+std::optional<std::string> OriginOf(const std::string& url) {
+    const auto parsed = ParseUrl(url);
+    if (!parsed) return std::nullopt;
+    const std::string scheme = ToLower(parsed->scheme);
+    std::string port = parsed->port;
+    if (port.empty()) {
+        if (scheme == "https") port = "443";
+        else if (scheme == "http") port = "80";
+    }
+    return scheme + "://" + ToLower(parsed->host) + ":" + port;
+}
+
 UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
     const auto parsed = ParseUrl(url);
     if (!parsed) return UrlCheck{false, "could not parse a host from the URL", ""};

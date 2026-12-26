@@ -1,46 +1,11 @@
 #include "web_settings.hpp"
 
 #include <limits>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 
 namespace minimal::tools_web {
-namespace {
-
-// RFC 4648 with padding, the encoding Basic auth's credentials take.
-std::string Base64(std::string_view in) {
-    static constexpr char kAlphabet[] =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve((in.size() + 2) / 3 * 4);
-    std::size_t i = 0;
-    // NOLINTBEGIN(readability-magic-numbers): 3 bytes -> 4 sextets
-    for (; i + 2 < in.size(); i += 3) {
-        const auto n = (static_cast<unsigned>(static_cast<unsigned char>(in[i])) << 16) |
-                       (static_cast<unsigned>(static_cast<unsigned char>(in[i + 1])) << 8) |
-                       static_cast<unsigned>(static_cast<unsigned char>(in[i + 2]));
-        out += kAlphabet[(n >> 18) & 0x3F];
-        out += kAlphabet[(n >> 12) & 0x3F];
-        out += kAlphabet[(n >> 6) & 0x3F];
-        out += kAlphabet[n & 0x3F];
-    }
-    if (const std::size_t rest = in.size() - i; rest > 0) {
-        auto n = static_cast<unsigned>(static_cast<unsigned char>(in[i])) << 16;
-        if (rest == 2) n |= static_cast<unsigned>(static_cast<unsigned char>(in[i + 1])) << 8;
-        out += kAlphabet[(n >> 18) & 0x3F];
-        out += kAlphabet[(n >> 12) & 0x3F];
-        out += rest == 2 ? kAlphabet[(n >> 6) & 0x3F] : '=';
-        out += '=';
-    }
-    // NOLINTEND(readability-magic-numbers)
-    return out;
-}
-
-}  // namespace
 
 WebSettings ParseWebSettings(const nlohmann::json& config,
                              const config::SecretResolver* secrets) {
@@ -52,9 +17,9 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     };
 
     // Live: the limits, read per call; the tool definitions quote none of
-    // them (a result states the limit it applied). Restart: the URL and its
-    // key (the permission model is keyed by the backend's host) and the SSRF
-    // switch.
+    // them (a result states the limit it applied). Restart: the URL, its
+    // backend, options and key (the permission model is keyed by the API's
+    // host) and the SSRF switch.
     config::Reader fetch = root.Object("fetch");
     fetch.Describe("timeout_ms", {"Hard wall-clock bound on one fetch.", config::ApplyPolicy::kLive});
     fetch.Describe("max_redirects", {"Redirect follow limit.", config::ApplyPolicy::kLive});
@@ -79,15 +44,13 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     }
 
     config::Reader search = root.Object("search");
-    search.Describe("api_url", {"Search backend, queried as GET <url>?q=...&count=...; empty = no "
-                                "web_search tool. SearXNG: "
+    search.Describe("api_url", {"The search API's URL; empty = no web_search tool. SearXNG: "
                                 "http://localhost:8888/search?format=json"});
-    search.Describe("api_key", {"Key reference sent as Authorization (see auth); unset = no "
-                                "header.",
+    search.Describe("backend", {"The search-<name> plugin that speaks this API: searxng, brave, "
+                                "ateve, ... Required with api_url."});
+    search.Describe("options", {"The backend's own settings (its README)."});
+    search.Describe("api_key", {"Key reference handed to the backend; unset = none.",
                                 config::ApplyPolicy::kRestart, /*secret=*/true});
-    search.Describe("auth", {"How api_key is sent: bearer (the key) or basic (api_key is "
-                             "user:password).",
-                             config::ApplyPolicy::kRestart});
     search.Describe("default_max_results", {"Result count when the model supplies none.",
                                             config::ApplyPolicy::kLive});
     search.Describe("max_results", {"Ceiling on the result count.", config::ApplyPolicy::kLive});
@@ -95,19 +58,29 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
                                    config::ApplyPolicy::kLive});
     // Without a backend there is no web_search tool: nothing else under
     // search does anything.
-    for (const char* key :
-         {"api_key", "auth", "default_max_results", "max_results", "timeout_ms"}) {
+    for (const char* key : {"backend", "options", "api_key", "default_max_results", "max_results",
+                            "timeout_ms"}) {
         search.RelevantWhenSet(key, "api_url");
     }
     settings.search_api_url = search.String("api_url", settings.search_api_url);
+    settings.search_backend = search.String("backend", settings.search_backend);
+    search.Default("options", nlohmann::json::object());
+    if (const nlohmann::json* options = search.Raw("options"); options != nullptr) {
+        if (!options->is_object()) search.Fail("options", "must be an object");
+        settings.search_options = *options;
+    }
     settings.search_api_key_ref = search.String("api_key", settings.search_api_key_ref);
-    settings.search_auth = search.Enum("auth", "bearer", {"bearer", "basic"}) == "basic"
-                               ? SearchAuth::kBasic
-                               : SearchAuth::kBearer;
     positive_int(search, "default_max_results", settings.search_default_max_results);
     positive_int(search, "max_results", settings.search_max_results);
     positive_int(search, "timeout_ms", settings.search_timeout_ms);
     search.Finish();
+    // The API's wire shape is the backend's: without one, api_url says where
+    // but not how. Which backends exist is known only once every plugin has
+    // loaded -- the tool and the config check name them.
+    if (!settings.search_api_url.empty() && settings.search_backend.empty()) {
+        search.Fail("backend", "required with search.api_url: the search API's plugin (searxng, "
+                               "brave, ateve, ...)");
+    }
     // Same contradiction as fetch's pair: every search that supplied no
     // max_results would be capped, and told it had asked for more. Only with
     // a backend: without api_url there is no web_search tool, and the block
@@ -125,24 +98,7 @@ WebSettings ParseWebSettings(const nlohmann::json& config,
     } catch (const std::exception& error) {
         search.Fail("api_key", error.what());
     }
-    // Basic with no key would send no header at all: the setting saying one
-    // thing and the requests another.
-    if (settings.search_auth == SearchAuth::kBasic && !settings.search_api_key.configured()) {
-        search.Fail("auth", "basic needs search.api_key (a user:password reference)");
-    }
     return settings;
-}
-
-std::string SearchAuthorization(const WebSettings& settings) {
-    if (!settings.search_api_key.configured()) return "";
-    const std::string key = settings.search_api_key.Get().value;
-    if (settings.search_auth == SearchAuth::kBearer) return "Bearer " + key;
-    // Checked here, not at parse: the secret is read per use, and the value
-    // must never appear in the message.
-    if (key.find(':') == std::string::npos) {
-        throw std::runtime_error("search.api_key: basic auth needs the key as user:password");
-    }
-    return "Basic " + Base64(key);
 }
 
 }  // namespace minimal::tools_web

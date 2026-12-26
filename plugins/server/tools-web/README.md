@@ -6,14 +6,20 @@ client, settings parsing, URL policy, and truncation path.
 ## What it adds
 
 - **Tools**: `web_fetch` (URL → text, with redirects and truncation) and
-  `web_search` (one configurable JSON search API).
+  `web_search` (one search API, spoken to by a backend plugin).
+- **A contract for search backends**,
+  [`include/minimal/ext/tools-web/search_backend.hpp`](include/minimal/ext/tools-web/search_backend.hpp):
+  a backend plugin turns a query into the API's request and its response into
+  rows or a classified error; this plugin does the rest (below).
 - **A permission model** for both tools: per-HOST rules (see Permissions
   below). Allowing a sandboxed `bash` does not allow fetching URLs, and
   allowing a host does not allow `bash`: each plugin rules on its own tools.
 - `web_search` registers only when `search.api_url` is set (a restart
-  field): without a backend the model never sees the tool, rather than
-  spending calls on one that can only say "not configured". The config check
-  reports "web search is off".
+  field): without `search.api_url` the model never sees the tool, rather
+  than spending calls on one that can only say "not configured", and the
+  config check reports "web search is off". With it set but its
+  `search.backend` plugin not loaded, the tool is there and each search fails
+  naming the backends that are loaded.
 
 ## Configuration
 
@@ -33,7 +39,9 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
     "allow_private_hosts": false
   },
   "search": {
-    "api_url": "http://localhost:8888/search",
+    "api_url": "http://localhost:8888/search?format=json",
+    "backend": "searxng",
+    "options": {},
     "api_key": "secret:searxng",
     "default_max_results": 5,
     "max_results": 20,
@@ -49,61 +57,83 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 | `fetch.default_max_bytes` | `65536` (64 KiB) | Text returned when the model supplies no `max_bytes`. |
 | `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below `fetch.default_max_bytes` is a config error. |
 | `fetch.allow_private_hosts` | `false` | Loopback/private/link-local hosts (including the cloud-metadata address `169.254.169.254`) are refused by default — the URL comes from the MODEL. Set true only for a trusted internal network. |
-| `search.api_url` | *(empty = no `web_search` tool)* | Queried as `GET <url>?q=<query>&count=<n>` (`&q=` when the URL already has a query string); must return `{"results": [{"title", "url", "snippet"}, ...]}`, with `content` accepted in place of `snippet`. SearXNG works directly (below); a vendor whose API differs needs a thin adapter in front of it. |
-| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), sent as `search.auth` says. A stored secret is read per search; an `"env:"` variable that is UNSET fails each search, naming the variable. Unset = no header (a local SearXNG needs none). |
-| `search.auth` | `bearer` | `bearer`: `Authorization: Bearer <key>`. `basic`: the key is `user:password`, sent as HTTP Basic auth -- for a SearXNG behind a reverse proxy's password. `basic` without `api_key` is a startup error; a key with no `:` fails each search, never sent. |
+| `search.api_url` | *(empty = no `web_search` tool)* | The search API's URL, used as the backend says (a GET with `?q=&count=` appended, a POST to it as is). Its host is the one host a search contacts, and the one the permission model rules on: a request a backend builds for any other host -- or for this host over another scheme or port -- is refused unsent. |
+| `search.backend` | *(required with `api_url`)* | The plugin that speaks this API, by its backend name: `searxng`, `brave`, `ateve` (below), or a third-party `search-<name>`. Looked up per search, so it may load after this plugin; one no loaded plugin provides fails each search and the config check, naming the ones that are loaded. |
+| `search.options` | `{}` | The backend's own settings (its README). The backend validates them before each search and in the config check; an unknown or malformed one is named (`search.options.<key>`). |
+| `search.api_key` | *(unset)* | A key reference (docs/CONFIGURATION.md § Secrets: `"secret:NAME"`, `"env:NAME"`, or a literal), bound to `api_url`'s host and read per search: a stored secret reaches the next search, an `"env:"` variable that is UNSET fails each search, naming the variable. The backend decides how it is sent (a header, Basic auth) and whether one is required. Unset = none (a local SearXNG needs none). |
 | `search.default_max_results` | `5` | Result count when the model supplies none. |
 | `search.max_results` | `20` | Absolute ceiling; with `search.api_url` set, a ceiling below `search.default_max_results` is a config error. |
 | `search.timeout_ms` | `10000` | Hard wall-clock bound. |
 
-### SearXNG
+The limits apply live, from the next call after the file is saved:
+`fetch.timeout_ms`, `fetch.max_redirects`, `fetch.default_max_bytes`,
+`fetch.max_bytes`, `search.default_max_results`, `search.max_results` and
+`search.timeout_ms`. The rest takes a server restart: `fetch.allow_private_hosts`,
+and `search.api_url`, `search.backend`, `search.options` and `search.api_key`
+(the permission model is keyed by the API's host, and the tool is registered
+only with one). A stored secret the key refers to is still read per search:
+`/secret set` reaches the next search without a restart, editing
+`search.api_key` to name another one does not.
 
-[SearXNG](https://docs.searxng.org) is a self-hosted metasearch engine (it
-queries Google, Bing, DuckDuckGo, ... and merges the results); no API key.
+### Backends
 
-```sh
-docker run -d -p 8888:8080 -v ./searxng:/etc/searxng searxng/searxng
-```
-
-Its JSON output is off by default — every query is a 403 until
-`./searxng/settings.yml` enables it (restart the container after):
-
-```yaml
-search:
-  formats: [html, json]
-```
-
-Then point `api_url` at it with `format=json` in the URL:
-
-```json
-"search": { "api_url": "http://localhost:8888/search?format=json" }
-```
-
-SearXNG ignores `count`; the result list is capped on this side instead.
-
-Behind a reverse proxy with basic auth (Caddy's `basic_auth`, nginx's
-`auth_basic`), store `user:password` as a secret and send it as Basic:
+| Backend | Plugin | API |
+| --- | --- | --- |
+| `searxng` | [search-searxng](../search-searxng/README.md) | A self-hosted [SearXNG](https://docs.searxng.org) (no key), or any API of its JSON shape; `options.auth`: `bearer` or `basic` |
+| `brave` | [search-brave](../search-brave/README.md) | The [Brave Search API](https://api-dashboard.search.brave.com) (a key) |
+| `ateve` | [search-ateve](../search-ateve/README.md) | The [Ateve Search API](https://docs.ateve.ai/search/search-api-guide) (a key; POST) |
 
 ```json
-"search": { "api_url": "https://searx.example.ts.net/search?format=json",
-            "auth": "basic", "api_key": "secret:searxng" }
+"search": { "api_url": "https://api.search.brave.com/res/v1/web/search",
+            "backend": "brave", "api_key": "secret:brave" }
 ```
 
-```
-/secret set searxng user:password --host searx.example.ts.net
-```
+What a search does, whichever the backend: a missing, non-string or blank
+`query` is refused, the model's `max_results` is checked (a positive
+integer) and capped at `search.max_results` (the result says so), the
+backend's options are validated and its request built, the request must be
+`http(s)` on `api_url`'s scheme, host and port, it is sent within `search.timeout_ms` and
+stopped by a cancelled turn, and the backend reads the answer. Rows without a
+URL are dropped, a row without a title shows its URL, and at most
+`max_results` are numbered. A backend that reports itself degraded (SearXNG
+engines that did not answer) gets a `[degraded: ...]` note, and an empty
+result says so instead of a bare `no results`. The note and a failure's
+message are the backend's own text (an option error, a transport error too):
+each is kept to one line and 512 bytes, the cut mark included.
 
-The secret store is the way in: a literal `"api_key": "alice:pw"` is refused
-at startup (`alice:` reads as a mistyped reference scheme). Prefer it to
-`https://user:password@host/...` in `api_url` too: the URL is plain config,
-and `--host` keeps the password from being sent anywhere else.
+A failed search tells the model what to do about it, in the backend's terms
+but never with the response body: `the search API refused the key -- tell
+the user (brave: HTTP 401)`, `... is rate limiting -- retry later (ateve:
+HTTP 429 rate_limit_exceeded, Retry-After: 3, ...)`, `... failed -- retry
+later`, `... refused the request`, `... account cannot pay for searches --
+tell the user`, or `... answer was not understood`.
 
-When some of SearXNG's engines did not answer (timeout, CAPTCHA, suspended),
-its `unresponsive_engines` list is named in the result —
-`[degraded: duckduckgo (CAPTCHA), google (timeout)]` — and an empty result
-says the backend was degraded instead of a bare `no results`, so the model
-retries rather than concluding nothing exists. The list is capped
-(`policy.hpp`); a backend that does not send the field gets no note.
+A config written before backends were plugins (`api_url` without `backend`,
+or the old `search.auth`) is refused at startup;
+`minimal-server --migrate-config` adds `"backend": "searxng"` and moves
+`auth` to `search.options.auth`.
+
+#### Writing a backend
+
+A plugin with `minimal_add_plugin(search-<name> ... USES tools-web)`
+implements `minimal::tools_web::SearchBackend` and Provides it as
+`tools-web.search.<name>` (docs/PLUGINS.md, "Extending another plugin"):
+
+- `ValidateOptions(config::Reader&)` reads `search.options` and calls
+  `Finish()`, so an unknown option is an error naming it.
+- `BuildRequest(query, {url, key, options})` returns `{method, url, headers,
+  body}` on `api_url`'s own scheme, host and port (anything else is refused
+  unsent); it throws when the endpoint cannot make one (a key the API needs
+  is missing), the message starting with the setting (`search.api_key: `,
+  `search.options.<key>: `, `search.api_url: `) and never quoting the key;
+  the config check shows it on that setting.
+- `ParseResponse(status, headers, body)` returns rows plus an optional
+  degraded note, or a `SearchError` whose kind (`auth`, `billing`, `rate`,
+  `bad_request`, `server`, `shape`) decides what the model is told, and whose
+  message names the status, the API's error code and request id (a header,
+  or a body field such as Brave's `error.id`, when the API sends one) --
+  never the body. It must not throw (a throw is reported as a shape error), and checks
+  the body with `llm::JsonDepthWithinLimit` before parsing it.
 
 ### Result size
 
@@ -165,4 +195,4 @@ plugin's own settings); the second a preset's entry. Default:
 
 ## Config check
 
-`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). A search may be billed, so the query runs on `c` alone, not after a save: `search.api_url` answers a query (`?q=...&count=1`) as JSON, with `search.api_key` when set; a refused key is reported on the key.
+`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). After each save: the backend is loaded (else `search.backend` names the ones that are), takes its options, and can build a request with the key. A search may be billed, so the query itself runs on `c` alone: `search.api_url` answers a one-result query the backend reads; a refused key or an account that cannot pay is reported on `search.api_key`.

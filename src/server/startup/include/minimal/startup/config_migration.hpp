@@ -19,6 +19,9 @@
 // entry, now its openrouter dialect's, stays where it was needed (an
 // openrouter.ai entry gets the dialect; elsewhere its parameters, which would
 // now be body fields, are dropped).
+// And plugins.d/tools-web.json: a search API configured before backends were
+// plugins gets "search.backend": "searxng", and its "search.auth" becomes
+// "search.options.auth".
 //
 // Beta-only: deleted together with the category model's last users.
 

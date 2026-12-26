@@ -561,6 +561,7 @@ target_include_directories(minimal_tests PRIVATE
 
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tools-web/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor"
     "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat"
