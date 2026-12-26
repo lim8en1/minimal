@@ -766,4 +766,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME plugin_conformance
              COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/check_module_deps.py"
                      --plugins "${CMAKE_SOURCE_DIR}")
+    # The checker against fixture trees: each contract-header rule
+    # (minimal/ext/<host>/, USES) fails when broken, not only passes the tree.
+    add_test(NAME plugin_conformance_rules
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check_module_deps_test.py"
+                     "${CMAKE_SOURCE_DIR}/scripts/check_module_deps.py")
 endif()

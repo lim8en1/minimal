@@ -2,10 +2,18 @@
 """Fails when a src/server module includes a header from a module it may not depend on.
 
 With --plugins, checks plugins/ against the SDKs instead: every
-`#include "minimal/..."` in a plugin must be the plugin's own header, a header
+`#include "minimal/..."` (or `<minimal/...>`) in a plugin must be the plugin's own header, a header
 listed in scripts/sdk_headers.txt (server) or scripts/client_sdk_headers.txt
-(client). Anything else is a missing extension point or code on the wrong side
-of the boundary.
+(client), or another plugin's CONTRACT header -- `minimal/ext/<host>/...`,
+shipped under plugins/server/<host>/include/ -- when the plugin's
+minimal_add_plugin(... USES <host>) names that host. Anything else is a
+missing extension point or code on the wrong side of the boundary; so is a
+quoted include that lands outside the plugin's directory
+("../provider-openai/openai_request.hpp"). A contract
+header is itself held to the SDK: it may include only SDK headers and its own
+host's contracts, and the ext tree holds headers only (a contract is
+abstract; its symbols would live in the host's RTLD_LOCAL .so, out of every
+consumer's reach).
 
 The server core is one shared library, so layering needs a check of its own. This
 resolves every `#include "minimal/..."` in src/server/<module>/ to the module
@@ -34,7 +42,27 @@ def declared_deps(server, modules):
     return allowed
 
 
-INCLUDE = re.compile(r'#include\s+"(minimal/[^"]+)"')
+# Quoted or angled: both reach the same headers through the same include
+# directories, so a check that read only one spelling could be walked around
+# with the other.
+INCLUDE = re.compile(r'#include\s+(?:"(minimal/[^"]+)"|<(minimal/[^>]+)>)')
+
+# A quoted include the compiler first resolves relative to the including file
+# ("../provider-openai/openai_request.hpp"): no include directory is involved,
+# so only where it lands can be checked.
+RELATIVE_INCLUDE = re.compile(r'#include\s+"((?!minimal/)[^"]+)"')
+
+
+def included(match):
+    """The header an INCLUDE match names, whichever spelling it used."""
+    return match.group(1) or match.group(2)
+
+
+def normalized(header):
+    """False for a path that walks out of where it claims to be
+    ("minimal/ext/a/../b/x.hpp"): every check here reads the path's segments,
+    and the compiler would read it differently."""
+    return os.path.normpath(header) == header and ".." not in header.split("/")
 
 
 def main(root):
@@ -58,10 +86,10 @@ def main(root):
                 with open(path, errors="ignore") as handle:
                     for line in handle:
                         match = INCLUDE.search(line)
-                        target = provider.get(match.group(1)) if match else None
+                        target = provider.get(included(match)) if match else None
                         if target and target != module:
                             edges.setdefault((module, target), []).append(
-                                f"{os.path.relpath(path, root)}: {match.group(1)}")
+                                f"{os.path.relpath(path, root)}: {included(match)}")
 
     failed = False
     for (src, dst), where in sorted(edges.items()):
@@ -111,9 +139,60 @@ def check_plugins(root):
     headers = project_headers(root)
     for side, manifest in (("server", "sdk_headers.txt"), ("client", "client_sdk_headers.txt")):
         sdk = set(read_list(os.path.join(root, "scripts", manifest)))
-        failed |= check_plugin_tree(root, os.path.join(root, "plugins", side), sdk)
+        plugins_root = os.path.join(root, "plugins", side)
+        failed |= check_plugin_tree(root, plugins_root, sdk)
+        failed |= check_ext_headers(root, plugins_root, sdk)
         failed |= check_sdk_closure(root, sdk, headers, manifest, strict=True)
     return 1 if failed else 0
+
+
+ADD_PLUGIN = re.compile(r"minimal_add_plugin\s*\(")
+ADD_PLUGIN_KEYWORDS = {"DISABLED_BY_DEFAULT", "USES"}
+EXT_PREFIX = "minimal/ext/"
+
+
+def add_plugin_calls(text):
+    """The argument text of each minimal_add_plugin(...) call, read to its
+    matching ')': an argument holding parentheses must not end the call early
+    and drop the USES after it."""
+    for match in ADD_PLUGIN.finditer(text):
+        depth = 1
+        for at in range(match.end(), len(text)):
+            if text[at] == "(":
+                depth += 1
+            elif text[at] == ")":
+                depth -= 1
+                if depth == 0:
+                    yield text[match.end():at]
+                    break
+
+
+def declared_uses(plugin_dir):
+    """The hosts a plugin's minimal_add_plugin(... USES <host>...) names: the
+    list the build turns into include directories (cmake/MinimalPlugins.cmake),
+    read the way cmake_parse_arguments reads it -- every argument after USES
+    up to the next keyword."""
+    path = os.path.join(plugin_dir, "CMakeLists.txt")
+    if not os.path.exists(path):
+        return set()
+    text = "\n".join(line.split("#", 1)[0] for line in open(path))
+    uses = set()
+    for call in add_plugin_calls(text):
+        collecting = False
+        for arg in call.split()[1:]:
+            if arg in ADD_PLUGIN_KEYWORDS:
+                collecting = arg == "USES"
+            elif collecting:
+                uses.add(arg.strip('"'))
+    return uses
+
+
+def ext_host(header):
+    """'<host>' of a "minimal/ext/<host>/..." include, else None."""
+    if not header.startswith(EXT_PREFIX):
+        return None
+    host, _, rest = header[len(EXT_PREFIX):].partition("/")
+    return host if host and rest else None
 
 
 def project_headers(root):
@@ -143,10 +222,10 @@ def check_sdk_closure(root, sdk, headers, manifest, strict):
         with open(path, errors="ignore") as handle:
             for line in handle:
                 match = INCLUDE.search(line)
-                if match and not in_sdk(match.group(1), sdk):
+                if match and not in_sdk(included(match), sdk):
                     failed |= strict
                     print(f"{'' if strict else 'warning: '}SDK header includes a non-SDK header "
-                          f"({manifest}): {os.path.relpath(path, root)}: {match.group(1)}")
+                          f"({manifest}): {os.path.relpath(path, root)}: {included(match)}")
     return failed
 
 
@@ -163,6 +242,12 @@ def check_plugin_tree(root, plugins_root, sdk):
         if not os.path.isdir(plugin_dir):
             continue
         own_include = os.path.join(plugin_dir, "include")
+        uses = declared_uses(plugin_dir)
+        for host in sorted(uses):
+            if not os.path.isdir(os.path.join(plugins_root, host, "include", "minimal", "ext", host)):
+                failed = True
+                print(f"USES names no contract host: {os.path.relpath(plugin_dir, root)}: {host} "
+                      f"(no {host}/include/minimal/ext/{host}/)")
         for dirpath, _, files in os.walk(plugin_dir):
             for name in files:
                 if not name.endswith((".cpp", ".hpp", ".h")):
@@ -170,14 +255,97 @@ def check_plugin_tree(root, plugins_root, sdk):
                 path = os.path.join(dirpath, name)
                 with open(path, errors="ignore") as handle:
                     for line in handle:
+                        relative = RELATIVE_INCLUDE.search(line)
+                        if relative:
+                            # Another plugin's private header is no contract,
+                            # whatever path reaches it.
+                            target = os.path.abspath(os.path.join(dirpath, relative.group(1)))
+                            home = os.path.abspath(plugin_dir)
+                            if os.path.commonpath([target, home]) != home:
+                                failed = True
+                                print(f"include reaches outside the plugin: "
+                                      f"{os.path.relpath(path, root)}: {relative.group(1)}")
+                            continue
                         match = INCLUDE.search(line)
                         if not match:
                             continue
-                        header = match.group(1)
-                        if os.path.exists(os.path.join(own_include, header)) or in_sdk(header, sdk):
+                        header = included(match)
+                        if not normalized(header):
+                            failed = True
+                            print(f"include path not normalized: {os.path.relpath(path, root)}: {header}")
+                            continue
+                        if in_sdk(header, sdk):
+                            continue
+                        host = ext_host(header)
+                        if host is not None and host != plugin:
+                            # Another plugin's contract: only through USES, and
+                            # only one the host really ships.
+                            where = f"{os.path.relpath(path, root)}: {header}"
+                            if host not in uses:
+                                failed = True
+                                print(f"contract header without USES {host}: {where}")
+                            elif not os.path.exists(os.path.join(plugins_root, host, "include", header)):
+                                failed = True
+                                print(f"no such contract header in {host}: {where}")
+                            continue
+                        if os.path.exists(os.path.join(own_include, header)):
                             continue
                         failed = True
                         print(f"not in the SDK: {os.path.relpath(path, root)}: {header}")
+    return failed
+
+
+# Any project include in a contract header, quoted or angled: a contract that
+# pulled in a host-private header ("openai_request.hpp") would hand it to every
+# consumer, which builds without the host's directory on its include path.
+EXT_INCLUDE = re.compile(r'#include\s+(?:"([^"]+)"|<(minimal/[^>]+)>)')
+
+
+def check_ext_headers(root, plugins_root, sdk):
+    """A host's contract headers (<host>/include/minimal/ext/...): headers
+    only, filed under the host's own name, each including only SDK headers and
+    the same host's contracts -- the closure rule check_sdk_closure applies to
+    the SDK itself."""
+    failed = False
+    for plugin in sorted(os.listdir(plugins_root)):
+        ext_root = os.path.join(plugins_root, plugin, "include", "minimal", "ext")
+        if not os.path.isdir(ext_root):
+            continue
+        for entry in sorted(os.listdir(ext_root)):
+            if entry != plugin:
+                failed = True
+                print(f"contract headers filed under another plugin's name: "
+                      f"{os.path.relpath(os.path.join(ext_root, entry), root)} "
+                      f"(a host ships only minimal/ext/{plugin}/)")
+        for dirpath, _, files in os.walk(ext_root):
+            for name in sorted(files):
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, root)
+                if not name.endswith((".hpp", ".h")):
+                    failed = True
+                    print(f"contract tree holds a non-header (contracts are header-only): {rel}")
+                    continue
+                with open(path, errors="ignore") as handle:
+                    for line in handle:
+                        match = EXT_INCLUDE.search(line)
+                        if not match:
+                            continue
+                        header = match.group(1) or match.group(2)
+                        if not normalized(header):
+                            failed = True
+                            print(f"include path not normalized: {rel}: {header}")
+                            continue
+                        if in_sdk(header, sdk):
+                            continue
+                        if ext_host(header) == plugin:
+                            # The same host's contract -- one it really ships.
+                            if os.path.exists(os.path.join(plugins_root, plugin, "include", header)):
+                                continue
+                            failed = True
+                            print(f"no such contract header in {plugin}: {rel}: {header}")
+                            continue
+                        failed = True
+                        print(f"contract header includes a non-SDK header: {rel}: {header}")
     return failed
 
 

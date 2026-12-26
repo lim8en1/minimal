@@ -520,6 +520,69 @@ Full API details and design notes: `docs/EXTENSIBILITY.md`. The test fakes in
 `tests/support/` (`minimal::test_support`) are an in-tree INTERFACE target for
 this repo's tests only — not installed or exported to plugin authors.
 
+### Extending another plugin
+
+Some plugins are **hosts**: they do one generic job and let other plugins
+supply the parts that differ per platform. A host publishes those parts as
+**contract headers**: abstract, header-only C++ interfaces under its own
+`include/minimal/ext/<host>/`. An **extension** implements one, Provides the
+object through the `ServiceRegistry`, and the host looks it up by name when
+it needs it.
+
+**The host** writes the interface under
+`plugins/server/<host>/include/minimal/ext/<host>/<kind>.hpp`.
+`minimal_add_plugin` sees the directory and puts `include/` on the host's own
+include path, so the host reaches its contract by the path its extensions
+do. Extensions build in this tree, beside the host: neither the contracts
+nor the SDK they include are installed. A contract must be:
+
+- **Abstract and header-only.** Pure-virtual methods and plain data, with no
+  `.cpp`. The host's `.so` is loaded `RTLD_LOCAL`, so a symbol defined there
+  never resolves in another plugin. A virtual call needs no symbol.
+- **Closed over the SDK.** A contract may include only SDK headers
+  (`scripts/sdk_headers.txt`), the same host's other contracts, and the
+  standard or third-party libraries the SDK already uses. A host-private
+  header would reach every extension.
+
+**The extension** names the host in its CMake:
+
+```cmake
+minimal_add_plugin(openai-vllm plugin.cpp dialect.cpp USES provider-openai)
+```
+
+Sources come before `USES`, because every argument after `USES` is read as
+a host name. A host that ships no contracts is a configure error.
+
+The extension then includes
+`"minimal/ext/provider-openai/dialect.hpp"`, implements the interface, and
+Provides the object from `minimal_plugin_register_services`. The name is
+`<host>.<kind>.<name>`, for example `provider-openai.dialect.vllm` or
+`tools-web.search.ateve`:
+
+```cpp
+void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& services,
+                                      const minimal::plugins::PluginRegistrationContext&) {
+    static VllmDialect dialect;  // lives as long as the process: plugins are never unloaded
+    services.Provide("provider-openai.dialect.vllm", &dialect);
+}
+```
+
+**The host resolves lazily.** It keeps `context.services` from registration
+and calls `Find("<host>.<kind>.<name>")` when it first needs the strategy,
+not while plugins are still loading. Plugins load in file order, so an
+extension may load after its host. When the lookup is null, the extension is
+disabled or missing. The host's error then lists what is available with
+`NamesWithPrefix("<host>.<kind>.")`.
+
+`plugin_conformance` (`scripts/check_module_deps.py --plugins`) enforces
+these rules:
+
+- An include of `minimal/ext/<host>/…` is allowed only in the host itself,
+  or in a plugin whose `minimal_add_plugin` says `USES <host>`.
+- The included contract must exist in the host.
+- Contract headers include only SDK headers and the same host's contracts.
+- The `ext/` tree holds only headers, filed under the host's own name.
+
 ### Permissions
 
 A plugin owns the permissions of the tools it registers: what they may do
