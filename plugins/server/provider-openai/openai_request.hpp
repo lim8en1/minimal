@@ -51,9 +51,18 @@ namespace minimal::provider_openai {
 // newer OpenAI models). The active cap field is also DROPPED from
 // `parameters` alongside the fixed structural keys, so the backend never
 // sees two competing caps.
+// REASONING REPLAY (replay_reasoning, default on; the entry's
+// options.reasoning_replay): an assistant message carries back the thinking
+// blocks THIS model wrote (ThinkingBlock::producer == request.model) --
+// their text joined under the dialect's field (`reasoning_content` unless it
+// says otherwise), plus what the dialect builds from their provider_data.
+// Another model's reasoning, or a block with no producer, is never sent. A
+// message with nothing but thinking is still skipped: there is nothing to
+// hang it on.
 std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                              const std::string& max_tokens_field = "max_tokens",
-                             const Dialect& dialect = GenericDialect());
+                             const Dialect& dialect = GenericDialect(),
+                             bool replay_reasoning = true);
 
 // Tool definitions and tool_choice are small and structured; nlohmann is the
 // right tool for them, and they are exposed individually so each translation

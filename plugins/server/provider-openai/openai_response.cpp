@@ -84,14 +84,16 @@ bool IsErrorFinishReason(const nlohmann::json& choice) {
            choice.at("finish_reason").get<std::string>() == "error";
 }
 
-std::string ReadReasoning(const nlohmann::json& message_or_delta, const Dialect& dialect) {
-    if (auto text = dialect.ReadReasoning(message_or_delta)) return std::move(*text);
+ext::provider_openai::ReasoningPiece ReadReasoning(const nlohmann::json& message_or_delta,
+                                                  const Dialect& dialect) {
+    if (auto piece = dialect.ReadReasoning(message_or_delta)) return std::move(*piece);
     // The plain protocol's spelling (DeepSeek's, and what llama.cpp and most
     // OpenAI-compatible servers send). Present-but-null, or any other
     // non-string, is no reasoning.
+    ext::provider_openai::ReasoningPiece piece;
     const auto it = message_or_delta.find("reasoning_content");
-    if (it == message_or_delta.end() || !it->is_string()) return {};
-    return it->get<std::string>();
+    if (it != message_or_delta.end() && it->is_string()) piece.text = it->get<std::string>();
+    return piece;
 }
 
 llm::LlmError FinishReasonError() {
@@ -102,7 +104,8 @@ llm::LlmError FinishReasonError() {
                          "the backend ended the response with finish_reason \"error\"");
 }
 
-llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body, const Dialect& dialect) {
+llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body, const Dialect& dialect,
+                                            const std::string& producer) {
     // A 200 carrying an error (a gateway that failed after committing to
     // the status): classified from the backend's own words, not reported as
     // "key 'choices' not found".
@@ -124,15 +127,19 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body, const Di
         if (IsErrorFinishReason(choice)) throw FinishReasonError();
         const auto& message = choice.at("message");
 
-        // Reasoning, in the dialect's spelling (ReadReasoning). Captured as
-        // a ThinkingBlock ahead of the text, the position the streaming
-        // path's blocks arrive in; unsigned, so the request builder drops it
-        // from replay history.
+        // Reasoning, as the dialect reads it (ReadReasoning). Captured as a
+        // ThinkingBlock ahead of the text, the position the streaming path's
+        // blocks arrive in, stamped with the model that wrote it: the request
+        // builder replays it to that model only.
         if (message.is_object()) {
-            std::string reasoning = ReadReasoning(message, dialect);
-            if (!reasoning.empty()) {
-                response.content.push_back(
-                    llm::ThinkingBlock{std::move(reasoning), std::nullopt, std::nullopt});
+            auto piece = ReadReasoning(message, dialect);
+            std::optional<std::string> data;
+            if (!piece.data.is_null()) data = dialect.FoldReasoningData({std::move(piece.data)});
+            if (!piece.text.empty() || data) {
+                llm::ThinkingBlock thinking{std::move(piece.text), std::nullopt, std::nullopt};
+                thinking.producer = producer;
+                thinking.provider_data = std::move(data);
+                response.content.push_back(std::move(thinking));
             }
         }
 

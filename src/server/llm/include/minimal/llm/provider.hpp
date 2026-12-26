@@ -132,8 +132,10 @@ public:
     // conversation prefix that produced it and rejects the replay once that
     // prefix changed (newer Claude models). The agent loop then drops the
     // thinking of the messages a compaction keeps verbatim. Backends that
-    // never replay thinking (chat completions drops it on the wire) keep the
-    // default.
+    // replay reasoning without tying it to the prefix keep the default: chat
+    // completions sends a kept turn's reasoning back to the model that wrote
+    // it as plain text, which DeepSeek's tool use even requires after a
+    // compaction.
     virtual bool BindsThinkingToPrefix() const { return false; }
 };
 

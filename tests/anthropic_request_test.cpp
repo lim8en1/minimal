@@ -1,5 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "anthropic_request.hpp"
 
 using namespace minimal;
@@ -312,6 +316,35 @@ TEST_CASE("BuildRequestBody: signed thinking blocks replay with their signature"
     CHECK(block["signature"] == "sig-abc");
     // Thinking precedes the message's own text, as the API requires.
     CHECK(body["messages"][0]["content"][1]["type"] == "text");
+}
+
+TEST_CASE("BuildRequestBody: thinking another model wrote is not replayed; unknown authorship is",
+          "[anthropic_request]") {
+    // A session that switched Claude models: the old model's signature is no
+    // proof to the new one. A block stored before producers were stamped
+    // goes as it always did.
+    const auto block = [](std::string producer, bool redacted) {
+        llm::ThinkingBlock thinking = redacted
+                                          ? llm::ThinkingBlock{"", std::nullopt, std::string("blob")}
+                                          : llm::ThinkingBlock{"r", std::string("sig"), std::nullopt};
+        thinking.producer = std::move(producer);
+        return thinking;
+    };
+    for (const bool redacted : {false, true}) {
+        CAPTURE(redacted);
+        for (const auto& [producer, replayed] :
+             std::vector<std::pair<std::string, bool>>{
+                 {"claude-opus-5", true}, {"", true}, {"claude-sonnet-5", false}}) {
+            CAPTURE(producer);
+            Fixture fixture({llm::Message{llm::Role::Assistant,
+                                          {block(producer, redacted), llm::TextBlock{"answer"}}}});
+            fixture.request.model = "claude-opus-5";
+            fixture.request.max_tokens = 1024;
+            const nlohmann::json content = ParseBody(fixture.request)["messages"][0]["content"];
+            CHECK(content.size() == (replayed ? 2u : 1u));
+            CHECK(content.back()["type"] == "text");
+        }
+    }
 }
 
 TEST_CASE("BuildRequestBody: redacted thinking replays its data verbatim",

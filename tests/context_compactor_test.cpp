@@ -269,3 +269,16 @@ TEST_CASE("cancellation aborts the summarization call and yields no compaction",
     params.is_cancelled = [] { return true; };
     CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, params).has_value());
 }
+
+TEST_CASE("the estimate counts a thinking block's provider data", "[compactor]") {
+    // It goes back to the model beside the text (OpenRouter's
+    // reasoning_details), and encrypted reasoning has no text at all: left
+    // out, a long tool loop could miss the compaction trigger.
+    llm::ThinkingBlock sealed{"", std::nullopt};
+    sealed.provider_data = std::string(4000, 'd');
+    llm::Message message;
+    message.role = llm::Role::Assistant;
+    message.content.push_back(sealed);
+    const std::vector<llm::Message> messages{message};
+    CHECK(agent::estimate_bytes(messages) == 4000);
+}

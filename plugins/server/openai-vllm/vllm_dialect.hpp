@@ -25,7 +25,8 @@ inline constexpr std::string_view kDialectName = "vllm";
 
 class VllmDialect final : public ext::provider_openai::Dialect {
 public:
-    std::optional<std::string> ReadReasoning(const nlohmann::json& message_or_delta) const override;
+    std::optional<ext::provider_openai::ReasoningPiece> ReadReasoning(
+        const nlohmann::json& message_or_delta) const override;
 
     void EnrichError(const nlohmann::json& error,
                      ext::provider_openai::ErrorFacts& facts) const override;

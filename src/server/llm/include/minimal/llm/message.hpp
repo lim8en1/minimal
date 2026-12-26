@@ -31,6 +31,17 @@ struct ThinkingBlock {
     // text and no signature. Mutually exclusive with signature by
     // construction (one block kind on the wire).
     std::optional<std::string> redacted_data = std::nullopt;
+    // The wire model name of the request that produced the block, stamped by
+    // the provider that built it. Reasoning is replayed only to the model
+    // that wrote it: after a mid-session model switch the old model's
+    // thinking is not the new one's. Empty for blocks stored before it
+    // existed, and cleared when the text is edited after the fact (a stream
+    // guard's trim), so neither is replayed where the producer decides.
+    std::string producer = {};
+    // What the producing provider's platform sent beside the text and wants
+    // back with it (OpenRouter's reasoning_details, as JSON): opaque to
+    // everyone else, read only by the provider and dialect that wrote it.
+    std::optional<std::string> provider_data = std::nullopt;
 };
 
 struct ToolUseBlock {

@@ -29,10 +29,18 @@ It implements `minimal/ext/provider-openai/dialect.hpp` and Provides it as
   model level) marks the system prompt and the conversation's last message
   with Anthropic-style `cache_control` breakpoints, which is how
   Anthropic-model caching is reached through OpenRouter. `cache_ttl` is
-  `"5m"` (the default) or `"1h"`; any other value fails the request naming
-  it. Both keys are consumed, never sent as body fields. Off by default:
+  `"5m"` (the default) or `"1h"`; any other value, of any type, fails the
+  request naming it. Both keys are consumed, never sent as body fields. Off by default:
   OpenRouter's other upstreams cache on their own.
-- **Reasoning** is read from OpenRouter's `reasoning` field.
+- **Reasoning** is read from OpenRouter's `reasoning` field (or
+  `reasoning_content`, as on any entry), and its
+  `reasoning_details` (the upstream's own reasoning record: text with a
+  signature, a summary, or an encrypted blob) are kept with it, the streamed
+  parts of one detail joined. Both go back to the model that wrote them as
+  `reasoning` and `reasoning_details`, so a model can continue from its own
+  thinking across a tool loop, including one whose reasoning is only
+  encrypted. provider-openai's `options.reasoning_replay: false` turns that
+  off.
 - **Errors.** OpenRouter's own message is often only "Provider returned
   error"; the upstream it routed to and that upstream's words
   (`error.metadata.provider_name`, `error.metadata.raw`) are appended,

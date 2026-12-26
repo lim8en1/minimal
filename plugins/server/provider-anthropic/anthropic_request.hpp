@@ -50,7 +50,11 @@ namespace minimal::provider_anthropic {
 // REQUIRED for extended-thinking tool loops: Anthropic rejects an assistant
 // history whose thinking blocks were dropped. An UNSIGNED, non-redacted
 // thinking block is still dropped: the API rejects or silently mishandles a
-// resynthesized signature, so there is nothing valid to send. Blocks render in
+// resynthesized signature, so there is nothing valid to send. Nor is a block
+// another model wrote (ThinkingBlock::producer set and not request.model, a
+// session that switched Claude models): its signature is not the new model's
+// to verify. A block with no producer (stored before it was stamped) goes as
+// before. Blocks render in
 // stored order, which puts thinking before the text/tool_use of its own
 // message as the API requires. (A pathological adjacent-assistant merge that
 // would place thinking AFTER text in one merged wire message cannot arise in

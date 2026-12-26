@@ -30,4 +30,6 @@ written before dialects existed that discovers its models should add
 `"dialect": "llamacpp"`, or compaction never fires on them.
 
 Reasoning is the plain protocol's `reasoning_content`, which provider-openai
-reads without a dialect.
+reads, and sends back to the model that wrote it, without a dialect. Whether
+an older turn's reasoning reaches the model is the chat template's choice:
+`POST /apply-template` with a request body shows the prompt it renders.

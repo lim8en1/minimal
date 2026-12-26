@@ -130,6 +130,8 @@ v1::ContentBlock ToProto(const llm::ContentBlock& block) {
                 thinking->set_text(Clean(value.text));
                 if (value.signature) thinking->set_signature(*value.signature);
                 if (value.redacted_data) thinking->set_data(*value.redacted_data);
+                // producer / provider_data: server-side replay state, not a
+                // client's to see (proto_convert.hpp).
             } else if constexpr (std::is_same_v<T, llm::ToolUseBlock>) {
                 auto* tool_use = out.mutable_tool_use();
                 tool_use->set_id(value.id);

@@ -13,8 +13,9 @@ namespace {
 
 using nlohmann::json;
 
-// The one option the plugin itself reads, whatever the dialect.
+// The options the plugin itself reads, whatever the dialect.
 constexpr std::string_view kMaxTokensField = "max_tokens_field";
+constexpr std::string_view kReasoningReplay = "reasoning_replay";
 
 [[noreturn]] void Reject(const std::string& where, const std::string& message) {
     throw std::runtime_error(where + ": " + message);
@@ -36,7 +37,7 @@ std::string UnknownOption(const plugins::ServiceRegistry* services, const Dialec
                    "\"dialect\": \"" + name + "\" to use it";
         }
     }
-    std::string known(kMaxTokensField);
+    std::string known = std::string(kMaxTokensField) + ", " + std::string(kReasoningReplay);
     for (const auto& own : selected.OptionKeys()) known += ", " + own;
     return "options." + key + ": unknown option (known for this entry: " + known + ")";
 }
@@ -85,6 +86,8 @@ void ValidateOpenAiEntry(const json& entry, const std::string& where,
                 Reject(where, "options." + key + ": must be \"max_tokens\" or "
                               "\"max_completion_tokens\"");
             }
+        } else if (key == kReasoningReplay) {
+            if (!value.is_boolean()) Reject(where, "options." + key + ": must be a boolean");
         } else if (dialect == nullptr) {
             continue;  // the missing dialect's, perhaps: left to the use-time error
         } else if (Owns(*dialect, key)) {
@@ -107,6 +110,12 @@ std::string MaxTokensField(const llm::ProviderConfig& config) {
         if (it != config.options.end() && it->is_string()) return it->get<std::string>();
     }
     return "max_tokens";
+}
+
+bool ReplaysReasoning(const llm::ProviderConfig& config) {
+    if (!config.options.is_object()) return true;
+    const auto it = config.options.find(std::string(kReasoningReplay));
+    return it == config.options.end() || !it->is_boolean() || it->get<bool>();
 }
 
 std::vector<std::pair<std::string, std::string>> EntryHeaders(const llm::ProviderConfig& config,

@@ -26,9 +26,10 @@ llm::StopReason MapFinishReason(const std::string& finish_reason);
 // (Dialect::ReadUsageExtras); cached tokens come out of input_tokens.
 llm::Usage ParseUsage(const nlohmann::json& usage_json, const Dialect& dialect = GenericDialect());
 
-// A response message's or stream delta's reasoning text: the dialect's
-// spelling, else `reasoning_content` (a string; anything else is none).
-std::string ReadReasoning(const nlohmann::json& message_or_delta, const Dialect& dialect);
+// A response message's or stream delta's reasoning: the dialect's reading,
+// else the `reasoning_content` string (anything else is none) and no data.
+ext::provider_openai::ReasoningPiece ReadReasoning(const nlohmann::json& message_or_delta,
+                                                  const Dialect& dialect);
 
 // An id for a call the wire sent without one (the legacy `function_call`
 // shape): "call_<response id>_<ordinal>", random in place of an absent
@@ -43,7 +44,10 @@ llm::LlmError FinishReasonError();
 // Full non-streaming (stream:false) /chat/completions response body. Throws
 // OpenAiParseError on a malformed shape, and a classified llm::LlmError when
 // the body is an in-band failure (an `error` member, finish_reason "error").
+// `producer` (the request's wire model) is stamped on the reasoning it reads
+// (llm::ThinkingBlock::producer).
 llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body,
-                                            const Dialect& dialect = GenericDialect());
+                                            const Dialect& dialect = GenericDialect(),
+                                            const std::string& producer = "");
 
 }  // namespace minimal::provider_openai

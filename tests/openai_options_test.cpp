@@ -102,6 +102,9 @@ TEST_CASE("an openai entry's options parse against the host and the selected dia
         ConfigOf(Entry({{"dialect", "flag"}, {"options", {{"flag", true}}}}), &dialects.services);
     CHECK(flagged.dialect == "flag");
     CHECK(provider_openai::MaxTokensField(flagged) == "max_tokens");  // the default
+    CHECK(provider_openai::ReplaysReasoning(flagged));                 // the default
+    CHECK_FALSE(provider_openai::ReplaysReasoning(
+        ConfigOf(Entry({{"options", {{"reasoning_replay", false}}}}), &dialects.services)));
     // A "//" key is a comment, in options as in every config file.
     CHECK_NOTHROW(ConfigOf(Entry({{"options", {{"//", "why"}}}}), &dialects.services));
 }
@@ -121,7 +124,8 @@ TEST_CASE("an openai entry's unknown option is a parse error naming the entry",
         }
     };
     fails_with({{"options", {{"max_token_field", "max_tokens"}}}},
-               "options.max_token_field: unknown option (known for this entry: max_tokens_field)");
+               "options.max_token_field: unknown option (known for this entry: max_tokens_field, "
+               "reasoning_replay)");
     fails_with({{"options", {{"max_tokens_field", "max_completions_tokens"}}}},
                "options.max_tokens_field: must be");
     fails_with({{"options", {{"max_tokens_field", 5}}}}, "options.max_tokens_field: must be");
@@ -135,7 +139,8 @@ TEST_CASE("an openai entry's unknown option is a parse error naming the entry",
     fails_with({{"dialect", "flag"}, {"options", {{"flag", "yes"}}}},
                "options.flag: must be a boolean");
     fails_with({{"dialect", "flag"}, {"options", {{"cache", true}}}},
-               "known for this entry: max_tokens_field, flag");
+               "known for this entry: max_tokens_field, reasoning_replay, flag");
+    fails_with({{"options", {{"reasoning_replay", "no"}}}}, "options.reasoning_replay: must be a boolean");
 }
 
 TEST_CASE("a dialect no loaded plugin provides parses, and fails where the entry is used",

@@ -22,7 +22,8 @@ It has no options.
   was started with, as each model's context window. A missing, non-positive
   or fractional value is absent, never guessed.
 - **Reasoning** is read from `reasoning_content`, or from `reasoning`, the
-  newer servers' name for it.
+  newer servers' name for it, and sent back to the model that wrote it as
+  `reasoning_content`, the name chat templates read.
 - **Errors.** vLLM names the exception class as `error.type`:
   `BadRequestError` is a request error (not retried) and
   `InternalServerError` a server error (retried). A numeric `error.code` is

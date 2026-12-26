@@ -59,7 +59,7 @@ in providers.json (see `bundled/providers.example.json`):
 | `api_key` | A key reference: `"secret:NAME"` (stored with `/secret set`, read per request — no restart), `"env:NAME"` (read once at startup; unset is a startup warning, and each request fails naming the variable), or a literal. See docs/CONFIGURATION.md § Secrets. |
 | `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. The window and output cap come from the dialect: OpenAI's own listing has neither, so a vLLM or llama.cpp entry that discovers its models names its dialect (`"vllm"`, `"llamacpp"`) to get a window — without one, compaction never fires on them. |
 | `dialect` | The platform behind the endpoint (the table above); leave it out for the plain protocol. A name no loaded plugin provides is a startup warning listing the loaded ones, and an error when the entry is used. |
-| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry (and naming the dialect that owns it, if one is loaded). The backend's own: `max_tokens_field`, the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models). A dialect's options are in its README. |
+| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry (and naming the dialect that owns it, if one is loaded). The backend's own: `max_tokens_field`, the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models); `reasoning_replay`, `false` to stop sending earlier reasoning back (below; default `true`). A dialect's options are in its README. |
 | `max_tokens` | The output cap, sent under `options.max_tokens_field`. |
 | `context_window_tokens` | The model's window, for compaction. Discovery fills it when the dialect reads one. |
 | `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped, and so are keys the dialect consumes or writes itself. `n` above 1 is refused: only the first choice would be read. |
@@ -74,6 +74,25 @@ it advertises is sent verbatim (`reasoning_effort: "xhigh"`), anything else
 gets the generic mapping, which folds `xhigh`/`max` to `high` and `none` to
 `minimal`. Without one, the model catalog's ladder (OpenRouter, models.dev)
 applies as for any other backend.
+
+### Reasoning replay
+
+Reasoning a model returns (`reasoning_content`, or the dialect's field) is
+kept in the transcript, stamped with the model name the request was sent
+under, and sent back on that assistant message in later requests to the
+same model: `reasoning_content` by default, or the dialect's field plus what
+the dialect kept beside it. Models with interleaved thinking (GLM, Kimi,
+MiniMax, gpt-oss, Qwen3 and DeepSeek in tool loops) lose quality without it,
+and DeepSeek's API refuses a tool round whose assistant turn lacks it. A
+backend that has no use for it ignores the field; whether an older turn's
+reasoning reaches the model is the chat template's choice.
+
+Another model's reasoning (after a `/model` switch) is never sent, nor
+reasoning stored before this was stamped, nor reasoning a stream guard
+edited. Several thinking stretches in one reply go back joined by a blank
+line. A reply that was only thinking is still skipped. Compaction keeps the
+reasoning of the turns it retains. `"options": {"reasoning_replay": false}`
+turns the replay off for the entry.
 
 ### Errors
 

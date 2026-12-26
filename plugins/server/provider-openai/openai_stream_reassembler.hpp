@@ -24,8 +24,12 @@ namespace minimal::provider_openai {
 class OpenAiStreamReassembler {
 public:
     // `dialect` reads what the platform spells its own way (reasoning,
-    // usage, error detail); it outlives the call.
-    explicit OpenAiStreamReassembler(const Dialect& dialect = GenericDialect()) : dialect_(dialect) {}
+    // usage, error detail); it outlives the call. `producer` (the request's
+    // wire model) is stamped on the reasoning the stream carries
+    // (llm::ThinkingBlock::producer).
+    explicit OpenAiStreamReassembler(const Dialect& dialect = GenericDialect(),
+                                     std::string producer = "")
+        : dialect_(dialect), producer_(std::move(producer)) {}
 
     // Returns false the instant `sink` returns false -- the caller must stop
     // feeding further frames immediately and treat the call as cancelled.
@@ -65,6 +69,7 @@ private:
         std::string pre_start_arguments;
         bool started = false;                   // Kind::ToolCall: ToolUseStartEvent already emitted
         bool closed = false;                    // ContentBlockStopEvent already emitted
+        std::vector<nlohmann::json> reasoning_data;  // Kind::Thinking: the dialect's data pieces
     };
 
     // A new ToolCall block (bounded by llm::kMaxStreamBlocks); its index.
@@ -78,6 +83,10 @@ private:
     bool CloseBlocks(const llm::StreamEventSink& sink);
 
     const Dialect& dialect_;
+    std::string producer_;
+    // Reasoning data that arrived while no thinking block was the last one:
+    // it joins the next one that opens, else the last one (Finalize).
+    std::vector<nlohmann::json> pending_reasoning_data_;
     bool message_started_ = false;
     bool finished_ = false;   // the message ended (finish_reason, [DONE] or a close) -- no further MessageDeltaEvent
     bool completed_ = false;  // finish_reason OR [DONE]: the stream owes nothing

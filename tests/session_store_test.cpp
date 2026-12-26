@@ -49,7 +49,8 @@ bool BlocksEqual(const llm::ContentBlock& a, const llm::ContentBlock& b) {
                 return x.text == y.text;
             } else if constexpr (std::is_same_v<TX, llm::ThinkingBlock>) {
                 return x.text == y.text && x.signature == y.signature &&
-                       x.redacted_data == y.redacted_data;
+                       x.redacted_data == y.redacted_data && x.producer == y.producer &&
+                       x.provider_data == y.provider_data;
             } else if constexpr (std::is_same_v<TX, llm::ToolUseBlock>) {
                 return x.id == y.id && x.name == y.name && x.input == y.input;
             } else {  // ToolResultBlock
@@ -207,6 +208,35 @@ TEST_CASE("codec round-trips redacted thinking data", "[session][codec]") {
     REQUIRE(thinking->redacted_data.has_value());
     CHECK(*thinking->redacted_data == "encrypted-blob");
     CHECK_FALSE(thinking->signature.has_value());
+}
+
+TEST_CASE("codec round-trips who produced the thinking and its platform data",
+          "[session][codec]") {
+    llm::ThinkingBlock thinking{"pondering", std::nullopt};
+    thinking.producer = "z-ai/glm-5.3-flash";
+    thinking.provider_data = R"([{"type":"reasoning.encrypted","data":"xyz"}])";
+    const llm::Message message{llm::Role::Assistant, {thinking}};
+    const llm::Message back = RoundTrip(message);
+    CHECK(MessagesEqual(back, message));
+
+    // Unset, neither is written: rows from before they existed read the same.
+    const nlohmann::json plain =
+        MessageToJson(llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"t", std::nullopt}}});
+    CHECK_FALSE(plain.at("content")[0].contains("producer"));
+    CHECK_FALSE(plain.at("content")[0].contains("provider_data"));
+    const llm::Message legacy = JsonToMessage(
+        {{"role", "assistant"},
+         {"content", {{{"type", "thinking"}, {"text", "t"}, {"signature", nullptr}}}}});
+    const auto& old = std::get<llm::ThinkingBlock>(legacy.content[0]);
+    CHECK(old.producer.empty());
+    CHECK_FALSE(old.provider_data.has_value());
+
+    for (const char* key : {"producer", "provider_data"}) {
+        CAPTURE(key);
+        nlohmann::json bad = {{"role", "assistant"},
+                              {"content", {{{"type", "thinking"}, {"text", "t"}, {key, 7}}}}};
+        CHECK_THROWS_AS(JsonToMessage(bad), std::runtime_error);
+    }
 }
 
 TEST_CASE("codec rejects a thinking block whose data is not a string", "[session][codec]") {

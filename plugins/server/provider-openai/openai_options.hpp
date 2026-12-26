@@ -4,9 +4,9 @@
 // an entry may hold, checked when the entry is parsed, and the headers they
 // put on the wire.
 //
-// The plain protocol owns one option, "max_tokens_field". A dialect plugin
-// owns the keys its OptionKeys() names and checks their values; a key nobody
-// owns is a parse error -- strict, like every other config key -- so an
+// The plain protocol owns two options, "max_tokens_field" and
+// "reasoning_replay". A dialect plugin owns the keys its OptionKeys() names
+// and checks their values; a key nobody owns is a parse error -- strict, like every other config key -- so an
 // option of a dialect the entry did not select is refused too.
 //
 // A dialect no loaded plugin provides is NOT a parse error: the plugin may be
@@ -57,6 +57,10 @@ private:
 // The JSON body key the output cap is sent under: options.max_tokens_field,
 // else "max_tokens".
 std::string MaxTokensField(const llm::ProviderConfig& config);
+
+// Whether the entry sends earlier reasoning back to the model that wrote it:
+// options.reasoning_replay, default true (openai_request.hpp).
+bool ReplaysReasoning(const llm::ProviderConfig& config);
 
 // The headers every request on the entry carries, chat and discovery alike:
 // the entry's own "headers", then whatever the dialect adds.

@@ -13,9 +13,14 @@
 //                       breakpoints on the system prompt and the conversation
 //                       tail -- how Anthropic-model caching is reached through
 //                       OpenRouter -- with parameters.cache_ttl ("5m"/"1h").
-//   reasoning           the `reasoning` field.
+//   reasoning           `reasoning_details` (encrypted or signed reasoning, per
+//                       upstream) beside the text, and both sent back to the
+//                       model that wrote them as `reasoning` and
+//                       `reasoning_details`. Without details the host reads
+//                       the text as on any entry.
 //   errors              error.metadata.provider_name / .raw name the upstream
-//                       that failed; a numeric error.code is the status.
+//                       that failed (its numeric error.code, the status, is
+//                       read by the host on every entry).
 //   catalog             context_length, top_provider.max_completion_tokens.
 
 #include <optional>
@@ -41,6 +46,13 @@ inline constexpr std::string_view kDialectName = "openrouter";
 // carries duplicate keys.
 std::string SessionIdRoutingValue(const llm::ChatRequest& request);
 
+// OpenRouter's reasoning_details pieces of one thinking stretch -- each a
+// delta's array of detail objects -- as one array: consecutive entries of the
+// same type and index are one detail streamed in parts, so their text and
+// summary concatenate and any other field takes its latest value. An empty
+// result is nothing (nullopt).
+std::optional<std::string> MergeReasoningDetails(const std::vector<nlohmann::json>& pieces);
+
 class OpenRouterDialect final : public ext::provider_openai::Dialect {
 public:
     std::vector<std::string> OptionKeys() const override;
@@ -52,7 +64,12 @@ public:
     nlohmann::json ExtraBodyFields(const llm::ChatRequest& request) const override;
     ext::provider_openai::CacheMarkers CacheMarking(const llm::ChatRequest& request) const override;
 
-    std::optional<std::string> ReadReasoning(const nlohmann::json& message_or_delta) const override;
+    std::optional<ext::provider_openai::ReasoningPiece> ReadReasoning(
+        const nlohmann::json& message_or_delta) const override;
+    std::optional<std::string> FoldReasoningData(
+        const std::vector<nlohmann::json>& pieces) const override;
+    ext::provider_openai::ReasoningReplay ReasoningOut(
+        const std::vector<const llm::ThinkingBlock*>& blocks) const override;
 
     void EnrichError(const nlohmann::json& error,
                      ext::provider_openai::ErrorFacts& facts) const override;
