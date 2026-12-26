@@ -205,11 +205,80 @@ ext::provider_openai::CacheMarkers OpenRouterDialect::CacheMarking(
     return {true, true, CacheTtl(request.parameters)};
 }
 
-std::optional<std::string> OpenRouterDialect::ReadReasoning(const json& message_or_delta) const {
-    // OpenRouter's normalized field; present-but-null is no reasoning.
-    const auto it = message_or_delta.find("reasoning");
-    if (it == message_or_delta.end() || !it->is_string()) return std::nullopt;
-    return it->get<std::string>();
+std::optional<ext::provider_openai::ReasoningPiece> OpenRouterDialect::ReadReasoning(
+    const json& message_or_delta) const {
+    // reasoning_details: what the upstream needs back to continue from its
+    // own thinking (an encrypted blob, a signature), which the text alone
+    // does not carry. Without it there is nothing of OpenRouter's to read,
+    // and the host reads the text under either spelling.
+    const auto details = message_or_delta.find("reasoning_details");
+    if (details == message_or_delta.end() || !details->is_array() || details->empty()) {
+        return std::nullopt;
+    }
+    ext::provider_openai::ReasoningPiece piece;
+    piece.data = *details;
+    // OpenRouter's normalized field, else the spelling a proxy in front may
+    // use; present-but-null is no reasoning.
+    for (const char* key : {"reasoning", "reasoning_content"}) {
+        const auto it = message_or_delta.find(key);
+        if (it != message_or_delta.end() && it->is_string()) {
+            piece.text = it->get<std::string>();
+            break;
+        }
+    }
+    return piece;
+}
+
+std::optional<std::string> MergeReasoningDetails(const std::vector<json>& pieces) {
+    json merged = json::array();
+    for (const auto& piece : pieces) {
+        if (!piece.is_array()) continue;
+        for (const auto& detail : piece) {
+            if (!detail.is_object()) continue;
+            if (!merged.empty()) {
+                json& last = merged.back();
+                if (last.value("type", json()) == detail.value("type", json()) &&
+                    last.value("index", json()) == detail.value("index", json())) {
+                    for (const auto& [key, value] : detail.items()) {
+                        const bool streamed_text = key == "text" || key == "summary";
+                        if (streamed_text && value.is_string() && last.contains(key) &&
+                            last.at(key).is_string()) {
+                            last[key] = last.at(key).get<std::string>() + value.get<std::string>();
+                        } else if (!value.is_null()) {
+                            last[key] = value;
+                        }
+                    }
+                    continue;
+                }
+            }
+            merged.push_back(detail);
+        }
+    }
+    if (merged.empty()) return std::nullopt;
+    return merged.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+std::optional<std::string> OpenRouterDialect::FoldReasoningData(const std::vector<json>& pieces) const {
+    return MergeReasoningDetails(pieces);
+}
+
+ext::provider_openai::ReasoningReplay OpenRouterDialect::ReasoningOut(
+    const std::vector<const llm::ThinkingBlock*>& blocks) const {
+    ext::provider_openai::ReasoningReplay replay;
+    replay.field = "reasoning";
+    json details = json::array();
+    for (const auto* block : blocks) {
+        if (!block->provider_data) continue;
+        // Our own output, but a stored row: a damaged one is skipped, never
+        // a request that cannot be built.
+        // Depth first: the parser recurses once per level.
+        if (!llm::JsonDepthWithinLimit(*block->provider_data)) continue;
+        const json parsed = json::parse(*block->provider_data, nullptr, /*allow_exceptions=*/false);
+        if (!parsed.is_array()) continue;
+        for (const auto& detail : parsed) details.push_back(detail);
+    }
+    if (!details.empty()) replay.extra["reasoning_details"] = std::move(details);
+    return replay;
 }
 
 void OpenRouterDialect::EnrichError(const json& error,

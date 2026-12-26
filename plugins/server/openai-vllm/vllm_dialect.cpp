@@ -8,12 +8,16 @@ namespace minimal::openai_vllm {
 using nlohmann::json;
 using ext::provider_openai::ErrorKind;
 
-std::optional<std::string> VllmDialect::ReadReasoning(const json& message_or_delta) const {
+std::optional<ext::provider_openai::ReasoningPiece> VllmDialect::ReadReasoning(
+    const json& message_or_delta) const {
     // `reasoning_content` first, the spelling every version sent; then
     // `reasoning`, the newer servers' name for the same text. Never both.
+    // Replayed as reasoning_content, the name chat templates read.
     for (const char* key : {"reasoning_content", "reasoning"}) {
         const auto it = message_or_delta.find(key);
-        if (it != message_or_delta.end() && it->is_string()) return it->get<std::string>();
+        if (it != message_or_delta.end() && it->is_string()) {
+            return ext::provider_openai::ReasoningPiece{it->get<std::string>(), nullptr};
+        }
     }
     return std::nullopt;
 }

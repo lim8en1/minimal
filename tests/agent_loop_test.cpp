@@ -1467,8 +1467,10 @@ private:
 
 llm::ChatResponse ThinkingThenText(const std::string& thinking, const std::string& text) {
     llm::ChatResponse response = TextResponse(text);
-    response.content.insert(response.content.begin(),
-                            llm::ThinkingBlock{thinking, std::string("sig")});
+    llm::ThinkingBlock block{thinking, std::string("sig")};
+    block.producer = "m";  // as the provider stamps it
+    block.provider_data = R"([{"type":"reasoning.text"}])";  // a platform's record of it
+    response.content.insert(response.content.begin(), std::move(block));
     return response;
 }
 
@@ -1496,7 +1498,7 @@ TEST_CASE("a stream guard's throwing trim keeps the block as streamed, still Gua
     CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "the loop so far");
 }
 
-TEST_CASE("a thinking-channel stop trims the thinking block and drops its signature",
+TEST_CASE("a thinking-channel stop trims the thinking block and drops its signature, producer and data",
           "[agent_loop][stream_guard]") {
     Harness h;
     std::vector<llm::StreamEvent> stream{llm::StreamEvent{llm::MessageStartEvent{"m-1", "m"}},
@@ -1517,6 +1519,8 @@ TEST_CASE("a thinking-channel stop trims the thinking block and drops its signat
     const auto& thinking = std::get<llm::ThinkingBlock>(stored.content[0]);
     CHECK(thinking.text == "again");
     CHECK_FALSE(thinking.signature.has_value());   // it covered the text as streamed
+    CHECK(thinking.producer.empty());              // no longer what the model wrote: never replayed
+    CHECK_FALSE(thinking.provider_data.has_value());  // nor the platform's record of it
     CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "text");   // other channel untouched
 
     SECTION("a trim that changes nothing keeps the signature") {
@@ -1531,6 +1535,8 @@ TEST_CASE("a thinking-channel stop trims the thinking block and drops its signat
         k.loop->RunTurn(UserText("do it"));
         const auto& kept = std::get<llm::ThinkingBlock>(k.store.messages.back().content[0]);
         CHECK(kept.signature == std::optional<std::string>("sig"));
+        CHECK(kept.producer == "m");
+        CHECK(kept.provider_data.has_value());
     }
 }
 
@@ -4640,15 +4646,21 @@ TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
     agent::LoopConfig config;
     config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
                                                  std::int64_t) { return std::size_t{2}; };
-    llm::Message thought{llm::Role::Assistant,
-                         {llm::ThinkingBlock{"reasoning", std::string("sig")},
-                          llm::TextBlock{"answer"}}};
+    // Unsigned, with a producer: chat-completions reasoning, which the
+    // provider replays to its model -- DeepSeek refuses a tool round whose
+    // retained assistant turn lost it.
+    llm::ThinkingBlock reasoning{"reasoning", std::nullopt};
+    reasoning.producer = "m";
+    llm::Message thought{llm::Role::Assistant, {reasoning, llm::TextBlock{"answer"}}};
     h.Build({}, config, RecordingCompactor(seen_size),
             agent::ResumeSeed{.history = {UserText("q1"), thought, UserText("q2"), thought}});
 
     REQUIRE(h.loop->CompactNow().has_value());
     REQUIRE(h.loop->history().size() == 3);
-    CHECK(h.loop->history()[2].content.size() == 2);
+    REQUIRE(h.loop->history()[2].content.size() == 2);
+    const auto& kept = std::get<llm::ThinkingBlock>(h.loop->history()[2].content[0]);
+    CHECK(kept.text == "reasoning");
+    CHECK(kept.producer == "m");
 }
 
 TEST_CASE("a checkpoint resume drops thinking only from the messages the fold kept",

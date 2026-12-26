@@ -51,7 +51,13 @@ std::int64_t estimate_bytes(std::span<const llm::Message> messages) {
             if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
                 bytes += static_cast<std::int64_t>(text->text.size());
             } else if (const auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) {
+                // provider_data rides the request back beside the text
+                // (OpenRouter's reasoning_details; encrypted reasoning has no
+                // text at all), so it fills the window too.
                 bytes += static_cast<std::int64_t>(thinking->text.size());
+                if (thinking->provider_data) {
+                    bytes += static_cast<std::int64_t>(thinking->provider_data->size());
+                }
             } else if (const auto* use = std::get_if<llm::ToolUseBlock>(&block)) {
                 // Sized, not serialized. dump() built the entire tool input as a
                 // heap string purely to read .size() and throw it away -- over

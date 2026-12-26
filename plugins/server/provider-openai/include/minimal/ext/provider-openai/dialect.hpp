@@ -16,8 +16,9 @@
 //
 // The host keeps the protocol itself: the request body, SSE, tool calls,
 // finish_reason, refusal, the legacy function_call shape, [DONE], in-band
-// `error` objects, Retry-After, `reasoning_content`, prompt_tokens_details and
-// OpenAI's own error words. A dialect adds to it; it never replaces it.
+// `error` objects, Retry-After, `reasoning_content` (read, and replayed to the
+// model that wrote it), prompt_tokens_details and OpenAI's own error words. A
+// dialect adds to it; it never replaces it.
 
 #include <cstdint>
 #include <functional>
@@ -71,6 +72,21 @@ struct CacheMarkers {
     bool system = false;
     bool tail = false;
     std::string ttl;
+};
+
+// One response message's or stream delta's reasoning: its text, and what the
+// platform sends beside it to have back on replay (OpenRouter's
+// reasoning_details) -- null when nothing.
+struct ReasoningPiece {
+    std::string text;
+    nlohmann::json data = nullptr;
+};
+
+// How replayed reasoning rides an assistant message: the member its text goes
+// under, and further members built from the blocks' provider_data.
+struct ReasoningReplay {
+    std::string field = "reasoning_content";
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 // One GET on <entry url>/<endpoint> with the entry's auth and headers,
@@ -131,12 +147,29 @@ public:
 
     // --- response -------------------------------------------------------------
 
-    // The reasoning text of a response message or a stream delta, when the
-    // platform spells it other than `reasoning_content`. nullopt: the host
-    // reads `reasoning_content`.
-    virtual std::optional<std::string> ReadReasoning(const nlohmann::json& message_or_delta) const {
+    // The reasoning of a response message or a stream delta, when the
+    // platform spells it other than `reasoning_content` or sends more beside
+    // it. nullopt: the host reads `reasoning_content`, and no data.
+    virtual std::optional<ReasoningPiece> ReadReasoning(const nlohmann::json& message_or_delta) const {
         (void)message_or_delta;
         return std::nullopt;
+    }
+
+    // Folds the data pieces of one thinking block -- one per stream delta that
+    // carried some, or the one of a whole message -- into what is stored as
+    // ThinkingBlock::provider_data. nullopt: nothing worth keeping.
+    virtual std::optional<std::string> FoldReasoningData(
+        const std::vector<nlohmann::json>& pieces) const {
+        (void)pieces;
+        return std::nullopt;
+    }
+
+    // How an assistant message's replayed reasoning goes back: `blocks` are
+    // the message's thinking blocks this model wrote, in order; the host
+    // joins their text under `field`, and adds `extra`.
+    virtual ReasoningReplay ReasoningOut(const std::vector<const llm::ThinkingBlock*>& blocks) const {
+        (void)blocks;
+        return {};
     }
 
     // Usage fields beyond OpenAI's. Called with `usage` as the host read it:

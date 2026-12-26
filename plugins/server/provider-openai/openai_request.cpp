@@ -26,6 +26,14 @@ const std::set<std::string_view>& StructuralKeys() {
     return keys;
 }
 
+// The members an assistant message is built from: a dialect's replayed
+// reasoning never names one, or the message would carry it twice.
+const std::set<std::string_view>& AssistantMessageKeys() {
+    static const std::set<std::string_view> keys = {"role", "content", "tool_calls", "name",
+                                                    "function_call", "refusal"};
+    return keys;
+}
+
 void AppendKey(std::string& out, std::string_view key) {
     out += '"';
     out += key;
@@ -118,7 +126,8 @@ nlohmann::json ToOpenAiToolChoice(const llm::ToolChoiceSpec& choice) {
 }
 
 std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
-                             const std::string& max_tokens_field, const Dialect& dialect) {
+                             const std::string& max_tokens_field, const Dialect& dialect,
+                             bool replay_reasoning) {
     // The active output-cap key: empty/absent config means the historical
     // "max_tokens", which llama.cpp/vLLM and older OpenAI models accept.
     // "max_completion_tokens" is the spelling newer OpenAI models demand.
@@ -254,6 +263,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         std::string pending_text;
         std::string tool_calls;  // serialized incrementally alongside the walk
         bool first_tool_call = true;
+        std::vector<const llm::ThinkingBlock*> reasoning;  // this model's, to send back
 
         // Assumes the harness invariant (confirmed in agent_loop.cpp): a User
         // message is either all TextBlocks or all ToolResultBlocks, never
@@ -295,8 +305,17 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                 AppendStringValue(tool.content, JoinResultContent(tool_result->content));
                 tool.tail = "}";
                 emit_message(std::move(tool));
+            } else if (const auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) {
+                // Sent back to the model that wrote it, and to no other: after
+                // a model switch the old model's thinking is not the new
+                // one's, and a block with no producer (stored before it was
+                // stamped, or edited since) is nobody's.
+                if (replay_reasoning && message.role == llm::Role::Assistant &&
+                    !thinking->producer.empty() && thinking->producer == request.model &&
+                    (!thinking->text.empty() || thinking->provider_data)) {
+                    reasoning.push_back(thinking);
+                }
             }
-            // ThinkingBlock has no chat-completions equivalent -- dropped silently.
         }
 
         if (IsBlank(pending_text)) pending_text.clear();  // see IsBlank
@@ -319,6 +338,38 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             } else {
                 assistant.content_is_string = true;
                 AppendStringValue(assistant.content, pending_text);
+            }
+            if (!reasoning.empty()) {
+                // Interleaved-thinking models (DeepSeek, GLM, Kimi, Qwen in
+                // tool loops) reason worse without their earlier thinking,
+                // and DeepSeek's API refuses a tool round without it. The
+                // dialect names the field and adds what its platform wants.
+                const ext::provider_openai::ReasoningReplay replay = dialect.ReasoningOut(reasoning);
+                std::string joined;
+                for (const auto* thinking : reasoning) {
+                    if (thinking->text.empty()) continue;
+                    if (!joined.empty()) joined += "\n\n";
+                    joined += thinking->text;
+                }
+                const bool field_free = AssistantMessageKeys().count(replay.field) == 0;
+                if (!joined.empty() && field_free) {
+                    assistant.tail += ',';
+                    AppendStringValue(assistant.tail, replay.field);
+                    assistant.tail += ':';
+                    AppendStringValue(assistant.tail, joined);
+                }
+                if (replay.extra.is_object()) {
+                    for (const auto& [key, value] : replay.extra.items()) {
+                        // Never twice: not the text's member, nor one the
+                        // message is built from -- a dialect is a plugin.
+                        if (key == replay.field && !joined.empty() && field_free) continue;
+                        if (AssistantMessageKeys().count(key) != 0) continue;
+                        assistant.tail += ',';
+                        AppendStringValue(assistant.tail, key);
+                        assistant.tail += ':';
+                        assistant.tail += Dump(value);
+                    }
+                }
             }
             if (!first_tool_call) {
                 assistant.tail += R"(,"tool_calls":[)";

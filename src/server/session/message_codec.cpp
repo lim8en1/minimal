@@ -27,6 +27,10 @@ nlohmann::json BlockToJson(const llm::ContentBlock& block) {
                 // on replay. Absent for ordinary thinking blocks, so existing
                 // rows decode unchanged.
                 if (b.redacted_data) j["data"] = *b.redacted_data;
+                // Who wrote it and what its platform wants back on replay.
+                // Absent when unset, so rows without them decode unchanged.
+                if (!b.producer.empty()) j["producer"] = b.producer;
+                if (b.provider_data) j["provider_data"] = *b.provider_data;
                 return j;
             } else if constexpr (std::is_same_v<T, llm::ToolUseBlock>) {
                 // input is arbitrary JSON and is preserved verbatim.
@@ -81,6 +85,13 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
             }
             b.redacted_data = j.at("data").get<std::string>();
         }
+        for (const char* key : {"producer", "provider_data"}) {
+            if (j.contains(key) && !j.at(key).is_string()) {
+                throw std::runtime_error(ctx + ": thinking block '" + key + "' must be a string");
+            }
+        }
+        if (j.contains("producer")) b.producer = j.at("producer").get<std::string>();
+        if (j.contains("provider_data")) b.provider_data = j.at("provider_data").get<std::string>();
         return b;
     }
 

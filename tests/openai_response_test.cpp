@@ -100,11 +100,13 @@ namespace {
 // Spells reasoning "thoughts" and reports cache hits flat as "hits".
 class OddDialect final : public Dialect {
 public:
-    std::optional<std::string> ReadReasoning(const nlohmann::json& message) const override {
+    std::optional<ext::provider_openai::ReasoningPiece> ReadReasoning(
+        const nlohmann::json& message) const override {
+        ext::provider_openai::ReasoningPiece piece;
         if (message.contains("thoughts") && message.at("thoughts").is_string()) {
-            return message.at("thoughts").get<std::string>();
+            piece.text = message.at("thoughts").get<std::string>();
         }
-        return std::string();
+        return piece;
     }
     void ReadUsageExtras(const nlohmann::json& usage_json, llm::Usage& usage) const override {
         if (usage.cache_read_input_tokens == 0 && usage_json.contains("hits")) {

@@ -1,6 +1,9 @@
 #include "anthropic_provider.hpp"
 
 #include <exception>
+#include <string>
+#include <utility>
+#include <variant>
 
 #include "anthropic_error_mapping.hpp"
 #include "anthropic_request.hpp"
@@ -32,6 +35,15 @@ std::string GuardedBuildRequestBody(const llm::ChatRequest& request, bool stream
         throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                             "failed to build request body: " + std::string(error.what()));
     }
+}
+
+// Every thinking block in the response is this request's model's: the
+// request builder replays a signed block to that model only.
+llm::ChatResponse StampProducer(llm::ChatResponse response, const std::string& model) {
+    for (auto& block : response.content) {
+        if (auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) thinking->producer = model;
+    }
+    return response;
 }
 
 }  // namespace
@@ -98,7 +110,7 @@ llm::ChatResponse AnthropicProvider::Complete(const llm::ChatRequest& request) {
 
     try {
         // The depth guard runs inside: a tool input past it is kept, marked.
-        return ParseNonStreamingResponseBody(http_response.body);
+        return StampProducer(ParseNonStreamingResponseBody(http_response.body), request.model);
     } catch (const AnthropicParseError& error) {
         RethrowParseErrorAsLlmError(error);
     } catch (const nlohmann::json::exception& error) {
@@ -220,7 +232,7 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
                 llm::ChatResponse response =
                     reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true);
                 response.stop_reason = llm::StopReason::Cancelled;
-                return response;
+                return StampProducer(std::move(response), request.model);
             } catch (const AnthropicParseError& parse_error) {
                 RethrowParseErrorAsLlmError(parse_error);
             }
@@ -249,7 +261,7 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
 
     try {
         reassembler.CloseOpenBlocks(sink);
-        return reassembler.Finalize();
+        return StampProducer(reassembler.Finalize(), request.model);
     } catch (const AnthropicParseError& error) {
         RethrowParseErrorAsLlmError(error);
     }

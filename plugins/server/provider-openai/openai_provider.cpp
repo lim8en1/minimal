@@ -44,9 +44,10 @@ llm::ChatResponse ClassifiedFinish(Step&& step) {
 // call -- threw again). The string escaping now replaces invalid UTF-8 rather
 // than throwing; any residual serializer failure is still classified here.
 std::string GuardedBuildRequestBody(const llm::ChatRequest& request, bool stream,
-                                    const std::string& max_tokens_field, const Dialect& dialect) {
+                                    const llm::ProviderConfig& config, const Dialect& dialect) {
     try {
-        return BuildRequestBody(request, stream, max_tokens_field, dialect);
+        return BuildRequestBody(request, stream, MaxTokensField(config), dialect,
+                                ReplaysReasoning(config));
     } catch (const std::exception& error) {
         throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                             "failed to build request body: " + std::string(error.what()));
@@ -82,7 +83,7 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
     // parameters object and the system string per call -- and, worse, per
     // RETRY ATTEMPT, since the loop calls this method once per attempt.
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, MaxTokensField(config_), *dialect_),
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, config_, *dialect_),
                          /*streaming=*/false);
     http_request.should_abort = request.should_abort;
 
@@ -110,7 +111,8 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
         if (!llm::JsonDepthWithinLimit(http_response.body)) {
             throw OpenAiParseError("response exceeds the JSON nesting limit");
         }
-        return ParseNonStreamingResponse(nlohmann::json::parse(http_response.body), *dialect_);
+        return ParseNonStreamingResponse(nlohmann::json::parse(http_response.body), *dialect_,
+                                         request.model);
     } catch (const OpenAiParseError& error) {
         RethrowParseErrorAsLlmError(error);
     } catch (const nlohmann::json::exception& error) {
@@ -121,11 +123,11 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
 
 llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request, const llm::StreamEventSink& sink) {
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, MaxTokensField(config_), *dialect_),
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, config_, *dialect_),
                          /*streaming=*/true);
     http_request.should_abort = request.should_abort;
 
-    OpenAiStreamReassembler reassembler(*dialect_);
+    OpenAiStreamReassembler reassembler(*dialect_, request.model);
     net::SseParser sse_parser;
     int response_status = 0;
     std::vector<net::HttpHeader> response_headers;

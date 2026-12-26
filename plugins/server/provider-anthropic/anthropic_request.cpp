@@ -294,7 +294,9 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
             } else if (const auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) {
                 // Replayable forms only -- see the header comment. A redacted
                 // block carries its data verbatim; a signed block round-trips
-                // its signature; anything else stays dropped.
+                // its signature; anything else stays dropped. So does one
+                // another model wrote: its signature is no proof to this one.
+                if (!thinking->producer.empty() && thinking->producer != request.model) continue;
                 std::string item;
                 if (thinking->redacted_data) {
                     item = R"({"type":"redacted_thinking","data":)";

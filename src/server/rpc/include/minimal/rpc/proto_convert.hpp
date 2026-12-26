@@ -61,7 +61,10 @@ std::optional<tools::PermissionRunMode> FromProto(v1::PermissionRunMode value);
 // ToProto only for the domain types that are generated server-side. The
 // inverses (proto -> llm::Message and friends) have no production caller; the
 // tests keep them in tests/support/proto_inverse.hpp to prove the forward
-// direction is lossless.
+// direction is lossless -- for what a client is shown. A thinking block's
+// `producer` and `provider_data` are the server's replay state (which model
+// gets the reasoning back, and a platform's opaque record of it), persisted by
+// the session store and deliberately kept off the client wire.
 
 v1::Usage ToProto(const llm::Usage& value);
 

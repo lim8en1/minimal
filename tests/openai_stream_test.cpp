@@ -467,11 +467,13 @@ namespace {
 // Spells reasoning "thoughts".
 class ThoughtsDialect final : public Dialect {
 public:
-    std::optional<std::string> ReadReasoning(const nlohmann::json& delta) const override {
+    std::optional<ext::provider_openai::ReasoningPiece> ReadReasoning(
+        const nlohmann::json& delta) const override {
+        ext::provider_openai::ReasoningPiece piece;
         if (delta.contains("thoughts") && delta.at("thoughts").is_string()) {
-            return delta.at("thoughts").get<std::string>();
+            piece.text = delta.at("thoughts").get<std::string>();
         }
-        return std::string();
+        return piece;
     }
 };
 

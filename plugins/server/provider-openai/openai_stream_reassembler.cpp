@@ -118,7 +118,9 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         // present-but-null is tolerated like every other delta field.
         // Captured as a Thinking block so the transcript and TUI get the same
         // treatment provider-anthropic gives thinking.
-        std::string reasoning = delta.is_object() ? ReadReasoning(delta, dialect_) : std::string();
+        ext::provider_openai::ReasoningPiece piece =
+            delta.is_object() ? ReadReasoning(delta, dialect_) : ext::provider_openai::ReasoningPiece{};
+        const std::string& reasoning = piece.text;
         if (!reasoning.empty()) {
             // Same open-a-new-block rule as text after tool calls: reasoning
             // -> text -> reasoning must stay three blocks in arrival order,
@@ -133,9 +135,26 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                     throw OpenAiParseError("stream opened an implausible number of content blocks");
                 }
                 blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, {}, false, false});
+                // Data that came ahead of any text belongs to this stretch.
+                blocks_.back().reasoning_data = std::move(pending_reasoning_data_);
+                pending_reasoning_data_.clear();
             }
             Accumulate(accumulated_bytes_, reasoning.size());
             blocks_.back().text += reasoning;
+        }
+        // What the platform sends beside the text (Dialect::ReadReasoning):
+        // kept with the thinking stretch it came with, for the replay. A
+        // remote's bytes like any delta, so metered by the same budget.
+        if (!piece.data.is_null()) {
+            Accumulate(accumulated_bytes_,
+                       piece.data.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size());
+            if (!blocks_.empty() && blocks_.back().kind == Block::Kind::Thinking) {
+                blocks_.back().reasoning_data.push_back(std::move(piece.data));
+            } else {
+                pending_reasoning_data_.push_back(std::move(piece.data));
+            }
+        }
+        if (!reasoning.empty()) {
             const int block_index = static_cast<int>(blocks_.size()) - 1;
             if (sink && !sink(llm::ThinkingDeltaEvent{block_index, reasoning})) return false;
         }
@@ -332,18 +351,44 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
     response.stop_reason = stop_reason_;
     response.usage = usage_;
 
-    for (const auto& block : blocks_) {
+    // Reasoning data no thinking stretch followed joins the last one, or --
+    // when no stretch came at all (encrypted reasoning: data, never text) --
+    // a block of its own ahead of the reply, where reasoning goes, even when
+    // the data arrived after text or a call: it streamed no delta, so no
+    // block index the sink saw moves, and the replay reads it per message.
+    std::optional<std::size_t> last_thinking;
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+        if (blocks_[i].kind == Block::Kind::Thinking) last_thinking = i;
+    }
+    const auto thinking_block = [&](std::string text, std::vector<nlohmann::json> pieces) {
+        llm::ThinkingBlock thinking{std::move(text), std::nullopt, std::nullopt};
+        thinking.producer = producer_;
+        if (!pieces.empty()) thinking.provider_data = dialect_.FoldReasoningData(pieces);
+        return thinking;
+    };
+    if (!last_thinking && !pending_reasoning_data_.empty()) {
+        auto orphan = thinking_block("", pending_reasoning_data_);
+        if (orphan.provider_data) response.content.push_back(std::move(orphan));
+    }
+
+    for (std::size_t i = 0; i < blocks_.size(); ++i) {
+        const Block& block = blocks_[i];
         if (block.kind == Block::Kind::Text) {
             // Same guard anthropic's Finalize has: no phantom empty TextBlock
             // in the response even if one slipped past the delta-side filter.
             if (!block.text.empty()) response.content.push_back(llm::TextBlock{block.text});
         } else if (block.kind == Block::Kind::Thinking) {
             // Unsigned by construction: chat-completions carries no signature.
-            // OpenAiRequestBuilder drops it from replay history, matching
-            // provider-anthropic's posture on unsigned thinking.
-            if (!block.text.empty()) {
-                response.content.push_back(
-                    llm::ThinkingBlock{block.text, std::nullopt, std::nullopt});
+            // Stamped with the model that wrote it: the request builder
+            // replays it to that model only.
+            std::vector<nlohmann::json> pieces = block.reasoning_data;
+            if (last_thinking == i) {
+                pieces.insert(pieces.end(), pending_reasoning_data_.begin(),
+                              pending_reasoning_data_.end());
+            }
+            auto thinking = thinking_block(block.text, std::move(pieces));
+            if (!thinking.text.empty() || thinking.provider_data) {
+                response.content.push_back(std::move(thinking));
             }
         } else {
             // A tool call whose id or name never arrived cannot be run: it

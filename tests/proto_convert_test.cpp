@@ -97,6 +97,16 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK_FALSE(std::get<llm::ThinkingBlock>(RoundTrip(without)).signature.has_value());
     }
 
+    SECTION("thinking: the replay state stays on the server") {
+        llm::ThinkingBlock block{"reasoning", std::nullopt};
+        block.producer = "glm-5.3";
+        block.provider_data = R"([{"type":"reasoning.encrypted","data":"blob"}])";
+        const auto wire = ToProto(llm::ContentBlock{block}).SerializeAsString();
+        CHECK(wire.find("glm-5.3") == std::string::npos);
+        CHECK(wire.find("reasoning.encrypted") == std::string::npos);
+        CHECK(std::get<llm::ThinkingBlock>(RoundTrip(llm::ContentBlock{block})).text == "reasoning");
+    }
+
     SECTION("thinking, redacted data round-trips") {
         const llm::ContentBlock redacted{llm::ThinkingBlock{"", std::nullopt, "encrypted-blob"}};
         const auto out = RoundTrip(redacted);

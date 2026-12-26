@@ -117,3 +117,63 @@ TEST_CASE("AnthropicProvider::Complete: input past the depth limit keeps the cal
     CHECK(use.input_too_deep);
     CHECK(use.malformed_input.has_value());
 }
+
+TEST_CASE("AnthropicProvider: thinking is stamped with the request's model",
+          "[anthropic_provider]") {
+    LoopbackHttpServer server({HttpResponseOf(
+        200, "OK", "application/json",
+        R"({"id":"msg_1","type":"message","role":"assistant","model":"served",)"
+        R"("content":[{"type":"thinking","thinking":"hm","signature":"s"},)"
+        R"({"type":"text","text":"ok"}],"stop_reason":"end_turn",)"
+        R"("usage":{"input_tokens":1,"output_tokens":1}})")});
+    Request fixture;
+    fixture.request.model = "claude-opus-5";
+    const llm::ChatResponse response = ProviderFor(server).Complete(fixture.request);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).producer == "claude-opus-5");
+}
+
+TEST_CASE("AnthropicProvider::StreamComplete: thinking is stamped, its signature kept, "
+          "on a finished and a cancelled stream",
+          "[anthropic_provider]") {
+    const auto frame = [](const char* json) { return Frame(nlohmann::json::parse(json)); };
+    const std::string body =
+        frame(R"({"type":"message_start","message":{"id":"msg_1","model":"served","usage":{"input_tokens":1}}})") +
+        frame(R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})") +
+        frame(R"({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}})") +
+        frame(R"({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"s"}})") +
+        frame(R"({"type":"content_block_stop","index":0})") +
+        frame(R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})") +
+        frame(R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}})") +
+        frame(R"({"type":"content_block_stop","index":1})") +
+        frame(R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})") +
+        frame(R"({"type":"message_stop"})");
+    const auto check_thinking = [](const llm::ChatResponse& response) {
+        REQUIRE_FALSE(response.content.empty());
+        const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
+        CHECK(thinking.text == "hm");
+        CHECK(thinking.signature == std::optional<std::string>("s"));
+        CHECK(thinking.producer == "claude-opus-5");
+    };
+
+    SECTION("finished") {
+        LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+        Request fixture;
+        fixture.request.model = "claude-opus-5";
+        const auto response = ProviderFor(server).StreamComplete(
+            fixture.request, [](const llm::StreamEvent&) { return true; });
+        CHECK(response.stop_reason == llm::StopReason::EndTurn);
+        check_thinking(response);
+    }
+    SECTION("cancelled by the sink at the text") {
+        LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+        Request fixture;
+        fixture.request.model = "claude-opus-5";
+        const auto response = ProviderFor(server).StreamComplete(
+            fixture.request, [](const llm::StreamEvent& event) {
+                return !std::holds_alternative<llm::TextDeltaEvent>(event);
+            });
+        CHECK(response.stop_reason == llm::StopReason::Cancelled);
+        check_thinking(response);
+    }
+}
