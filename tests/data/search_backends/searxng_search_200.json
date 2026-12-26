@@ -1,0 +1,33 @@
+{
+  "query": "hybrid search",
+  "number_of_results": 0,
+  "results": [
+    {
+      "url": "https://example.com/hybrid-search",
+      "title": "A guide to hybrid search",
+      "content": "Hybrid search combines keyword-based retrieval with vector search.",
+      "engine": "duckduckgo",
+      "parsed_url": ["https", "example.com", "/hybrid-search", "", "", ""],
+      "template": "default.html",
+      "engines": ["duckduckgo", "brave"],
+      "positions": [1, 2],
+      "score": 4.0,
+      "category": "general"
+    },
+    {
+      "url": "https://example.org/rrf",
+      "title": "Reciprocal rank fusion",
+      "content": "",
+      "engine": "brave",
+      "engines": ["brave"],
+      "positions": [3],
+      "score": 0.33,
+      "category": "general"
+    }
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": ["hybrid search elasticsearch"],
+  "unresponsive_engines": [["google", "timeout"]]
+}

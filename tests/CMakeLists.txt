@@ -370,6 +370,10 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web/host_permission_model.cpp"
     tools_web_test.cpp
     tools_web_permission_test.cpp
+    # tools-web's search backends: each parser compiled in, and run through
+    # the host's web_search against the same loopback server.
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng/searxng_backend.cpp"
+    search_searxng_test.cpp
     # Same pattern for decision-advisor: settings + decision + the retry/budget
     # HTTP loop, all compiled in; the .so itself is only exercised by the E2E.
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/settings.cpp"
@@ -562,6 +566,7 @@ target_include_directories(minimal_tests PRIVATE
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web/include"
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor"
     "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat"

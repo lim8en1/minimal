@@ -1,0 +1,380 @@
+// search-searxng: SearXNG's JSON API as a tools-web search backend. The
+// parser on its own (fixtures), and end to end through the host's web_search
+// against a real loopback server -- the request it builds, the auth it sends,
+// and what the model reads.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <variant>
+
+#include <nlohmann/json.hpp>
+
+#include "loopback_http_server.hpp"
+#include "minimal/common/read_file.hpp"
+#include "minimal/config/secrets.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/tool_registry.hpp"
+#include "search_tool.hpp"
+#include "searxng_backend.hpp"
+#include "temp_dir.hpp"
+#include "../plugins/server/search-searxng/policy.hpp"
+
+using namespace minimal;
+using namespace minimal::tools_web;
+using Catch::Matchers::ContainsSubstring;
+using minimal::test::HttpResponseOf;
+using LoopbackServer = minimal::test::LoopbackHttpServer;
+
+namespace {
+
+const SearchBackend& Backend() {
+    static const auto backend = search_searxng::MakeSearxngBackend();
+    return *backend;
+}
+
+const plugins::ServiceRegistry* Services() {
+    static const auto* services = [] {
+        auto* registry = new plugins::ServiceRegistry();
+        registry->Provide("tools-web.search.searxng", const_cast<SearchBackend*>(&Backend()));
+        registry->Seal();
+        return registry;
+    }();
+    return services;
+}
+
+std::string Fixture(const char* name) {
+    const auto file = common::ReadFile(std::filesystem::path(MINIMAL_TESTS_DATA_DIR) /
+                                       "search_backends" / name);
+    REQUIRE(file.ok());
+    return file.contents;
+}
+
+SearchResults Parsed(const std::string& body) {
+    auto outcome = Backend().ParseResponse(200, {}, body);
+    REQUIRE(std::holds_alternative<SearchResults>(outcome));
+    return std::get<SearchResults>(std::move(outcome));
+}
+
+SearchRequest Built(const nlohmann::json& options, const std::string& key = "",
+                    const std::string& url = "http://searx.local/search?format=json",
+                    SearchQuery query = {"a b&c", 3}) {
+    return Backend().BuildRequest(query, SearchEndpoint{url, key, options});
+}
+
+WebSettings Settings(const std::string& url, nlohmann::json options = nlohmann::json::object()) {
+    WebSettings settings;
+    settings.search_api_url = url;
+    settings.search_backend = "searxng";
+    settings.search_options = std::move(options);
+    return settings;
+}
+
+tools::ToolResult Search(const WebSettings& settings) {
+    tools::ToolContext ctx{common::DefaultLogger()};
+    return MakeWebSearchTool(settings, net::HttpClient{}, Services())->execute({{"query", "q"}}, ctx);
+}
+
+// One web_search call against a SearXNG answering `body`.
+tools::ToolResult SearchAgainst(const std::string& body) {
+    LoopbackServer server({HttpResponseOf(200, "OK", "application/json", body)});
+    return Search(Settings(server.url()));
+}
+
+}  // namespace
+
+TEST_CASE("searxng: the docs-shaped answer parses into rows and a degraded note",
+          "[search_searxng]") {
+    const auto results = Parsed(Fixture("searxng_search_200.json"));
+    REQUIRE(results.rows.size() == 2);
+    CHECK(results.rows[0].title == "A guide to hybrid search");
+    CHECK(results.rows[0].url == "https://example.com/hybrid-search");
+    CHECK(results.rows[0].snippet ==
+          "Hybrid search combines keyword-based retrieval with vector search.");
+    CHECK(results.rows[1].snippet.empty());
+    CHECK(results.degraded == "google (timeout)");
+}
+
+TEST_CASE("searxng: GET <url>?q=&count=, percent-encoded, after an existing query string",
+          "[search_searxng]") {
+    const auto request = Built(nlohmann::json::object());
+    CHECK(request.method == SearchMethod::kGet);
+    CHECK(request.url == "http://searx.local/search?format=json&q=a%20b%26c&count=3");
+    // Keyless (a local SearXNG needs none): only the JSON answer is asked for.
+    REQUIRE(request.headers.size() == 1);
+    CHECK(request.headers[0].name == "Accept");
+    CHECK(request.headers[0].value == "application/json");
+    CHECK(Built(nlohmann::json::object(), "", "http://searx.local/search").url ==
+          "http://searx.local/search?q=a%20b%26c&count=3");
+}
+
+TEST_CASE("searxng: the key as Bearer, or user:password as padded Basic", "[search_searxng]") {
+    const auto header = [](const std::string& key, const char* auth) {
+        const auto request = Built({{"auth", auth}}, key);
+        REQUIRE(request.headers.size() == 2);
+        CHECK(request.headers[1].name == "Authorization");
+        return request.headers[1].value;
+    };
+    CHECK(header("k", "bearer") == "Bearer k");
+    CHECK(Built(nlohmann::json::object(), "k").headers.at(1).value == "Bearer k");
+    CHECK(header("alice:s3cret", "basic") == "Basic YWxpY2U6czNjcmV0");
+    // Every padding length: 2, 1 and 0 '=' characters.
+    CHECK(header("a:b", "basic") == "Basic YTpi");
+    CHECK(header("ab:c", "basic") == "Basic YWI6Yw==");
+    CHECK(header("abc:d", "basic") == "Basic YWJjOmQ=");
+
+    // An empty user or password is half a credential: refused, unechoed.
+    for (const char* half : {":pw", "user:", ":"}) {
+        CAPTURE(half);
+        CHECK_THROWS_WITH(Built({{"auth", "basic"}}, half),
+                          ContainsSubstring("user:password, both non-empty"));
+    }
+
+    // Basic with no key would send no header at all; a key with no ':' is
+    // not user:password -- and is never echoed.
+    CHECK_THROWS_WITH(Built({{"auth", "basic"}}),
+                      ContainsSubstring("search.options.auth: basic needs search.api_key"));
+    CHECK_THROWS_WITH(Built({{"auth", "basic"}}, "nocolon"),
+                      ContainsSubstring("search.api_key: basic auth needs the key as user:password"));
+    try {
+        (void)Built({{"auth", "basic"}}, "nocolon");
+    } catch (const std::exception& error) {
+        CHECK(std::string(error.what()).find("nocolon") == std::string::npos);
+    }
+}
+
+TEST_CASE("searxng: options.auth is bearer or basic, and nothing else is an option",
+          "[search_searxng]") {
+    const auto validate = [](const nlohmann::json& options) {
+        config::Reader reader(options, "plugins.d/tools-web.json", "search.options");
+        Backend().ValidateOptions(reader);
+    };
+    CHECK_NOTHROW(validate(nlohmann::json::object()));
+    CHECK_NOTHROW(validate({{"auth", "basic"}}));
+    CHECK_THROWS_WITH(validate({{"auth", "digest"}}), ContainsSubstring("search.options.auth"));
+    CHECK_THROWS_WITH(validate({{"atuh", "basic"}}),
+                      ContainsSubstring("search.options.atuh: unknown field"));
+}
+
+TEST_CASE("searxng: an error status is classified, and the body never echoed",
+          "[search_searxng]") {
+    const auto error = [](int status) {
+        const auto outcome = Backend().ParseResponse(status, {}, R"({"detail":"SECRET BODY"})");
+        REQUIRE(std::holds_alternative<SearchError>(outcome));
+        const auto& failed = std::get<SearchError>(outcome);
+        CHECK(failed.message.find("SECRET") == std::string::npos);
+        return failed;
+    };
+    CHECK(error(401).kind == SearchErrorKind::kAuth);
+    // A proxy's refused key -- or SearXNG's own 403, its JSON format off,
+    // which the message names.
+    CHECK(error(403).kind == SearchErrorKind::kAuth);
+    CHECK_THAT(error(403).message, ContainsSubstring("search.formats"));
+    CHECK(error(402).kind == SearchErrorKind::kBilling);
+    CHECK(error(429).kind == SearchErrorKind::kRate);
+    CHECK(error(502).kind == SearchErrorKind::kServer);
+    CHECK(error(502).message == "HTTP 502");
+    CHECK(error(404).kind == SearchErrorKind::kBadRequest);
+
+    // An HTML error page with a 200: not JSON, and not quoted either.
+    const auto html = Backend().ParseResponse(200, {}, "<html>SECRET PAGE</html>");
+    REQUIRE(std::holds_alternative<SearchError>(html));
+    CHECK(std::get<SearchError>(html).kind == SearchErrorKind::kShape);
+    CHECK(std::get<SearchError>(html).message.find("SECRET") == std::string::npos);
+
+    // Nested past the parser's depth bound: a shape error, never a parse.
+    const std::string deep = std::string(100000, '[') + std::string(100000, ']');
+    const auto nested = Backend().ParseResponse(200, {}, deep);
+    REQUIRE(std::holds_alternative<SearchError>(nested));
+    CHECK(std::get<SearchError>(nested).kind == SearchErrorKind::kShape);
+}
+
+// --- end to end, through web_search --------------------------------------------------
+
+TEST_CASE("web_search over searxng: 'content' is the snippet; 'snippet' wins when both are present",
+          "[search_searxng]") {
+    const auto result = SearchAgainst(
+        R"({"query":"test","number_of_results":2,"results":[
+              {"title":"Searx","url":"https://example.com/a","content":"from content","engine":"ddg"},
+              {"title":"Both","url":"https://example.com/b","content":"loser","snippet":"winner"}
+            ]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("from content") != std::string::npos);
+    CHECK(result.content_text.find("winner") != std::string::npos);
+    CHECK(result.content_text.find("loser") == std::string::npos);
+}
+
+TEST_CASE("web_search over searxng: a row with a wrong-typed field degrades, not fails the search",
+          "[search_searxng]") {
+    // Regression: result.value("snippet", "") throws nlohmann type_error.302
+    // when the field is PRESENT but the wrong type (null instead of a
+    // string) -- one malformed row used to take every good result down.
+    const auto result = SearchAgainst(
+        R"({"results":[
+              {"title":"Good","url":"https://example.com/good","snippet":"fine"},
+              {"title":"Bad","url":"https://example.com/bad","snippet":null},
+              {"title":123,"url":"https://example.com/badtitle","snippet":"x"},
+              "not an object"
+            ]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("Good") != std::string::npos);
+    CHECK(result.content_text.find("example.com/bad") != std::string::npos);
+    CHECK(result.content_text.find("example.com/badtitle") != std::string::npos);
+}
+
+TEST_CASE("web_search over searxng: an unexpected shape is a clear tool error",
+          "[search_searxng]") {
+    const auto result = SearchAgainst(R"({"unexpected": true})");
+    CHECK(result.is_error);
+    CHECK(result.content_text ==
+          "web_search: the search API's answer was not understood (searxng: response has no "
+          "\"results\" array -- expected {\"results\": [{\"title\",\"url\",\"snippet\"}, ...]})");
+}
+
+TEST_CASE("web_search over searxng: unresponsive engines are named alongside the results",
+          "[search_searxng]") {
+    const auto result = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","content":"a page"}],
+            "unresponsive_engines":[["duckduckgo","CAPTCHA"],["google","timeout"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("Example") != std::string::npos);
+    CHECK(result.content_text.find("[degraded: duckduckgo (CAPTCHA), google (timeout)]") !=
+          std::string::npos);
+}
+
+TEST_CASE("web_search over searxng: zero results from a degraded backend is not a bare 'no results'",
+          "[search_searxng]") {
+    const auto result = SearchAgainst(
+        R"({"results":[],"unresponsive_engines":[["duckduckgo","Suspended: CAPTCHA"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("degraded") != std::string::npos);
+    CHECK(result.content_text.find("duckduckgo (Suspended: CAPTCHA)") != std::string::npos);
+    CHECK(result.content_text.find("retry later") != std::string::npos);
+}
+
+TEST_CASE("web_search over searxng: malformed unresponsive_engines entries are skipped, not fatal",
+          "[search_searxng]") {
+    const auto result = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com"}],
+            "unresponsive_engines":["bare", ["only-one"], [1, "x"], ["", "x"],
+                                    ["a","b","c"], ["brave", null], ["bing", "timeout"]]})");
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("[degraded: bing (timeout)]") != std::string::npos);
+    CHECK(result.content_text.find("brave") == std::string::npos);
+
+    // Nothing usable at all: no note, and the empty case stays plain.
+    CHECK(SearchAgainst(R"({"results":[],"unresponsive_engines":[["x"]]})").content_text ==
+          "no results");
+    CHECK(SearchAgainst(R"({"results":[],"unresponsive_engines":"timeout"})").content_text ==
+          "no results");
+}
+
+TEST_CASE("web_search over searxng: without unresponsive_engines the output is unchanged",
+          "[search_searxng]") {
+    // An empty list is SearXNG's healthy answer.
+    const auto plain = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","snippet":"a page"}]})");
+    const auto healthy = SearchAgainst(
+        R"({"results":[{"title":"Example","url":"https://example.com","snippet":"a page"}],
+            "unresponsive_engines":[]})");
+    CHECK(plain.content_text == "1. Example\nhttps://example.com\na page\n\n");
+    CHECK(healthy.content_text == plain.content_text);
+    CHECK(SearchAgainst(R"({"results":[]})").content_text == "no results");
+}
+
+TEST_CASE("web_search over searxng: the degraded note is bounded", "[search_searxng]") {
+    using search_searxng::kDegradedMaxEngines;
+    using search_searxng::kDegradedMaxFieldBytes;
+    nlohmann::json engines = nlohmann::json::array();
+    const std::size_t extra = 3;
+    for (std::size_t i = 0; i < kDegradedMaxEngines + extra; ++i) {
+        engines.push_back({"engine" + std::to_string(i), "timeout"});
+    }
+    // A long reason is cut to the field cap.
+    engines[0][1] = std::string(kDegradedMaxFieldBytes * 4, 'r');
+    const nlohmann::json body = {{"results", nlohmann::json::array()},
+                                 {"unresponsive_engines", engines}};
+    const auto result = SearchAgainst(body.dump());
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("engine" + std::to_string(kDegradedMaxEngines - 1)) !=
+          std::string::npos);
+    CHECK(result.content_text.find("engine" + std::to_string(kDegradedMaxEngines)) ==
+          std::string::npos);
+    CHECK(result.content_text.find("+" + std::to_string(extra) + " more") != std::string::npos);
+    CHECK(result.content_text.find(std::string(kDegradedMaxFieldBytes, 'r') + ")") !=
+          std::string::npos);
+    CHECK(result.content_text.find(std::string(kDegradedMaxFieldBytes + 1, 'r')) ==
+          std::string::npos);
+}
+
+TEST_CASE("web_search over searxng: basic auth reaches the API; a key with no ':' is refused unsent",
+          "[search_searxng]") {
+    // Basic credentials come from the secret store: a literal `alice:s3cret`
+    // in the config reads as a typo'd `alice:` reference scheme and is refused.
+    minimal::testing::TempDir dir;
+    config::SecretResolver resolver{dir.path() / "secrets.json"};
+    LoopbackServer server({HttpResponseOf(
+        200, "OK", "application/json", R"({"results":[{"title":"T","url":"https://e.com"}]})")});
+    const auto settings = [&](const std::string& value) {
+        std::ofstream(dir.path() / "secrets.json")
+            << nlohmann::json{{"searx", {{"value", value}}}}.dump();
+        WebSettings out = Settings(server.url(), {{"auth", "basic"}});
+        out.search_api_key = resolver.Bind("secret:searx", server.url());
+        return out;
+    };
+
+    const auto ok = Search(settings("alice:s3cret"));
+    CHECK_FALSE(ok.is_error);
+    CHECK_THAT(server.requests().at(0), ContainsSubstring("Authorization: Basic YWxpY2U6czNjcmV0"));
+
+    const auto bad = Search(settings("nocolon"));
+    CHECK(bad.is_error);
+    CHECK_THAT(bad.content_text, ContainsSubstring("user:password"));
+    CHECK(bad.content_text.find("nocolon") == std::string::npos);   // the secret is never echoed
+    CHECK(server.requests().size() == 1);
+}
+
+TEST_CASE("web_search over searxng: the built plugins find each other, whatever their load order",
+          "[search_searxng][plugin]") {
+    // The real binding: tools-web's tool calls into the backend another .so
+    // Provided, found by name once both have loaded.
+    LoopbackServer server({HttpResponseOf(
+        200, "OK", "application/json", R"({"results":[{"title":"T","url":"https://e.com"}]})")});
+    tools::ToolRegistry tools;
+    llm::ProviderFactoryRegistry providers;
+    plugins::ServiceRegistry services;
+    plugins::PluginLoader loader{
+        plugins::HostRegistries{.tools = &tools, .providers = &providers, .services = &services}};
+    const auto candidate = [](const char* name, nlohmann::json config) {
+        common::PluginFileCandidate out;
+        out.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / name /
+                   (std::string(name) + ".so");
+        out.provenance = common::PluginProvenance::Bundled;
+        out.enabled = true;
+        out.config = std::move(config);
+        return out;
+    };
+    const auto records = loader.LoadAll(
+        {candidate("tools-web", {{"search", {{"api_url", server.url()}, {"backend", "searxng"}}}}),
+         candidate("search-searxng", nlohmann::json::object())});
+    REQUIRE(records.size() == 2);
+    for (const auto& record : records) {
+        INFO(record.error);
+        REQUIRE(record.error.empty());
+    }
+    services.Seal();
+    CHECK(services.NamesWithPrefix("tools-web.search.") ==
+          std::vector<std::string>{"tools-web.search.searxng"});
+
+    const auto tool = tools.Find("web_search");
+    REQUIRE(tool != nullptr);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    const auto result = tool->execute({{"query", "q"}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "1. T\nhttps://e.com\n\n");
+}
