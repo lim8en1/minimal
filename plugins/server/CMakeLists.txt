@@ -7,6 +7,8 @@ add_subdirectory(tools-bash)
 add_subdirectory(tools-web)
 add_subdirectory(tools-python)
 add_subdirectory(provider-openai)
+# provider-openai's dialects: each USES its contract header.
+add_subdirectory(openai-openrouter)
 add_subdirectory(provider-anthropic)
 add_subdirectory(commands-core)
 add_subdirectory(commands-md)

@@ -15,7 +15,10 @@
 //
 // Also providers.json: the platform keys core no longer reads on an entry
 // (openrouter_app_id, model_info, max_tokens_field) become the backend's
-// "dialect" and "options".
+// "dialect" and "options", and what the openai backend once did for every
+// entry, now its openrouter dialect's, stays where it was needed (an
+// openrouter.ai entry gets the dialect; elsewhere its parameters, which would
+// now be body fields, are dropped).
 //
 // Beta-only: deleted together with the category model's last users.
 
