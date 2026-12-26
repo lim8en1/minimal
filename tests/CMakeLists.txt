@@ -376,6 +376,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     search_searxng_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave/brave_backend.cpp"
     search_brave_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-ateve/ateve_backend.cpp"
+    search_ateve_test.cpp
     # Same pattern for decision-advisor: settings + decision + the retry/budget
     # HTTP loop, all compiled in; the .so itself is only exercised by the E2E.
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/settings.cpp"
@@ -570,6 +572,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-web/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave"
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-ateve"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor"
     "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat"

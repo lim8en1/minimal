@@ -1,0 +1,20 @@
+{
+  "id": "req_example",
+  "created": 1789459200,
+  "latency_ms": 412,
+  "query": {"original": "hybrid search versus vector search"},
+  "results": [
+    {
+      "id": "results.#0",
+      "title": "A guide to hybrid search",
+      "url": "https://example.com/hybrid-search",
+      "display_url": "https://example.com/hybrid-search",
+      "published_at": null,
+      "score": 0.95,
+      "snippet": "Hybrid search combines keyword-based retrieval with vector search.Results from both methods can be merged using reciprocal rank fusion or weighted scoring.",
+      "highlights": ["Hybrid search combines lexical and semantic retrieval."],
+      "images": [],
+      "is_safe": true
+    }
+  ]
+}
