@@ -252,6 +252,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # provider-openai's pure translation logic, compiled directly into the test
     # binary rather than via the plugin .so -- these files have no ABI/plugin
     # dependency, only core headers, so this is real linkage, not dlopen.
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_dialects.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_request.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_response.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_stream_reassembler.cpp"
@@ -521,7 +522,8 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server")
 
 target_include_directories(minimal_tests PRIVATE
-    "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai")
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai"
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/include")
 
 target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic")

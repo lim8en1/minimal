@@ -63,16 +63,17 @@ TEST_CASE("ParseNonStreamingResponse: reasoning_content becomes a ThinkingBlock 
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "the answer");
 }
 
-TEST_CASE("ParseNonStreamingResponse: OpenRouter's reasoning spelling; empty and null tolerated",
-          "[openai_response]") {
-    auto openrouter = nlohmann::json::parse(R"({
+TEST_CASE("ParseNonStreamingResponse: only reasoning_content is the plain protocol's; empty and "
+          "null tolerated", "[openai_response]") {
+    // Another spelling is a platform's, read by its dialect.
+    auto other = nlohmann::json::parse(R"({
         "id": "c", "model": "m",
         "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
             "reasoning": "hmm", "content": "ok"}}]
     })");
-    llm::ChatResponse response = ParseNonStreamingResponse(openrouter);
-    REQUIRE(response.content.size() == 2);
-    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
+    llm::ChatResponse response = ParseNonStreamingResponse(other);
+    REQUIRE(response.content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "ok");
 
     // Empty reasoning: no phantom block.
     auto empty = nlohmann::json::parse(R"({
@@ -92,6 +93,43 @@ TEST_CASE("ParseNonStreamingResponse: OpenRouter's reasoning spelling; empty and
     })");
     response = ParseNonStreamingResponse(nulled);
     REQUIRE(response.content.size() == 1);
+}
+
+namespace {
+
+// Spells reasoning "thoughts" and reports cache hits flat as "hits".
+class OddDialect final : public Dialect {
+public:
+    std::optional<std::string> ReadReasoning(const nlohmann::json& message) const override {
+        if (message.contains("thoughts") && message.at("thoughts").is_string()) {
+            return message.at("thoughts").get<std::string>();
+        }
+        return std::string();
+    }
+    void ReadUsageExtras(const nlohmann::json& usage_json, llm::Usage& usage) const override {
+        if (usage.cache_read_input_tokens == 0 && usage_json.contains("hits")) {
+            usage.cache_read_input_tokens = usage_json.at("hits").get<int>();
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ParseNonStreamingResponse: a dialect's reasoning spelling and usage extras",
+          "[openai_response][dialect]") {
+    OddDialect dialect;
+    auto body = nlohmann::json::parse(R"({
+        "id": "c", "model": "m",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+            "thoughts": "hmm", "reasoning_content": "not this", "content": "ok"}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 5, "hits": 30}
+    })");
+    const llm::ChatResponse response = ParseNonStreamingResponse(body, dialect);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
+    // The dialect's cached count comes out of input, as OpenAI's does.
+    CHECK(response.usage.cache_read_input_tokens == 30);
+    CHECK(response.usage.input_tokens == 70);
 }
 
 TEST_CASE("MapFinishReason", "[openai_response]") {
@@ -122,22 +160,12 @@ TEST_CASE("ParseUsage: cached tokens are split out of input, Anthropic-conventio
     CHECK(usage.cache_creation_input_tokens == 0);
 }
 
-TEST_CASE("ParseUsage: DeepSeek-style flat cache keys are honored as a fallback",
+TEST_CASE("ParseUsage: the plain protocol reads only OpenAI's cached-token field",
           "[openai_response]") {
-    // DeepSeek's native API reports hits/misses flat instead of nested.
     const auto usage = ParseUsage(nlohmann::json::parse(
-        R"({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 30,
-            "prompt_cache_miss_tokens": 70})"));
-    CHECK(usage.cache_read_input_tokens == 30);
-    CHECK(usage.input_tokens == 70);  // misses only
-
-    // Nested wins when both shapes are present; the fallback only fires on a
-    // zero/absent nested count.
-    const auto both = ParseUsage(nlohmann::json::parse(
-        R"({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 30,
-            "prompt_tokens_details": {"cached_tokens": 40}})"));
-    CHECK(both.cache_read_input_tokens == 40);
-    CHECK(both.input_tokens == 60);
+        R"({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 30})"));
+    CHECK(usage.cache_read_input_tokens == 0);
+    CHECK(usage.input_tokens == 100);
 }
 
 TEST_CASE("ParseNonStreamingResponse: missing choices throws OpenAiParseError", "[openai_response]") {
@@ -307,13 +335,13 @@ TEST_CASE("ParseNonStreamingResponse: an in-band failure is the backend's error,
           "[openai_response][invariant]") {
     // A 200 carrying {"error": ...} reported `key 'choices' not found`.
     const auto error_body = nlohmann::json::parse(
-        R"({"error":{"message":"Rate limit exceeded","code":429,"metadata":{"provider_name":"X"}}})");
+        R"({"error":{"message":"Rate limit exceeded","code":"rate_limit_exceeded"}})");
     try {
         ParseNonStreamingResponse(error_body);
         FAIL("expected an LlmError");
     } catch (const llm::LlmError& error) {
         CHECK(error.category() == llm::LlmErrorCategory::RateLimit);
-        CHECK(std::string(error.what()).find("Rate limit exceeded (provider: X)") == 0);
+        CHECK(std::string(error.what()) == "Rate limit exceeded");
     }
 
     // finish_reason "error" with no error object: not a completion.

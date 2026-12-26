@@ -23,7 +23,7 @@ TEST_CASE("model discovery lists a live OpenAI-shaped backend", "[model_catalog]
         SKIP("MINIMAL_LLM_BASE_URL not set -- no live backend to talk to");
     }
 
-    OpenAiModelCatalog catalog{minimal::net::HttpClient{}};
+    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, nullptr};
     minimal::llm::ProviderConfig config;
     config.base_url = base_url;
 
@@ -58,7 +58,7 @@ TEST_CASE("live OpenRouter catalog advertises glm-5.3-flash's effort ladder",
         SKIP("set MINIMAL_LIVE_OPENROUTER=1 -- no live OpenRouter to talk to");
     }
 
-    OpenAiModelCatalog catalog{minimal::net::HttpClient{}};
+    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, nullptr};
     minimal::llm::ProviderConfig config;
     config.base_url = "https://openrouter.ai/api/v1";
 

@@ -1,10 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "openai_error_mapping.hpp"
-#include "../plugins/server/provider-openai/policy.hpp"
 
 #include <string>
+#include <string_view>
 
+#include "minimal/agent/retry_policy.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/llm/policy.hpp"
 
@@ -187,8 +188,17 @@ TEST_CASE("ClassifyHttpFailure: the message comes from whichever error shape the
     CHECK(std::string(ClassifyHttpFailure(500, R"({"error":{"message":""}})", {}).what()) ==
           "HTTP 500");
     CHECK(std::string(ClassifyHttpFailure(400, R"({"message":"flat"})", {}).what()) == "flat");
+    // FastAPI's detail, on any entry: a string, a validation list (one
+    // line), or an object's message.
     CHECK(std::string(ClassifyHttpFailure(404, R"({"detail":"Not Found"})", {}).what()) ==
           "Not Found");
+    CHECK(std::string(ClassifyHttpFailure(
+                          422, R"({"detail":[{"loc":["body"],"msg":"field\nrequired"}]})", {})
+                          .what()) == R"([{"loc":["body"],"msg":"field\nrequired"}])");
+    CHECK(std::string(ClassifyHttpFailure(504, R"({"detail":{"message":"upstream timed out"}})", {})
+                          .what()) == "upstream timed out");
+    // The message wins over a detail beside it.
+    CHECK(std::string(ClassifyHttpFailure(400, R"({"message":"m","detail":"d"})", {}).what()) == "m");
     CHECK(std::string(ClassifyHttpFailure(400, R"({"error":"bad"})", {}).what()) == "bad");
     // vLLM's older flat shape: message and a numeric code at the top level.
     CHECK(std::string(ClassifyHttpFailure(
@@ -250,18 +260,23 @@ TEST_CASE("ClassifyErrorEventData: code/type, a numeric code and the auth needle
     const llm::LlmError overflow = ClassifyErrorEventData(
         R"({"error":{"message":"This model's maximum context length is 8192 tokens","type":"invalid_request_error","code":"context_length_exceeded"}})");
     CHECK(overflow.category() == llm::LlmErrorCategory::RequestError);
-    CHECK(ClassifyErrorEventData(R"({"error":{"type":"exceed_context_size_error","code":400}})")
-              .category() == llm::LlmErrorCategory::RequestError);
     CHECK(ClassifyErrorEventData(R"({"error":{"code":"insufficient_quota"}})").category() ==
           llm::LlmErrorCategory::RequestError);
 
-    // llama.cpp / vLLM / OpenRouter: a numeric code is the status it stands for.
-    CHECK(ClassifyErrorEventData(R"({"error":{"message":"busy","code":429}})").category() ==
-          llm::LlmErrorCategory::RateLimit);
-    CHECK(ClassifyErrorEventData(R"({"error":{"message":"bad gateway","code":502}})").category() ==
-          llm::LlmErrorCategory::ServerError);
+    // A numeric code is the HTTP status the failure would have had (llama.cpp,
+    // vLLM, OpenRouter): 429 and 5xx retry, a 400 does not.
     CHECK(ClassifyErrorEventData(R"({"error":{"message":"bad","code":400}})").category() ==
           llm::LlmErrorCategory::RequestError);
+    CHECK(ClassifyErrorEventData(R"({"error":{"message":"busy","code":429}})").category() ==
+          llm::LlmErrorCategory::RateLimit);
+    CHECK(ClassifyErrorEventData(R"({"error":{"message":"down","code":503}})").category() ==
+          llm::LlmErrorCategory::ServerError);
+    // A number that is no HTTP error status says nothing; nor does a huge one.
+    for (const char* code : {"0", "-400", "200", "600", "100000", "18446744073709551615"}) {
+        CAPTURE(code);
+        CHECK(ClassifyErrorEventData(std::string(R"({"error":{"message":"bad","code":)") + code + "}}")
+                  .category() == llm::LlmErrorCategory::ServerError);
+    }
 
     // Every auth needle, with no code to go on.
     for (const char* message : {"Unauthorized", "Invalid API key provided", "Authentication failed"}) {
@@ -270,32 +285,80 @@ TEST_CASE("ClassifyErrorEventData: code/type, a numeric code and the auth needle
     }
 }
 
-TEST_CASE("OpenRouter's upstream detail rides the message, bounded",
-          "[openai_error_mapping][invariant]") {
-    // OpenRouter's own message is often only "Provider returned error"; the
-    // cause is in error.metadata. Dropped, the user could not tell a dead
-    // provider from a bad request.
-    const llm::LlmError error = ClassifyHttpFailure(
-        502,
-        R"({"error":{"code":502,"message":"Provider returned error","metadata":{"provider_name":"Chutes","raw":"{\"detail\":\"model overloaded\"}"}}})",
-        {});
-    const std::string message = error.what();
-    CHECK(message.find("Provider returned error") == 0);
-    CHECK(message.find("provider: Chutes") != std::string::npos);
-    CHECK(message.find(R"(upstream: {"detail":"model overloaded"})") != std::string::npos);
+TEST_CASE("the local servers' errors need no dialect", "[openai_error_mapping][invariant]") {
+    // An entry that names no dialect -- every local-server entry written
+    // before dialects existed -- still classifies llama.cpp's and vLLM's
+    // errors: they are tolerance, not a platform's.
+    using Category = llm::LlmErrorCategory;
 
-    // A raw object is quoted as JSON, on one line.
-    const llm::LlmError object_raw = ClassifyErrorEventData(
-        R"({"error":{"message":"m","metadata":{"raw":{"error":"a\nb"}}}})");
-    CHECK(std::string(object_raw.what()).find(R"(upstream: {"error":"a\nb"})") != std::string::npos);
+    // llama-server's context overflow, as it sends it: a request error the
+    // loop's compaction recovery acts on, mid-stream or as a 400.
+    const char* overflow =
+        R"({"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}})";
+    const llm::LlmError in_band = ClassifyErrorEventData(overflow);
+    CHECK(in_band.category() == Category::RequestError);
+    CHECK(agent::RetryPolicy::IsContextOverflow(in_band));
+    CHECK(agent::RetryPolicy::IsContextOverflow(ClassifyHttpFailure(400, overflow, {})));
+    // A request word never overrides a 5xx.
+    CHECK(ClassifyHttpFailure(500, R"({"error":{"type":"exceed_context_size_error"}})", {})
+              .category() == Category::ServerError);
 
-    // Bounded: a whole upstream body does not ride into a one-line notice.
-    const std::string huge(provider_openai::kMaxUpstreamErrorBytes * 4, 'x');
-    const llm::LlmError capped = ClassifyHttpFailure(
-        500, R"({"error":{"message":"m","metadata":{"raw":")" + huge + "\"}}}", {});
-    const std::string capped_message = capped.what();
-    CHECK(capped_message.find("…[truncated]") != std::string::npos);
-    CHECK(capped_message.size() < provider_openai::kMaxUpstreamErrorBytes + 100);
+    // vLLM's exception classes, in its older flat shape too.
+    const llm::LlmError flat = ClassifyErrorEventData(
+        R"({"object":"error","message":"too long","type":"BadRequestError","code":400})");
+    CHECK(flat.category() == Category::RequestError);
+    CHECK(std::string(flat.what()) == "too long");
+    CHECK(ClassifyErrorEventData(R"({"error":{"type":"InternalServerError"}})").category() ==
+          Category::ServerError);
+}
+
+namespace {
+
+// Reads an `origin` as upstream detail.
+class OriginDialect final : public Dialect {
+public:
+    void EnrichError(const nlohmann::json& error,
+                     ext::provider_openai::ErrorFacts& facts) const override {
+        if (error.contains("origin") && error.at("origin").is_string()) {
+            facts.upstream = "origin: " + error.at("origin").get<std::string>();
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a dialect's upstream detail, bounded by the host", "[openai_error_mapping][dialect]") {
+    OriginDialect dialect;
+    // Upstream detail follows the message, on every surface.
+    CHECK(std::string(ClassifyHttpFailure(502, R"({"error":{"message":"m","origin":"up"}})", {},
+                                          dialect)
+                          .what()) == "m (origin: up)");
+    CHECK(std::string(ClassifyErrorEventData(R"({"message":"flat","origin":"up"})", dialect).what()) ==
+          "flat (origin: up)");
+    // {"error": "text"} reaches the dialect too: the body is all there is.
+    CHECK(std::string(ClassifyErrorEventData(R"({"error":"text","origin":"up"})", dialect).what()) ==
+          "text (origin: up)");
+
+    // Whatever the dialect wrote is one line and capped: the message is the
+    // host's to bound.
+    const std::string huge(common::kMaxQuotedErrorBytes * 4, 'x');
+    const std::string message =
+        ClassifyHttpFailure(502, nlohmann::json{{"error", {{"message", "m"}, {"origin", "a\nb" + huge}}}}.dump(),
+                            {}, dialect)
+            .what();
+    CHECK(message.find('\n') == std::string::npos);
+    // Bounded as a whole, not per part: the cap plus its truncation marker.
+    const std::size_t bound = common::kMaxQuotedErrorBytes + std::string(" …[truncated]").size();
+    CHECK(message.size() <= bound);
+    const std::string both =
+        ClassifyHttpFailure(502, nlohmann::json{{"error", {{"message", huge}, {"origin", huge}}}}.dump(),
+                            {}, dialect)
+            .what();
+    CHECK(both.size() <= bound);
+    // The server's own text is one line too.
+    CHECK(std::string(ClassifyHttpFailure(500, nlohmann::json{{"error", {{"message", "line1\nline2"}}}}.dump(),
+                                          {}, dialect)
+                          .what()) == "line1 line2");
 }
 
 TEST_CASE("CarriesError / ClassifyInBandError: an error member on a success-shaped body",

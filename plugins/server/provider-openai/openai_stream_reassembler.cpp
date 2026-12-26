@@ -81,13 +81,12 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         throw OpenAiParseError(std::string("malformed stream chunk: ") + error.what());
     }
 
-    // A failure reported as an ordinary chunk -- OpenRouter's mid-stream
-    // error ({"error": {...}, "choices": [{"finish_reason": "error"}]}),
-    // llama.cpp's and other proxies' {"error": ...} -- is the same thing as an
-    // `event: error` frame and classified the same way. Ignored, the turn
+    // A failure reported as an ordinary chunk -- {"error": {...}}, perhaps
+    // beside a choice whose finish_reason is "error" -- is the same thing as
+    // an `event: error` frame and classified the same way. Ignored, the turn
     // ended looking like a normal completion. Checked before anything else
     // reads the chunk, so an error as the first frame starts no message.
-    if (CarriesError(chunk)) throw ClassifyInBandError(chunk);
+    if (CarriesError(chunk)) throw ClassifyInBandError(chunk, dialect_);
     if (chunk.contains("choices") && chunk.at("choices").is_array() && !chunk.at("choices").empty() &&
         IsErrorFinishReason(chunk.at("choices").at(0))) {
         throw FinishReasonError();
@@ -114,23 +113,12 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         const auto& choice = chunk.at("choices").at(0);
         nlohmann::json delta = choice.value("delta", nlohmann::json::object());
 
-        // Reasoning deltas, two wire spellings: "reasoning_content"
-        // (DeepSeek/GLM and most OpenAI-compatible proxies) and "reasoning"
-        // (OpenRouter's normalized field). Both are plain strings when
-        // present; present-but-null is tolerated like every other delta
-        // field. Captured as a Thinking block so the transcript and TUI get
-        // the same treatment provider-anthropic gives thinking -- the
-        // request builder drops ThinkingBlocks on replay (no signature
-        // exists to replay), which is correct for chat-completions.
-        const auto reasoning_fragment = [&]() -> std::string {
-            for (const char* key : {"reasoning_content", "reasoning"}) {
-                if (delta.contains(key) && delta.at(key).is_string()) {
-                    return delta.at(key).get<std::string>();
-                }
-            }
-            return {};
-        };
-        std::string reasoning = reasoning_fragment();
+        // Reasoning deltas, in the dialect's spelling (ReadReasoning):
+        // `reasoning_content` unless the platform says otherwise;
+        // present-but-null is tolerated like every other delta field.
+        // Captured as a Thinking block so the transcript and TUI get the same
+        // treatment provider-anthropic gives thinking.
+        std::string reasoning = delta.is_object() ? ReadReasoning(delta, dialect_) : std::string();
         if (!reasoning.empty()) {
             // Same open-a-new-block rule as text after tool calls: reasoning
             // -> text -> reasoning must stay three blocks in arrival order,
@@ -239,7 +227,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
     }
 
     if (chunk.contains("usage") && !chunk.at("usage").is_null()) {
-        usage_ = ParseUsage(chunk.at("usage"));
+        usage_ = ParseUsage(chunk.at("usage"), dialect_);
         if (sink && !sink(llm::UsageEvent{usage_})) return false;
     }
 

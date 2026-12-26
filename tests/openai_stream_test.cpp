@@ -462,23 +462,45 @@ TEST_CASE("reasoning_content deltas stream live and survive Finalize as a Thinki
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "The answer.");
 }
 
-TEST_CASE("OpenRouter's reasoning spelling is captured the same way; present-but-null tolerated",
-          "[openai_stream]") {
-    OpenAiStreamReassembler reassembler;
+namespace {
+
+// Spells reasoning "thoughts".
+class ThoughtsDialect final : public Dialect {
+public:
+    std::optional<std::string> ReadReasoning(const nlohmann::json& delta) const override {
+        if (delta.contains("thoughts") && delta.at("thoughts").is_string()) {
+            return delta.at("thoughts").get<std::string>();
+        }
+        return std::string();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a dialect's reasoning spelling is captured the same way; present-but-null tolerated",
+          "[openai_stream][dialect]") {
+    ThoughtsDialect dialect;
+    OpenAiStreamReassembler reassembler(dialect);
     std::vector<llm::StreamEvent> events;
     auto sink = CollectInto(events);
 
     CHECK_NOTHROW(reassembler.FeedFrame(
-        R"({"id":"c","model":"m","choices":[{"delta":{"reasoning_content":null,"reasoning":null}}]})",
+        R"({"id":"c","model":"m","choices":[{"delta":{"reasoning_content":null,"thoughts":null}}]})",
         sink));
     REQUIRE(reassembler.FeedFrame(
-        R"({"choices":[{"delta":{"reasoning":"hmm"}}]})", sink));
+        R"({"choices":[{"delta":{"thoughts":"hmm","reasoning_content":"not this"}}]})", sink));
     REQUIRE(reassembler.FeedFrame(
         R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
 
     const llm::ChatResponse response = reassembler.Finalize();
     REQUIRE(response.content.size() == 1);
     CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
+
+    // The generic dialect reads reasoning_content only.
+    OpenAiStreamReassembler plain;
+    REQUIRE(plain.FeedFrame(R"({"id":"c","model":"m","choices":[{"delta":{"reasoning":"x"}}]})", sink));
+    REQUIRE(plain.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
+    CHECK(plain.Finalize().content.empty());
 }
 
 TEST_CASE("reasoning -> text -> reasoning stays three blocks in arrival order",
@@ -692,7 +714,7 @@ TEST_CASE("[DONE] without a finish_reason ends the message with a stop reason",
 
 TEST_CASE("an error chunk mid-stream fails the stream with the backend's error",
           "[openai_stream][invariant]") {
-    // OpenRouter's mid-stream failure is an ordinary data chunk with an
+    // A gateway's mid-stream failure is an ordinary data chunk with an
     // `error` object and finish_reason "error". Ignored, the turn ended
     // looking like a normal completion with partial content.
     OpenAiStreamReassembler reassembler;
@@ -712,14 +734,15 @@ TEST_CASE("an error chunk mid-stream fails the stream with the backend's error",
     } catch (const llm::LlmError& error) {
         CHECK(error.category() == llm::LlmErrorCategory::ServerError);
         CHECK(error.is_retryable());
-        CHECK(std::string(error.what()) ==
-              "Provider disconnected unexpectedly (provider: Upstream; upstream: connection reset)");
+        // The upstream detail is a platform's (openai-openrouter reads it).
+        CHECK(std::string(error.what()) == "Provider disconnected unexpectedly");
     }
 
-    // A 429 in error.code is a rate limit: retried.
+    // OpenAI's rate_limit_exceeded is a rate limit: retried.
     OpenAiStreamReassembler rate_limited;
     try {
-        rate_limited.FeedFrame(R"({"error":{"code":429,"message":"Rate limit exceeded"}})", sink);
+        rate_limited.FeedFrame(
+            R"({"error":{"code":"rate_limit_exceeded","message":"Rate limit exceeded"}})", sink);
         FAIL("expected an LlmError");
     } catch (const llm::LlmError& error) {
         CHECK(error.category() == llm::LlmErrorCategory::RateLimit);

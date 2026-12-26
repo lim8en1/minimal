@@ -3,9 +3,10 @@
 
   "providers": {
     "local": {
-      "//": "A local llama.cpp / llama-server. No api key needed.",
+      "//": "A local llama.cpp / llama-server. No api key needed. \"dialect\" names the platform behind an openai-backend endpoint, so its own fields are read: llama.cpp's window on discovery, its error words. Leave it out for the plain protocol; the bundled dialects are openrouter, litellm, vllm, llamacpp and deepseek (each an openai-* plugin with a README).",
       "backend": "openai",
       "url": "http://localhost:8000/v1",
+      "dialect": "llamacpp",
 
       "//2": "Provider-level values are defaults for every model below; a model may override any of them.",
       "max_tokens": 4096,
@@ -43,9 +44,10 @@
     },
 
     "auto": {
-      "//": "With \"discover\": true the backend lists its own models -- no \"models\" object needed (static entries beside it still work, and a model's own window always wins over the provider default). The list is fetched lazily, never written back to this file, and the /model picker's refresh (ctrl+r) re-fetches it on demand. Works with any OpenAI-shaped backend provider-openai covers: llama.cpp, vLLM, OpenRouter.",
+      "//": "With \"discover\": true the backend lists its own models -- no \"models\" object needed (static entries beside it still work, and a model's own window always wins over the provider default). The list is fetched lazily, never written back to this file, and the /model picker's refresh (ctrl+r) re-fetches it on demand. Works with any OpenAI-shaped backend; the context window and output cap come from the entry's dialect (vllm here), since OpenAI's own listing has neither.",
       "backend": "openai",
       "url": "http://localhost:8000/v1",
+      "dialect": "vllm",
       "discover": true
     },
 
@@ -71,13 +73,13 @@
 
     "openrouter": {
       "//": "OpenRouter is an ordinary openai-backend endpoint; its model ids are vendor/model, and a static model key may carry that '/' (the full ref is then three segments: openrouter/anthropic/claude-opus-5). Or set \"discover\": true and drop \"models\" entirely -- OpenRouter's catalog supplies ids and context windows.",
-      "//dialect": "\"dialect\" names the platform behind an openai-backend endpoint, and unlocks its \"options\". Set \"options\": { \"app_id\": true } here to opt this entry's usage into OpenRouter app attribution: every request (chat and model discovery) carries the project's identity (HTTP-Referer: the project's site, X-OpenRouter-Title: minimal, X-OpenRouter-Categories: cli-agent,personal-agent). An explicit \"headers\" entry of the same name wins; X-Title counts as the title. The other dialect is \"litellm\" (a LiteLLM proxy: discovery also reads its /model/info for the @effort ladders). Every openai entry also takes \"options\": { \"max_tokens_field\": \"max_completion_tokens\" }, which newer OpenAI models need.",
+      "//dialect": "The openrouter dialect (the openai-openrouter plugin) reads OpenRouter's reasoning field, its error detail and its catalog's windows, and unlocks its \"options\". Set \"options\": { \"app_id\": true } here to opt this entry's usage into OpenRouter app attribution: every request (chat and model discovery) carries the project's identity (HTTP-Referer: the project's site, X-OpenRouter-Title: minimal, X-OpenRouter-Categories: cli-agent,personal-agent). An explicit \"headers\" entry of the same name wins; X-Title counts as the title. \"parameters\": { \"cache_control\": true } turns on Anthropic-style prompt caching for the models that need it. Every openai entry also takes \"options\": { \"max_tokens_field\": \"max_completion_tokens\" }, which newer OpenAI models need.",
       "backend": "openai",
       "url": "https://openrouter.ai/api/v1",
       "api_key": "env:OPENROUTER_API_KEY",
       "dialect": "openrouter",
 
-      "//2": "Every request (turns, subagents, compaction) carries the harness session id as a top-level \"session_id\" by default. OpenRouter uses it as its sticky-routing key -- the whole session lands on the provider endpoint whose prompt cache is warm, and the requests group in the Logs \"Sessions\" view. A backend that rejects unknown body fields opts out with \"parameters\": { \"session_id\": false }; a string value passes through verbatim as a static routing key. provider-anthropic sends the same value as the x-session-id header instead.",
+      "//2": "With the openrouter dialect, every request (turns, subagents, compaction) carries the harness session id as a top-level \"session_id\" by default. OpenRouter uses it as its sticky-routing key -- the whole session lands on the provider endpoint whose prompt cache is warm, and the requests group in the Logs \"Sessions\" view. Opt out with \"parameters\": { \"session_id\": false }; a string value passes through verbatim as a static routing key. provider-anthropic sends the same value as the x-session-id header instead.",
 
       "models": {
         "anthropic/claude-opus-5": {

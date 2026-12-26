@@ -54,7 +54,17 @@ std::optional<ResolvedLlm> ProviderResolver::ResolveLlm(std::string_view provide
         error = "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
         return std::nullopt;
     }
-    auto provider = cache_.GetOrCreate(ref->provider, model->backend, model->provider);
+    // A factory may refuse the entry (provider-openai: a dialect no loaded
+    // plugin provides); this path reports through `error`, never by throwing
+    // -- its callers run during startup.
+    std::shared_ptr<llm::LlmProvider> provider;
+    try {
+        provider = cache_.GetOrCreate(ref->provider, model->backend, model->provider);
+    } catch (const std::exception& failure) {
+        error = "'" + std::string(provider_model) + "' failed to construct a provider: " +
+                failure.what();
+        return std::nullopt;
+    }
     if (provider == nullptr) {
         error = "'" + std::string(provider_model) + "' failed to construct a provider";
         return std::nullopt;

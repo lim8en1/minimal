@@ -3,6 +3,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "minimal/llm/provider.hpp"
 #include "openai_request.hpp"
@@ -382,41 +383,114 @@ TEST_CASE("BuildRequestBody: max_tokens_field renames the output-cap key and dro
     CHECK(default_body["max_tokens"] == 256);
 }
 
-TEST_CASE("BuildRequestBody: cache_control flag off is the historical body", "[openai_request][cache]") {
-    // Default: no flag, no markers. Plain OpenAI, llama.cpp and vLLM either
-    // auto-cache or reject unknown content-part fields, so the flagged-on form
-    // must never reach them by accident.
+namespace {
+
+// The cache-marker mechanism, apart from any platform's rule for when to use
+// it (openai-openrouter's tests own that): marks both places, with `ttl`.
+class MarkingDialect final : public Dialect {
+public:
+    explicit MarkingDialect(std::string ttl = "") : ttl_(std::move(ttl)) {}
+    ext::provider_openai::CacheMarkers CacheMarking(const llm::ChatRequest&) const override {
+        return {true, true, ttl_};
+    }
+
+private:
+    std::string ttl_;
+};
+
+nlohmann::json ParseBody(const llm::ChatRequest& request, const Dialect& dialect) {
+    return nlohmann::json::parse(BuildRequestBody(request, /*stream=*/false, "max_tokens", dialect));
+}
+
+// Consumes "steer", writes "route" from the session id.
+class RoutingDialect final : public Dialect {
+public:
+    bool ConsumesParameter(std::string_view key, const nlohmann::json&) const override {
+        return key == "steer";
+    }
+    nlohmann::json ExtraBodyFields(const llm::ChatRequest& request) const override {
+        return {{"route", request.session_id}};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("BuildRequestBody: the generic dialect sends the plain protocol, no platform extras",
+          "[openai_request][dialect]") {
+    // No markers, no session routing, nothing consumed: a platform's keys in
+    // `parameters` are ordinary body fields to a plain backend.
     Fixture fixture = BaseRequest();
     auto& request = fixture.request;
     request.system = "you are a bot";
+    request.session_id = "01ABCDEF";
+    request.parameters = {{"cache_control", true}, {"temperature", 0.5}};
 
     const nlohmann::json body = ParseBody(request);
 
     REQUIRE(body["messages"].size() == 2);
     CHECK(body["messages"][0]["content"].is_string());
     CHECK(body["messages"][1]["content"].is_string());
-    CHECK(body.dump().find("cache_control") == std::string::npos);
+    CHECK_FALSE(body.contains("session_id"));
+    CHECK(body["cache_control"] == true);
+    CHECK(body["temperature"] == 0.5);
 }
 
-TEST_CASE("BuildRequestBody: cache_control keys are consumed, never leaked verbatim",
-          "[openai_request][cache][invariant]") {
+TEST_CASE("BuildRequestBody: a dialect's consumed parameters and own fields, never duplicated",
+          "[openai_request][dialect][invariant]") {
+    RoutingDialect dialect;
     Fixture fixture = BaseRequest();
-    auto& request = fixture.request;
-    request.parameters = {{"cache_control", true}, {"cache_ttl", "1h"}};
+    fixture.request.session_id = "01ABCDEF";
+    fixture.request.max_tokens = 64;
+    fixture.request.parameters = {{"steer", true}, {"route", "from-parameters"}, {"top_p", 1}};
 
-    const std::string text = BuildRequestBody(request, /*stream=*/false);
+    const std::string text = BuildRequestBody(fixture.request, /*stream=*/true, "max_tokens", dialect);
+    const nlohmann::json body = nlohmann::json::parse(text);
 
-    // StructuralKeys drops them; only the builder's OWN cache_control output
-    // (inside message content) may appear.
-    CHECK(nlohmann::json::parse(text).contains("cache_control") == false);
-    CHECK(text.find("\"cache_ttl\"") == std::string::npos);
+    CHECK_FALSE(body.contains("steer"));
+    CHECK(body["route"] == "01ABCDEF");  // the dialect's value; the parameter is dropped
+    CHECK(body["top_p"] == 1);
+    std::size_t occurrences = 0;
+    for (std::size_t pos = text.find("\"route\""); pos != std::string::npos;
+         pos = text.find("\"route\"", pos + 1)) {
+        ++occurrences;
+    }
+    CHECK(occurrences == 1);
+    // After the cap, before stream_options: a byte-stable position.
+    CHECK(text.find("\"max_tokens\"") < text.find("\"route\""));
+    CHECK(text.find("\"route\"") < text.find("\"stream_options\""));
 }
 
-TEST_CASE("BuildRequestBody: cache_control marks the system block and the conversation tail",
+TEST_CASE("BuildRequestBody: a dialect's own fields never repeat the request's members",
+          "[openai_request][dialect][invariant]") {
+    // A plugin's fields, held to the builder's no-duplicate-key guarantee:
+    // the structural members and the active cap are the request's.
+    class Clobbering final : public Dialect {
+    public:
+        nlohmann::json ExtraBodyFields(const llm::ChatRequest&) const override {
+            return {{"model", "other"}, {"max_completion_tokens", 1}, {"messages", nullptr},
+                    {"stream_options", nullptr}, {"route", "r"}};
+        }
+    };
+    Fixture fixture = BaseRequest();
+    fixture.request.max_tokens = 64;
+    const std::string text =
+        BuildRequestBody(fixture.request, /*stream=*/true, "max_completion_tokens", Clobbering());
+    for (const char* key : {R"("model":)", R"("max_completion_tokens":)", R"("messages":)",
+                            R"("stream_options":)"}) {
+        CAPTURE(key);
+        CHECK(text.find(key) == text.rfind(key));
+    }
+    const nlohmann::json body = nlohmann::json::parse(text);
+    CHECK(body["model"] != "other");
+    CHECK(body["max_completion_tokens"] == 64);
+    CHECK(body["route"] == "r");
+}
+
+TEST_CASE("BuildRequestBody: cache markers on the system block and the conversation tail",
           "[openai_request][cache]") {
-    // OpenRouter's Anthropic-style form: system as a marked part array (tools
-    // render before system, so one marker caches both) plus a breakpoint on the
-    // LAST wire message -- the growing tail. Everything before the tail stays a
+    // The Anthropic-style form: system as a marked part array (tools render
+    // before system, so one marker caches both) plus a breakpoint on the LAST
+    // wire message -- the growing tail. Everything before the tail stays a
     // plain string so the cached prefix is byte-stable.
     Fixture fixture({
         llm::Message{llm::Role::User, {llm::TextBlock{"first turn"}}},
@@ -425,12 +499,11 @@ TEST_CASE("BuildRequestBody: cache_control marks the system block and the conver
     });
     auto& request = fixture.request;
     request.system = "you are a bot";
-    request.parameters = {{"cache_control", true}};
 
-    const nlohmann::json messages = ParseBody(request)["messages"];
+    const nlohmann::json messages = ParseBody(request, MarkingDialect())["messages"];
 
     REQUIRE(messages.size() == 4);
-    CHECK(messages[0]["content"][0]["cache_control"]["type"] == "ephemeral");
+    CHECK(messages[0]["content"][0]["cache_control"] == nlohmann::json({{"type", "ephemeral"}}));
     CHECK(messages[0]["content"][0]["text"] == "you are a bot");
     CHECK(messages[1]["content"].is_string());
     CHECK(messages[2]["content"].is_string());
@@ -438,16 +511,15 @@ TEST_CASE("BuildRequestBody: cache_control marks the system block and the conver
     CHECK(messages[3]["content"][0]["text"] == "the tail");
 }
 
-TEST_CASE("BuildRequestBody: cache_control lands on the last EXPLODED wire message",
+TEST_CASE("BuildRequestBody: the tail marker lands on the last EXPLODED wire message",
           "[openai_request][cache]") {
     // One llm::Message of tool results becomes N wire messages; the breakpoint
     // goes on the final one, not the llm::Message boundary.
     llm::ToolResultBlock result1{"call_1", {llm::TextBlock{"result one"}}, false};
     llm::ToolResultBlock result2{"call_2", {llm::TextBlock{"result two"}}, false};
     Fixture fixture({llm::Message{llm::Role::User, {result1, result2}}});
-    fixture.request.parameters = {{"cache_control", true}};
 
-    const nlohmann::json messages = ParseBody(fixture.request)["messages"];
+    const nlohmann::json messages = ParseBody(fixture.request, MarkingDialect())["messages"];
 
     REQUIRE(messages.size() == 2);
     CHECK(messages[0]["content"].is_string());
@@ -456,7 +528,7 @@ TEST_CASE("BuildRequestBody: cache_control lands on the last EXPLODED wire messa
     CHECK(messages[1]["content"][0]["text"] == "result two");
 }
 
-TEST_CASE("BuildRequestBody: cache_control skips a content-less assistant tail",
+TEST_CASE("BuildRequestBody: the tail marker skips a content-less assistant tail",
           "[openai_request][cache]") {
     // An assistant tool_call message has no text part to hang the breakpoint
     // on -- content stays null and the system marker still covers the prefix.
@@ -467,9 +539,8 @@ TEST_CASE("BuildRequestBody: cache_control skips a content-less assistant tail",
     });
     auto& request = fixture.request;
     request.system = "sys";
-    request.parameters = {{"cache_control", true}};
 
-    const nlohmann::json messages = ParseBody(request)["messages"];
+    const nlohmann::json messages = ParseBody(request, MarkingDialect())["messages"];
 
     REQUIRE(messages.size() == 3);
     CHECK(messages[2]["content"].is_null());
@@ -477,109 +548,15 @@ TEST_CASE("BuildRequestBody: cache_control skips a content-less assistant tail",
     CHECK(messages[0]["content"][0]["cache_control"]["type"] == "ephemeral");
 }
 
-TEST_CASE("BuildRequestBody: cache_ttl sets the breakpoints' ttl, same key as provider-anthropic",
-          "[openai_request][cache]") {
+TEST_CASE("BuildRequestBody: a marker ttl rides every breakpoint", "[openai_request][cache]") {
     Fixture fixture = BaseRequest();
     auto& request = fixture.request;
     request.system = "sys";
-    request.parameters = {{"cache_control", true}, {"cache_ttl", "1h"}};
 
-    const nlohmann::json body = ParseBody(request);
+    const nlohmann::json body = ParseBody(request, MarkingDialect("1h"));
 
     CHECK(body["messages"][0]["content"][0]["cache_control"]["ttl"] == "1h");
     CHECK(body["messages"][1]["content"][0]["cache_control"]["ttl"] == "1h");
-
-    Fixture default_ttl_fixture = BaseRequest();
-    default_ttl_fixture.request.system = "sys";
-    default_ttl_fixture.request.parameters = {{"cache_control", true}};
-    const nlohmann::json no_ttl = ParseBody(default_ttl_fixture.request);
-    CHECK(no_ttl["messages"][0]["content"][0]["cache_control"] == nlohmann::json({{"type", "ephemeral"}}));
-}
-
-TEST_CASE("BuildRequestBody: session_id rides the body by default (OpenRouter sticky routing)",
-          "[openai_request][session]") {
-    Fixture fixture = BaseRequest();
-    fixture.request.session_id = "01ABCDEF";
-
-    const nlohmann::json body = ParseBody(fixture.request);
-
-    CHECK(body["session_id"] == "01ABCDEF");
-}
-
-TEST_CASE("BuildRequestBody: an empty session_id serializes nothing", "[openai_request][session]") {
-    // Default ChatRequest and direct provider users carry no id; the body
-    // must stay byte-identical to the historical form.
-    Fixture fixture = BaseRequest();
-    const nlohmann::json body = ParseBody(fixture.request);
-    CHECK_FALSE(body.contains("session_id"));
-}
-
-TEST_CASE("BuildRequestBody: session_id false in parameters opts out, boolean never leaks",
-          "[openai_request][session]") {
-    Fixture fixture = BaseRequest();
-    fixture.request.session_id = "01ABCDEF";
-    fixture.request.parameters = {{"session_id", false}};
-
-    const std::string text = BuildRequestBody(fixture.request, /*stream=*/false);
-    CHECK(text.find("session_id") == std::string::npos);
-
-    // Explicit true is the same as absent: dynamic value on, boolean consumed.
-    Fixture on = BaseRequest();
-    on.request.session_id = "01ABCDEF";
-    on.request.parameters = {{"session_id", true}};
-    const nlohmann::json body = ParseBody(on.request);
-    CHECK(body["session_id"] == "01ABCDEF");
-    const std::string on_text = BuildRequestBody(on.request, /*stream=*/false);
-    REQUIRE(on_text.find("\"session_id\"") != std::string::npos);
-    std::size_t occurrences = 0;
-    for (std::size_t pos = on_text.find("\"session_id\""); pos != std::string::npos;
-         pos = on_text.find("\"session_id\"", pos + 1)) {
-        ++occurrences;
-    }
-    CHECK(occurrences == 1);
-}
-
-TEST_CASE("BuildRequestBody: a string session_id passes through verbatim as a static key",
-          "[openai_request][session]") {
-    // The static form outranks (and suppresses) the dynamic per-session one:
-    // emitting both would put duplicate keys on the wire.
-    Fixture fixture = BaseRequest();
-    fixture.request.session_id = "01ABCDEF";
-    fixture.request.parameters = {{"session_id", "my-static-key"}};
-
-    const std::string text = BuildRequestBody(fixture.request, /*stream=*/false);
-
-    std::size_t occurrences = 0;
-    for (std::size_t pos = text.find("\"session_id\""); pos != std::string::npos;
-         pos = text.find("\"session_id\"", pos + 1)) {
-        ++occurrences;
-    }
-    CHECK(occurrences == 1);
-    CHECK(nlohmann::json::parse(text)["session_id"] == "my-static-key");
-}
-
-TEST_CASE("SessionIdRoutingValue: the parameters contract", "[openai_request][session]") {
-    llm::ChatRequest absent;
-    absent.session_id = "01ABCDEF";
-    CHECK(SessionIdRoutingValue(absent) == "01ABCDEF");
-
-    llm::ChatRequest empty;
-    CHECK(SessionIdRoutingValue(empty).empty());
-
-    llm::ChatRequest off;
-    off.session_id = "01ABCDEF";
-    off.parameters = {{"session_id", false}};
-    CHECK(SessionIdRoutingValue(off).empty());
-
-    llm::ChatRequest on;
-    on.session_id = "01ABCDEF";
-    on.parameters = {{"session_id", true}};
-    CHECK(SessionIdRoutingValue(on) == "01ABCDEF");
-
-    llm::ChatRequest stat;
-    stat.session_id = "01ABCDEF";
-    stat.parameters = {{"session_id", "my-static-key"}};
-    CHECK(SessionIdRoutingValue(stat).empty());
 }
 
 TEST_CASE("BuildRequestBody: a strict tool carries function.strict:true", "[openai_request]") {
@@ -609,21 +586,6 @@ TEST_CASE("BuildRequestBody: parallel sampling n > 1 is refused; n == 1 and odd 
     CHECK(ParseBody(fixture.request)["n"] == 1);
     fixture.request.parameters = {{"n", "3"}};  // not a number: the backend's to judge
     CHECK(ParseBody(fixture.request)["n"] == "3");
-}
-
-TEST_CASE("BuildRequestBody: a cache_ttl other than 5m/1h fails naming it, when caching is on",
-          "[openai_request][cache]") {
-    Fixture fixture = BaseRequest();
-    fixture.request.parameters = {{"cache_control", true}, {"cache_ttl", "1hr"}};
-    try {
-        BuildRequestBody(fixture.request, false);
-        FAIL("expected std::invalid_argument");
-    } catch (const std::invalid_argument& error) {
-        CHECK(std::string(error.what()).find("\"1hr\"") != std::string::npos);
-    }
-    // Caching off: the key is consumed and sent nowhere, so it cannot matter.
-    fixture.request.parameters = {{"cache_ttl", "1hr"}};
-    CHECK_NOTHROW(BuildRequestBody(fixture.request, false));
 }
 
 TEST_CASE("BuildRequestBody: a request with nothing to send fails naming why",

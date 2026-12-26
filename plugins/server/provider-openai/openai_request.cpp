@@ -17,15 +17,12 @@ namespace {
 // emitting duplicate JSON keys: the previous implementation built a nlohmann
 // object (last write wins); a string builder that merely appended both would
 // leave precedence to the receiving parser, which is not a guarantee.
-// "cache_control" / "cache_ttl" are consumed by the builder (see
-// CacheControlEnabled / CacheTtl) and must never leak onto the wire, same rule
-// as provider-anthropic's treatment of "cache_ttl"; a boolean "session_id" is
-// consumed the same way (see SessionIdRoutingValue) but a string passes through.
+// Keys a dialect consumes (Dialect::ConsumesParameter) or writes itself
+// (Dialect::ExtraBodyFields) are dropped by the same rule.
 const std::set<std::string_view>& StructuralKeys() {
     static const std::set<std::string_view> keys = {"model",    "messages",   "stream",
                                                     "tools",    "tool_choice", "max_tokens",
-                                                    "stream_options", "cache_control",
-                                                    "cache_ttl"};
+                                                    "stream_options"};
     return keys;
 }
 
@@ -52,38 +49,6 @@ void AppendStringValue(std::string& out, std::string_view value) {
     out += Dump(nlohmann::json(value));
 }
 
-// OpenRouter routes OpenAI-shaped requests to backends that cache the way
-// Anthropic does -- and Anthropic-model caching through OpenRouter is only
-// reachable by marking message content parts with `cache_control`. The flag is
-// OPT-IN per provider/model in providers.json ("parameters": {"cache_control":
-// true}) because plain OpenAI, llama.cpp and vLLM cache prompts automatically
-// (or reject unknown content-part fields outright); off, the builder's output
-// is byte-identical to what it has always produced.
-bool CacheControlEnabled(const nlohmann::json& parameters) {
-    return parameters.is_object() && parameters.contains("cache_control") &&
-           parameters.at("cache_control").is_boolean() &&
-           parameters.at("cache_control").get<bool>();
-}
-
-// Same key provider-anthropic consumes, for parity: "5m" (the default, key
-// omitted) or "1h". Only read when CacheControlEnabled is true -- off, the key
-// is consumed and sent nowhere, so its value cannot matter.
-std::string CacheTtl(const nlohmann::json& parameters) {
-    if (parameters.is_object() && parameters.contains("cache_ttl") &&
-        parameters.at("cache_ttl").is_string()) {
-        std::string ttl = parameters.at("cache_ttl").get<std::string>();
-        // Anthropic takes exactly these two; anything else reached the wire
-        // verbatim and failed there as an opaque 400, or was silently
-        // ignored by a proxy. Fail here with a name instead, as
-        // provider-anthropic does.
-        if (ttl != "5m" && ttl != "1h") {
-            throw std::invalid_argument("cache_ttl must be \"5m\" or \"1h\" (got \"" + ttl + "\")");
-        }
-        return ttl;
-    }
-    return "";
-}
-
 // One wire message under construction. Content is split out of the shell so
 // the tail-breakpoint decision (below) can upgrade a plain string content into
 // a marked content-part array WITHOUT string surgery on already-serialized
@@ -96,18 +61,6 @@ struct WireMessage {
 };
 
 }  // namespace
-
-std::string SessionIdRoutingValue(const llm::ChatRequest& request) {
-    if (request.session_id.empty()) return {};
-    if (!request.parameters.is_object()) return request.session_id;
-    const auto it = request.parameters.find("session_id");
-    if (it == request.parameters.end()) return request.session_id;
-    if (it->is_boolean()) return it->get<bool>() ? request.session_id : std::string{};
-    // A string (or any other JSON value) passes through the parameters loop
-    // verbatim below as a STATIC routing key -- emitting the dynamic one too
-    // would put duplicate keys on the wire.
-    return {};
-}
 
 // Whitespace-only text is treated as absent on the wire. The APIs trim it to
 // empty and then reject the request -- Anthropic's "text content blocks must
@@ -165,7 +118,7 @@ nlohmann::json ToOpenAiToolChoice(const llm::ToolChoiceSpec& choice) {
 }
 
 std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
-                             const std::string& max_tokens_field) {
+                             const std::string& max_tokens_field, const Dialect& dialect) {
     // The active output-cap key: empty/absent config means the historical
     // "max_tokens", which llama.cpp/vLLM and older OpenAI models accept.
     // "max_completion_tokens" is the spelling newer OpenAI models demand.
@@ -193,6 +146,10 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         }
     }
 
+    // What the dialect writes itself, after the cap: a `parameters` key of
+    // the same name is dropped below, so no key is ever sent twice.
+    const nlohmann::json extra_fields = dialect.ExtraBodyFields(request);
+
     out += '{';
     bool first_key = true;
 
@@ -206,11 +163,8 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         for (const auto& [key, value] : request.parameters.items()) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == cap_field) continue;
-            // A boolean "session_id" is consumed -- true keeps the dynamic
-            // per-session routing key, false opts out -- and must never leak
-            // onto the wire as a bare JSON true (see SessionIdRoutingValue).
-            // A string value passes through verbatim as a STATIC routing key.
-            if (key == "session_id" && value.is_boolean()) continue;
+            if (dialect.ConsumesParameter(key, value)) continue;
+            if (extra_fields.is_object() && extra_fields.contains(key)) continue;
             if (!first_key) out += ',';
             first_key = false;
             AppendStringValue(out, key);
@@ -233,15 +187,15 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     // SEVERAL wire messages (a user text flush plus one tool message per
     // result), so the flag is shared by every emission site, not per iteration.
     //
-    // THE LAST WIRE MESSAGE IS HELD, not written immediately: when cache_control
-    // is on, its content must become a marked part array (the conversation-tail
+    // THE LAST WIRE MESSAGE IS HELD, not written immediately: when the dialect
+    // marks the tail, its content must become a marked part array (the conversation-tail
     // breakpoint -- the OpenAI-shaped equivalent of provider-anthropic's
     // auto-placed top-level cache_control), and which message is last is only
     // known once the walk is over. Every earlier message flushes verbatim, so
     // the flag-off body and the flag-on prefix stay byte-stable -- the cached
     // prefix is never disturbed turn to turn.
-    const bool caching = CacheControlEnabled(request.parameters);
-    const std::string ttl = caching ? CacheTtl(request.parameters) : std::string();
+    const ext::provider_openai::CacheMarkers markers = dialect.CacheMarking(request);
+    const std::string& ttl = markers.ttl;
 
     const auto write_message = [&](const WireMessage& message, bool tail_breakpoint) {
         out += message.head;
@@ -276,7 +230,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     if (request.system) {
         WireMessage system;
         system.head = R"({"role":"system","content":)";
-        if (caching) {
+        if (markers.system) {
             // A part array, not a bare string, so it can carry a cache_control
             // breakpoint: tools render before system on the wire, so this one
             // marker caches both -- the same tools+system strategy as
@@ -377,7 +331,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     }
 
     // The held message is the last wire message: the tail breakpoint lands on
-    // it when caching is on (and on nothing when it is a pre-marked system
+    // it when the dialect marks the tail (and on nothing when it is a pre-marked system
     // message or a content-less assistant tool_call message).
     // Nothing to send (every message blank, no system prompt): "messages":
     // [] is rejected by every OpenAI-compatible server with a generic 400;
@@ -387,7 +341,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     }
     if (!first_message) out += ',';
     first_message = false;
-    write_message(held, caching);
+    write_message(held, markers.tail);
     out += ']';
 
     out += R"(,"stream":)";
@@ -409,15 +363,19 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         out += std::to_string(*request.max_tokens);
     }
 
-    // The sticky-routing key, default ON whenever the request carries one
-    // (agent loop, compaction summarizer included) -- see
-    // SessionIdRoutingValue. Byte-stable position: after the cap, before
-    // stream_options, so a session's serialized prefix -- which OpenRouter
-    // -side caching keys on -- does not shift turn to turn.
-    if (const std::string session_id = SessionIdRoutingValue(request); !session_id.empty()) {
-        out += ',';
-        AppendKey(out, "session_id");
-        AppendStringValue(out, session_id);
+    // The dialect's own fields. Byte-stable position: after the cap, before
+    // stream_options, so a session's serialized prefix -- which a platform's
+    // prompt cache may key on -- does not shift turn to turn.
+    if (extra_fields.is_object()) {
+        for (const auto& [key, value] : extra_fields.items()) {
+            // The request's own members win, as over `parameters`: a dialect
+            // is a plugin, and the body never carries a key twice.
+            if (StructuralKeys().count(key) != 0 || key == cap_field) continue;
+            out += ',';
+            AppendStringValue(out, key);
+            out += ':';
+            out += Dump(value);
+        }
     }
 
     if (stream) {

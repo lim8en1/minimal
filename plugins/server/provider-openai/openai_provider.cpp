@@ -44,9 +44,9 @@ llm::ChatResponse ClassifiedFinish(Step&& step) {
 // call -- threw again). The string escaping now replaces invalid UTF-8 rather
 // than throwing; any residual serializer failure is still classified here.
 std::string GuardedBuildRequestBody(const llm::ChatRequest& request, bool stream,
-                                    const std::string& max_tokens_field) {
+                                    const std::string& max_tokens_field, const Dialect& dialect) {
     try {
-        return BuildRequestBody(request, stream, max_tokens_field);
+        return BuildRequestBody(request, stream, max_tokens_field, dialect);
     } catch (const std::exception& error) {
         throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                             "failed to build request body: " + std::string(error.what()));
@@ -64,7 +64,7 @@ net::HttpRequest OpenAiProvider::BuildHttpRequest(std::string body, bool streami
     if (const auto key = llm::RequestApiKey(config_)) {
         request.headers.push_back({"Authorization", "Bearer " + *key});
     }
-    for (const auto& [name, value] : EntryHeaders(config_)) {
+    for (const auto& [name, value] : EntryHeaders(config_, *dialect_)) {
         request.headers.push_back({name, value});
     }
     request.body = std::move(body);
@@ -82,7 +82,8 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
     // parameters object and the system string per call -- and, worse, per
     // RETRY ATTEMPT, since the loop calls this method once per attempt.
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, MaxTokensField(config_)), /*streaming=*/false);
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, MaxTokensField(config_), *dialect_),
+                         /*streaming=*/false);
     http_request.should_abort = request.should_abort;
 
     net::HttpResponse http_response;
@@ -102,14 +103,14 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
     }
 
     if (!common::IsSuccessStatus(http_response.status)) {
-        throw ClassifyHttpFailure(http_response.status, http_response.body, http_response.headers);
+        throw ClassifyHttpFailure(http_response.status, http_response.body, http_response.headers, *dialect_);
     }
 
     try {
         if (!llm::JsonDepthWithinLimit(http_response.body)) {
             throw OpenAiParseError("response exceeds the JSON nesting limit");
         }
-        return ParseNonStreamingResponse(nlohmann::json::parse(http_response.body));
+        return ParseNonStreamingResponse(nlohmann::json::parse(http_response.body), *dialect_);
     } catch (const OpenAiParseError& error) {
         RethrowParseErrorAsLlmError(error);
     } catch (const nlohmann::json::exception& error) {
@@ -120,10 +121,11 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
 
 llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request, const llm::StreamEventSink& sink) {
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, MaxTokensField(config_)), /*streaming=*/true);
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, MaxTokensField(config_), *dialect_),
+                         /*streaming=*/true);
     http_request.should_abort = request.should_abort;
 
-    OpenAiStreamReassembler reassembler;
+    OpenAiStreamReassembler reassembler(*dialect_);
     net::SseParser sse_parser;
     int response_status = 0;
     std::vector<net::HttpHeader> response_headers;
@@ -185,7 +187,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
                 // the thrown LlmError rides pending_error out of libcurl's
                 // stack and is rethrown unchanged below.
                 if (frame.event == "error") {
-                    throw ClassifyErrorEventData(frame.data);
+                    throw ClassifyErrorEventData(frame.data, *dialect_);
                 }
                 // Keepalives and other non-data frames: `event: ping` with no
                 // data, or a bare empty `data:` line. json::parse("") throws,
@@ -244,7 +246,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         // surfaces as HttpError(Cancelled) because the sink contract has only
         // one false shape.
         if (error_body_capped && response_status != 0) {
-            throw ClassifyHttpFailure(response_status, error_body, response_headers);
+            throw ClassifyHttpFailure(response_status, error_body, response_headers, *dialect_);
         }
         if (cancelled_by_sink || error.kind() == net::HttpErrorKind::Cancelled) {
             return ClassifiedFinish([&] {
@@ -278,7 +280,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         // classification that matters (a 401 behind a stalling proxy must not
         // become a retryable Transport and hammer the backend with retries).
         if (is_error_status && response_status != 0) {
-            throw ClassifyHttpFailure(response_status, error_body, response_headers);
+            throw ClassifyHttpFailure(response_status, error_body, response_headers, *dialect_);
         }
         throw ClassifyTransportFailure(error);
     }
@@ -286,7 +288,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
     rethrow_pending_if_any();
 
     if (is_error_status) {
-        throw ClassifyHttpFailure(response_status, error_body, response_headers);
+        throw ClassifyHttpFailure(response_status, error_body, response_headers, *dialect_);
     }
 
     // A stream that ended CLEANLY but without a completion -- no finish_reason,
