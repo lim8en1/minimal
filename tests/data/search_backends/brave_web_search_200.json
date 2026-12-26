@@ -1,0 +1,28 @@
+{
+  "type": "search",
+  "query": {"original": "hybrid search", "more_results_available": true},
+  "mixed": {"type": "mixed", "main": [{"type": "web", "index": 0, "all": false}]},
+  "web": {
+    "type": "search",
+    "family_friendly": true,
+    "results": [
+      {
+        "type": "search_result",
+        "title": "A guide to <strong>hybrid search</strong>",
+        "url": "https://example.com/hybrid-search",
+        "is_source_local": false,
+        "is_source_both": false,
+        "description": "<strong>Hybrid search</strong> combines keyword-based retrieval with vector search.",
+        "language": "en",
+        "family_friendly": true,
+        "extra_snippets": ["Results can be merged with reciprocal rank fusion."]
+      },
+      {
+        "type": "search_result",
+        "title": "Reciprocal rank fusion",
+        "url": "https://example.org/rrf",
+        "description": null
+      }
+    ]
+  }
+}
