@@ -262,6 +262,9 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_options.cpp"
     # The glue too: a cancel's outcome and in-band failures, over loopback.
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_provider.cpp"
+    # Its dialect plugins' logic, the same way (each plugin.cpp stays out).
+    "${CMAKE_SOURCE_DIR}/plugins/server/openai-openrouter/openrouter_dialect.cpp"
+    openai_openrouter_test.cpp
     # Same pattern for provider-anthropic.
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_request.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_response.cpp"

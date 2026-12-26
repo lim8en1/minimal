@@ -32,6 +32,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/startup/config_migration.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_executor.hpp"
@@ -52,6 +53,7 @@
 #include "bash_tool.hpp"
 #include "fakes.hpp"
 #include "host_permission_model.hpp"
+#include "openai-openrouter/openrouter_dialect.hpp"
 #include "openai_options.hpp"
 #include "skills_model.hpp"
 #include "temp_dir.hpp"
@@ -591,9 +593,13 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
     CHECK_FALSE(providers.at("claude").contains("max_tokens_field"));
     CHECK_FALSE(providers.at("claude").contains("options"));
 
-    // What it wrote is what provider-openai accepts.
+    // What it wrote is what provider-openai and its dialect accept.
+    openai_openrouter::OpenRouterDialect openrouter;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.openrouter", &openrouter);
+    services.Seal();
     config::ProviderConfigExtensions extensions;
-    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(nullptr));
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(&services));
     CHECK_NOTHROW(config::ParseProvidersConfig(nlohmann::json::parse(migrated.dump()), {},
                                                &extensions));
 
@@ -628,6 +634,133 @@ TEST_CASE("providers.json keys that cannot move exactly leave the file unchanged
         const auto report = startup::MigrateConfig(config.path(), models, false);
         CHECK(AnyContains(report.errors, "provider 'p'"));
         CHECK(AnyContains(report.errors, "providers.json left unchanged"));
+        CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
+    }
+}
+
+TEST_CASE("providers.json notes of a migration that failed are not reported",
+          "[config_migration][providers]") {
+    // The file is left as it was, so a note describing a change to it would
+    // describe nothing.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "providers.json", R"({"providers": {
+      "claude": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                 "max_tokens_field": "max_tokens"},
+      "p": {"backend": "openai", "url": "u", "max_tokens_field": 5}}})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(AnyContains(report.errors, "providers.json left unchanged"));
+    CHECK_FALSE(AnyContains(report.notes, "provider 'claude'"));
+}
+
+TEST_CASE("providers.json: only openrouter.ai and its subdomains are OpenRouter's",
+          "[config_migration][providers]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const auto& [url, openrouter] : std::vector<std::pair<std::string, bool>>{
+             {"https://api.openrouter.ai/v1", true},
+             {"https://user@OPENROUTER.AI:443/api/v1", true},
+             {"https://openrouter.ai.example.com/v1", false},
+             {"https://notopenrouter.ai/v1", false},
+             {"https://example.com/openrouter.ai/v1", false}}) {
+        CAPTURE(url);
+        testing::TempDir config;
+        WriteFile(config.path() / "providers.json",
+                  nlohmann::json{{"providers", {{"p", {{"backend", "openai"}, {"url", url}}}}}}.dump());
+        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        const auto migrated =
+            nlohmann::json::parse(common::ReadFile(config.path() / "providers.json").contents);
+        CHECK(migrated.at("providers").at("p").contains("dialect") == openrouter);
+    }
+}
+
+TEST_CASE("a lone tools-web.json backup is not a permission migration having run",
+          "[config_migration]") {
+    // The search migration backs tools-web.json up on a config the
+    // permission migration never touched; taken for that migration's trace,
+    // it would gate memory's tools as on a migrated config.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "plugins.d" / "tools-web.json.pre-migrate", "{}");
+    WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+}
+
+TEST_CASE("providers.json: what the openai backend did for every entry stays where it is needed",
+          "[config_migration][providers]") {
+    testing::TempDir config;
+    const auto path = config.path() / "providers.json";
+    WriteFile(path, R"({
+      "providers": {
+        "router": {"backend": "openai", "url": "https://OpenRouter.ai/api/v1",
+                   "parameters": {"cache_control": true, "session_id": false},
+                   "models": {"glm": {}}},
+        "local": {"backend": "openai", "url": "http://localhost:8000/v1",
+                  "parameters": {"session_id": false, "cache_ttl": "1h", "temperature": 0.2},
+                  "models": {"m": {"parameters": {"session_id": "static-key",
+                                                  "cache_control": false}}}},
+        "picked": {"backend": "openai", "url": "https://openrouter.ai/api/v1",
+                   "dialect": "litellm", "parameters": {"session_id": true}},
+        "claude": {"backend": "anthropic", "url": "https://openrouter.ai/api",
+                   "parameters": {"session_id": false}, "models": {"c": {}}}
+      }
+    })");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(AnyContains(report.notes, "provider 'router': \"dialect\": \"openrouter\" was added"));
+    CHECK(AnyContains(report.notes, "provider 'local': parameters.session_id was dropped"));
+    CHECK(AnyContains(report.notes, "provider 'local': parameters.cache_ttl was dropped"));
+    CHECK(AnyContains(report.notes,
+                      "provider 'local': models.m.parameters.cache_control was dropped"));
+
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    const auto& providers = migrated.at("providers");
+    // OpenRouter's url: the dialect, right after it; its parameters are its own.
+    CHECK(providers.at("router").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai",
+              "url": "https://OpenRouter.ai/api/v1", "dialect": "openrouter",
+              "parameters": {"cache_control": true, "session_id": false},
+              "models": {"glm": {}}})").dump());
+    // Elsewhere they would be body fields now; a string session_id always was.
+    CHECK(providers.at("local").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai",
+              "url": "http://localhost:8000/v1", "parameters": {"temperature": 0.2},
+              "models": {"m": {"parameters": {"session_id": "static-key"}}}})").dump());
+    // A dialect chosen is the operator's: not replaced by the url's.
+    CHECK(providers.at("picked").at("dialect") == "litellm");
+    CHECK_FALSE(providers.at("picked").at("parameters").contains("session_id"));
+    // Another backend's parameters are its own business.
+    CHECK(providers.at("claude").at("parameters").at("session_id") == false);
+
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("providers.json: cache markers only the openrouter dialect sends are not dropped silently",
+          "[config_migration][providers]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* entry : {
+             R"({"backend": "openai", "url": "http://proxy/v1", "parameters": {"cache_control": true}})",
+             R"({"backend": "openai", "url": "http://proxy/v1", "dialect": "litellm",
+                 "models": {"m": {"parameters": {"cache_control": true}}}})",
+         }) {
+        CAPTURE(entry);
+        testing::TempDir config;
+        const std::string text = std::string(R"({"providers": {"p": )") + entry + "}}";
+        WriteFile(config.path() / "providers.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "cache_control asks for cache markers only the openrouter "
+                                         "dialect sends"));
         CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
     }
 }

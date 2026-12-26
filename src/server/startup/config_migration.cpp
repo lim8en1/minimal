@@ -1,6 +1,7 @@
 #include "minimal/startup/config_migration.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <map>
@@ -701,6 +702,89 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
 
 // --- providers.json --------------------------------------------------------------
 
+// Whether `url` names OpenRouter's host (openrouter.ai or a subdomain).
+bool IsOpenRouterUrl(const std::string& url) {
+    std::string_view rest = url;
+    if (const auto scheme = rest.find("://"); scheme != std::string_view::npos) {
+        rest.remove_prefix(scheme + 3);
+    }
+    rest = rest.substr(0, rest.find_first_of("/:?#"));
+    if (const auto at = rest.rfind('@'); at != std::string_view::npos) rest.remove_prefix(at + 1);
+    std::string host(rest);
+    for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return host == "openrouter.ai" || host.ends_with(".openrouter.ai");
+}
+
+// What the openai backend did for every entry before its platform code moved
+// into dialect plugins, kept where the entry needs it:
+//   - an entry on openrouter.ai with no dialect gets "dialect": "openrouter",
+//     which sends the session id, reads OpenRouter's reasoning, errors and
+//     catalog, and consumes the cache keys -- placed after "url";
+//   - on any other openai entry, the parameters only that dialect consumes
+//     would now reach the wire as body fields: a boolean session_id and an
+//     inert cache_control/cache_ttl are dropped with a note, and
+//     cache_control: true, which asked for markers only that dialect sends,
+//     cannot be carried over (throws).
+// Entry- and model-level `parameters` alike. Returns whether it changed the
+// entry.
+bool MigrateOpenAiPlatformDefaults(Json& entry, const std::string& where,
+                                   std::vector<std::string>& notes) {
+    if (!entry.is_object() || entry.value("backend", Json()) != "openai") return false;
+    bool changed = false;
+    std::string dialect;
+    if (const auto it = entry.find("dialect"); it != entry.end() && it->is_string()) {
+        dialect = it->get<std::string>();
+    }
+    const auto url = entry.find("url");
+    if (dialect.empty() && !entry.contains("dialect") && url != entry.end() && url->is_string() &&
+        IsOpenRouterUrl(url->get<std::string>())) {
+        Json rewritten = Json::object();
+        for (const auto& [key, value] : entry.items()) {
+            rewritten[key] = value;
+            if (key == "url") rewritten["dialect"] = "openrouter";
+        }
+        entry = std::move(rewritten);
+        dialect = "openrouter";
+        changed = true;
+        notes.push_back(where + ": \"dialect\": \"openrouter\" was added -- its url is "
+                        "OpenRouter's, whose session routing, reasoning field and error detail "
+                        "are that dialect's now");
+    }
+    if (dialect == "openrouter") return changed;
+
+    const auto migrate_parameters = [&](Json& parameters, const std::string& at) {
+        if (!parameters.is_object()) return;
+        const auto cache = parameters.find("cache_control");
+        if (cache != parameters.end() && cache->is_boolean() && cache->get<bool>()) {
+            throw std::runtime_error(where + ": " + at + ".cache_control asks for cache markers "
+                                     "only the openrouter dialect sends; set \"dialect\": "
+                                     "\"openrouter\" or remove it");
+        }
+        for (const char* key : {"session_id", "cache_control", "cache_ttl"}) {
+            const auto it = parameters.find(key);
+            if (it == parameters.end()) continue;
+            // A string session_id was a body field all along, and still is.
+            if (std::string_view(key) == "session_id" && !it->is_boolean()) continue;
+            parameters.erase(it);
+            changed = true;
+            notes.push_back(where + ": " + at + "." + key + " was dropped -- only the openrouter "
+                            "dialect reads it, and to this entry it would be a body field");
+        }
+    };
+    if (const auto it = entry.find("parameters"); it != entry.end()) {
+        migrate_parameters(*it, "parameters");
+    }
+    if (const auto models = entry.find("models"); models != entry.end() && models->is_object()) {
+        for (auto& [model, body] : models->items()) {
+            if (!body.is_object()) continue;
+            if (const auto it = body.find("parameters"); it != body.end()) {
+                migrate_parameters(*it, "models." + model + ".parameters");
+            }
+        }
+    }
+    return changed;
+}
+
 // The platform keys core used to read on a provider entry, now the openai
 // backend's "dialect" and "options" (provider-openai validates both):
 //   openrouter_app_id: X    -> "dialect": "openrouter", options.app_id: X
@@ -710,8 +794,8 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
 // keeps its order. An entry of another backend has no dialect to move them
 // to: they are dropped, with a note. Throws naming the entry when they
 // cannot be carried over exactly (two dialects, a clash with what is there).
-// nullopt when there is nothing to rewrite, which is what makes a re-run a
-// no-op.
+// Then MigrateOpenAiPlatformDefaults, on every entry. nullopt when there is
+// nothing to rewrite, which is what makes a re-run a no-op.
 std::optional<std::string> MigrateProvidersJson(const Json& original,
                                                 std::vector<std::string>& notes) {
     constexpr std::string_view kAppKey = "openrouter_app_id";
@@ -727,10 +811,13 @@ std::optional<std::string> MigrateProvidersJson(const Json& original,
     bool changed = false;
     for (auto& [name, entry] : providers->items()) {
         if (!entry.is_object()) continue;
+        const std::string where = "providers.json: provider '" + name + "'";
         bool has_old = false;
         for (const auto& [key, value] : entry.items()) has_old = has_old || is_old(key);
-        if (!has_old) continue;
-        const std::string where = "providers.json: provider '" + name + "'";
+        if (!has_old) {
+            changed = MigrateOpenAiPlatformDefaults(entry, where, notes) || changed;
+            continue;
+        }
         const auto fail = [&](const std::string& message) -> void {
             throw std::runtime_error(where + ": " + message);
         };
@@ -800,6 +887,7 @@ std::optional<std::string> MigrateProvidersJson(const Json& original,
             if (!options.empty()) rewritten["options"] = options;
         }
         entry = std::move(rewritten);
+        MigrateOpenAiPlatformDefaults(entry, where, notes);
         changed = true;
     }
     if (!changed) return std::nullopt;

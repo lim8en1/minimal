@@ -444,6 +444,16 @@ from its dialect, so add the one that matches the server:
            "dialect": "llamacpp", "discover": true }
 ```
 
+The `openai` backend also used to do a few OpenRouter things for every entry;
+they are the `openrouter` dialect's now, and the same run keeps them where
+they were needed:
+
+| Was | Becomes |
+|---|---|
+| an entry whose `url` is on `openrouter.ai`, without a `dialect` | `"dialect": "openrouter"`, placed after `url` |
+| on any other `openai` entry, a boolean `parameters.session_id`, or an inert `cache_control: false` / `cache_ttl` (entry or model level) | dropped with a note: they would now be sent as body fields. A string `session_id` was always a body field and stays |
+| on any other `openai` entry, `parameters.cache_control: true` | reported, file unchanged: only the `openrouter` dialect sends cache markers, so set it or remove the key |
+
 ### Per model (`models.<name>`)
 
 | Field | Required | Notes |
