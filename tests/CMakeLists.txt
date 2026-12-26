@@ -376,6 +376,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng/searxng_backend.cpp"
     search_searxng_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave/brave_backend.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-brave/brave_importer.cpp"
+    brave_importer_test.cpp
     search_brave_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/search-ateve/ateve_backend.cpp"
     search_ateve_test.cpp

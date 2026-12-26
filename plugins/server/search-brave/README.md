@@ -7,6 +7,39 @@ A `web_search` backend for [tools-web](../tools-web/README.md): the
 
 - **The search backend `brave`** (the service `tools-web.search.brave`).
   Inert until `plugins.d/tools-web.json` selects it.
+- **The secret import format `brave`** (the service
+  `core.secret_import.brave`): `/secret import` reads the key file the
+  Brave Search API dashboard downloads.
+
+## Importing a key
+
+The dashboard's key download is a JSON file holding the key (`key`), the
+header it is sent in (`header`: `X-Subscription-Token`), the API's address
+(`base_url`) and its expiry (`expires_at`). Import it, and run the commands
+it prints:
+
+```
+/secret import ~/Downloads/brave-api-key-XXXX.json
+imported /home/me/Downloads/brave-api-key-XXXX.json as brave: stored secret 'brave' -- reference it as secret:brave
+bound to hosts: api.search.brave.com
+To search with it, select the brave backend in tools-web:
+  minimal plugin set tools-web search.backend brave
+  minimal plugin set tools-web search.api_url https://api.search.brave.com/res/v1/web/search
+  minimal plugin set tools-web search.api_key secret:brave
+Then delete the downloaded key file: the key is stored now, and the file holds it in plain text.
+```
+
+- The file is detected by a non-empty `key`, `header` equal to
+  `X-Subscription-Token`, and a `base_url` on `api.search.brave.com`.
+  `/secret import --type brave <file>` reads a file without the check,
+  but still needs `key`, a plain `https://` `base_url` on
+  `api.search.brave.com` itself (no other host or port: the key is bound to
+  it and the next steps point web_search at it), and, when `header` is
+  present, `X-Subscription-Token`.
+- The key is stored as `secret:brave`, bound to `api.search.brave.com`, and
+  replaces an existing `brave` secret. It is never shown.
+- A key whose `expires_at` has passed is refused. An `expires_at` that is
+  not an ISO 8601 date is imported with a note.
 
 ## Configuration
 
@@ -21,6 +54,8 @@ takes no options):
 ```
 /secret set brave BSA... --host api.search.brave.com
 ```
+
+(or `/secret import` the dashboard's key file, above.)
 
 The key is required: without one each search fails before anything is sent,
 and the config check says so on `search.api_key`. Extra query parameters the

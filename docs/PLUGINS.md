@@ -22,7 +22,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `before_command`; per-session cwd/env retention |
 | `tools-web` | Tools `web_fetch`, `web_search` (a search API spoken through a backend plugin, `search.backend`; the contract is `include/minimal/ext/tools-web/search_backend.hpp`); a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
 | `search-searxng` | The `web_search` backend `searxng` for tools-web (`"search": {"backend": "searxng"}`): a SearXNG instance's JSON API, or any API of its shape; `options.auth` bearer or basic. Inert unless selected |
-| `search-brave` | The `web_search` backend `brave` for tools-web: the Brave Search API's web search (`X-Subscription-Token`, `count` at most 20); billing (402, a spent monthly quota), rate and key errors told apart by status and `error.code`, with the reset time from `X-RateLimit-Reset`. Inert unless selected |
+| `search-brave` | The `web_search` backend `brave` for tools-web: the Brave Search API's web search (`X-Subscription-Token`, `count` at most 20); billing (402, a spent monthly quota), rate and key errors told apart by status and `error.code`, with the reset time from `X-RateLimit-Reset`. Inert unless selected. Also the `/secret import` format `brave`: the dashboard's key file, stored as `secret:brave` bound to the API host |
 | `search-ateve` | The `web_search` backend `ateve` for tools-web: the Ateve Search API (a POST with `{query, max_results}`, Bearer key); every documented error status classified, the message naming the status, `error.code` and `X-Request-Id` (and `Retry-After`, `X-Ateve-Limit-Scope` on a 429), never the body. Inert unless selected |
 | `mcp` | The MCP client: `mcps.json` servers as tool source `mcp` (`mcp__<server>__<tool>` tools), their per-server permission model, `/mcp`, the `mcp.endpoint` the `mcp-view` picker reads, and `channels.json` channels as external signal channels. Limits in its `config` (`connect_timeout_ms`, `request_timeout_ms`, `max_list_pages`, `restart_cooldown_ms`). Disabled, nothing MCP remains |
 | `provider-openai` | Provider kind `openai` (the plain chat-completions protocol) + model catalog for it, and its `@effort` variant params (a ladder the model's dialect reads, advertised rungs sent verbatim). Reads reasoning as `reasoning_content` or `reasoning`, and sends it back to the model that wrote it as `reasoning_content` (`options.reasoning_replay`). A platform's differences are a **dialect** plugin selected by an entry's `dialect` (the `openai-*` rows); it exports the contract, `minimal/ext/provider-openai/dialect.hpp`. Validates an openai entry's `dialect` and `options` when providers.json is parsed |
@@ -623,10 +623,13 @@ void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& service
 }
 ```
 
-`/secret` stores what `Import` returns under `/secret set`'s rules: the name
-must be valid, the value non-empty, each host a `host` or `host:port`, and an
-existing secret of that name is replaced. Two plugins claiming one type is a
-fatal service-name collision at startup.
+`/secret` stores what `Import` returns under `/secret set`'s rules, and
+stores nothing when one fails: the name non-empty, with no `:` or
+whitespace; the value non-empty; each host a `host` or `host:port`, with no
+`/`, `@`, `?`, `#`, whitespace or control character; and no `next_steps`
+line quoting the value. An existing secret of that name is replaced. Two plugins claiming one type is a
+fatal service-name collision at startup. `search-brave` is the reference
+(`brave_importer.cpp`).
 
 ### Permissions
 
