@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <variant>
@@ -14,7 +15,10 @@
 #include "brave_backend.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/tools/tool_registry.hpp"
 #include "search_tool.hpp"
 
 using namespace minimal;
@@ -200,4 +204,116 @@ TEST_CASE("brave: a 429 says when its window resets, from X-RateLimit-Reset", "[
         CHECK(rate("RATE_LIMITED", bad).message == "HTTP 429 RATE_LIMITED");
     }
     CHECK(rate("RATE_LIMITED", std::string(200, '1').c_str()).message == "HTTP 429 RATE_LIMITED");
+}
+
+namespace {
+
+// The loaded search-brave.so's backend, re-Provided under another name so the
+// one response's headers can be kept: every call goes to the real backend.
+class RecordingBackend final : public SearchBackend {
+public:
+    explicit RecordingBackend(const SearchBackend* real) : real_(real) {}
+    void ValidateOptions(config::Reader& options) const override { real_->ValidateOptions(options); }
+    SearchRequest BuildRequest(const SearchQuery& query,
+                               const SearchEndpoint& endpoint) const override {
+        return real_->BuildRequest(query, endpoint);
+    }
+    SearchOutcome ParseResponse(int status, const std::vector<net::HttpHeader>& headers,
+                                std::string_view body) const override {
+        headers_ = headers;
+        return real_->ParseResponse(status, headers, body);
+    }
+    const std::vector<net::HttpHeader>& headers() const { return headers_; }
+
+private:
+    const SearchBackend* real_;
+    mutable std::vector<net::HttpHeader> headers_;
+};
+
+}  // namespace
+
+// ONE request against the real API, through the built tools-web.so and
+// search-brave.so: no retry, nothing that probes the rate limit or the quota
+// (a key's quota is the operator's money). The key is read from the
+// environment by reference (env:BRAVE_API_KEY) and never appears in a check,
+// a message or the output.
+TEST_CASE("live Brave web search answers one query through the built plugins",
+          "[search_brave][live]") {
+    // Unset or empty alike: an exported empty key is no key, and the case
+    // would fail resolving it instead of skipping.
+    if (const char* key = std::getenv("BRAVE_API_KEY"); key == nullptr || *key == '\0') {
+        SKIP("set BRAVE_API_KEY -- no live Brave Search API to talk to");
+    }
+    tools::ToolRegistry tools;
+    llm::ProviderFactoryRegistry providers;
+    plugins::ServiceRegistry services;
+    plugins::PluginLoader loader{
+        plugins::HostRegistries{.tools = &tools, .providers = &providers, .services = &services}};
+    const auto candidate = [](const char* name, nlohmann::json config) {
+        common::PluginFileCandidate out;
+        out.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / name /
+                   (std::string(name) + ".so");
+        out.provenance = common::PluginProvenance::Bundled;
+        out.enabled = true;
+        out.config = std::move(config);
+        return out;
+    };
+    const auto records = loader.LoadAll(
+        {candidate("tools-web", {{"search", {{"api_url", kUrl},
+                                             {"backend", "brave-recorded"},
+                                             {"api_key", "env:BRAVE_API_KEY"}}}}),
+         candidate("search-brave", nlohmann::json::object())});
+    REQUIRE(records.size() == 2);
+    for (const auto& record : records) {
+        INFO(record.error);
+        REQUIRE(record.error.empty());
+    }
+    const auto* real = static_cast<const SearchBackend*>(services.Find("tools-web.search.brave"));
+    REQUIRE(real != nullptr);
+    RecordingBackend recording(real);
+    services.Provide("tools-web.search.brave-recorded", &recording);
+    services.Seal();
+
+    const auto tool = tools.Find("web_search");
+    REQUIRE(tool != nullptr);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    const auto result = tool->execute({{"query", "minimal agent harness"}, {"max_results", 3}}, ctx);
+    INFO(result.content_text);
+    REQUIRE_FALSE(result.is_error);
+
+    // 1-3 numbered rows ("N. title\nurl[\nsnippet]\n\n"), each with a URL.
+    int rows = 0;
+    std::size_t at = 0;
+    while (true) {
+        const std::string number = std::to_string(rows + 1) + ". ";
+        if (result.content_text.compare(at, number.size(), number) != 0) break;
+        const auto title_end = result.content_text.find('\n', at);
+        REQUIRE(title_end != std::string::npos);
+        const auto url_end = result.content_text.find('\n', title_end + 1);
+        const std::string url = result.content_text.substr(title_end + 1, url_end - title_end - 1);
+        CHECK((url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0));
+        ++rows;
+        const auto next = result.content_text.find("\n\n", title_end);
+        if (next == std::string::npos) break;
+        at = next + 2;
+    }
+    CHECK(rows >= 1);
+    CHECK(rows <= 3);
+
+    // The same response's X-RateLimit-Reset, read the way a 429 would read
+    // it -- offline, without a second request.
+    const auto reset = net::FindHeaderCI(recording.headers(), "X-RateLimit-Reset");
+    REQUIRE(reset.has_value());
+    INFO("X-RateLimit-Reset: " << *reset);
+    const auto limited = real->ParseResponse(
+        429, {{"X-RateLimit-Reset", *reset}}, BraveError(429, "RATE_LIMITED", "x"));
+    REQUIRE(std::holds_alternative<SearchError>(limited));
+    CHECK_THAT(std::get<SearchError>(limited).message,
+               ContainsSubstring("per-second limit resets in "));
+    const auto quota = real->ParseResponse(
+        429, {{"X-RateLimit-Reset", *reset}}, BraveError(429, "QUOTA_LIMITED", "x"));
+    REQUIRE(std::holds_alternative<SearchError>(quota));
+    // A plan without a monthly quota still sends the second value.
+    CHECK_THAT(std::get<SearchError>(quota).message,
+               ContainsSubstring("monthly quota resets in "));
 }
