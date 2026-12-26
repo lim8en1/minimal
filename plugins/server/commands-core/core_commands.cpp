@@ -20,8 +20,13 @@
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/config/secret_importer.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/env.hpp"
+#include "minimal/llm/json_depth.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "policy.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_spec.hpp"
 
@@ -656,12 +661,17 @@ private:
     }
 };
 
-// /secret set <name> <value> [--host H]... | list | delete <name> -- the
-// operator's named secrets in <data dir>/secrets.json (config/secrets.hpp),
-// referenced from any key field as "secret:<name>". Core never writes config;
-// a command plugin writing the SECRETS file outside the seeded config dir is
-// the sanctioned shape. The resolver reads the file per use, so a change
-// reaches the next request with no restart.
+// /secret set <name> <value> [--host H]... | import [--type F] <path> | list |
+// delete <name> -- the operator's named secrets in <data dir>/secrets.json
+// (config/secrets.hpp), referenced from any key field as "secret:<name>". Core
+// never writes config; a command plugin writing the SECRETS file outside the
+// seeded config dir is the sanctioned shape. The resolver reads the file per
+// use, so a change reaches the next request with no restart.
+//
+// `import` reads a credential file a service handed out and stores what the
+// importer for its format returns (config/secret_importer.hpp). The formats are
+// plugins' SecretImporters, Provided as core.secret_import.<type> and found
+// per invocation, so an importer from a plugin loaded after this one counts.
 //
 // Sessionless AND ReadOnly: storing a key is exactly what a user does BEFORE
 // any session exists, and ReadOnly here means what the dispatcher means by it
@@ -672,29 +682,33 @@ private:
 // command with the session-required wording.
 class SecretCommand : public Sessionless<HarnessCommand> {
 public:
+    // `services` (nullable: a test, a host without the seam) is where the
+    // importers are Provided; read at use time, after plugin load.
+    explicit SecretCommand(const plugins::ServiceRegistry* services) : services_(services) {}
+
     std::string_view Name() const override { return "secret"; }
     std::string_view Summary() const override {
-        return "Store, list or delete a named secret (referenced as secret:<name>)";
+        return "Store, import, list or delete a named secret (referenced as secret:<name>)";
     }
     std::string_view Usage() const override {
-        return "/secret set <name> <value> [--host <host[:port]>]... | list | delete <name>";
+        return "/secret set <name> <value> [--host <host[:port]>]... | import [--type <format>] "
+               "<path> | list | delete <name>";
     }
     bool ReadOnly() const override { return true; }
     bool SensitiveArgs() const override { return true; }
 
-    CommandResult Execute(CommandContext&, const CommandArgs& args) override {
+    CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
         const auto& words = args.positional;
         const std::string verb = words.empty() ? "" : words[0];
         if (verb == "list" && words.size() == 1) return List();
+        if (verb == "import") return Import(context, args);
         if (verb == "set" && words.size() >= 3) {
             std::vector<std::string> hosts;
             for (std::size_t i = 3; i < words.size(); i += 2) {
                 if (words[i] != "--host" || i + 1 >= words.size() || words[i + 1].empty()) {
                     return CommandResult::Error("usage: " + std::string(Usage()));
                 }
-                // host or host:port only: a URL here would never match a
-                // destination, and every use of the secret would be refused.
-                if (words[i + 1].find_first_of("/@?#") != std::string::npos) {
+                if (!ValidHost(words[i + 1])) {
                     return CommandResult::Error("--host takes host or host:port, not a URL: '" +
                                                 words[i + 1] + "'");
                 }
@@ -704,10 +718,7 @@ public:
                 return CommandResult::Error(
                     "invalid secret name or value (a name is non-empty, without ':' or spaces)");
             }
-            return Update(words[1], [&](nlohmann::json& doc) {
-                nlohmann::json entry{{"value", words[2]}};
-                if (!hosts.empty()) entry["hosts"] = hosts;
-                doc[words[1]] = std::move(entry);
+            return Store(words[1], words[2], hosts, [&](bool) {
                 return std::string("stored secret '") + words[1] + "'" +
                        (hosts.empty() ? "" : " (bound to its hosts)") +
                        " -- reference it as secret:" + words[1];
@@ -729,9 +740,253 @@ public:
     }
 
 private:
+    struct NamedImporter {
+        std::string type;  // the service name's suffix: what --type takes
+        const config::SecretImporter* importer = nullptr;
+    };
+
     static bool ValidName(const std::string& name) {
         return !name.empty() && std::none_of(name.begin(), name.end(), [](unsigned char c) {
             return c == ':' || std::isspace(c) != 0;
+        });
+    }
+
+    // host or host:port only: a URL here would never match a destination, and
+    // every use of the secret would be refused.
+    // No whitespace or control byte either: the host is printed back in the
+    // result, where a newline would forge a line.
+    static bool ValidHost(const std::string& host) {
+        return !host.empty() && host.find_first_of("/@?#") == std::string::npos &&
+               std::none_of(host.begin(), host.end(), [](unsigned char c) {
+                   return std::isspace(c) != 0 || std::iscntrl(c) != 0;
+               });
+    }
+
+    static std::string Join(const std::vector<std::string>& items) {
+        std::string out;
+        for (const auto& item : items) out += (out.empty() ? "" : ", ") + item;
+        return out;
+    }
+
+    std::vector<NamedImporter> Importers() const {
+        std::vector<NamedImporter> out;
+        if (services_ == nullptr) return out;
+        const std::string_view prefix = config::kSecretImporterServicePrefix;
+        for (const auto& name : services_->NamesWithPrefix(prefix)) {
+            out.push_back({name.substr(prefix.size()),
+                           static_cast<const config::SecretImporter*>(services_->Find(name))});
+        }
+        return out;
+    }
+
+    // The path as typed: everything after the first `skip` words, so a path
+    // with spaces survives (the client splits on whitespace and keeps the raw
+    // tail). Without a raw tail (a caller that sets none), the words rejoined.
+    static std::string PathArgument(const CommandArgs& args, std::size_t skip) {
+        if (args.raw.empty()) {
+            std::string out;
+            for (std::size_t i = skip; i < args.positional.size(); ++i) {
+                out += (out.empty() ? "" : " ") + args.positional[i];
+            }
+            return out;
+        }
+        const std::string& raw = args.raw;
+        const auto is_space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+        std::size_t at = 0;
+        for (std::size_t word = 0; word <= skip; ++word) {
+            while (at < raw.size() && is_space(raw[at])) ++at;
+            if (word == skip) break;
+            while (at < raw.size() && !is_space(raw[at])) ++at;
+        }
+        std::size_t end = raw.size();
+        while (end > at && is_space(raw[end - 1])) --end;
+        return raw.substr(at, end - at);
+    }
+
+    // Resolved the way the file tools resolve a path: `~/` is $HOME, a
+    // relative path is under the session's project directory. The command runs
+    // in the server, whose own working directory means nothing to the user, so
+    // a relative path on a tab with no session is refused, not guessed.
+    static std::optional<std::filesystem::path> ResolvePath(CommandContext& context,
+                                                           const std::string& given,
+                                                           std::string& error) {
+        std::string text = given;
+        if (text == "~" || text.rfind("~/", 0) == 0) {
+            const auto home = common::LookupEnv("HOME");
+            if (!home) {
+                error = "HOME is not set, so '" + given + "' cannot be resolved; give an absolute path";
+                return std::nullopt;
+            }
+            text = *home + text.substr(1);
+        }
+        std::filesystem::path path(text);
+        if (path.is_relative()) {
+            const std::filesystem::path root =
+                context.has_session() ? context.session().project_root() : std::filesystem::path();
+            if (root.empty()) {
+                error = "'" + given +
+                        "' is relative and there is no session directory to resolve it against; "
+                        "give an absolute or ~/ path";
+                return std::nullopt;
+            }
+            path = root / path;
+        }
+        return path.lexically_normal();
+    }
+
+    CommandResult Import(CommandContext& context, const CommandArgs& args) const {
+        const auto& words = args.positional;
+        std::size_t next = 1;
+        std::optional<std::string> type;
+        if (words.size() > next && words[next] == "--type") {
+            if (words.size() <= next + 1) return CommandResult::Error("usage: " + std::string(Usage()));
+            type = words[next + 1];
+            next += 2;
+        }
+        if (words.size() <= next) return CommandResult::Error("usage: " + std::string(Usage()));
+        std::string given = PathArgument(args, next);
+        // `--type <format>` after the path, too: taken off the path's end
+        // rather than read as part of a file name.
+        if (!type && words.size() >= next + 3 && words[words.size() - 2] == "--type") {
+            type = words.back();
+            const auto at = given.rfind("--type");
+            if (at != std::string::npos && at > 0) {
+                given.erase(at);
+                while (!given.empty() && std::isspace(static_cast<unsigned char>(given.back())) != 0) {
+                    given.pop_back();
+                }
+            }
+        }
+
+        std::string error;
+        const auto path = ResolvePath(context, given, error);
+        if (!path) return CommandResult::Error(error);
+        const std::string shown = path->string();
+
+        // What goes wrong reading the file is said in our words, never the
+        // parser's: nlohmann's message quotes the text it read last, and in a
+        // credential file that is the key.
+        const common::ReadFileResult file = common::ReadFile(*path, kMaxSecretImportBytes);
+        switch (file.status) {
+            case common::ReadFileResult::Status::kOk: break;
+            case common::ReadFileResult::Status::kNotFound:
+                return CommandResult::Error("no such file: " + shown);
+            case common::ReadFileResult::Status::kTooLarge:
+                return CommandResult::Error(
+                    shown + " is over " + std::to_string(kMaxSecretImportBytes / common::kKiB) +
+                    " KiB, too large for a credential file");
+            default: return CommandResult::Error(file.error);
+        }
+        nlohmann::json document;
+        if (!llm::JsonDepthWithinLimit(file.contents)) {
+            return CommandResult::Error(shown + " is not valid JSON (nested too deeply)");
+        }
+        try {
+            document = nlohmann::json::parse(file.contents);
+        } catch (const nlohmann::json::parse_error& parse_error) {
+            return CommandResult::Error(shown + " is not valid JSON (at byte " +
+                                        std::to_string(parse_error.byte) + ")");
+        }
+
+        const auto importers = Importers();
+        std::vector<std::string> known;
+        for (const auto& named : importers) known.push_back(named.type);
+        if (importers.empty()) {
+            return CommandResult::Error(
+                "no loaded plugin imports secret files, so there is no format to read " + shown +
+                " as; store the key with /secret set");
+        }
+
+        const NamedImporter* chosen = nullptr;
+        if (type) {
+            for (const auto& named : importers) {
+                if (named.type == *type) chosen = &named;
+            }
+            if (chosen == nullptr) {
+                return CommandResult::Error("unknown format '" + *type + "' (known: " +
+                                            Join(known) + ")");
+            }
+        } else {
+            std::vector<const NamedImporter*> matches;
+            std::vector<std::string> matched;
+            for (const auto& named : importers) {
+                bool detected = false;
+                try {
+                    detected = named.importer->Detect(document);
+                } catch (...) {
+                    // Detect must not throw; one that does, with anything, is
+                    // no match -- and the other importers still get asked.
+                }
+                if (detected) {
+                    matches.push_back(&named);
+                    matched.push_back(named.type);
+                }
+            }
+            if (matches.size() != 1) {
+                std::string message = "Could not automatically detect the format of the file.\n";
+                message += matched.empty()
+                               ? "Known formats: " + Join(known) + ".\n"
+                               : "The following formats were found compatible: " + Join(matched) +
+                                     ".\n";
+                message += "Please use /secret import --type <selected-format> " + given +
+                           " to import this configuration";
+                return CommandResult::Error(message);
+            }
+            chosen = matches.front();
+        }
+
+        config::ImportedSecret secret;
+        try {
+            secret = chosen->importer->Import(document);
+        } catch (const config::SecretImportError& import_error) {
+            // The contract's refusal, worded for the user.
+            return CommandResult::Error("could not import " + shown + " as " + chosen->type +
+                                        ": " + import_error.what());
+        } catch (...) {
+            // Anything else is the importer failing, and its text is nobody's
+            // promise: a parser's message may quote the file, key and all.
+            return CommandResult::Error("could not import " + shown + " as " + chosen->type +
+                                        ": the importer failed; nothing was stored");
+        }
+        if (!ValidName(secret.name) || secret.value.empty() ||
+            !std::all_of(secret.hosts.begin(), secret.hosts.end(), ValidHost)) {
+            return CommandResult::Error("the " + chosen->type +
+                                        " importer returned an invalid secret name, value or "
+                                        "host; nothing was stored");
+        }
+        // The result is shown to every client of the session: a next step
+        // quoting the key would show it.
+        if (std::any_of(secret.next_steps.begin(), secret.next_steps.end(), [&](const auto& line) {
+                return line.find(secret.value) != std::string::npos;
+            })) {
+            return CommandResult::Error("the " + chosen->type +
+                                        " importer's next steps quote the secret; nothing was "
+                                        "stored");
+        }
+        return Store(secret.name, secret.value, secret.hosts, [&](bool replaced) {
+            std::string message = "imported " + shown + " as " + chosen->type +
+                                   ": stored secret '" + secret.name + "'" +
+                                   (replaced ? " (replacing the previous one)" : "") +
+                                   " -- reference it as secret:" + secret.name;
+            message += secret.hosts.empty() ? "\nbound to no hosts: it may be sent anywhere"
+                                            : "\nbound to hosts: " + Join(secret.hosts);
+            for (const auto& line : secret.next_steps) message += "\n" + line;
+            return message;
+        });
+    }
+
+    // /secret set and /secret import both store through here, so an import
+    // follows set's rule: an entry of the same name is replaced whole, its
+    // binding included. `message(replaced)` is the success line.
+    template <typename Message>
+    static CommandResult Store(const std::string& name, const std::string& value,
+                               const std::vector<std::string>& hosts, Message message) {
+        return Update(name, [&](nlohmann::json& doc) {
+            const bool replaced = doc.contains(name);
+            nlohmann::json entry{{"value", value}};
+            if (!hosts.empty()) entry["hosts"] = hosts;
+            doc[name] = std::move(entry);
+            return message(replaced);
         });
     }
 
@@ -830,6 +1085,8 @@ private:
         }
         return CommandResult::Ok(message);
     }
+
+    const plugins::ServiceRegistry* services_;
 };
 
 }  // namespace
@@ -917,7 +1174,8 @@ public:
     }
 };
 
-std::vector<std::unique_ptr<Command>> MakeCoreCommands() {
+std::vector<std::unique_ptr<Command>> MakeCoreCommands(
+    const minimal::plugins::ServiceRegistry* services) {
     // /help needs the registry to list it, but it is being built to go INTO that
     // registry -- so the registry reference is bound at register time by the
     // plugin entry point, not here. Everything else is self-contained.
@@ -931,7 +1189,7 @@ std::vector<std::unique_ptr<Command>> MakeCoreCommands() {
     out.push_back(std::make_unique<SessionsCommand>());
     out.push_back(std::make_unique<SubagentsCommand>());
     out.push_back(std::make_unique<RenameCommand>());
-    out.push_back(std::make_unique<SecretCommand>());
+    out.push_back(std::make_unique<SecretCommand>(services));
     out.push_back(std::make_unique<PermissionsCommand>());
     out.push_back(std::make_unique<TrustDirectoryCommand>());
     out.push_back(std::make_unique<UntrustDirectoryCommand>());

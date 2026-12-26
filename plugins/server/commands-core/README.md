@@ -20,13 +20,27 @@ The built-in `/-commands`, as one plugin.
 | `/permissions` | `/permissions [revoke <key>\|all] [check <tool> <json-input>]` | Shows this session's effective permission rules and grants; revokes grants; dry-runs a call through the gate. |
 | `/trust-directory` | `/trust-directory` | Trusts this project's git root (asks for confirmation): its own agents, skills and commands load in every session under it (`project_local.mode: "trusted"`). Takes effect for what is resolved from now on. |
 | `/untrust-directory` | `/untrust-directory` | Records "not trusted" for this project's git root: its own content stops loading, and the startup question is not asked again. |
-| `/secret` | `/secret set <name> <value> [--host <host[:port]>]...` · `list` · `delete <name>` | Manages the named secrets in the data dir's `secrets.json` (mode 0600), referenced from any key field as `secret:<name>` (docs/CONFIGURATION.md § Secrets). `--host` binds where the value may be sent. Takes effect on the next request; `list` never shows values. |
+| `/secret` | `/secret set <name> <value> [--host <host[:port]>]...` · `import [--type <format>] <path>` · `list` · `delete <name>` | Manages the named secrets in the data dir's `secrets.json` (mode 0600), referenced from any key field as `secret:<name>` (docs/CONFIGURATION.md § Secrets). `--host` binds where the value may be sent. `import` reads a key file a service handed out (at most 64 KiB; `~/` is home, a relative path is under the session's directory) in a format a plugin provides (a `SecretImporter`, Provided as `core.secret_import.<type>`): detected when exactly one format claims the file, else named with `--type`; stored like `set`, with the format's hosts and next steps. Takes effect on the next request; no output shows a value. |
 
 ## Configuration
 
 None. The plugin registers its commands at startup and nothing else.
 
 ## Notes
+
+- `/secret import` resolves its importers when it runs, through the services
+  pointer handed to the plugin at registration, so a format plugin loading
+  after this one counts. With no format plugin loaded it says so and points
+  at `/secret set`. A detection failure is answered with the exact
+  `--type` command to run, naming the path as typed:
+
+  ```
+  Could not automatically detect the format of the file.
+  The following formats were found compatible: a, b.
+  Please use /secret import --type <selected-format> key.json to import this configuration
+  ```
+
+  With no match the middle line is `Known formats: <every format>.` instead.
 
 - `/restart-shell` is deliberately NOT here: it resets tools-bash's per-session
   state, so it belongs to tools-bash. Command placement follows ownership of

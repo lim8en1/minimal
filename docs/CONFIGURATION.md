@@ -591,9 +591,38 @@ consent.
 
 ```
 /secret set <name> <value> [--host <host[:port]>]...   replace the entry
+/secret import [--type <format>] <path>              store a key file a service handed out
 /secret list                                         names and hosts, never values
 /secret delete <name>
 ```
+
+### Importing a key file
+
+`/secret import <path>` reads a credential file a service hands out and
+stores the key it holds, with the host binding the file implies. The formats
+come from plugins, and each file's format is detected.
+
+- **The path.** `~/` is your home directory. A relative path is under the
+  session's project directory; on a tab with no session, give an absolute or
+  `~/` path. Files over 64 KiB are refused.
+- **Detection.** Every loaded format is asked whether the file is its own.
+  Exactly one must say yes. When none does, or several do, nothing is
+  stored, and the message lists the candidates (or every known format):
+
+  ```
+  Could not automatically detect the format of the file.
+  The following formats were found compatible: one, other.
+  Please use /secret import --type <selected-format> key.json to import this configuration
+  ```
+- **`--type <format>`** skips detection and reads the file as that format;
+  it goes before the path or after it (`/secret import key.json --type
+  brave`). An unknown format lists the known ones, and a file the format
+  cannot read is refused with its reason. `--type brave` still refuses a
+  file whose `base_url` is not on `api.search.brave.com`.
+- **Storing** follows `/secret set`: an existing secret of the same name is
+  replaced, binding included (the message says so). The key is never shown,
+  and neither is the file's content in an error.
+- After storing, the format prints the steps that finish its setup.
 
 ---
 

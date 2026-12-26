@@ -32,7 +32,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `openai-llamacpp` | provider-openai's `llamacpp` dialect, for `llama-server`: catalog `meta.n_ctx_train`, the window a discovering entry needs for compaction (llama-server's errors are provider-openai's, read on every entry). Inert until an entry says `"dialect": "llamacpp"` |
 | `openai-deepseek` | provider-openai's `deepseek` dialect: DeepSeek's flat `prompt_cache_hit_tokens` as the cached prompt tokens. Inert until an entry says `"dialect": "deepseek"` |
 | `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
-| `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`) — `/mcp` is the `mcp` plugin's |
+| `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`; `/secret import` reads a key file in a format a plugin's `SecretImporter` provides) — `/mcp` is the `mcp` plugin's |
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir, project, and `.opencode/commands/`; opencode-syntax desugaring — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
 | `checklist` | Tool `checklist` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to |
 | `peek` | Watch a live session from a shell, read-only: `minimal plugin subscribe peek watch '{"session_id": …}'` (`follow`, `"format": "text"`), on core's `core.session_events`. See its README |
@@ -591,6 +591,42 @@ these rules:
 - The included contract must exist in the host.
 - Contract headers include only SDK headers and the same host's contracts.
 - The `ext/` tree holds only headers, filed under the host's own name.
+
+### Importing a key file: `SecretImporter`
+
+`/secret import <file>` turns a credential file a service hands out into a
+stored secret. Core owns the contract, `minimal/config/secret_importer.hpp`
+(in the SDK); a plugin that knows a format implements it:
+
+- `Type()`: the format's name, what `--type` takes (`"brave"`): lowercase,
+  no spaces. `/secret` reads it back from the service name, so Provide under
+  exactly this name.
+- `Detect(json)`: whether the parsed file is this format. Make it strict:
+  when two formats claim one file, the user has to pick with `--type`.
+  Must not throw.
+- `Import(json)`: the secret's `name`, `value` and `hosts`, plus
+  `next_steps` lines shown after storing (the commands that finish the
+  setup). It is also called without `Detect` under `--type`, so it validates
+  on its own and throws `SecretImportError` for a file it cannot import. The
+  message is shown as is, so it must never quote the key; any other
+  exception is reported as the importer failing, without its text.
+
+Provide it under `SecretImporterServiceName(Type())`, which is
+`core.secret_import.<type>`:
+
+```cpp
+void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& services,
+                                      const minimal::plugins::PluginRegistrationContext&) {
+    static const auto importer = MakeMyImporter();  // lives as long as the process
+    services.Provide(minimal::config::SecretImporterServiceName(importer->Type()),
+                     importer.get());
+}
+```
+
+`/secret` stores what `Import` returns under `/secret set`'s rules: the name
+must be valid, the value non-empty, each host a `host` or `host:port`, and an
+existing secret of that name is replaced. Two plugins claiming one type is a
+fatal service-name collision at startup.
 
 ### Permissions
 

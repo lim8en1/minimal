@@ -1,0 +1,68 @@
+#pragma once
+
+// Secret importers: a credential file a service hands out (Brave's dashboard
+// key export, say) turned into a stored secret by `/secret import <file>`.
+//
+// Core owns the contract and nothing else. The plugin that knows a format
+// implements SecretImporter and Provides it through the ServiceRegistry as
+// SecretImporterServiceName(Type()) -- "core.secret_import.<type>", "core"
+// naming whose contract it is. /secret (commands-core) lists the importers
+// with NamesWithPrefix(kSecretImporterServicePrefix), asks each to Detect the
+// parsed file, and stores what Import returns under the same rules as
+// `/secret set`. Two plugins claiming one type collide like any other service
+// name: fatal at startup, both named.
+
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace minimal::config {
+
+inline constexpr std::string_view kSecretImporterServicePrefix = "core.secret_import.";
+
+// What to store, and what the user still has to do with it. /secret stores
+// nothing, and says the importer is at fault, when a field breaks its rule.
+struct ImportedSecret {
+    std::string name;                 // stored as secret:<name>; non-empty, no ':' or whitespace
+    std::string value;                // non-empty; never shown
+    // host or host:port -- no '/', '@', '?', '#', whitespace or control
+    // byte; empty = unrestricted
+    std::vector<std::string> hosts;
+    // Lines shown after storing (commands to run, ...); shown to the user
+    // like the error message, so none may quote `value`.
+    std::vector<std::string> next_steps;
+};
+
+// Thrown by Import for a file it cannot import. The message is shown to the
+// user as is, so it must never quote the secret. Any other exception is
+// reported as the importer failing, its text withheld.
+class SecretImportError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+class SecretImporter {
+public:
+    virtual ~SecretImporter() = default;
+    // The format's name: what --type takes and what detection reports
+    // ("brave"). Lowercase, no spaces. /secret reads it back as the service
+    // name's suffix, so Provide under SecretImporterServiceName(Type()).
+    virtual std::string_view Type() const = 0;
+    // Whether `document` is this importer's format. Strict enough that a file
+    // of another format does not also match: two matches make the user pick.
+    // Must not throw.
+    virtual bool Detect(const nlohmann::json& document) const = 0;
+    // The secret in `document`. Called without Detect under --type, so it
+    // validates on its own and throws SecretImportError when the file is not
+    // importable (missing fields, an expired key).
+    virtual ImportedSecret Import(const nlohmann::json& document) const = 0;
+};
+
+inline std::string SecretImporterServiceName(std::string_view type) {
+    return std::string(kSecretImporterServicePrefix) + std::string(type);
+}
+
+}  // namespace minimal::config
