@@ -12,11 +12,22 @@ has never heard of.
 - **Model catalog**: backends of this kind can list their own models, which
   powers `"discover": true` in providers.json (lazy; the `/model` picker's
   ctrl+r re-fetches on demand; never written back to the file).
-- **Variant params**: the `@effort` ladder a LiteLLM proxy's `/model/info`
-  advertises, and the wire word for its rungs (see below).
+- **Variant params**: the `@effort` ladder a model's dialect reads from its
+  catalog entry, and the wire word for its rungs (see below).
+- **The dialect contract**: `include/minimal/ext/provider-openai/dialect.hpp`,
+  which a platform plugin implements.
 
-Targets any OpenAI-compatible endpoint via `url`, including local llama.cpp /
-vLLM servers — which is why llama.cpp needs no dedicated provider.
+It speaks the plain protocol to any OpenAI-compatible endpoint via `url`. What
+a platform does beyond it is a **dialect**: another plugin, selected per entry
+with `"dialect"`. The bundled ones:
+
+| Dialect | Plugin | For |
+| --- | --- | --- |
+| `openrouter` | [openai-openrouter](../openai-openrouter/README.md) | OpenRouter |
+| `litellm` | [openai-litellm](../openai-litellm/README.md) | a LiteLLM proxy |
+| `vllm` | [openai-vllm](../openai-vllm/README.md) | vLLM's server |
+| `llamacpp` | [openai-llamacpp](../openai-llamacpp/README.md) | llama.cpp's `llama-server` |
+| `deepseek` | [openai-deepseek](../openai-deepseek/README.md) | DeepSeek's API |
 
 ## Configuration
 
@@ -29,6 +40,7 @@ in providers.json (see `bundled/providers.example.json`):
     "local": {
       "backend": "openai",
       "url": "http://localhost:8000/v1",
+      "dialect": "llamacpp",
       "models": { "qwen4": { "context_window_tokens": 131072 } }
     },
     "hosted": {
@@ -45,54 +57,44 @@ in providers.json (see `bundled/providers.example.json`):
 | --- | --- |
 | `url` | The endpoint, WITH its `/v1` suffix (this backend's convention — provider-anthropic's differs). |
 | `api_key` | A key reference: `"secret:NAME"` (stored with `/secret set`, read per request — no restart), `"env:NAME"` (read once at startup; unset is a startup warning, and each request fails naming the variable), or a literal. See docs/CONFIGURATION.md § Secrets. |
-| `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. |
-| `dialect` | The platform behind the endpoint; leave it out for the plain protocol. `"openrouter"`: allows `options.app_id`. `"litellm"`: discovery also fetches `GET <url>/model/info`, a LiteLLM proxy's endpoint. Each row, matched to a listed model by `model_name`, gives that model's `@effort` ladder (below) and fills a window or output cap the listing left out. A failed or absent endpoint leaves discovery as `/models` alone, with a warning in the log. Any other value is a startup error that lists these two. |
-| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry. `max_tokens_field`: the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models). `app_id` (only with `"dialect": "openrouter"`): `true` sends OpenRouter's app-attribution headers on every request, chat and discovery, so usage is credited to minimal on OpenRouter's app rankings. These are `HTTP-Referer`, `X-OpenRouter-Title` and `X-OpenRouter-Categories`. A `headers` entry of the same name wins, and the legacy `X-Title` counts as the title. |
+| `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. The window and output cap come from the dialect: OpenAI's own listing has neither, so a vLLM or llama.cpp entry that discovers its models names its dialect (`"vllm"`, `"llamacpp"`) to get a window — without one, compaction never fires on them. |
+| `dialect` | The platform behind the endpoint (the table above); leave it out for the plain protocol. A name no loaded plugin provides is a startup warning listing the loaded ones, and an error when the entry is used. |
+| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry (and naming the dialect that owns it, if one is loaded). The backend's own: `max_tokens_field`, the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models). A dialect's options are in its README. |
 | `max_tokens` | The output cap, sent under `options.max_tokens_field`. |
-| `context_window_tokens` | The model's window, for compaction. Discovery fills it from whichever field the backend serves (`context_length`, `max_model_len`, `max_input_tokens`, `meta.n_ctx_train`). |
-| `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped. Consumed instead of sent: `session_id` (below), `cache_control: true` (OpenRouter's Anthropic-style prompt caching) and its `cache_ttl` (`"5m"` or `"1h"`; anything else fails the request naming it). `n` above 1 is refused: only the first choice would be read. |
+| `context_window_tokens` | The model's window, for compaction. Discovery fills it when the dialect reads one. |
+| `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped, and so are keys the dialect consumes or writes itself. `n` above 1 is refused: only the first choice would be read. |
 | `models.<key>` | The KEY is sent on the wire verbatim as the request's `model` field. |
 
 Provider-level values (`max_tokens`, `parameters`, `context_window_tokens`)
 are defaults for every model below; a model may override any of them.
 
-**`@effort` variants from a LiteLLM proxy.** With `"dialect": "litellm"`, each
-model's `/model/info` row gives its ladder: `supports_reasoning: true` grants
-`@low`/`@medium`/`@high`, and `supports_<word>_reasoning_effort` flags add
-(`none`, `minimal`, `xhigh`, `max`) or withdraw single rungs;
-`supports_reasoning: false` means no ladder. A rung the row advertises is
-sent verbatim (`reasoning_effort: "xhigh"`); anything else gets the generic
-mapping, which folds `xhigh`/`max` to `high` and `none` to `minimal`. A row
-without a boolean `supports_reasoning` says nothing, and the model catalog's
-ladder (OpenRouter, models.dev) applies as for any other backend.
-
-### Session routing (`session_id`)
-
-The harness session id is sent as a top-level `session_id` body field on every
-request by default (agent turns, subagents, and the compaction summarizer
-alike). Backends that use it for sticky routing — OpenRouter routes the whole
-session to the provider endpoint whose prompt cache is warm, and groups the
-requests in its Logs "Sessions" view — benefit automatically; backends that
-ignore unknown body fields are unaffected. To turn it off (e.g. an
-OpenAI-compatible backend that rejects unknown fields), set
-`"parameters": { "session_id": false }` at provider or model level; a STRING
-`session_id` in `parameters` passes through verbatim as a static routing key
-instead of the per-session one. See `bundled/providers.example.json`.
+**`@effort` variants.** A model listed through a dialect that reads an effort
+ladder from the platform (the `litellm` dialect does) gets that ladder; a rung
+it advertises is sent verbatim (`reasoning_effort: "xhigh"`), anything else
+gets the generic mapping, which folds `xhigh`/`max` to `high` and `none` to
+`minimal`. Without one, the model catalog's ladder (OpenRouter, models.dev)
+applies as for any other backend.
 
 ### Errors
 
-A failure is classified from whatever the backend says, with no per-vendor
-switch: the HTTP status, and a recognized `error.code` / `error.type` where
-the body carries one (OpenAI's, llama.cpp's, vLLM's spellings) — an exhausted
-quota (`insufficient_quota`) is not retried though sent as a 429, a
-`rate_limit_exceeded` is a rate limit wherever it arrives. A backend that
-reports a failure after the response started — an `event: error` frame, a
-stream chunk or 200 body carrying an `error` object, or
-`finish_reason: "error"` (how OpenRouter reports a provider dying
-mid-stream) — fails the turn with its message; a numeric `error.code`
-stands in for the status, so 429 and 5xx retry. Where a gateway names the
-upstream cause (OpenRouter's `error.metadata.provider_name` and
-`error.metadata.raw`) it is appended to the message, the raw part capped.
+A failure is classified from what the backend says: the HTTP status, and a
+recognized `error.code` / `error.type` — OpenAI's words, the Anthropic-style
+names gateways forward, llama.cpp's `exceed_context_size_error` and vLLM's
+`BadRequestError` / `InternalServerError`. An exhausted quota
+(`insufficient_quota`) is not retried though sent as a 429, a
+`rate_limit_exceeded` is a rate limit wherever it arrives, and a context
+overflow (`context_length_exceeded`, `exceed_context_size_error`) is a
+request error the loop's compaction recovery acts on. With no `message`, a
+FastAPI `{"detail": ...}` is the message (a validation list on one line). A
+backend that reports a failure after the response started — an `event:
+error` frame, a stream chunk or 200 body carrying an `error` object, or
+`finish_reason: "error"` — fails the turn with its message; with no status on
+the wire it retries, unless a numeric `error.code` names the HTTP error
+status it would have had (llama.cpp, vLLM and OpenRouter send one): then 429
+and 5xx retry and a 4xx does not. None of this needs a dialect: an entry
+written before dialects existed classifies its server's errors as before. A
+dialect may add detail to the message, such as the upstream a gateway routed
+to; it is kept to one line and capped.
 
 A failure below HTTP retries when resending can help — a refused or dropped
 connection, an interrupted TLS handshake, a timeout, a transfer broken
@@ -100,20 +102,37 @@ mid-way — and does not when it cannot: a TLS certificate that fails
 verification (expired, wrong host, unknown CA) or a request refused on this
 side (a malformed URL, a CR or LF in a configured header, a response past its
 64 MiB cap). Those fail the turn at once, the message ending "(not retried:
-it fails the same way on every attempt)".
+it fails the same way on every attempt)". `Retry-After` and `retry-after-ms`
+are honored on any retryable status.
 
 ### Response shapes
 
 Beyond `content` and `tool_calls`, the parser reads reasoning
-(`reasoning_content` or `reasoning`), OpenAI's refusal (a `refusal` string on
-the message or stream delta, kept as the reply's text and reported as a
-refusal), and the legacy single-call `function_call` shape some older
-backends still return (given a made-up call id). A stream that ends with
-`[DONE]` but no `finish_reason` ends as a tool round when it announced a call
-and as a normal end otherwise.
+(`reasoning_content`, or the dialect's field), OpenAI's refusal (a `refusal`
+string on the message or stream delta, kept as the reply's text and reported
+as a refusal), usage (`prompt_tokens_details.cached_tokens` is the cached
+part of the prompt, plus whatever the dialect reads), and the legacy
+single-call `function_call` shape some older backends still return (given a
+made-up call id). A stream that ends with `[DONE]` but no `finish_reason`
+ends as a tool round when it announced a call and as a normal end otherwise.
+
+## Writing a dialect
+
+Implement `minimal::ext::provider_openai::Dialect`
+(`include/minimal/ext/provider-openai/dialect.hpp`) in a plugin built with
+`minimal_add_plugin(<name> <sources>... USES provider-openai)`, and Provide it
+from `minimal_plugin_register_services` under
+`DialectServiceName("<dialect>")` (`provider-openai.dialect.<dialect>`). Every
+hook defaults to the plain protocol, so a dialect overrides only what its
+platform changes: its options, extra headers and body fields, consumed
+`parameters`, prompt-cache markers, the reasoning field, usage extras, error
+detail, the catalog's window and cap, a second catalog fetch, and
+an effort ladder. The bundled dialects are the examples; docs/PLUGINS.md,
+"Extending another plugin", has the rules.
 
 ## Notes
 
 - Thread-safety contract: instances are shared across concurrent sessions, so
   the implementation holds no mutable state across calls — one CURL handle per
-  call, stream-reassembly state local to the call.
+  call, stream-reassembly state local to the call. A dialect is one shared,
+  stateless object for the same reason.

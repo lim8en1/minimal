@@ -1,5 +1,8 @@
+# include/minimal/ext/provider-openai/: the dialect contract a platform plugin
+# implements (minimal_add_plugin(... USES provider-openai)).
 minimal_add_plugin(provider-openai
     plugin.cpp
+    openai_dialects.cpp
     openai_request.cpp
     openai_response.cpp
     openai_stream_reassembler.cpp

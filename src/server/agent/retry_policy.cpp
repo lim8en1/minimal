@@ -69,7 +69,9 @@ bool RetryPolicy::IsContextOverflow(const llm::LlmError& error) {
     for (const char* needle :
          {"context length", "context_length", "context window", "maximum context",
           "prompt is too long", "input is too long", "too many tokens", "exceeds the limit",
-          "reduce the length", "request too large", "tokens exceed"}) {
+          "reduce the length", "request too large", "tokens exceed",
+         // llama-server: "the request exceeds the available context size"
+         "context size"}) {
         if (message.find(needle) != std::string::npos) return true;
     }
     return false;

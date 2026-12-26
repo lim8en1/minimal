@@ -593,7 +593,7 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
 
     // What it wrote is what provider-openai accepts.
     config::ProviderConfigExtensions extensions;
-    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>());
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(nullptr));
     CHECK_NOTHROW(config::ParseProvidersConfig(nlohmann::json::parse(migrated.dump()), {},
                                                &extensions));
 

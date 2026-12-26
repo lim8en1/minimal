@@ -13,7 +13,6 @@
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/policy.hpp"
 #include "minimal/common/policy.hpp"
-#include "policy.hpp"
 
 namespace minimal::provider_openai {
 
@@ -39,6 +38,8 @@ std::string Truncated(std::string text, std::size_t max_bytes) {
     return text;
 }
 
+constexpr unsigned char kDelete = 0x7F;  // NOLINT(readability-magic-numbers): ASCII DEL
+
 std::string CapMessage(std::string message) {
     return Truncated(std::move(message), common::kMaxQuotedErrorBytes);
 }
@@ -61,15 +62,19 @@ std::string OneLine(const json& value) {
     return text;
 }
 
+// What an error code or type means for the retry decision. Quota and Request
+// are final, RateLimit and Server retry, Auth is final and named as such.
+enum class ErrorKind { Quota, RateLimit, Auth, Request, Server };
+
 // What an error document says, in whichever of the shapes it uses (see the
 // header). Fields absent from the body stay empty.
 struct ParsedError {
-    std::string message;
+    ext::provider_openai::ErrorFacts facts;  // message, and what the dialect added
     std::string code;    // a string error.code ("insufficient_quota")
     std::string type;    // error.type ("invalid_request_error")
-    std::optional<int> numeric_code;  // an HTTP-status-like error.code (llama.cpp, vLLM, OpenRouter)
-    std::string provider;  // error.metadata.provider_name (OpenRouter)
-    std::string raw;       // error.metadata.raw: the upstream's own error
+    // An HTTP error status the body names as a numeric error.code (llama.cpp,
+    // vLLM, OpenRouter): in band it is the only status there is.
+    std::optional<int> status;
 };
 
 std::string StringField(const json& node, const char* key) {
@@ -79,71 +84,87 @@ std::string StringField(const json& node, const char* key) {
     return it->get<std::string>();
 }
 
-ParsedError ParseErrorDocument(const json& document) {
+// A numeric error.code that is an HTTP error status (4xx/5xx), else nullopt:
+// any other number is not a status, and must not steer the retry decision.
+std::optional<int> ErrorStatus(const json& node) {
+    const auto code = node.find("code");
+    if (code == node.end() || !code->is_number_integer()) return std::nullopt;
+    // Range-checked before narrowing, signed or not: a huge literal is no status.
+    std::int64_t value = 0;
+    if (code->is_number_unsigned()) {
+        const auto unsigned_value = code->get<std::uint64_t>();
+        if (unsigned_value > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+            return std::nullopt;
+        }
+        value = static_cast<std::int64_t>(unsigned_value);
+    } else {
+        value = code->get<std::int64_t>();
+    }
+    if (value < common::kHttpBadRequest || value > std::numeric_limits<int>::max()) return std::nullopt;
+    const int status = static_cast<int>(value);
+    if (status >= common::kHttpInternalServerError && !common::IsServerErrorStatus(status)) {
+        return std::nullopt;
+    }
+    return status;
+}
+
+ParsedError ParseErrorDocument(const json& document, const Dialect& dialect) {
     ParsedError parsed;
     if (!document.is_object()) return parsed;
     const json* node = &document;  // the flat {"message", "type", "code"} shape
     if (const auto error = document.find("error"); error != document.end()) {
         if (error->is_string()) {
-            parsed.message = error->get<std::string>();
+            // {"error": "text"}: the text is all the error says; the dialect
+            // still sees the body, which is where anything else would be.
+            parsed.facts.message = error->get<std::string>();
+            dialect.EnrichError(document, parsed.facts);
             return parsed;
         }
         if (error->is_object()) node = &*error;
     }
-    parsed.message = StringField(*node, "message");
-    if (parsed.message.empty()) {
-        // FastAPI-style proxies answer {"detail": "..."} -- or a validation
-        // list, which is still the server's own words.
-        if (const auto detail = node->find("detail");
-            detail != node->end() && !detail->is_null()) {
-            parsed.message = OneLine(*detail);
+    parsed.facts.message = StringField(*node, "message");
+    if (parsed.facts.message.empty()) {
+        // FastAPI-shaped servers (vLLM, LiteLLM, many proxies) answer
+        // {"detail": "..."}, a validation list, or an object carrying a
+        // message -- the server's own words in every case, on any host.
+        if (const auto detail = node->find("detail"); detail != node->end() && !detail->is_null()) {
+            const std::string nested = StringField(*detail, "message");
+            parsed.facts.message = nested.empty() ? OneLine(*detail) : nested;
         }
     }
     parsed.type = StringField(*node, "type");
-    if (const auto code = node->find("code"); code != node->end()) {
-        if (code->is_string()) {
-            parsed.code = code->get<std::string>();
-        } else if (code->is_number_integer()) {
-            const std::int64_t value = code->get<std::int64_t>();
-            if (value >= 0 && value <= std::numeric_limits<int>::max()) {
-                parsed.numeric_code = static_cast<int>(value);
-            }
-        }
-    }
-    if (const auto metadata = node->find("metadata");
-        metadata != node->end() && metadata->is_object()) {
-        parsed.provider = StringField(*metadata, "provider_name");
-        if (const auto raw = metadata->find("raw"); raw != metadata->end() && !raw->is_null()) {
-            parsed.raw = OneLine(*raw);
-        }
-    }
+    parsed.code = StringField(*node, "code");
+    parsed.status = ErrorStatus(*node);
+    dialect.EnrichError(*node, parsed.facts);
     return parsed;
 }
 
 // The message a user reads: the server's own, else `fallback`, then the
-// upstream detail a routing gateway attached -- which provider failed and
-// what it said -- because the gateway's own text is often only "Provider
+// upstream detail the dialect read -- which provider behind a gateway failed
+// and what it said, because the gateway's own text is often only "Provider
 // returned error".
 std::string ComposeMessage(const ParsedError& parsed, std::string fallback) {
-    std::string message = CapMessage(parsed.message.empty() ? std::move(fallback) : parsed.message);
-    std::string detail;
-    if (!parsed.provider.empty()) {
-        detail = "provider: " + Truncated(parsed.provider, kMaxUpstreamErrorBytes);
+    std::string message = parsed.facts.message.empty() ? std::move(fallback) : parsed.facts.message;
+    // The server's text is capped first so the dialect's detail still shows
+    // after a long one.
+    if (!parsed.facts.upstream.empty()) {
+        message = CapMessage(std::move(message)) + " (" + parsed.facts.upstream + ")";
     }
-    if (!parsed.raw.empty() && parsed.raw != parsed.message) {
-        if (!detail.empty()) detail += "; ";
-        detail += "upstream: " + Truncated(parsed.raw, kMaxUpstreamErrorBytes);
+    // One line, and bounded as a whole, whatever the server or the dialect
+    // wrote: the message is quoted into a one-line notice.
+    for (char& c : message) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < ' ' || byte == kDelete) c = ' ';
     }
-    if (!detail.empty()) message += " (" + detail + ")";
-    return message;
+    return CapMessage(std::move(message));
 }
 
 // What a recognized error.code / error.type says, beyond the status. Both are
 // open sets across backends; these are the spellings that change a retry
-// decision: OpenAI's, the Anthropic-style names gateways forward, llama.cpp's
-// context overflow and vLLM's exception-class types.
-enum class ErrorKind { Quota, RateLimit, Auth, Request, Server };
-
+// decision: OpenAI's, the Anthropic-style names gateways forward, and the
+// local servers' (llama.cpp's context overflow, vLLM's exception classes) --
+// read on every entry, dialect or none, so an entry that names no dialect
+// still compacts on an overflow.
 std::optional<ErrorKind> KindOfToken(const std::string& token) {
     if (token.empty()) return std::nullopt;
     const std::string lowered = Lowered(token);
@@ -232,10 +253,10 @@ llm::LlmError ClassifyInBand(const ParsedError& parsed, std::string fallback) {
     llm::LlmErrorCategory category = llm::LlmErrorCategory::ServerError;
     if (const auto kind = KindOf(parsed)) {
         category = CategoryOf(*kind);
-    } else if (parsed.numeric_code && *parsed.numeric_code >= common::kHttpBadRequest) {
-        // llama.cpp, vLLM and OpenRouter put the HTTP status the failure would
-        // have had in error.code: 429 and 5xx retry, a 400 does not.
-        category = CategoryForStatus(*parsed.numeric_code);
+    } else if (parsed.status) {
+        // The status the failure would have had, as the body names it: 429
+        // and 5xx retry, a 400 does not.
+        category = CategoryForStatus(*parsed.status);
     }
     std::string message = ComposeMessage(parsed, std::move(fallback));
     // ServerError is the default for an error with no status: a gateway blip
@@ -289,9 +310,10 @@ std::optional<std::chrono::milliseconds> ParseRetryAfter(const std::vector<net::
 
 }  // namespace
 
-llm::LlmError ClassifyHttpFailure(int status, const std::string& body, const std::vector<net::HttpHeader>& headers) {
+llm::LlmError ClassifyHttpFailure(int status, const std::string& body, const std::vector<net::HttpHeader>& headers,
+                                  const Dialect& dialect) {
     const std::optional<json> document = ParseBounded(HeadOf(body));
-    const ParsedError parsed = document ? ParseErrorDocument(*document) : ParsedError{};
+    const ParsedError parsed = document ? ParseErrorDocument(*document, dialect) : ParsedError{};
     std::optional<std::chrono::milliseconds> retry_after = ParseRetryAfter(headers);
 
     // The status decides, unless a recognized code/type says something it
@@ -312,12 +334,12 @@ llm::LlmError ClassifyHttpFailure(int status, const std::string& body, const std
     return llm::LlmError(category, message, status, retryable ? retry_after : std::nullopt);
 }
 
-llm::LlmError ClassifyErrorEventData(std::string_view data) {
+llm::LlmError ClassifyErrorEventData(std::string_view data, const Dialect& dialect) {
     // The payload of an `event: error` SSE frame. Whatever it says, the stream
     // is over and the server said why. Not JSON (or too deep to parse): the
     // raw data is the best message there is.
     const std::optional<json> document = ParseBounded(HeadOf(data));
-    const ParsedError parsed = document ? ParseErrorDocument(*document) : ParsedError{};
+    const ParsedError parsed = document ? ParseErrorDocument(*document, dialect) : ParsedError{};
     return ClassifyInBand(parsed, std::string(data));
 }
 
@@ -331,11 +353,12 @@ bool CarriesError(const json& document) {
     return !error->empty();
 }
 
-llm::LlmError ClassifyInBandError(const json& document) {
-    const ParsedError parsed = ParseErrorDocument(document);
+llm::LlmError ClassifyInBandError(const json& document, const Dialect& dialect) {
+    const ParsedError parsed = ParseErrorDocument(document, dialect);
     const auto error = document.is_object() ? document.find("error") : document.end();
-    return ClassifyInBand(parsed, error != document.end() ? OneLine(*error)
-                                                          : std::string("the backend reported an error"));
+    return ClassifyInBand(parsed,
+                          error != document.end() ? OneLine(*error)
+                                                  : std::string("the backend reported an error"));
 }
 
 llm::LlmError ClassifyTransportFailure(const net::HttpError& error) {

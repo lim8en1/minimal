@@ -10,6 +10,7 @@
 
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/stream_event.hpp"
+#include "openai_dialects.hpp"
 
 namespace minimal::provider_openai {
 
@@ -22,6 +23,10 @@ namespace minimal::provider_openai {
 // ChatResponse from Finalize().
 class OpenAiStreamReassembler {
 public:
+    // `dialect` reads what the platform spells its own way (reasoning,
+    // usage, error detail); it outlives the call.
+    explicit OpenAiStreamReassembler(const Dialect& dialect = GenericDialect()) : dialect_(dialect) {}
+
     // Returns false the instant `sink` returns false -- the caller must stop
     // feeding further frames immediately and treat the call as cancelled.
     // Throws OpenAiParseError on malformed chunk JSON, and a classified
@@ -72,6 +77,7 @@ private:
     bool Finish(llm::StopReason stop_reason, const llm::StreamEventSink& sink);
     bool CloseBlocks(const llm::StreamEventSink& sink);
 
+    const Dialect& dialect_;
     bool message_started_ = false;
     bool finished_ = false;   // the message ended (finish_reason, [DONE] or a close) -- no further MessageDeltaEvent
     bool completed_ = false;  // finish_reason OR [DONE]: the stream owes nothing

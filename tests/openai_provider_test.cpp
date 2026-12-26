@@ -55,25 +55,24 @@ TEST_CASE("OpenAiProvider::Complete: a 200 carrying an error is the backend's er
           "[openai_provider]") {
     LoopbackHttpServer server({HttpResponseOf(
         200, "OK", "application/json",
-        R"({"error":{"message":"Provider returned error","code":502,"metadata":{"provider_name":"P","raw":"overloaded"}}})")});
+        R"({"error":{"message":"Provider returned error","code":"server_error"}})")});
     Request fixture;
     try {
         ProviderFor(server).Complete(fixture.request);
         FAIL("expected an LlmError");
     } catch (const llm::LlmError& error) {
         CHECK(error.category() == llm::LlmErrorCategory::ServerError);
-        CHECK(std::string(error.what()) ==
-              "Provider returned error (provider: P; upstream: overloaded)");
+        CHECK(std::string(error.what()) == "Provider returned error");
     }
 }
 
 TEST_CASE("OpenAiProvider::StreamComplete: a mid-stream error chunk fails the turn, classified",
           "[openai_provider][invariant]") {
-    // OpenRouter's shape. Ignored, the stream's [DONE] made the partial
+    // A gateway's shape. Ignored, the stream's [DONE] made the partial
     // answer a normal completion.
     const std::string body =
         "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"par\"},\"finish_reason\":null}]}\n\n"
-        "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"code\":429,\"message\":\"Rate limit exceeded\"},"
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Rate limit exceeded\"},"
         "\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n"
         "data: [DONE]\n\n";
     LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});

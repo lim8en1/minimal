@@ -39,22 +39,22 @@ llm::StopReason MapFinishReason(const std::string& finish_reason) {
     return llm::StopReason::Unknown;
 }
 
-llm::Usage ParseUsage(const nlohmann::json& usage_json) {
+llm::Usage ParseUsage(const nlohmann::json& usage_json, const Dialect& dialect) {
     llm::Usage usage;
     usage.input_tokens = SafeTokenCount(usage_json, "prompt_tokens");
     usage.output_tokens = SafeTokenCount(usage_json, "completion_tokens");
 
-    // OpenAI-shape backends report cached prompt tokens under
-    // prompt_tokens_details.cached_tokens (OpenAI itself, OpenRouter's
-    // normalized accounting); DeepSeek's native API uses flat
-    // prompt_cache_hit_tokens instead. Same quantity, two shapes.
-    int cached = 0;
+    // OpenAI reports cached prompt tokens under
+    // prompt_tokens_details.cached_tokens; a platform with its own spelling
+    // fills them in through its dialect.
     if (usage_json.contains("prompt_tokens_details") && usage_json["prompt_tokens_details"].is_object()) {
-        cached = SafeTokenCount(usage_json["prompt_tokens_details"], "cached_tokens");
+        usage.cache_read_input_tokens =
+            SafeTokenCount(usage_json["prompt_tokens_details"], "cached_tokens");
     }
-    if (cached == 0) {
-        cached = SafeTokenCount(usage_json, "prompt_cache_hit_tokens");
-    }
+    dialect.ReadUsageExtras(usage_json, usage);
+    // Cached tokens are part of the prompt: more than it is a misparse (or a
+    // dialect's bug), never a reason to report a negative or empty input.
+    const int cached = std::clamp(usage.cache_read_input_tokens, 0, usage.input_tokens);
     usage.cache_read_input_tokens = cached;
     // prompt_tokens INCLUDES the cached tokens (OpenAI semantics); everything
     // downstream -- cost_model's input+cache_read pricing, cumulative input
@@ -84,19 +84,29 @@ bool IsErrorFinishReason(const nlohmann::json& choice) {
            choice.at("finish_reason").get<std::string>() == "error";
 }
 
+std::string ReadReasoning(const nlohmann::json& message_or_delta, const Dialect& dialect) {
+    if (auto text = dialect.ReadReasoning(message_or_delta)) return std::move(*text);
+    // The plain protocol's spelling (DeepSeek's, and what llama.cpp and most
+    // OpenAI-compatible servers send). Present-but-null, or any other
+    // non-string, is no reasoning.
+    const auto it = message_or_delta.find("reasoning_content");
+    if (it == message_or_delta.end() || !it->is_string()) return {};
+    return it->get<std::string>();
+}
+
 llm::LlmError FinishReasonError() {
-    // OpenRouter's in-band failure marker, seen without the `error` object
+    // A gateway's in-band failure marker (OpenRouter's), seen without the `error` object
     // that normally names the cause. The completion did not happen; a
     // ServerError retries it.
     return llm::LlmError(llm::LlmErrorCategory::ServerError,
                          "the backend ended the response with finish_reason \"error\"");
 }
 
-llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body) {
+llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body, const Dialect& dialect) {
     // A 200 carrying an error (a gateway that failed after committing to
     // the status): classified from the backend's own words, not reported as
     // "key 'choices' not found".
-    if (CarriesError(body)) throw ClassifyInBandError(body);
+    if (CarriesError(body)) throw ClassifyInBandError(body, dialect);
     try {
         llm::ChatResponse response;
         // Same present-but-null discipline as everywhere else: `"id": null`
@@ -114,19 +124,15 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body) {
         if (IsErrorFinishReason(choice)) throw FinishReasonError();
         const auto& message = choice.at("message");
 
-        // Reasoning, two wire spellings -- "reasoning_content" (DeepSeek/GLM
-        // and most OpenAI-compatible proxies) and "reasoning" (OpenRouter).
-        // Captured as a ThinkingBlock ahead of the text, the position the
-        // streaming path's blocks arrive in; unsigned, so the request
-        // builder drops it from replay history.
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            if (message.contains(key) && message.at(key).is_string()) {
-                std::string reasoning = message.at(key).get<std::string>();
-                if (!reasoning.empty()) {
-                    response.content.push_back(
-                        llm::ThinkingBlock{std::move(reasoning), std::nullopt, std::nullopt});
-                }
-                break;   // first spelling present wins; never both
+        // Reasoning, in the dialect's spelling (ReadReasoning). Captured as
+        // a ThinkingBlock ahead of the text, the position the streaming
+        // path's blocks arrive in; unsigned, so the request builder drops it
+        // from replay history.
+        if (message.is_object()) {
+            std::string reasoning = ReadReasoning(message, dialect);
+            if (!reasoning.empty()) {
+                response.content.push_back(
+                    llm::ThinkingBlock{std::move(reasoning), std::nullopt, std::nullopt});
             }
         }
 
@@ -203,7 +209,7 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body) {
             response.stop_reason = llm::StopReason::Refusal;
         }
         if (body.contains("usage") && !body.at("usage").is_null()) {
-            response.usage = ParseUsage(body.at("usage"));
+            response.usage = ParseUsage(body.at("usage"), dialect);
         }
         // Nothing said and no reason given (`{"message":{}}`): not a reply,
         // so not accepted as one -- it would end the turn as an empty success.

@@ -1,0 +1,205 @@
+#pragma once
+
+// provider-openai's dialect contract: what differs per PLATFORM behind the one
+// OpenAI chat-completions protocol. provider-openai speaks the plain protocol;
+// a dialect plugin (openai-openrouter, openai-litellm, openai-vllm, ...)
+// implements this interface for one platform and Provides it as
+// "provider-openai.dialect.<name>" (DialectServiceName). A providers.json
+// entry selects it with "dialect": "<name>"; an entry without one gets the
+// built-in generic dialect, every hook at its default below.
+//
+// Abstract and header-only (docs/PLUGINS.md, "Extending another plugin"): the
+// host calls through the vtable and never links the plugin. Every hook has a
+// do-nothing default, so a dialect overrides only what its platform changes,
+// and every hook is const and stateless -- one instance serves every entry
+// that names it, from concurrent sessions.
+//
+// The host keeps the protocol itself: the request body, SSE, tool calls,
+// finish_reason, refusal, the legacy function_call shape, [DONE], in-band
+// `error` objects, Retry-After, `reasoning_content`, prompt_tokens_details and
+// OpenAI's own error words. A dialect adds to it; it never replaces it.
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/llm/chat.hpp"
+#include "minimal/llm/model_catalog.hpp"
+#include "minimal/llm/provider.hpp"
+
+namespace minimal::ext::provider_openai {
+
+// "provider-openai.dialect.<name>": the ServiceRegistry name a dialect is
+// Provided under, and the prefix the host lists the loaded ones by.
+inline constexpr std::string_view kDialectServicePrefix = "provider-openai.dialect.";
+
+inline std::string DialectServiceName(std::string_view dialect) {
+    std::string name(kDialectServicePrefix);
+    name += dialect;
+    return name;
+}
+
+// What an error code or type means for the retry decision. Quota and Request
+// are final, RateLimit and Server retry, Auth is final and named as such.
+enum class ErrorKind { Quota, RateLimit, Auth, Request, Server };
+
+// What the host read from an error document, for a dialect to complete.
+struct ErrorFacts {
+    // The server's own words (error.message); empty means the host's
+    // fallback ("HTTP 503", the raw frame).
+    std::string message;
+    // An HTTP status the body names in place of one on the wire (a numeric
+    // error.code): an in-band error is classified by it.
+    std::optional<int> status;
+    // Detail appended to the message in parentheses: which upstream failed
+    // and what it said. Bounded by the dialect.
+    std::string upstream;
+};
+
+// Where the request carries prompt-cache breakpoints, the Anthropic-style
+// `cache_control: {"type":"ephemeral"}` on a content part. `system` marks the
+// system prompt (tools render before it, so the marker caches both); `tail`
+// marks the last wire message's text, the growing conversation's edge. An
+// empty ttl leaves the backend's default.
+struct CacheMarkers {
+    bool system = false;
+    bool tail = false;
+    std::string ttl;
+};
+
+// One GET on <entry url>/<endpoint> with the entry's auth and headers,
+// returning the 2xx body. Throws a classified llm::LlmError otherwise.
+using CatalogFetch = std::function<std::string(std::string_view endpoint)>;
+
+class Dialect {
+public:
+    virtual ~Dialect() = default;
+
+    // --- providers.json options ---------------------------------------------
+
+    // The keys of the entry's "options" this dialect owns. A key neither the
+    // host nor the selected dialect owns is a parse error naming the entry.
+    virtual std::vector<std::string> OptionKeys() const { return {}; }
+
+    // Checks the owned keys' values: `options` holds only those keys -- none,
+    // when the entry sets none, so a required option can be asked for.
+    // Called for every entry selecting the dialect. Throws std::exception
+    // with a message starting "options.<key>: "; the host prefixes the entry.
+    virtual void ValidateOptions(const nlohmann::json& options) const { (void)options; }
+
+    // --- request ------------------------------------------------------------
+
+    // Headers every request on the entry carries, chat and discovery alike.
+    // `headers` holds the entry's own "headers" already; append to it, and
+    // leave a name the operator set alone.
+    virtual void ExtraHeaders(const llm::ProviderConfig& config,
+                              std::vector<std::pair<std::string, std::string>>& headers) const {
+        (void)config;
+        (void)headers;
+    }
+
+    // True when `parameters.<key>` is an instruction to this dialect rather
+    // than a body field: it is then not sent. Everything else in
+    // `parameters` passes through verbatim.
+    virtual bool ConsumesParameter(std::string_view key, const nlohmann::json& value) const {
+        (void)key;
+        (void)value;
+        return false;
+    }
+
+    // Top-level body fields the platform reads, written after the output cap.
+    // A `parameters` key of the same name is dropped, so the body never
+    // carries the key twice.
+    virtual nlohmann::json ExtraBodyFields(const llm::ChatRequest& request) const {
+        (void)request;
+        return nlohmann::json::object();
+    }
+
+    // Where to place prompt-cache breakpoints. May throw
+    // std::invalid_argument for a setting it cannot send; the request then
+    // fails naming it.
+    virtual CacheMarkers CacheMarking(const llm::ChatRequest& request) const {
+        (void)request;
+        return {};
+    }
+
+    // --- response -------------------------------------------------------------
+
+    // The reasoning text of a response message or a stream delta, when the
+    // platform spells it other than `reasoning_content`. nullopt: the host
+    // reads `reasoning_content`.
+    virtual std::optional<std::string> ReadReasoning(const nlohmann::json& message_or_delta) const {
+        (void)message_or_delta;
+        return std::nullopt;
+    }
+
+    // Usage fields beyond OpenAI's. Called with `usage` as the host read it:
+    // input_tokens still the wire's prompt_tokens (cached included), and
+    // cache_read_input_tokens from prompt_tokens_details.cached_tokens. The
+    // host clamps the cached tokens to the input, then subtracts them from it.
+    virtual void ReadUsageExtras(const nlohmann::json& usage_json, llm::Usage& usage) const {
+        (void)usage_json;
+        (void)usage;
+    }
+
+    // --- errors ---------------------------------------------------------------
+
+    // Completes `facts` from the error object (the body's `error`, or the
+    // body itself for a flat {"message", ...} shape). Called for every
+    // classified error: HTTP failures, `event: error` frames and in-band
+    // errors alike.
+    virtual void EnrichError(const nlohmann::json& error, ErrorFacts& facts) const {
+        (void)error;
+        (void)facts;
+    }
+
+    // What a lower-cased error.code / error.type the host does not know
+    // means. The host's own (OpenAI's) words are matched first.
+    virtual std::optional<ErrorKind> ClassifyErrorToken(std::string_view lowered) const {
+        (void)lowered;
+        return std::nullopt;
+    }
+
+    // --- model catalog --------------------------------------------------------
+
+    // The context window and output cap of one /models row, in the
+    // platform's spelling. A non-positive or fractional value is absent: a
+    // guessed window is worse than none.
+    virtual std::optional<std::int64_t> ContextWindow(const nlohmann::json& row) const {
+        (void)row;
+        return std::nullopt;
+    }
+    virtual std::optional<int> OutputCap(const nlohmann::json& row) const {
+        (void)row;
+        return std::nullopt;
+    }
+
+    // Runs after the /models listing parsed: a dialect whose platform
+    // reports more elsewhere fetches it through `fetch` and merges it into
+    // `models`. A failure it does not handle fails the listing.
+    virtual void EnrichCatalog(const llm::ProviderConfig& config,
+                               std::vector<llm::DiscoveredModel>& models,
+                               const CatalogFetch& fetch) const {
+        (void)config;
+        (void)models;
+        (void)fetch;
+    }
+
+    // The "@effort" ladder a discovered model's metadata advertises in this
+    // platform's own shape, in selector order; the host sends an advertised
+    // rung verbatim as reasoning_effort. nullopt: nothing of the platform's
+    // in `metadata`, and core's cross-provider reader answers.
+    virtual std::optional<std::vector<std::string>> EffortLadder(
+        const nlohmann::json& metadata) const {
+        (void)metadata;
+        return std::nullopt;
+    }
+};
+
+}  // namespace minimal::ext::provider_openai

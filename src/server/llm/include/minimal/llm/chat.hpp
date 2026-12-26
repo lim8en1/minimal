@@ -98,11 +98,12 @@ struct ChatRequest {
     // The harness session id, set by the agent loop on every request it builds
     // (compaction summarizer calls included). Empty means "unknown" -- tests
     // and direct provider users -- and serializes nothing. Backends emit it
-    // when it carries a routing value: provider-openai as a top-level
-    // "session_id" body field, provider-anthropic as an "x-session-id" header
-    // (the real API ignores custom headers; OpenRouter accepts both and uses
-    // the value as its provider-sticky-routing key). Opt-out is per provider
-    // entry via "parameters": {"session_id": false}; a STRING "session_id"
+    // where a platform reads it as a routing value: provider-openai's
+    // openrouter dialect as a top-level "session_id" body field,
+    // provider-anthropic as an "x-session-id" header (the real API ignores
+    // custom headers; OpenRouter accepts both and uses the value as its
+    // provider-sticky-routing key). Opt-out is per provider entry via
+    // "parameters": {"session_id": false}; a STRING "session_id"
     // value in parameters passes through verbatim as a static routing key and
     // outranks this field -- both are the user's explicit choice. Never
     // persisted and never derived from the API key, so it carries no secret.
@@ -114,10 +115,10 @@ struct ChatRequest {
     // misconfigured `parameters` can tweak generation but never corrupt the
     // conversation or tool-calling mechanics. A few keys are CONSUMED by the
     // provider builders instead of passing through -- "cache_control" and
-    // "cache_ttl" steer prompt-cache breakpoint emission (see
-    // provider-openai/openai_request.hpp and provider-anthropic) and a
-    // boolean "session_id" toggles the session-id emission described above --
-    // and are dropped from the wire like any other structural key.
+    // "cache_ttl" steer prompt-cache breakpoint emission (provider-anthropic,
+    // and provider-openai's openrouter dialect) and a boolean "session_id"
+    // toggles the session-id emission described above -- and are dropped
+    // from the wire like any other structural key.
     nlohmann::json parameters = nlohmann::json::object();
 };
 

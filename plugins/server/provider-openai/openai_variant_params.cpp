@@ -5,48 +5,22 @@
 #include <utility>
 #include <vector>
 
-namespace minimal::provider_openai {
+#include "openai_dialects.hpp"
+#include "openai_model_catalog.hpp"
 
-namespace {
+namespace minimal::provider_openai {
 
 using nlohmann::json;
 
-// A flag of the /model/info row: nullopt when absent or not a boolean.
-std::optional<bool> Flag(const json& info, const std::string& name) {
-    const auto it = info.find(name);
-    if (it == info.end() || !it->is_boolean()) return std::nullopt;
-    return it->get<bool>();
-}
-
-}  // namespace
-
 std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
     const json& metadata) const {
-    if (!metadata.is_object() || !metadata.contains("model_info") ||
-        !metadata.at("model_info").is_object()) {
-        return std::nullopt;  // not ours: core's catalog shapes
-    }
-    const json& info = metadata.at("model_info");
-    // Only a definite answer is the proxy's: true is a ladder, false is none.
-    // Absent or null says nothing -- LiteLLM leaves it null for models it has
-    // no data on -- so core's cross-provider reader (models.dev, OpenRouter)
-    // still gets to answer; an empty ladder here would have silenced it.
-    const std::optional<bool> reasons = Flag(info, "supports_reasoning");
-    if (!reasons) return std::nullopt;
-    std::vector<std::string> out;
-    if (!*reasons) return out;
-    // In ladder order; the bool is whether the proxy maps the rung for any
-    // reasoning model (the standard three) or only where a flag says so.
-    static const std::pair<const char*, bool> kLadder[] = {
-        {"none", false}, {"minimal", false}, {"low", true},  {"medium", true},
-        {"high", true},  {"xhigh", false},   {"max", false},
-    };
-    for (const auto& [word, standard] : kLadder) {
-        if (Flag(info, std::string("supports_") + word + "_reasoning_effort").value_or(standard)) {
-            out.push_back(word);
-        }
-    }
-    return out;
+    if (!metadata.is_object()) return std::nullopt;
+    const auto named = metadata.find(std::string(kDialectMetadataKey));
+    if (named == metadata.end() || !named->is_string()) return std::nullopt;
+    // A dialect since disabled says nothing: core's reader still answers.
+    const Dialect* dialect = FindDialect(services_, named->get<std::string>());
+    if (dialect == nullptr) return std::nullopt;
+    return dialect->EffortLadder(metadata);
 }
 
 std::optional<std::pair<json, bool>> OpenAiVariantParams::DeriveParameters(

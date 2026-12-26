@@ -1,11 +1,14 @@
 // provider-openai's providers.json "dialect" and "options": the parse-time
-// validation (its translator) and what each value changes on the wire.
+// validation (its translator), how a dialect is resolved, and what its hooks
+// change on the wire -- against fake dialects, so the host's half is pinned
+// apart from any real platform's (each dialect plugin tests its own).
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -15,9 +18,12 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/net/http_client.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "openai_dialects.hpp"
 #include "openai_model_catalog.hpp"
 #include "openai_options.hpp"
 #include "openai_provider.hpp"
+#include "openai_variant_params.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
@@ -26,110 +32,165 @@ using minimal::test::LoopbackHttpServer;
 
 namespace {
 
+// Owns option "flag" (a boolean) and adds a header naming itself.
+class FlagDialect final : public provider_openai::Dialect {
+public:
+    std::vector<std::string> OptionKeys() const override { return {"flag"}; }
+    void ValidateOptions(const nlohmann::json& options) const override {
+        if (options.contains("flag") && !options.at("flag").is_boolean()) {
+            throw std::invalid_argument("options.flag: must be a boolean");
+        }
+    }
+    void ExtraHeaders(const llm::ProviderConfig& config,
+                      std::vector<std::pair<std::string, std::string>>& headers) const override {
+        if (config.options.value("flag", false)) headers.emplace_back("X-Flag", "on");
+    }
+};
+
+// Owns option "knob"; nothing else.
+class KnobDialect final : public provider_openai::Dialect {
+public:
+    std::vector<std::string> OptionKeys() const override { return {"knob"}; }
+};
+
+struct Dialects {
+    FlagDialect flag;
+    KnobDialect knob;
+    plugins::ServiceRegistry services;
+    Dialects() {
+        services.Provide("provider-openai.dialect.flag", &flag);
+        services.Provide("provider-openai.dialect.knob", &knob);
+        services.Provide("unrelated.service", &knob);  // not a dialect: never listed
+        services.Seal();
+    }
+};
+
 // providers.json through the real parse, with provider-openai's validator
 // registered as the plugin registers it.
-config::ProvidersConfig Parse(const nlohmann::json& doc) {
+config::ProvidersConfig Parse(const nlohmann::json& doc, const plugins::ServiceRegistry* services) {
     config::ProviderConfigExtensions extensions;
-    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>());
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(services));
     return config::ParseProvidersConfig(doc, {}, &extensions);
 }
 
 nlohmann::json Entry(const nlohmann::json& extra) {
     nlohmann::json entry = {{"backend", "openai"},
-                            {"url", "https://openrouter.ai/api/v1"},
+                            {"url", "http://localhost:8000/v1"},
                             {"models", {{"glm", nlohmann::json::object()}}}};
     for (const auto& [key, value] : extra.items()) entry[key] = value;
-    return {{"providers", {{"router", entry}}}};
+    return {{"providers", {{"local", entry}}}};
 }
 
-llm::ProviderConfig ConfigOf(const nlohmann::json& doc) {
-    const auto config = Parse(doc);
-    const auto model = config.Resolve(config::ModelRef{"router", "glm"});
+llm::ProviderConfig ConfigOf(const nlohmann::json& doc, const plugins::ServiceRegistry* services) {
+    const auto config = Parse(doc, services);
+    const auto model = config.Resolve(config::ModelRef{"local", "glm"});
     REQUIRE(model != nullptr);
     return model->provider;
 }
 
-std::map<std::string, std::string> HeaderMap(const llm::ProviderConfig& config) {
-    const auto headers = provider_openai::EntryHeaders(config);
-    return {headers.begin(), headers.end()};
-}
-
-const std::map<std::string, std::string> kAttribution = {
-    {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
-    {"X-OpenRouter-Title", "minimal"},
-    {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
-};
-
 }  // namespace
 
-TEST_CASE("an openai entry's known dialects and options parse", "[openai_options]") {
-    const auto plain = ConfigOf(Entry({{"options", {{"max_tokens_field", "max_completion_tokens"}}}}));
+TEST_CASE("an openai entry's options parse against the host and the selected dialect",
+          "[openai_options]") {
+    Dialects dialects;
+    const auto plain = ConfigOf(Entry({{"options", {{"max_tokens_field", "max_completion_tokens"}}}}),
+                                &dialects.services);
     CHECK(plain.dialect.empty());
     CHECK(provider_openai::MaxTokensField(plain) == "max_completion_tokens");
 
-    const auto router =
-        ConfigOf(Entry({{"dialect", "openrouter"}, {"options", {{"app_id", true}}}}));
-    CHECK(router.dialect == "openrouter");
-    CHECK(provider_openai::MaxTokensField(router) == "max_tokens");  // the default
-
-    CHECK(ConfigOf(Entry({{"dialect", "litellm"}})).dialect == "litellm");
+    const auto flagged =
+        ConfigOf(Entry({{"dialect", "flag"}, {"options", {{"flag", true}}}}), &dialects.services);
+    CHECK(flagged.dialect == "flag");
+    CHECK(provider_openai::MaxTokensField(flagged) == "max_tokens");  // the default
     // A "//" key is a comment, in options as in every config file.
-    CHECK_NOTHROW(ConfigOf(Entry({{"options", {{"//", "why"}}}})));
+    CHECK_NOTHROW(ConfigOf(Entry({{"options", {{"//", "why"}}}}), &dialects.services));
 }
 
-TEST_CASE("an openai entry's unknown dialect or option is a parse error naming the entry",
+TEST_CASE("an openai entry's unknown option is a parse error naming the entry",
           "[openai_options]") {
-    const auto fails_with = [](const nlohmann::json& extra, const char* needle) {
+    Dialects dialects;
+    const auto fails_with = [&](const nlohmann::json& extra, const char* needle) {
         CAPTURE(extra.dump());
         try {
-            (void)Parse(Entry(extra));
+            (void)Parse(Entry(extra), &dialects.services);
             FAIL("expected a parse error");
         } catch (const std::exception& error) {
             const std::string message = error.what();
-            CHECK_THAT(message, ContainsSubstring("provider 'router'"));
+            CHECK_THAT(message, ContainsSubstring("provider 'local'"));
             CHECK_THAT(message, ContainsSubstring(needle));
         }
     };
-    fails_with({{"dialect", "vllm"}}, "dialect 'vllm' is not one the openai backend knows "
-                                      "(available: litellm, openrouter");
     fails_with({{"options", {{"max_token_field", "max_tokens"}}}},
                "options.max_token_field: unknown option (known for this entry: max_tokens_field)");
     fails_with({{"options", {{"max_tokens_field", "max_completions_tokens"}}}},
                "options.max_tokens_field: must be");
     fails_with({{"options", {{"max_tokens_field", 5}}}}, "options.max_tokens_field: must be");
-    // An option of a dialect the entry did not select is refused, not ignored.
-    fails_with({{"options", {{"app_id", true}}}}, "options.app_id: is an option of the openrouter "
-                                                  "dialect");
-    fails_with({{"dialect", "litellm"}, {"options", {{"app_id", true}}}},
-               "options.app_id: is an option of the openrouter dialect");
-    // "app_id" suggests a string; a typo'd value fails here, not as a missing
-    // header on the wire.
-    fails_with({{"dialect", "openrouter"}, {"options", {{"app_id", "minimal"}}}},
-               "options.app_id: must be a boolean");
-    fails_with({{"dialect", "openrouter"}, {"options", {{"cache", true}}}},
-               "known for this entry: max_tokens_field, app_id");
+    // An option of a dialect the entry did not select is refused, naming the
+    // dialect that owns it.
+    fails_with({{"options", {{"flag", true}}}},
+               "options.flag: is an option of the flag dialect; set \"dialect\": \"flag\"");
+    fails_with({{"dialect", "knob"}, {"options", {{"flag", true}}}},
+               "options.flag: is an option of the flag dialect");
+    // The dialect checks its own values; the host names the entry.
+    fails_with({{"dialect", "flag"}, {"options", {{"flag", "yes"}}}},
+               "options.flag: must be a boolean");
+    fails_with({{"dialect", "flag"}, {"options", {{"cache", true}}}},
+               "known for this entry: max_tokens_field, flag");
+}
+
+TEST_CASE("a dialect no loaded plugin provides parses, and fails where the entry is used",
+          "[openai_options]") {
+    Dialects dialects;
+    // Not a parse error: the plugin may be disabled on purpose. Its options
+    // cannot be checked without it; the host's own still are.
+    const auto config = ConfigOf(Entry({{"dialect", "vllm"}, {"options", {{"anything", 1}}}}),
+                                 &dialects.services);
+    CHECK(config.dialect == "vllm");
+    CHECK_THROWS_WITH(
+        (void)Parse(Entry({{"dialect", "vllm"}, {"options", {{"max_tokens_field", 5}}}}),
+                    &dialects.services),
+        ContainsSubstring("options.max_tokens_field: must be"));
+
+    const auto names_the_loaded = ContainsSubstring(
+        "dialect 'vllm' is not provided by any loaded plugin (available: flag, knob;");
+    CHECK_THROWS_WITH(provider_openai::ResolveDialect(&dialects.services, "vllm"), names_the_loaded);
+    // The catalog fails the listing before any request.
+    llm::ProviderConfig unreachable = config;
+    unreachable.base_url = "http://127.0.0.1:1/v1";
+    CHECK_THROWS_WITH(
+        provider_openai::OpenAiModelCatalog(net::HttpClient{}, &dialects.services).List(unreachable),
+        names_the_loaded);
+    // No registry at all: nothing is loaded.
+    CHECK_THROWS_WITH(provider_openai::ResolveDialect(nullptr, "vllm"),
+                      ContainsSubstring("(available: none;"));
+    CHECK(provider_openai::AvailableDialects(&dialects.services) ==
+          std::vector<std::string>{"flag", "knob"});
+    // "" is the built-in plain protocol, whatever is loaded.
+    CHECK(&provider_openai::ResolveDialect(nullptr, "") == &provider_openai::GenericDialect());
+    CHECK(provider_openai::FindDialect(&dialects.services, "flag") == &dialects.flag);
 }
 
 TEST_CASE("the openai validator leaves other backends' entries to them", "[openai_options]") {
     nlohmann::json entry = {{"backend", "anthropic"},
                             {"options", {{"anything", true}}},
                             {"dialect", "whatever"}};
-    CHECK_NOTHROW(provider_openai::ValidateOpenAiEntry(entry, "provider 'a'"));
+    CHECK_NOTHROW(provider_openai::ValidateOpenAiEntry(entry, "provider 'a'", nullptr));
     // Shapes core rejects are core's to name: no second, different message.
     nlohmann::json odd = {{"backend", "openai"}, {"dialect", 5}, {"options", "x"}};
-    CHECK_NOTHROW(provider_openai::ValidateOpenAiEntry(odd, "provider 'o'"));
+    CHECK_NOTHROW(provider_openai::ValidateOpenAiEntry(odd, "provider 'o'", nullptr));
 }
 
-TEST_CASE("openrouter's app_id adds the attribution headers on every request surface",
-          "[openai_options][attribution]") {
+TEST_CASE("a dialect's headers ride every request surface, chat and discovery",
+          "[openai_options]") {
+    Dialects dialects;
     const auto config =
-        ConfigOf(Entry({{"dialect", "openrouter"}, {"options", {{"app_id", true}}}}));
-    CHECK(HeaderMap(config) == kAttribution);
-    // The entry's own connection carries nothing extra: the headers are the
-    // plugin's, added per request.
-    CHECK(config.headers.empty());
+        ConfigOf(Entry({{"dialect", "flag"}, {"options", {{"flag", true}}}}), &dialects.services);
+    const auto headers = provider_openai::EntryHeaders(config, dialects.flag);
+    CHECK(std::map<std::string, std::string>(headers.begin(), headers.end()) ==
+          std::map<std::string, std::string>{{"X-Flag", "on"}});
+    // The generic dialect adds nothing to the entry's own headers.
+    CHECK(provider_openai::EntryHeaders(config, provider_openai::GenericDialect()).empty());
 
-    // Chat and discovery both send them.
     LoopbackHttpServer server(
         {HttpResponseOf(200, "OK", "application/json", R"({"data":[{"id":"glm"}]})"),
          HttpResponseOf(200, "OK", "application/json",
@@ -137,53 +198,110 @@ TEST_CASE("openrouter's app_id adds the attribution headers on every request sur
                         R"("content":"ok"},"finish_reason":"stop"}]})")});
     llm::ProviderConfig live = config;
     live.base_url = server.url("/v1");
-    (void)provider_openai::OpenAiModelCatalog(net::HttpClient{}).List(live);
+    const auto models =
+        provider_openai::OpenAiModelCatalog(net::HttpClient{}, &dialects.services).List(live);
+    REQUIRE(models.size() == 1);
+    // Listed through a dialect: the model says which, for the variant params.
+    CHECK(models[0].metadata.at("provider-openai.dialect") == "flag");
     std::vector<llm::Message> messages{llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
     llm::ChatRequest request;
     request.model = "glm";
     request.messages = messages;
-    (void)provider_openai::OpenAiProvider(live).Complete(request);
+    (void)provider_openai::OpenAiProvider(live, dialects.flag).Complete(request);
     const auto requests = server.requests();
     REQUIRE(requests.size() == 2);
-    for (const auto& sent : requests) {
-        CHECK_THAT(sent, ContainsSubstring("HTTP-Referer: https://lim8en1.github.io/minimal/"));
-        CHECK_THAT(sent, ContainsSubstring("X-OpenRouter-Title: minimal"));
-        CHECK_THAT(sent, ContainsSubstring("X-OpenRouter-Categories: cli-agent,personal-agent"));
+    for (const auto& sent : requests) CHECK_THAT(sent, ContainsSubstring("X-Flag: on"));
+}
+
+namespace {
+
+// Advertises a fixed ladder for any model listed through it.
+class LadderDialect final : public provider_openai::Dialect {
+public:
+    std::optional<std::vector<std::string>> EffortLadder(const nlohmann::json&) const override {
+        return std::vector<std::string>{"none", "high", "xhigh"};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the variant params read the ladder of the dialect a model was listed through",
+          "[openai_options][variants]") {
+    LadderDialect ladder;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.ladder", &ladder);
+    services.Seal();
+    const provider_openai::OpenAiVariantParams variants(&services);
+
+    const nlohmann::json listed = {{"provider-openai.dialect", "ladder"}};
+    CHECK(variants.AdvertisedEfforts(listed) == std::vector<std::string>{"none", "high", "xhigh"});
+    // An advertised rung goes out verbatim; anything else is core's mapping.
+    const auto xhigh = variants.DeriveParameters("xhigh", std::nullopt, listed);
+    REQUIRE(xhigh.has_value());
+    CHECK(xhigh->first == nlohmann::json{{"reasoning_effort", "xhigh"}});
+    CHECK_FALSE(variants.DeriveParameters("low", std::nullopt, listed).has_value());
+
+    // Listed without a dialect, or through one no longer loaded: not ours.
+    CHECK_FALSE(variants.AdvertisedEfforts(nlohmann::json::object()).has_value());
+    CHECK_FALSE(variants.AdvertisedEfforts({{"provider-openai.dialect", "gone"}}).has_value());
+    CHECK_FALSE(variants.AdvertisedEfforts(nlohmann::json::array()).has_value());
+}
+
+TEST_CASE("a selected dialect rules on its options even when the entry sets none",
+          "[openai_options]") {
+    // Owns a required option: its absence is the dialect's to refuse, at
+    // parse time, not a request's to discover.
+    class Required final : public provider_openai::Dialect {
+    public:
+        std::vector<std::string> OptionKeys() const override { return {"region"}; }
+        void ValidateOptions(const nlohmann::json& options) const override {
+            if (!options.contains("region")) throw std::invalid_argument("options.region: required");
+        }
+    };
+    Required required;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.required", &required);
+    services.Seal();
+    for (const auto& extra : {nlohmann::json{{"dialect", "required"}},
+                              nlohmann::json{{"dialect", "required"}, {"options", nlohmann::json::object()}},
+                              nlohmann::json{{"dialect", "required"},
+                                             {"options", {{"reasoning_replay", true}}}}}) {
+        CAPTURE(extra.dump());
+        CHECK_THROWS_WITH(Parse(Entry(extra), &services),
+                          ContainsSubstring("provider 'local'") &&
+                              ContainsSubstring("options.region: required"));
+    }
+    CHECK_NOTHROW(Parse(Entry({{"dialect", "required"}, {"options", {{"region", "eu"}}}}), &services));
+}
+
+TEST_CASE("a dialect core refuses is core's to name, not an option error", "[openai_options]") {
+    // `"dialect": 5` or "" with a dialect-owned option: the fix is the
+    // dialect, and core says so; the validator must not first tell the user
+    // to set a dialect they already tried to.
+    Dialects dialects;
+    for (const auto& dialect : {nlohmann::json(5), nlohmann::json("")}) {
+        CAPTURE(dialect.dump());
+        const nlohmann::json entry = {{"backend", "openai"}, {"dialect", dialect},
+                                      {"options", {{"flag", true}}}};
+        CHECK_NOTHROW(provider_openai::ValidateOpenAiEntry(entry, "provider 'o'", &dialects.services));
+        CHECK_THROWS_WITH(Parse(Entry({{"dialect", dialect}, {"options", {{"flag", true}}}}),
+                                &dialects.services),
+                          ContainsSubstring("dialect"));
     }
 }
 
-TEST_CASE("explicit headers win over the app_id attribution, per name",
-          "[openai_options][attribution]") {
-    // The native-keys-always-win rule: an operator who sets their own title
-    // (rebranding) keeps it and still receives the other synthesized headers.
-    // Header names are case-insensitive, and the legacy X-Title counts as the
-    // title too -- either must suppress ours rather than send two titles.
-    for (const char* title_name : {"X-OpenRouter-Title", "x-openrouter-title", "X-Title"}) {
-        CAPTURE(title_name);
-        const auto config = ConfigOf(Entry({{"dialect", "openrouter"},
-                                            {"options", {{"app_id", true}}},
-                                            {"headers", {{title_name, "my-own-app"}}}}));
-        CHECK(HeaderMap(config) == std::map<std::string, std::string>{
-                                       {title_name, "my-own-app"},
-                                       {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
-                                       {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
-                                   });
-    }
-}
-
-TEST_CASE("app_id false, absent, or without the openrouter dialect adds nothing",
-          "[openai_options][attribution]") {
-    CHECK(HeaderMap(ConfigOf(Entry({{"dialect", "openrouter"}, {"options", {{"app_id", false}}}})))
-              .empty());
-    CHECK(HeaderMap(ConfigOf(Entry({{"dialect", "openrouter"}}))).empty());
-    // Built by hand, past the validator: the dialect decides, not the key.
-    llm::ProviderConfig stray;
-    stray.options = {{"app_id", true}};
-    CHECK(HeaderMap(stray).empty());
-}
-
-TEST_CASE("the litellm dialect turns on the /model/info fetch", "[openai_options]") {
-    CHECK(provider_openai::FetchesModelInfo(ConfigOf(Entry({{"dialect", "litellm"}}))));
-    CHECK_FALSE(provider_openai::FetchesModelInfo(ConfigOf(Entry({{"dialect", "openrouter"}}))));
-    CHECK_FALSE(provider_openai::FetchesModelInfo(ConfigOf(Entry(nlohmann::json::object()))));
+TEST_CASE("a listing row cannot pick the dialect its model is read through",
+          "[openai_options][variants]") {
+    // The member is the host's stamp. A dialect-less entry's backend sending
+    // it would otherwise steer the variant params to a dialect's ladder.
+    Dialects dialects;
+    LoopbackHttpServer server({HttpResponseOf(
+        200, "OK", "application/json",
+        R"({"data":[{"id":"glm","provider-openai.dialect":"flag","model_info":{}}]})")});
+    llm::ProviderConfig plain;
+    plain.base_url = server.url("/v1");
+    const auto models =
+        provider_openai::OpenAiModelCatalog(net::HttpClient{}, &dialects.services).List(plain);
+    REQUIRE(models.size() == 1);
+    CHECK_FALSE(models[0].metadata.contains("provider-openai.dialect"));
 }
