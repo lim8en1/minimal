@@ -267,6 +267,12 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_openrouter_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/openai-litellm/litellm_dialect.cpp"
     openai_litellm_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/openai-vllm/vllm_dialect.cpp"
+    openai_vllm_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/openai-llamacpp/llamacpp_dialect.cpp"
+    openai_llamacpp_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/openai-deepseek/deepseek_dialect.cpp"
+    openai_deepseek_test.cpp
     # Same pattern for provider-anthropic.
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_request.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_response.cpp"
