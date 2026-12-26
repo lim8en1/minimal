@@ -12,6 +12,9 @@
 #include <string>
 
 #include "minimal/llm/model_catalog.hpp"
+#include "minimal/plugins/service_registry.hpp"
+#include "openai-llamacpp/llamacpp_dialect.hpp"
+#include "openai-openrouter/openrouter_dialect.hpp"
 #include "openai_model_catalog.hpp"
 
 using minimal::llm::DiscoveredModel;
@@ -23,9 +26,15 @@ TEST_CASE("model discovery lists a live OpenAI-shaped backend", "[model_catalog]
         SKIP("MINIMAL_LLM_BASE_URL not set -- no live backend to talk to");
     }
 
-    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, nullptr};
+    // The live backend is a llama-server: its dialect reads the window.
+    minimal::openai_llamacpp::LlamaCppDialect llamacpp;
+    minimal::plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.llamacpp", &llamacpp);
+    services.Seal();
+    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, &services};
     minimal::llm::ProviderConfig config;
     config.base_url = base_url;
+    config.dialect = "llamacpp";
 
     const std::vector<DiscoveredModel> models = catalog.List(config);
     REQUIRE_FALSE(models.empty());
@@ -58,9 +67,14 @@ TEST_CASE("live OpenRouter catalog advertises glm-5.3-flash's effort ladder",
         SKIP("set MINIMAL_LIVE_OPENROUTER=1 -- no live OpenRouter to talk to");
     }
 
-    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, nullptr};
+    minimal::openai_openrouter::OpenRouterDialect dialect;
+    minimal::plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.openrouter", &dialect);
+    services.Seal();
+    OpenAiModelCatalog catalog{minimal::net::HttpClient{}, &services};
     minimal::llm::ProviderConfig config;
     config.base_url = "https://openrouter.ai/api/v1";
+    config.dialect = "openrouter";
 
     const std::vector<DiscoveredModel> models = catalog.List(config);
     const auto flash = std::find_if(models.begin(), models.end(),
