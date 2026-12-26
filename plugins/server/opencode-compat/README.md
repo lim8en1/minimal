@@ -9,7 +9,10 @@ one place that knows opencode's.
 Through `minimal_plugin_register_provider_config_extensions`:
 
 - **providers.json translator.** An opencode-shaped provider entry is
-  rewritten into core's shape before core parses it:
+  rewritten into core's shape before core parses it. An entry is
+  opencode-shaped when it has `npm`, or has no `url`. Only on such an entry
+  is the entry-level `options` block opencode's. On a core entry, `options`
+  is the backend's own settings, and core carries it as written.
 
   | opencode | core |
   | --- | --- |

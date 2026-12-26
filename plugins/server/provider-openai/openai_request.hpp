@@ -47,7 +47,7 @@ namespace minimal::provider_openai {
 // and assistant null-content cases carry no breakpoint (there is no text part
 // to hang it on); the system breakpoint still covers the prefix there.
 // max_tokens_field: the JSON key the output cap is emitted under -- the
-// provider entry's "max_tokens_field" ("max_tokens" when empty, the
+// provider entry's options.max_tokens_field ("max_tokens" when empty, the
 // historical spelling llama.cpp/vLLM accept; "max_completion_tokens" for
 // newer OpenAI models). The active cap field is also DROPPED from
 // `parameters` alongside the fixed structural keys, so the backend never

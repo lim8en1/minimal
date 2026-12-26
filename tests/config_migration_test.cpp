@@ -13,11 +13,14 @@
 // CATEGORY and ignored its patterns, which denied the carve-outs a preset
 // writes (plan's .minimal/plans/) and skipped the deny rules it adds (`rm *`).
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
@@ -26,6 +29,8 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/permission.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/config/provider_config_extensions.hpp"
+#include "minimal/config/providers_config.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/startup/config_migration.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -47,6 +52,7 @@
 #include "bash_tool.hpp"
 #include "fakes.hpp"
 #include "host_permission_model.hpp"
+#include "openai_options.hpp"
 #include "skills_model.hpp"
 #include "temp_dir.hpp"
 
@@ -533,4 +539,95 @@ TEST_CASE("pattern rules the new layout cannot hold are reported", "[config_migr
     CHECK(AnyContains(report.notes, "permissions.json: pattern rules on 'web_fetch'"));
     CHECK(AnyContains(report.notes, "'no_such_tool' were not carried over -- no loaded plugin"));
     CHECK(AnyContains(report.notes, "agents/p.md: pattern rules on 'web_search'"));
+}
+
+TEST_CASE("providers.json's platform keys move to dialect and options, once",
+          "[config_migration][providers]") {
+    testing::TempDir config;
+    const auto path = config.path() / "providers.json";
+    WriteFile(path, R"({
+      "providers": {
+        "router": {"backend": "openai", "url": "https://openrouter.ai/api/v1",
+                   "openrouter_app_id": true, "max_tokens_field": "max_completion_tokens",
+                   "models": {"glm": {}}},
+        "gateway": {"backend": "openai", "url": "http://proxy/v1", "discover": true,
+                    "model_info": true, "options": {"//": "kept"}},
+        "plain": {"backend": "openai", "url": "http://local/v1", "model_info": false,
+                  "models": {"m": {}}},
+        "claude": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                   "max_tokens_field": "max_tokens", "models": {"c": {}}},
+        "untouched": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}
+      }
+    })");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto dry = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(dry.errors.empty());
+    REQUIRE(dry.files.size() == 1);
+    CHECK_FALSE(std::filesystem::exists(config.path() / "providers.json.pre-migrate"));
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(report.files[0].first == path);
+    CHECK(std::filesystem::exists(config.path() / "providers.json.pre-migrate"));
+    CHECK(AnyContains(report.notes, "provider 'claude': \"max_tokens_field\" was dropped"));
+
+    // The new keys stand where the first old one stood; the rest keeps its order.
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    const auto& providers = migrated.at("providers");
+    CHECK(providers.at("router").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai",
+              "url": "https://openrouter.ai/api/v1", "dialect": "openrouter",
+              "options": {"app_id": true, "max_tokens_field": "max_completion_tokens"},
+              "models": {"glm": {}}})").dump());
+    CHECK(providers.at("gateway").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai", "url": "http://proxy/v1",
+              "discover": true, "dialect": "litellm", "options": {"//": "kept"}})").dump());
+    CHECK(providers.at("plain").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai", "url": "http://local/v1",
+              "models": {"m": {}}})").dump());
+    CHECK_FALSE(providers.at("claude").contains("max_tokens_field"));
+    CHECK_FALSE(providers.at("claude").contains("options"));
+
+    // What it wrote is what provider-openai accepts.
+    config::ProviderConfigExtensions extensions;
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>());
+    CHECK_NOTHROW(config::ParseProvidersConfig(nlohmann::json::parse(migrated.dump()), {},
+                                               &extensions));
+
+    // A re-run finds nothing left to move.
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("providers.json keys that cannot move exactly leave the file unchanged",
+          "[config_migration][providers]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* entry : {
+             // Two dialects for one entry.
+             R"({"backend": "openai", "url": "u", "openrouter_app_id": true, "model_info": true})",
+             // A dialect already chosen, and another one asked for.
+             R"({"backend": "openai", "url": "u", "dialect": "litellm", "openrouter_app_id": true})",
+             // An option already set to something else.
+             R"({"backend": "openai", "url": "u", "max_tokens_field": "max_tokens",
+                 "options": {"max_tokens_field": "max_completion_tokens"}})",
+             R"({"backend": "openai", "url": "u", "openrouter_app_id": "yes"})",
+             R"({"backend": "openai", "url": "u", "model_info": true, "options": []})",
+             // provider-openai refuses these at startup: the migration must too.
+             R"({"backend": "openai", "url": "u", "max_tokens_field": 5})",
+             R"({"backend": "openai", "url": "u", "max_tokens_field": "max_output_tokens"})",
+         }) {
+        CAPTURE(entry);
+        testing::TempDir config;
+        const std::string text = std::string(R"({"providers": {"p": )") + entry + "}}";
+        WriteFile(config.path() / "providers.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "provider 'p'"));
+        CHECK(AnyContains(report.errors, "providers.json left unchanged"));
+        CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
+    }
 }

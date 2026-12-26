@@ -15,7 +15,7 @@
 // Any of them may be absent -- a model without a discoverable window degrades
 // to nullopt (compaction stays off for it), never to a guessed number.
 //
-// MODEL/INFO (opt-in per provider entry, "model_info": true): a second GET on
+// MODEL/INFO (the litellm dialect, "dialect": "litellm"): a second GET on
 // <base_url>/model/info -- the LiteLLM-proxy endpoint -- attaches each listed
 // model's info row as metadata["model_info"], where this plugin's
 // OpenAiVariantParams::AdvertisedEfforts reads its reasoning-effort flags

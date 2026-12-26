@@ -63,6 +63,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_stream_test.cpp
     openai_error_mapping_test.cpp
     openai_provider_test.cpp
+    openai_options_test.cpp
     plugin_loader_test.cpp
     config_check_test.cpp
     plugin_discovery_test.cpp
@@ -257,6 +258,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_error_mapping.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_model_catalog.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_variant_params.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_options.cpp"
     # The glue too: a cancel's outcome and in-band failures, over loopback.
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-openai/openai_provider.cpp"
     # Same pattern for provider-anthropic.

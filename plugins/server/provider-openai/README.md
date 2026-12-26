@@ -46,9 +46,9 @@ in providers.json (see `bundled/providers.example.json`):
 | `url` | The endpoint, WITH its `/v1` suffix (this backend's convention — provider-anthropic's differs). |
 | `api_key` | A key reference: `"secret:NAME"` (stored with `/secret set`, read per request — no restart), `"env:NAME"` (read once at startup; unset is a startup warning, and each request fails naming the variable), or a literal. See docs/CONFIGURATION.md § Secrets. |
 | `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. |
-| `model_info` | `true` (with `discover`, default `false`) = also fetch `GET <url>/model/info`, a LiteLLM proxy's endpoint: each row, matched to a listed model by `model_name`, gives that model's `@effort` ladder (below) and fills a window or output cap the listing left out. A failed or absent endpoint leaves discovery as `/models` alone, with a warning in the log. |
-| `max_tokens_field` | The body key the output cap is sent under: `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models). |
-| `max_tokens` | The output cap, sent under `max_tokens_field`. |
+| `dialect` | The platform behind the endpoint; leave it out for the plain protocol. `"openrouter"`: allows `options.app_id`. `"litellm"`: discovery also fetches `GET <url>/model/info`, a LiteLLM proxy's endpoint. Each row, matched to a listed model by `model_name`, gives that model's `@effort` ladder (below) and fills a window or output cap the listing left out. A failed or absent endpoint leaves discovery as `/models` alone, with a warning in the log. Any other value is a startup error that lists these two. |
+| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry. `max_tokens_field`: the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models). `app_id` (only with `"dialect": "openrouter"`): `true` sends OpenRouter's app-attribution headers on every request, chat and discovery, so usage is credited to minimal on OpenRouter's app rankings. These are `HTTP-Referer`, `X-OpenRouter-Title` and `X-OpenRouter-Categories`. A `headers` entry of the same name wins, and the legacy `X-Title` counts as the title. |
+| `max_tokens` | The output cap, sent under `options.max_tokens_field`. |
 | `context_window_tokens` | The model's window, for compaction. Discovery fills it from whichever field the backend serves (`context_length`, `max_model_len`, `max_input_tokens`, `meta.n_ctx_train`). |
 | `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped. Consumed instead of sent: `session_id` (below), `cache_control: true` (OpenRouter's Anthropic-style prompt caching) and its `cache_ttl` (`"5m"` or `"1h"`; anything else fails the request naming it). `n` above 1 is refused: only the first choice would be read. |
 | `models.<key>` | The KEY is sent on the wire verbatim as the request's `model` field. |
@@ -56,7 +56,7 @@ in providers.json (see `bundled/providers.example.json`):
 Provider-level values (`max_tokens`, `parameters`, `context_window_tokens`)
 are defaults for every model below; a model may override any of them.
 
-**`@effort` variants from a LiteLLM proxy.** With `model_info` on, each
+**`@effort` variants from a LiteLLM proxy.** With `"dialect": "litellm"`, each
 model's `/model/info` row gives its ladder: `supports_reasoning: true` grants
 `@low`/`@medium`/`@high`, and `supports_<word>_reasoning_effort` flags add
 (`none`, `minimal`, `xhigh`, `max`) or withdraw single rungs;
