@@ -5,6 +5,7 @@ add_subdirectory(tools-search)
 add_subdirectory(tool-ask)
 add_subdirectory(tools-bash)
 add_subdirectory(tools-web)
+add_subdirectory(search-searxng)
 add_subdirectory(tools-python)
 add_subdirectory(provider-openai)
 # provider-openai's dialects: each USES its contract header.
