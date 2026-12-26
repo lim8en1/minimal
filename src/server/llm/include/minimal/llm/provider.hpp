@@ -4,6 +4,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "minimal/common/secret_handle.hpp"
 #include "minimal/llm/chat.hpp"
@@ -25,19 +29,18 @@ struct ProviderConfig {
     // the provider already sets (Content-Type, the auth header) is the
     // operator's to avoid.
     std::vector<std::pair<std::string, std::string>> headers;
-    // The JSON body key the request's output cap (ChatRequest::max_tokens) is
-    // serialized under. Empty means "max_tokens" -- the historical
-    // chat-completions field every OpenAI-compatible local backend accepts,
-    // and what newer OpenAI models REJECT in favor of "max_completion_tokens".
-    // providers.json's "max_tokens_field" sets it per entry; the OpenAI
-    // provider consumes it, other backends ignore it.
-    std::string max_tokens_field;
-    // Opt-in second discovery GET: after listing /models, the OpenAI-shaped
-    // catalog also fetches <base_url>/model/info (the LiteLLM-proxy endpoint)
-    // for what the listing does not carry -- the reasoning-effort flags the
-    // @effort variants are autodetected from. providers.json's "model_info"
-    // sets it per entry; other catalogs ignore it.
-    bool fetch_model_info = false;
+    // The platform the backend talks to, for a backend that speaks one wire
+    // protocol to many ("openrouter", "litellm" for the openai backend).
+    // Empty is the plain protocol. providers.json's "dialect"; core never
+    // reads it -- the backend plugin resolves and validates it.
+    std::string dialect;
+    // The entry's backend-specific options (providers.json's "options"), an
+    // object core carries without reading. A backend plugin that owns
+    // options validates the keys at parse time (its ProviderEntryTranslator)
+    // and reads them per request -- for provider-openai a key it and its
+    // dialect do not own is an error. A backend that owns none (anthropic)
+    // registers no check, and the object is unread.
+    nlohmann::json options = nlohmann::json::object();
     std::chrono::milliseconds connect_timeout = common::kDefaultConnectTimeout;
     std::chrono::milliseconds request_timeout = kDefaultRequestTimeout;
     std::chrono::milliseconds stream_idle_timeout = kDefaultStreamIdleTimeout;

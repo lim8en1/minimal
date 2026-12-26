@@ -403,21 +403,46 @@ is a commented starting point.
 | `url` | **yes** | string | — | `openai` backend: includes `/v1`. `anthropic` backend: **without** `/v1` — the provider appends `/v1/messages` itself |
 | `api_key` | no | string | — | a key reference — see [Secrets](#secrets): `"secret:NAME"`, `"secret:<plugin>:NAME"`, `"env:NAME"`, or a literal key (keep the file private if you use one). A reference that does not resolve yet is a startup warning and that provider's requests fail naming it; other providers are unaffected. Absent: no auth header, which a local server needs |
 | `discover` | no | bool | `false` | `true`: models are listed lazily from the backend (`GET <url>/models`) instead of a `models` object; never written back; failures fall back to any static entries; the cache is warmed in the background at server start (`server.discovery_warmup_timeout_seconds`), and the `/model` picker's refresh (ctrl+r) re-fetches |
-| `model_info` | no | bool | `false` | `openai` backend, with `discover`: also fetch `GET <url>/model/info` (a LiteLLM proxy's endpoint) for each listed model's reasoning-effort flags, so its `@effort` variants are autodetected. A failed or absent endpoint leaves discovery as `/models` alone |
 | `models` | yes (unless `discover`) | object | — | keyed by model name |
 | `parameters` | no | object | `{}` | arbitrary sampling/generation knobs passed through to the backend (e.g. `temperature`, `top_p`, `cache_ttl` for anthropic: `"5m"` or `"1h"`). Model-level `parameters` **replaces** (does not merge) the provider's. Two consumed keys steer routing/caching instead of passing through: `session_id` (below) and, for the `openai` backend, `cache_control: true` (opt-in Anthropic-style content-part caching) with `cache_ttl: "5m"`/`"1h"` (any other `cache_ttl` fails the request naming it, when `cache_control` is on) |
 | `session_id` (inside `parameters`) | no | bool/string | `true` | default **on**: each request (turns, subagents, compaction) carries the harness session id for provider sticky routing — OpenRouter routes the session to the endpoint whose prompt cache is warm and groups the requests in its Logs "Sessions" view. `openai` backend: top-level body field; `anthropic` backend: `x-session-id` header (the real API rejects unknown body fields but ignores custom headers). `false` opts out — use it for OpenAI-compatible backends that reject unknown body fields. A **string** value passes through the body verbatim as a static routing key |
 | `headers` | no | object or list | `{}` | extra HTTP headers sent on every request to this provider — chat *and* `GET <url>/models` discovery (e.g. `{"X-OpenRouter-Title": "my-app"}`, or `[["X-OpenRouter-Title", "my-app"]]`). Values must be scalars (numbers/bools are sent as text); a name duplicating one the backend already sets (Content-Type, Authorization) is yours to avoid |
-| `openrouter_app_id` | no | bool | `false` | `true`: every request carries OpenRouter's app-attribution headers (`HTTP-Referer: https://lim8en1.github.io/minimal/`, `X-OpenRouter-Title: minimal`, `X-OpenRouter-Categories: cli-agent,personal-agent`) so usage is credited to the project on OpenRouter's app rankings. A `headers` entry of the same name (case-insensitive) wins per name, and the legacy `X-Title` counts as the title; any other type is a parse error |
+| `dialect` | no | string | — (the plain protocol) | the platform behind the backend, for a backend that speaks one protocol to many. The `openai` backend knows `"openrouter"` (`options.app_id`) and `"litellm"` (discovery also fetches `GET <url>/model/info`, a LiteLLM proxy's endpoint, for each listed model's reasoning-effort flags, so its `@effort` variants are autodetected; a failed or absent endpoint leaves discovery as `/models` alone). Another value is a startup error listing the known ones; leave it out for the plain protocol |
+| `options` | no | object | `{}` | the backend's own settings; core carries them unread and the backend plugin validates them at startup — an option neither the backend nor the selected `dialect` owns is an error. `openai` backend: `max_tokens_field` (`"max_tokens"` default, or `"max_completion_tokens"`, which newer OpenAI models require: the JSON body key the output cap is sent under); with `"dialect": "openrouter"`, `app_id` (bool, default `false`: `true` sends OpenRouter's app-attribution headers on every request, chat and discovery — `HTTP-Referer: https://lim8en1.github.io/minimal/`, `X-OpenRouter-Title: minimal`, `X-OpenRouter-Categories: cli-agent,personal-agent` — so usage is credited to the project on OpenRouter's app rankings; a `headers` entry of the same name, case-insensitive, wins per name, and the legacy `X-Title` counts as the title). See the [provider-openai README](../plugins/server/provider-openai/README.md) |
 | `max_tokens` | no | int | — | required for the `anthropic` backend (here or per-model) or every request fails |
 | `timeouts` | no | object | see right | transport timeouts in milliseconds, each a positive integer: `connect_ms` (5000), `request_ms` (120000, non-streaming calls), `stream_idle_ms` (60000, silence between bytes once the response started), `first_byte_ms` (600000, wait for the first response byte after the request was sent — raise for local backends prefilling very large prompts) |
-| `max_tokens_field` | no | string | `"max_tokens"` | the JSON body key the output cap is emitted under (`openai` backend only). Newer OpenAI models reject the legacy `max_tokens` key and require `"max_completion_tokens"` — set that here. Any other value is a parse error. Ignored by the `anthropic` backend |
 | `context_window_tokens` | no | int | — | per provider = default for all its models |
 | `variants` | no | array or object | — | effort variants applied to every model under the entry that declares none of its own — see [Reasoning-effort variants](#reasoning-effort-variants) below. For a `discover: true` entry this is the autodiscovery recipe (with none, discovery autodetects: every model whose catalog advertises an effort ladder gets that ladder verbatim) |
 | `whitelist` / `blacklist` | no | string list | — | picker filters on base model ids (see Filtering below) |
 | `metadata` | no | bool | `true` | enrich models missing a window/effort ladder from the model catalog |
 | `metadata_match` | no | string | `"full"` | `"full"` or `"substring"` id matching against the catalog |
 | `metadata_provider` | no | string | — | pin the catalog's provider table |
+
+Earlier versions read three platform keys on a provider entry; they are now
+an unknown-field error. `minimal-server --migrate-config` (see [Upgrading from
+`permissions.json`](#upgrading-from-permissionsjson) for the run) rewrites
+them in `providers.json`, backing the file up as `providers.json.pre-migrate`:
+
+| Old key | Becomes |
+|---|---|
+| `"openrouter_app_id": X` | `"dialect": "openrouter"`, `"options": {"app_id": X}` |
+| `"model_info": true` | `"dialect": "litellm"` (`false` was the default and is dropped) |
+| `"max_tokens_field": X` | `"options": {"max_tokens_field": X}` |
+
+On an entry of a backend other than `openai` the keys did nothing, and they are
+dropped with a note. An entry the rewrite cannot carry over exactly, such as
+one asking for two dialects or a `max_tokens_field` other than the two
+spellings, is reported and the file is left unchanged.
+
+The run does not add `"dialect": "vllm"` or `"llamacpp"`: a URL does not say
+which server answers it. An entry for a local server that discovers its
+models used to get each model's window from the listing; it now gets it only
+from its dialect, so add the one that matches the server:
+
+```json
+"local": { "backend": "openai", "url": "http://localhost:8000/v1",
+           "dialect": "llamacpp", "discover": true }
+```
 
 ### Per model (`models.<name>`)
 
@@ -485,7 +510,7 @@ same list-or-map convention the skills plugin's slice uses):
   autodetection — and a static model on a discover entry that declares
   no variants of its own picks the ladder up too (its parameters ride along).
   A backend plugin may read its own shape first: `provider-openai` reads a
-  LiteLLM proxy's `/model/info` row (`model_info: true`) —
+  LiteLLM proxy's `/model/info` row (`"dialect": "litellm"`) —
   `supports_reasoning: true` grants `low`/`medium`/`high`,
   `supports_<name>_reasoning_effort` flags add or withdraw single rungs, and
   an advertised rung is sent verbatim (`reasoning_effort: "xhigh"`) instead

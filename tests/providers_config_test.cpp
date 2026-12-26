@@ -157,42 +157,48 @@ TEST_CASE("a model inherits its provider's settings and may override them", "[pr
     CHECK(overridden.parameters.at("temperature") == 0.7);       // its own
 }
 
-TEST_CASE("max_tokens_field parses onto the connection and validates its value",
-          "[providers]") {
-    // The output-cap key spelling for the OpenAI-shaped request body. Absent
-    // means the historical "max_tokens" (an empty string on the connection);
-    // the only accepted alternative is "max_completion_tokens" -- a typo is a
-    // named parse error, not a pass-through no backend understands.
+TEST_CASE("dialect and options ride the connection unread, empty by default", "[providers]") {
+    // Core carries both for the backend plugin, which validates them (its
+    // translator) and reads them per request: any key, any value, here.
     auto doc = TwoModelsOnOneProvider();
-    doc["providers"]["local"]["max_tokens_field"] = "max_completion_tokens";
+    doc["providers"]["local"]["dialect"] = "somewhere";
+    doc["providers"]["local"]["options"] = {{"anything", {1, 2}}, {"flag", true}};
     const auto config = ParseProvidersConfig(doc);
     const auto& model = Require(config, "local/qwen4");
-    CHECK(model.provider.max_tokens_field == "max_completion_tokens");
+    CHECK(model.provider.dialect == "somewhere");
+    CHECK(model.provider.options == nlohmann::json{{"anything", {1, 2}}, {"flag", true}});
+    // The discovery side reads the entry's connection: the same two values.
+    const auto& entry = config.provider_entries().at("local");
+    CHECK(entry.connection.dialect == "somewhere");
+    CHECK(entry.connection.options == model.provider.options);
 
-    // The default: absent field -> empty on the connection -> the OpenAI
-    // provider emits the historical key.
     const auto defaults = ParseProvidersConfig(TwoModelsOnOneProvider());
-    CHECK(Require(defaults, "local/small").provider.max_tokens_field.empty());
-
-    for (const nlohmann::json& bad :
-         {nlohmann::json("max_completions_tokens"), nlohmann::json("tokens"),
-          nlohmann::json(5)}) {
-        nlohmann::json broken = TwoModelsOnOneProvider();
-        broken["providers"]["local"]["max_tokens_field"] = bad;
-        CHECK_THROWS_AS(ParseProvidersConfig(broken), std::runtime_error);
-    }
+    CHECK(Require(defaults, "local/small").provider.dialect.empty());
+    CHECK(Require(defaults, "local/small").provider.options == nlohmann::json::object());
 }
 
-TEST_CASE("model_info parses onto the connection, off by default", "[providers]") {
-    auto doc = TwoModelsOnOneProvider();
-    doc["providers"]["local"]["model_info"] = true;
-    CHECK(Require(ParseProvidersConfig(doc), "local/qwen4").provider.fetch_model_info);
+TEST_CASE("a malformed dialect or options is a named parse error", "[providers]") {
+    const auto fails_with = [](const char* key, const nlohmann::json& value, const char* needle) {
+        nlohmann::json doc = TwoModelsOnOneProvider();
+        doc["providers"]["local"][key] = value;
+        CHECK_THROWS_WITH(ParseProvidersConfig(doc), Catch::Matchers::ContainsSubstring(needle));
+    };
+    fails_with("options", nlohmann::json::array(), "options: must be an object");
+    fails_with("options", "max_tokens", "options: must be an object");
+    fails_with("dialect", 5, "dialect");
+    // Empty would mean the plain protocol, which is what leaving it out says.
+    fails_with("dialect", "", "dialect");
+}
 
-    const auto defaults = ParseProvidersConfig(TwoModelsOnOneProvider());
-    CHECK_FALSE(Require(defaults, "local/small").provider.fetch_model_info);
-
-    doc["providers"]["local"]["model_info"] = "yes";
-    CHECK_THROWS_AS(ParseProvidersConfig(doc), std::runtime_error);
+TEST_CASE("the platform keys core no longer reads are unknown keys", "[providers]") {
+    // They moved into the backend's options and dialect; --migrate-config
+    // rewrites them, and the parse names any left behind.
+    for (const char* key : {"max_tokens_field", "model_info", "openrouter_app_id"}) {
+        CAPTURE(key);
+        nlohmann::json doc = TwoModelsOnOneProvider();
+        doc["providers"]["local"][key] = true;
+        CHECK_THROWS_WITH(ParseProvidersConfig(doc), Catch::Matchers::ContainsSubstring(key));
+    }
 }
 
 TEST_CASE("a model's parameters replace the provider's rather than merging", "[providers]") {
@@ -1109,114 +1115,14 @@ TEST_CASE("a plugin secret source answers only its own namespace", "[providers][
     CHECK(unattributed.FindSecretSource("") == nullptr);
 }
 
-TEST_CASE("openrouter_app_id synthesizes the attribution headers on every request surface",
-          "[providers][attribution]") {
-    // The opt-in ("openrouter_app_id": true) must reach both places the
-    // openai backend reads headers from: the resolved static model (chat
-    // requests) and the ProviderEntry's connection (shared with /models
-    // discovery), so attributed usage is not undercut by unattributed
-    // discovery fetches. The title rides the current X-OpenRouter-Title name,
-    // not the legacy X-Title.
-    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
-      "providers": {
-        "closedrouter": {
-          "backend": "openai",
-          "url": "https://openrouter.ai/api/v1",
-          "openrouter_app_id": true,
-          "models": {"glm": {}}
-        }
-      }
-    })"));
-
-    const auto model = config.Resolve(ModelRef{"closedrouter", "glm"});
-    REQUIRE(model != nullptr);
-    const std::map<std::string, std::string> headers(model->provider.headers.begin(),
-                                                     model->provider.headers.end());
-    CHECK(headers == std::map<std::string, std::string>{
-                         {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
-                         {"X-OpenRouter-Title", "minimal"},
-                         {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
-                     });
-
-    const auto& entry = config.provider_entries().at("closedrouter");
-    CHECK(entry.connection.headers == model->provider.headers);
-}
-
-TEST_CASE("explicit headers win over the openrouter_app_id synthesis, per name",
-          "[providers][attribution]") {
-    // The native-keys-always-win rule: an operator who sets their own title
-    // (rebranding) keeps it and still receives the other synthesized headers.
-    // Header names are case-insensitive, and the legacy X-Title counts as the
-    // title too -- either must suppress ours rather than send two titles.
-    for (const char* title_name : {"X-OpenRouter-Title", "x-openrouter-title", "X-Title"}) {
-        CAPTURE(title_name);
-        nlohmann::json document = nlohmann::json::parse(R"({
-          "providers": {
-            "closedrouter": {
-              "backend": "openai",
-              "url": "https://openrouter.ai/api/v1",
-              "openrouter_app_id": true,
-              "models": {"glm": {}}
-            }
-          }
-        })");
-        document["providers"]["closedrouter"]["headers"] = {{title_name, "my-own-app"}};
-        const auto config = ParseProvidersConfig(document);
-
-        const auto model = config.Resolve(ModelRef{"closedrouter", "glm"});
-        REQUIRE(model != nullptr);
-        const std::map<std::string, std::string> headers(model->provider.headers.begin(),
-                                                         model->provider.headers.end());
-        CHECK(headers == std::map<std::string, std::string>{
-                             {title_name, "my-own-app"},
-                             {"HTTP-Referer", "https://lim8en1.github.io/minimal/"},
-                             {"X-OpenRouter-Categories", "cli-agent,personal-agent"},
-                         });
-    }
-}
-
-TEST_CASE("openrouter_app_id false or absent synthesizes nothing",
-          "[providers][attribution]") {
-    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
-      "providers": {
-        "closedrouter": {
-          "backend": "openai",
-          "url": "https://openrouter.ai/api/v1",
-          "openrouter_app_id": false,
-          "models": {"glm": {}}
-        },
-        "plain": {
-          "backend": "openai",
-          "url": "https://openrouter.ai/api/v1",
-          "models": {"glm": {}}
-        }
-      }
-    })"));
-
-    CHECK(config.Resolve(ModelRef{"closedrouter", "glm"})->provider.headers.empty());
-    CHECK(config.Resolve(ModelRef{"plain", "glm"})->provider.headers.empty());
-}
-
-TEST_CASE("a non-boolean openrouter_app_id is a named parse error", "[providers][attribution]") {
-    // "app_id" suggests a string; a typo'd value must fail HERE, not surface
-    // as an unexplained missing header on the wire.
-    CHECK_THROWS_AS(ParseProvidersConfig(nlohmann::json::parse(R"({
-      "providers": {
-        "closedrouter": {
-          "backend": "openai",
-          "url": "https://openrouter.ai/api/v1",
-          "openrouter_app_id": "minimal",
-          "models": {"glm": {}}
-        }
-      }
-    })")),
-                    std::runtime_error);
-}
-
-TEST_CASE("a model's non-object options is dropped with a warning, not a parse failure",
+TEST_CASE("a model-level options is not core's: without opencode-compat it is an unknown field",
           "[providers][compat]") {
+    // Core's "options" is the entry's, for its backend plugin. A model's
+    // "options" is opencode's spelling of request parameters, which only
+    // opencode-compat translates (opencode_compat_test.cpp); core alone names
+    // it, rather than dropping a setting the operator thought applied.
     testing::TempDir dir;
-    std::ofstream(dir.path() / "providers.json") << R"({
+    std::ofstream(dir.path() / "providers.json") << R"json({
       "providers": {
         "openrouter": {
           "backend": "openai",
@@ -1225,14 +1131,8 @@ TEST_CASE("a model's non-object options is dropped with a warning, not a parse f
         }
       }
     })json";
-
-    // The warning itself rides the process logger; the OBSERVABLE contract is
-    // that the malformed entry degrades to a parseable model with no
-    // parameters instead of failing the whole config.
-    const auto config = LoadProvidersConfig(dir.path() / "providers.json");
-    const auto glm = config.Resolve(ModelRef{"openrouter", "glm"});
-    REQUIRE(glm != nullptr);
-    CHECK(glm->parameters.empty());
+    CHECK_THROWS_WITH(LoadProvidersConfig(dir.path() / "providers.json"),
+                      Catch::Matchers::ContainsSubstring("models.glm.options: unknown field"));
 }
 
 TEST_CASE("ModelRefs honors blacklist and whitelist as a listing filter only",

@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "openai_error_mapping.hpp"
+#include "openai_options.hpp"
 #include "minimal/common/http_status.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/policy.hpp"
@@ -48,7 +49,7 @@ std::string Get(const net::HttpClient& http, const llm::ProviderConfig& config,
     // Same headers the chat path sends (see OpenAiProvider::BuildHttpRequest):
     // a header-auth gateway (tenant id, routing tags) 401s every discovery
     // call that carries only the bearer token.
-    for (const auto& [name, value] : config.headers) {
+    for (const auto& [name, value] : EntryHeaders(config)) {
         request.headers.push_back({name, value});
     }
 
@@ -214,7 +215,7 @@ std::size_t MergeModelInfo(std::vector<llm::DiscoveredModel>& models,
 
 std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderConfig& config) const {
     std::vector<llm::DiscoveredModel> models = ParseModelList(Get(http_, config, "models"));
-    if (!config.fetch_model_info) return models;
+    if (!FetchesModelInfo(config)) return models;
 
     // The opt-in enrichment DEGRADES: a 404 (plain vLLM/llama.cpp), an auth
     // failure scoped to this endpoint, a malformed body -- all leave the
@@ -225,7 +226,7 @@ std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderCo
     } catch (const std::exception& error) {
         // Degrades, but says so: an opted-in route that fails (a 401 on it, a
         // wrong base path) left no @effort variants and no trace why.
-        common::DefaultLogger().warn("provider-openai: model_info is on, but {}model/info failed: "
+        common::DefaultLogger().warn("provider-openai: the litellm dialect's {}model/info failed: "
                                      "{} -- listing without it",
                                      config.base_url.empty() ? "" : config.base_url + "/",
                                      error.what());

@@ -4,9 +4,7 @@
 #include "minimal/config/providers_internal.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
-#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -287,65 +285,6 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
 }
 
 
-namespace {
-
-// OpenRouter app-attribution opt-in ("openrouter_app_id": true). Every request
-// on the entry -- chat and /models discovery alike -- carries the project's
-// identity, so usage is credited to it on OpenRouter's app leaderboard: the
-// same opt-in opencode bakes into its openrouter provider. HTTP-Referer is the
-// app's identity (without it no app page exists); X-OpenRouter-Title names it
-// and X-OpenRouter-Categories files it in the marketplace. The headers are
-// SYNTHESIZED at parse time; an explicit "headers" entry of the same name wins
-// (the file's native-keys-always-win rule), so an operator can rebrand or
-// point the referer elsewhere without losing the rest. Backend-agnostic: any
-// backend kind simply carries extra headers it ignores.
-//
-// Categories: the terminal client is a cli-agent, and the harness is
-// general-purpose rather than coding-only, so personal-agent. Two is
-// OpenRouter's per-request cap, and it MERGES each request's categories into
-// the app's set with no header to withdraw one -- every category sent here is
-// permanent, so add one only deliberately.
-constexpr const char* kAppAttributionTitle = "minimal";
-// The project site, not the repository: the referer is the app's identity, and
-// OpenRouter shows the referer site's favicon as the app's icon -- github.com's
-// could never be the project's own.
-constexpr const char* kAppAttributionReferer = "https://lim8en1.github.io/minimal/";
-constexpr const char* kAppAttributionCategories = "cli-agent,personal-agent";
-
-// HTTP header names are case-insensitive (RFC 9110 §5.1): an operator's
-// "x-openrouter-title" must suppress the synthesized one, not ride beside it.
-bool HeaderNameEquals(std::string_view a, std::string_view b) {
-    return std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
-        return std::tolower(x) == std::tolower(y);
-    });
-}
-
-// Appends the attribution headers an explicit "headers" entry does not
-// already cover. A synthesized header is suppressed by any of its names: the
-// legacy X-Title still works on OpenRouter, so an operator who set it would
-// otherwise send two competing titles.
-void SynthesizeAppAttribution(std::vector<std::pair<std::string, std::string>>& headers) {
-    struct Synthesized {
-        std::initializer_list<std::string_view> names;  // first is the one sent
-        const char* value;
-    };
-    const Synthesized synthesized[] = {
-        {{"HTTP-Referer"}, kAppAttributionReferer},
-        {{"X-OpenRouter-Title", "X-Title"}, kAppAttributionTitle},
-        {{"X-OpenRouter-Categories"}, kAppAttributionCategories},
-    };
-    for (const auto& header : synthesized) {
-        const bool present = std::ranges::any_of(headers, [&](const auto& existing) {
-            return std::ranges::any_of(header.names, [&](std::string_view name) {
-                return HeaderNameEquals(existing.first, name);
-            });
-        });
-        if (!present) headers.emplace_back(std::string(*header.names.begin()), header.value);
-    }
-}
-
-}  // namespace
-
 // The overlay ResolvedModel for one discovered model: the entry's connection
 // and provider-level defaults, the backend's id, window, and output cap.
 // A pure function of its two parameters.
@@ -516,15 +455,15 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             entry.variants = *provider_variants;
             entry.variants_declared = true;
         }
-        // The output-cap key spelling for the OpenAI-shaped request body;
-        // newer OpenAI models reject the legacy key.
-        if (const auto field =
-                provider.MaybeEnum("max_tokens_field", {"max_tokens", "max_completion_tokens"})) {
-            entry.connection.max_tokens_field = *field;
+        // The platform dialect and the backend's own options: carried, not
+        // read. The backend plugin validates both when the entry is parsed
+        // (its translator) and acts on them per request.
+        entry.connection.dialect =
+            provider.MaybeString("dialect", /*allow_empty=*/false).value_or("");
+        if (const nlohmann::json* options = provider.Raw("options")) {
+            if (!options->is_object()) provider.Fail("options", "must be an object");
+            entry.connection.options = *options;
         }
-        // Off by default: it costs a second GET per discovery fetch, and only
-        // LiteLLM-shaped gateways serve the endpoint.
-        entry.connection.fetch_model_info = provider.Bool("model_info", false);
         // Transport timeouts, all optional, all in milliseconds.
         if (auto timeouts = provider.MaybeObject("timeouts")) {
             const auto read_ms = [&](const char* key, std::chrono::milliseconds& target) {
@@ -539,11 +478,6 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             timeouts->Finish();
         }
         entry.connection.headers = ParseHeaders(provider);
-        // OpenRouter app attribution: headers synthesized here; an explicit
-        // "headers" entry of the same name wins.
-        if (provider.Bool("openrouter_app_id", false)) {
-            SynthesizeAppAttribution(entry.connection.headers);
-        }
         entry.whitelist = provider.StringList("whitelist");
         entry.blacklist = provider.StringList("blacklist");
 

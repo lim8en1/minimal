@@ -98,6 +98,45 @@ TEST_CASE("an opencode-shaped model's options fold into parameters, native keys 
           nlohmann::json{{"provider", {{"only", {"deepinfra/fp8"}}}}, {"temperature", 0.7}});
 }
 
+TEST_CASE("an opencode-shaped model's non-object options is dropped, not a parse failure",
+          "[opencode_compat]") {
+    // The warning rides the process logger; what is observable is that the
+    // model still parses, with no parameters, rather than failing the file.
+    const auto config = Parse(R"json({
+      "providers": {
+        "openrouter": {
+          "backend": "openai",
+          "url": "https://openrouter.ai/api/v1",
+          "models": {"glm": {"options": "bogus"}}
+        }
+      }
+    })json");
+    const auto glm = config.Resolve(ModelRef{"openrouter", "glm"});
+    REQUIRE(glm != nullptr);
+    CHECK(glm->parameters.empty());
+}
+
+TEST_CASE("a core entry's options are its backend's, not opencode's", "[opencode_compat]") {
+    // Core carries an entry-level "options" for the backend plugin. A core
+    // entry (a url, no npm) keeps it as written; only an opencode-shaped
+    // entry's block is opencode's to translate and drop.
+    const auto config = Parse(R"json({
+      "providers": {
+        "gateway": {
+          "backend": "openai",
+          "url": "http://x/v1",
+          "options": {"max_tokens_field": "max_completion_tokens", "headers": {"X": "y"}},
+          "models": {"m": {}}
+        }
+      }
+    })json");
+    const auto model = config.Resolve(ModelRef{"gateway", "m"});
+    REQUIRE(model != nullptr);
+    CHECK(model->provider.options ==
+          nlohmann::json{{"max_tokens_field", "max_completion_tokens"}, {"headers", {{"X", "y"}}}});
+    CHECK(model->provider.headers.empty());
+}
+
 TEST_CASE("opencode's auth.json yields a provider's key from either spelling",
           "[opencode_compat]") {
     const auto doc = nlohmann::json::parse(

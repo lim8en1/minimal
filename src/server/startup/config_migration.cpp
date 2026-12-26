@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 #include <nlohmann/json.hpp>
@@ -698,12 +699,143 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
     return false;
 }
 
+// --- providers.json --------------------------------------------------------------
+
+// The platform keys core used to read on a provider entry, now the openai
+// backend's "dialect" and "options" (provider-openai validates both):
+//   openrouter_app_id: X    -> "dialect": "openrouter", options.app_id: X
+//   model_info: true        -> "dialect": "litellm" (false was the default: dropped)
+//   max_tokens_field: X     -> options.max_tokens_field: X
+// The new keys take the place of the first old one, the rest of the entry
+// keeps its order. An entry of another backend has no dialect to move them
+// to: they are dropped, with a note. Throws naming the entry when they
+// cannot be carried over exactly (two dialects, a clash with what is there).
+// nullopt when there is nothing to rewrite, which is what makes a re-run a
+// no-op.
+std::optional<std::string> MigrateProvidersJson(const Json& original,
+                                                std::vector<std::string>& notes) {
+    constexpr std::string_view kAppKey = "openrouter_app_id";
+    constexpr std::string_view kInfoKey = "model_info";
+    constexpr std::string_view kFieldKey = "max_tokens_field";
+    const auto is_old = [&](std::string_view key) {
+        return key == kAppKey || key == kInfoKey || key == kFieldKey;
+    };
+    Json doc = original;
+    const auto providers = doc.find("providers");
+    if (!doc.is_object() || providers == doc.end() || !providers->is_object()) return std::nullopt;
+
+    bool changed = false;
+    for (auto& [name, entry] : providers->items()) {
+        if (!entry.is_object()) continue;
+        bool has_old = false;
+        for (const auto& [key, value] : entry.items()) has_old = has_old || is_old(key);
+        if (!has_old) continue;
+        const std::string where = "providers.json: provider '" + name + "'";
+        const auto fail = [&](const std::string& message) -> void {
+            throw std::runtime_error(where + ": " + message);
+        };
+        const bool openai = entry.value("backend", Json()) == "openai";
+
+        std::string dialect;
+        if (const auto it = entry.find("dialect"); it != entry.end()) {
+            if (!it->is_string()) fail("\"dialect\" is not a string");
+            dialect = it->get<std::string>();
+        }
+        Json options = entry.contains("options") ? entry.at("options") : Json::object();
+        if (!options.is_object()) fail("\"options\" is not an object");
+        const auto set_dialect = [&](const std::string& wanted, std::string_view because) {
+            if (!dialect.empty() && dialect != wanted) {
+                fail(std::string(because) + " needs \"dialect\": \"" + wanted + "\", but it is '" +
+                     dialect + "'");
+            }
+            dialect = wanted;
+        };
+        const auto set_option = [&](const std::string& key, const Json& value,
+                                    std::string_view because) {
+            if (options.contains(key) && options.at(key) != value) {
+                fail(std::string(because) + " moves to options." + key +
+                     ", which already holds another value");
+            }
+            options[key] = value;
+        };
+
+        if (!openai) {
+            for (const std::string_view key : {kAppKey, kInfoKey, kFieldKey}) {
+                if (entry.contains(std::string(key))) {
+                    notes.push_back(where + ": \"" + std::string(key) + "\" was dropped -- only the "
+                                    "openai backend read it");
+                }
+            }
+        } else {
+            if (const auto it = entry.find(std::string(kAppKey)); it != entry.end()) {
+                if (!it->is_boolean()) fail("\"openrouter_app_id\" is not a boolean");
+                set_dialect("openrouter", kAppKey);
+                set_option("app_id", *it, kAppKey);
+            }
+            if (const auto it = entry.find(std::string(kInfoKey)); it != entry.end()) {
+                if (!it->is_boolean()) fail("\"model_info\" is not a boolean");
+                if (it->get<bool>()) set_dialect("litellm", kInfoKey);
+            }
+            if (const auto it = entry.find(std::string(kFieldKey)); it != entry.end()) {
+                // Checked here, as provider-openai will: a value it refuses
+                // must fail the migration, not the next startup.
+                if (*it != "max_tokens" && *it != "max_completion_tokens") {
+                    fail("\"max_tokens_field\" must be \"max_tokens\" or \"max_completion_tokens\"");
+                }
+                set_option("max_tokens_field", *it, kFieldKey);
+            }
+        }
+
+        Json rewritten = Json::object();
+        bool placed = false;
+        for (const auto& [key, value] : entry.items()) {
+            if (key == "dialect" || key == "options") continue;  // re-placed below
+            if (!is_old(key)) {
+                rewritten[key] = value;
+                continue;
+            }
+            if (placed) continue;
+            placed = true;
+            if (!dialect.empty()) rewritten["dialect"] = dialect;
+            if (!options.empty()) rewritten["options"] = options;
+        }
+        entry = std::move(rewritten);
+        changed = true;
+    }
+    if (!changed) return std::nullopt;
+    return JsonText(doc);
+}
+
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const tools::PermissionModelRegistry& models, bool dry_run) {
     MigrationReport report;
     std::error_code ec;
+
+    // --- providers.json: platform keys -> "dialect" / "options" ------------
+    // Independent of the permission migration below, and first: that one
+    // returns early on a broken permissions.json.
+    const auto providers_path = config_dir / "providers.json";
+    if (std::filesystem::exists(providers_path, ec)) {
+        try {
+            Json providers;
+            try {
+                providers = ReadJson(providers_path);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("providers.json: " + std::string(e.what()));
+            }
+            if (auto text = MigrateProvidersJson(providers, report.notes)) {
+                report.files.emplace_back(providers_path, *text);
+                if (!dry_run) {
+                    Backup(providers_path);
+                    WriteText(providers_path, *text);
+                }
+            }
+        } catch (const std::exception& e) {
+            report.errors.push_back(std::string(e.what()) + " -- providers.json left unchanged");
+        }
+    }
 
     // --- permissions.json -> plugins.d "permissions" + settings.json -------
     const auto permissions_path = config_dir / "permissions.json";

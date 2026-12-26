@@ -13,6 +13,10 @@
 // is written onto the preset's entries. What cannot be carried over exactly
 // is reported, never silently dropped.
 //
+// Also providers.json: the platform keys core no longer reads on an entry
+// (openrouter_app_id, model_info, max_tokens_field) become the backend's
+// "dialect" and "options".
+//
 // Beta-only: deleted together with the category model's last users.
 
 #include <filesystem>

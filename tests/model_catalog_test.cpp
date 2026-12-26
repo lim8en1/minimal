@@ -447,7 +447,7 @@ constexpr const char* kGatewayInfo =
 minimal::llm::ProviderConfig GatewayConfig(const LoopbackHttpServer& server, bool model_info) {
     minimal::llm::ProviderConfig config;
     config.base_url = server.url("/v1/");
-    config.fetch_model_info = model_info;
+    if (model_info) config.dialect = "litellm";  // the dialect that fetches /model/info
     config.headers.push_back({"x-gateway-tenant", "t1"});
     return config;
 }

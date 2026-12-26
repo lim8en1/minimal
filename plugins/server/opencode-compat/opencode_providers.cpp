@@ -30,7 +30,8 @@ std::string TranslateOpencodeKey(const std::string& key, const std::string& wher
 }  // namespace
 
 // opencode's provider block, mapped onto core's:
-//   options.baseURL -> url        (only when url absent)
+//   options.baseURL -> url        (only when url absent; the entry-level
+//          options are read only on an opencode-shaped entry, see below)
 //   options.apiKey  -> api_key    (only when api_key is absent; a whole-value
 //          "{env:NAME}" becomes "env:NAME")
 //   options.headers -> headers (core then normalizes either header shape)
@@ -47,6 +48,11 @@ std::string TranslateOpencodeKey(const std::string& key, const std::string& wher
 nlohmann::json TranslateOpencodeProvider(const nlohmann::json& provider, const std::string& where) {
     if (!provider.is_object()) return provider;
     nlohmann::json out = provider;
+    // Core has an entry-level "options" too: the backend's own, which core
+    // carries unread. The block is opencode's only on an opencode-shaped
+    // entry -- one naming an AI-SDK package, or with no core "url" (opencode
+    // spells it options.baseURL). A core entry always has a url and no npm.
+    const bool opencode_shaped = out.contains("npm") || !out.contains("url");
 
     if (out.contains("npm") && out.at("npm").is_string()) {
         const std::string npm = out.at("npm").get<std::string>();
@@ -63,7 +69,7 @@ nlohmann::json TranslateOpencodeProvider(const nlohmann::json& provider, const s
         out.erase("npm");
     }
 
-    if (out.contains("options") && out.at("options").is_object()) {
+    if (opencode_shaped && out.contains("options") && out.at("options").is_object()) {
         const auto& options = out.at("options");
         if (options.contains("baseURL") && options.at("baseURL").is_string() &&
             !out.contains("url")) {

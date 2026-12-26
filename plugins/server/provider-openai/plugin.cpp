@@ -13,9 +13,11 @@
 
 #include <memory>
 
+#include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 #include "openai_model_catalog.hpp"
+#include "openai_options.hpp"
 #include "openai_provider.hpp"
 #include "openai_variant_params.hpp"
 
@@ -48,6 +50,15 @@ void minimal_plugin_register_variant_params(
     minimal::llm::VariantParamsRegistry& registry,
     const minimal::plugins::PluginRegistrationContext&) {
     registry.Register("openai", std::make_shared<minimal::provider_openai::OpenAiVariantParams>());
+}
+
+// Checks each openai entry's "dialect" and "options" when providers.json is
+// parsed, so a typo there is a config error at startup rather than a request
+// that silently ignores it (openai_options.hpp).
+void minimal_plugin_register_provider_config_extensions(
+    minimal::config::ProviderConfigExtensions& extensions,
+    const minimal::plugins::PluginRegistrationContext&) {
+    extensions.AddTranslator(std::make_shared<minimal::provider_openai::OpenAiEntryValidator>());
 }
 
 }  // extern "C"

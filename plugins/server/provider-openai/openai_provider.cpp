@@ -8,6 +8,7 @@
 #include "minimal/common/http_status.hpp"
 #include "minimal/llm/policy.hpp"
 #include "openai_error_mapping.hpp"
+#include "openai_options.hpp"
 #include "openai_request.hpp"
 #include "openai_response.hpp"
 #include "openai_stream_reassembler.hpp"
@@ -63,7 +64,7 @@ net::HttpRequest OpenAiProvider::BuildHttpRequest(std::string body, bool streami
     if (const auto key = llm::RequestApiKey(config_)) {
         request.headers.push_back({"Authorization", "Bearer " + *key});
     }
-    for (const auto& [name, value] : config_.headers) {
+    for (const auto& [name, value] : EntryHeaders(config_)) {
         request.headers.push_back({name, value});
     }
     request.body = std::move(body);
@@ -81,7 +82,7 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
     // parameters object and the system string per call -- and, worse, per
     // RETRY ATTEMPT, since the loop calls this method once per attempt.
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, config_.max_tokens_field), /*streaming=*/false);
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/false, MaxTokensField(config_)), /*streaming=*/false);
     http_request.should_abort = request.should_abort;
 
     net::HttpResponse http_response;
@@ -119,7 +120,7 @@ llm::ChatResponse OpenAiProvider::Complete(const llm::ChatRequest& request) {
 
 llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request, const llm::StreamEventSink& sink) {
     net::HttpRequest http_request =
-        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, config_.max_tokens_field), /*streaming=*/true);
+        BuildHttpRequest(GuardedBuildRequestBody(request, /*stream=*/true, MaxTokensField(config_)), /*streaming=*/true);
     http_request.should_abort = request.should_abort;
 
     OpenAiStreamReassembler reassembler;
