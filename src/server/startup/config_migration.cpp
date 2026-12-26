@@ -684,17 +684,22 @@ tools::PermissionSpec FrozenMemorySpec() {
                       {"memory_forget", PermissionMode::AlwaysAllow}}};
 }
 
-// Whether an earlier --migrate-config run rewrote this config dir: it leaves
-// a backup of every file it rewrote (Backup), permissions.json's included.
+// Whether an earlier --migrate-config run rewrote this config dir for the
+// permission model: it leaves a backup of every file it rewrote (Backup),
+// permissions.json's included. Not tools-web.json's: the search migration
+// backs that file up on a config the permission migration never touched.
 bool MigratedBefore(const std::filesystem::path& config_dir) {
     std::error_code ec;
     if (std::filesystem::exists(config_dir / ("permissions.json" + std::string(kBackupSuffix)), ec)) {
         return true;
     }
+    const std::string web_backup = "tools-web.json" + std::string(kBackupSuffix);
     for (const char* dir : {"agents", "plugins.d"}) {
         for (auto it = std::filesystem::directory_iterator(config_dir / dir, ec);
              !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
-            if (it->path().extension() == kBackupSuffix) return true;
+            if (it->path().extension() == kBackupSuffix && it->path().filename() != web_backup) {
+                return true;
+            }
         }
     }
     return false;
@@ -894,36 +899,75 @@ std::optional<std::string> MigrateProvidersJson(const Json& original,
     return JsonText(doc);
 }
 
-}  // namespace
+// --- plugins.d/tools-web.json ---------------------------------------------------
 
-MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
-                              const tools::PermissionModelRegistry& models, bool dry_run) {
-    MigrationReport report;
-    std::error_code ec;
+// web_search spoke one API shape (SearXNG's) until each became a backend
+// plugin, named by "search.backend"; the host's "search.auth" was that
+// shape's and is now the searxng backend's own option:
+//   search.api_url set, no backend  -> "backend": "searxng", after api_url
+//   search.auth: X                  -> search.options.auth: X, in its place
+// Throws when that cannot be carried over exactly (auth with another
+// backend, a clashing options.auth). nullopt when there is nothing to
+// rewrite, which is what makes a re-run a no-op.
+std::optional<std::string> MigrateToolsWebJson(const Json& original) {
+    constexpr std::string_view kSearxng = "searxng";
+    Json doc = original;
+    if (!doc.is_object()) return std::nullopt;
+    const auto search = doc.find("search");
+    if (search == doc.end() || !search->is_object()) return std::nullopt;
+    const auto api_url = search->find("api_url");
+    const bool has_url = api_url != search->end() && api_url->is_string() &&
+                         !api_url->get<std::string>().empty();
+    // An empty backend is none: the host refuses it beside an api_url.
+    const auto backend_at = search->find("backend");
+    const bool empty_backend = backend_at != search->end() && backend_at->is_string() &&
+                               backend_at->get_ref<const std::string&>().empty();
+    const bool add_backend = has_url && (backend_at == search->end() || empty_backend);
+    const auto auth = search->find("auth");
+    if (!add_backend && auth == search->end()) return std::nullopt;
+    const auto fail = [](const std::string& message) -> void {
+        throw std::runtime_error("plugins.d/tools-web.json: " + message);
+    };
 
-    // --- providers.json: platform keys -> "dialect" / "options" ------------
-    // Independent of the permission migration below, and first: that one
-    // returns early on a broken permissions.json.
-    const auto providers_path = config_dir / "providers.json";
-    if (std::filesystem::exists(providers_path, ec)) {
-        try {
-            Json providers;
-            try {
-                providers = ReadJson(providers_path);
-            } catch (const std::exception& e) {
-                throw std::runtime_error("providers.json: " + std::string(e.what()));
-            }
-            if (auto text = MigrateProvidersJson(providers, report.notes)) {
-                report.files.emplace_back(providers_path, *text);
-                if (!dry_run) {
-                    Backup(providers_path);
-                    WriteText(providers_path, *text);
-                }
-            }
-        } catch (const std::exception& e) {
-            report.errors.push_back(std::string(e.what()) + " -- providers.json left unchanged");
+    Json options = search->contains("options") ? search->at("options") : Json::object();
+    if (auth != search->end()) {
+        if (!options.is_object()) fail("search.options is not an object");
+        const auto backend = search->find("backend");
+        if (backend != search->end() && !empty_backend && *backend != kSearxng) {
+            fail("search.auth is the searxng backend's option, but search.backend is " +
+                 backend->dump());
         }
+        if (options.contains("auth") && options.at("auth") != *auth) {
+            fail("search.auth moves to search.options.auth, which already holds another value");
+        }
+        options["auth"] = *auth;
     }
+
+    Json rewritten = Json::object();
+    for (const auto& [key, value] : search->items()) {
+        if (key == "options" && auth != search->end()) continue;  // re-placed at auth
+        if (key == "auth") {
+            rewritten["options"] = options;
+            continue;
+        }
+        if (key == "backend" && empty_backend) {
+            if (add_backend) rewritten["backend"] = kSearxng;  // filled in its place
+            continue;
+        }
+        rewritten[key] = value;
+        if (key == "api_url" && add_backend && !empty_backend) rewritten["backend"] = kSearxng;
+    }
+    *search = std::move(rewritten);
+    return JsonText(doc);
+}
+
+// The permission half of MigrateConfig: permissions.json and the presets'
+// old keys into plugins.d "permissions" and preset entries. On what it cannot
+// read it reports the error and returns, migrating nothing more.
+void MigratePermissions(const std::filesystem::path& config_dir,
+                        const tools::PermissionModelRegistry& models, bool dry_run,
+                        MigrationReport& report) {
+    std::error_code ec;
 
     // --- permissions.json -> plugins.d "permissions" + settings.json -------
     const auto permissions_path = config_dir / "permissions.json";
@@ -935,7 +979,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         } catch (const std::exception& e) {
             report.errors.push_back("permissions.json: " + std::string(e.what()) +
                                     " -- nothing migrated");
-            return report;
+            return;
         }
     }
     OldLayer global;
@@ -943,7 +987,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
         global = ParseOldPermissionsJson(old_permissions);
     } catch (const std::exception& e) {
         report.errors.push_back("permissions.json: " + std::string(e.what()));
-        return report;
+        return;
     }
     const Json old_plugin_slices =
         old_permissions.contains("plugins") && old_permissions.at("plugins").is_object()
@@ -1113,7 +1157,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     } catch (const std::exception& e) {
         report.errors.push_back("plugins.d permissions: " + std::string(e.what()) +
                                 " -- nothing migrated");
-        return report;
+        return;
     }
 
     std::vector<std::pair<std::filesystem::path, std::string>> writes;
@@ -1433,6 +1477,86 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                 std::filesystem::rename(permissions_path, backup, ec);
                 if (ec) report.errors.push_back("cannot rename permissions.json: " + ec.message());
             }
+        }
+    }
+}
+
+}  // namespace
+
+MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
+                              const tools::PermissionModelRegistry& models, bool dry_run) {
+    MigrationReport report;
+    std::error_code ec;
+
+    // --- providers.json: platform keys -> "dialect" / "options" ------------
+    // Independent of the permission migration below, and first: that one
+    // returns early on a broken permissions.json.
+    const auto providers_path = config_dir / "providers.json";
+    if (std::filesystem::exists(providers_path, ec)) {
+        try {
+            Json providers;
+            try {
+                providers = ReadJson(providers_path);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("providers.json: " + std::string(e.what()));
+            }
+            // Notes join the report only with the file they describe: a
+            // later entry failing leaves the file, and them, unwritten.
+            std::vector<std::string> notes;
+            if (auto text = MigrateProvidersJson(providers, notes)) {
+                if (!dry_run) {
+                    Backup(providers_path);
+                    WriteText(providers_path, *text);
+                }
+                report.files.emplace_back(providers_path, *text);
+                report.notes.insert(report.notes.end(), notes.begin(), notes.end());
+            }
+        } catch (const std::exception& e) {
+            report.errors.push_back(std::string(e.what()) + " -- providers.json left unchanged");
+        }
+    }
+
+    MigratePermissions(config_dir, models, dry_run, report);
+
+    // --- plugins.d/tools-web.json: search.backend, search.options.auth -----
+    // Last: the permission migration may have rewritten the file (under
+    // dry_run only in the report), and this edits what it wrote.
+    const auto web_path = config_dir / "plugins.d" / "tools-web.json";
+    if (std::filesystem::exists(web_path, ec)) {
+        const auto pending = std::find_if(report.files.begin(), report.files.end(),
+                                          [&](const auto& file) { return file.first == web_path; });
+        try {
+            Json web;
+            try {
+                web = pending != report.files.end() ? Json::parse(pending->second)
+                                                    : ReadJson(web_path);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("plugins.d/tools-web.json: " + std::string(e.what()));
+            }
+            if (auto text = MigrateToolsWebJson(web)) {
+                if (!dry_run) {
+                    Backup(web_path);
+                    WriteText(web_path, *text);
+                }
+                // One entry per file, holding what it ends up as.
+                if (pending != report.files.end()) {
+                    pending->second = *text;
+                } else {
+                    report.files.emplace_back(web_path, *text);
+                }
+            }
+        } catch (const std::exception& e) {
+            // The permission half may already have rewritten the file: say
+            // what is on disk, not that nothing changed.
+            report.errors.push_back(
+                std::string(e.what()) +
+                (pending == report.files.end()
+                     ? " -- plugins.d/tools-web.json left unchanged"
+                     : std::string(" -- plugins.d/tools-web.json ") +
+                           (dry_run ? "would keep" : "keeps") +
+                           " only the permission migration's rewrite (the original " +
+                           (dry_run ? "would be" : "is") + " saved as tools-web.json" +
+                           kBackupSuffix + "); its search section is unchanged"));
         }
     }
     return report;

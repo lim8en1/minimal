@@ -289,6 +289,12 @@ TEST_CASE("minimal-server plugin: set, get, unset, and refusals", "[plugin_cli]"
     CHECK(result.output.find("live") != std::string::npos);
     CHECK(common::ReadPluginConfigFile(file, "x") == json{{"fetch", {{"timeout_ms", 30000}}}});
 
+    // An API needs its backend first: the parser refuses an api_url without one.
+    result = RunCli(dir.path(), "set tools-web search.api_url 'http://localhost:8888/search?format=json'");
+    CHECK(result.code == 1);
+    CHECK(result.output.find("search.backend: required with search.api_url") != std::string::npos);
+    result = RunCli(dir.path(), "set tools-web search.backend searxng");
+    CHECK(result.code == 0);
     result = RunCli(dir.path(), "set tools-web search.api_url 'http://localhost:8888/search?format=json'");
     CHECK(result.code == 0);
     CHECK(result.output.find("restart") != std::string::npos);
@@ -315,6 +321,8 @@ TEST_CASE("minimal-server plugin: set, get, unset, and refusals", "[plugin_cli]"
     result = RunCli(dir.path(), "unset tools-web fetch.timeout_ms");
     CHECK(result.code == 0);
     result = RunCli(dir.path(), "unset tools-web search.api_url");
+    CHECK(result.code == 0);
+    result = RunCli(dir.path(), "unset tools-web search.backend");
     CHECK(result.code == 0);
     CHECK_FALSE(std::filesystem::exists(file));  // nothing configured: no file
 

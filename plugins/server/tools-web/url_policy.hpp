@@ -50,4 +50,10 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts);
 // so it is safe on the permission path. nullopt when there is none.
 std::optional<std::string> HostOf(const std::string& url);
 
+// "scheme://host:port" of a URL, lowercased, the port made explicit (443 for
+// https, 80 for http): two URLs with one origin reach the same endpoint the
+// same way. Parsed like HostOf, without resolving. nullopt when there is no
+// host.
+std::optional<std::string> OriginOf(const std::string& url);
+
 }  // namespace minimal::tools_web

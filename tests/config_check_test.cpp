@@ -8,7 +8,9 @@
 #include <vector>
 
 #include "loopback_http_server.hpp"
+#include "minimal/ext/tools-web/search_backend.hpp"
 #include "minimal/plugins/config_check.hpp"
+#include "minimal/plugins/service_registry.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
@@ -196,4 +198,75 @@ TEST_CASE("bundled checks: the advisor puts a refused key on api_key", "[config_
     CHECK(At(on_save, "endpoint").at("level") == "ok");
     CHECK(At(on_save, "endpoint").at("message").get<std::string>().find("press c") !=
           std::string::npos);
+}
+
+namespace {
+
+// A search backend as a search-<name> plugin would Provide it: GET <url>?q=,
+// {"results": [...]} or the status as an error.
+class StubSearchBackend final : public tools_web::SearchBackend {
+public:
+    void ValidateOptions(config::Reader& options) const override { options.Finish(); }
+    tools_web::SearchRequest BuildRequest(const tools_web::SearchQuery& query,
+                                          const tools_web::SearchEndpoint& endpoint) const override {
+        return {tools_web::SearchMethod::kGet, endpoint.url + "?q=" + query.query, {}, {}};
+    }
+    tools_web::SearchOutcome ParseResponse(int status, const std::vector<net::HttpHeader>&,
+                                           std::string_view) const override {
+        if (status == 401) return tools_web::SearchError{tools_web::SearchErrorKind::kAuth, "HTTP 401"};
+        return tools_web::SearchResults{};
+    }
+};
+
+nlohmann::json RunWeb(const nlohmann::json& config, bool on_demand,
+                      const plugins::ServiceRegistry* services) {
+    const auto check = CheckOf("tools-web");
+    REQUIRE(check != nullptr);
+    plugins::ConfigCheckContext context;
+    context.services = services;
+    context.budget = 5s;
+    context.on_demand = on_demand;
+    nlohmann::json out;
+    check(config, context, out);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("bundled checks: tools-web names a missing backend, a bad option, a refused key",
+          "[config_check][tools_web]") {
+    StubSearchBackend stub;
+    plugins::ServiceRegistry services;
+    services.Provide("tools-web.search.stub", &stub);
+    services.Seal();
+    test::LoopbackHttpServer server({Response(200, R"({"results": []})"),
+                                     Response(401, R"({"error": "no"})")});
+    const auto config = [&](const char* backend, nlohmann::json options = nlohmann::json::object()) {
+        return nlohmann::json{{"search", {{"api_url", server.url("/search")},
+                                          {"backend", backend}, {"options", options}}}};
+    };
+
+    CHECK(At(RunWeb(nlohmann::json::object(), false, &services), "search.api_url").at("level") ==
+          "ok");
+    const auto missing = At(RunWeb(config("brave"), false, &services), "search.backend");
+    CHECK(missing.at("level") == "error");
+    CHECK(missing.at("message") == "search backend 'brave' is not provided by any loaded plugin "
+                                   "(available: stub; a backend is the search-<name> plugin)");
+    // Not running: which backends loaded is not known.
+    CHECK(At(RunWeb(config("brave"), false, nullptr), "search.backend").at("level") == "warning");
+    const auto option = At(RunWeb(config("stub", {{"x", 1}}), false, &services), "search.options");
+    CHECK(option.at("level") == "error");
+    CHECK_THAT(option.at("message").get<std::string>(),
+               ContainsSubstring("search.options.x: unknown field"));
+
+    // On a save nothing is sent; on `c` the query goes through the backend.
+    const auto on_save = At(RunWeb(config("stub"), false, &services), "search.api_url");
+    CHECK_THAT(on_save.at("message").get<std::string>(), ContainsSubstring("press c"));
+    CHECK(server.requests().empty());
+    CHECK(At(RunWeb(config("stub"), true, &services), "search.api_url").at("message") ==
+          "answers a query");
+    const auto refused = At(RunWeb(config("stub"), true, &services), "search.api_key");
+    CHECK(refused.at("level") == "error");
+    CHECK(refused.at("message") == "the search API refused the key -- tell the user (stub: HTTP 401)");
+    CHECK(server.requests().size() == 2);
 }

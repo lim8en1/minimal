@@ -226,6 +226,24 @@ plugin.
 `grep.max_line_length` (2000), `glob.default_limit` (200), `glob.max_results`
 (2000), `glob.timeout_ms` (10000).
 
+**`tools-web`** — `{"fetch": {...}, "search": {...}}`; every field optional
+(the full table: [plugins/server/tools-web/README.md](../plugins/server/tools-web/README.md)).
+`web_search` exists only with a search API, and a backend plugin to speak it:
+
+| Key | Type | Default |
+|---|---|---|
+| `search.api_url` | string | *(empty = no `web_search` tool)* — the API's URL; its host is the only one a search contacts, and the one the permission model rules on |
+| `search.backend` | string | *(required with `api_url`)* — the backend that speaks the API, by its backend name: `searxng`, `brave`, `ateve` (each a `search-<name>` plugin); looked up per search, a name no loaded plugin provides fails the search and the config check, naming the loaded ones |
+| `search.options` | object | `{}` — the backend's own settings (its README), validated by the backend |
+| `search.api_key` | string | *(unset)* — a key reference ([Secrets](#secrets)), handed to the backend, which decides how it is sent |
+| `search.default_max_results` / `search.max_results` / `search.timeout_ms` | int | `5` / `20` / `10000` — all live |
+
+A config from before backends were plugins (`api_url` without `backend`,
+`search.auth`) is refused; `minimal-server --migrate-config` (see [Upgrading
+from `permissions.json`](#upgrading-from-permissionsjson) for the run) adds
+`"backend": "searxng"` after `api_url` and moves `auth` to
+`search.options.auth`, backing the file up as `tools-web.json.pre-migrate`.
+
 **`sdk-tools`** — flat object (every field optional): `call_timeout_ms`
 (600000 — how long one SDK tool call waits for its client), `bind_wait_ms`
 (2000 — how long a call from a session no client bound waits for a bind, when

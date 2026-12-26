@@ -11,8 +11,6 @@
 
 namespace minimal::tools_web {
 
-enum class SearchAuth { kBearer, kBasic };
-
 // This plugin's own config, the "config" object on its plugins.json entry --
 // {"fetch": {...}, "search": {...}}. Same shape and rules as tools-search's
 // SearchSettings: every field optional, missing values keep the struct's
@@ -34,29 +32,33 @@ struct WebSettings {
     // this to reach it.
     bool fetch_allow_private_hosts = false;
 
-    // web_search: ONE configurable JSON search API, not a per-vendor
-    // integration. `search_api_url` is queried as `GET <url>?q=<query>&count=<n>`
-    // and must return `{"results": [{"title", "url", "snippet"}, ...]}` --
-    // SearXNG's own JSON API is close to this shape; a vendor whose API
-    // differs needs a thin adapter in front of it. Empty `search_api_url`
-    // means search is simply not configured: the plugin then registers no
-    // web_search tool, rather than one that can only say so.
+    // web_search: one search API, `search_api_url`, spoken to by the backend
+    // plugin `search_backend` names ("searxng" -> the service
+    // "tools-web.search.searxng", search_backend.hpp). The backend owns the
+    // wire shape and reads `search_options`; this plugin owns the rest. Empty
+    // `search_api_url` means search is simply not configured: the plugin then
+    // registers no web_search tool, rather than one that can only say so.
     std::string search_api_url;
+    // Required with search_api_url. Not resolved here: the backend's plugin
+    // may load after this one, so it is looked up per search.
+    std::string search_backend;
+    // The backend's own settings, an object, validated by the backend
+    // (SearchBackend::ValidateOptions) before each search and by the config
+    // check.
+    nlohmann::json search_options = nlohmann::json::object();
     // A key reference, the same syntax providers.json's api_key takes
     // ("env:NAME", "secret:NAME", "secret:<plugin>:NAME", or a literal --
-    // config/secrets.hpp). Sent per `search_auth`.
+    // config/secrets.hpp). Read per search and handed to the backend, which
+    // decides how it is sent.
     std::string search_api_key_ref;
-    // How the key is sent. Basic exists for a self-hosted SearXNG behind a
-    // reverse proxy's basic auth: the key is then `user:password`, kept in the
-    // secret store rather than spelled into the URL as userinfo.
-    SearchAuth search_auth = SearchAuth::kBearer;
     int search_default_max_results = kDefaultSearchDefaultMaxResults;
     int search_max_results = kDefaultSearchMaxResults;
     int search_timeout_ms = static_cast<int>(kDefaultSearchTimeout.count());
 
     // search_api_key_ref bound at parse time, read per search (a secret
     // stored later reaches the next search). Unconfigured when no key is set;
-    // that is not an error (a local SearXNG instance needs none).
+    // that is not an error here (a local SearXNG instance needs none; a
+    // backend whose API needs one says so when it builds a request).
     common::SecretHandle search_api_key;
 };
 
@@ -67,11 +69,5 @@ struct WebSettings {
 // (the operator's store, no plugin namespaces).
 WebSettings ParseWebSettings(const nlohmann::json& config,
                              const config::SecretResolver* secrets = nullptr);
-
-// The Authorization header value for the search backend ("Bearer <key>" or
-// "Basic <base64(user:password)>"), or "" when no key is configured. Reads
-// the secret now; throws std::runtime_error naming the problem when it cannot
-// be read, or when a basic key is not `user:password`.
-std::string SearchAuthorization(const WebSettings& settings);
 
 }  // namespace minimal::tools_web

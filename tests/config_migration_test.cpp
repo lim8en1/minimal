@@ -745,6 +745,50 @@ TEST_CASE("providers.json: what the openai backend did for every entry stays whe
     CHECK(again.files.empty());
 }
 
+TEST_CASE("tools-web's search API gets the searxng backend and its auth option, once",
+          "[config_migration][tools_web]") {
+    testing::TempDir config;
+    const auto path = config.path() / "plugins.d" / "tools-web.json";
+    WriteFile(path, R"({
+      "fetch": {"timeout_ms": 5000},
+      "search": {"api_url": "https://searx.example/search?format=json", "auth": "basic",
+                 "api_key": "secret:searx", "max_results": 10},
+      "permissions": {"default": "ask"}
+    })");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto dry = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(dry.errors.empty());
+    REQUIRE(dry.files.size() == 1);
+    CHECK_FALSE(std::filesystem::exists(path.string() + ".pre-migrate"));
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(report.files[0].first == path);
+    CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+
+    // The backend right after the URL, the auth option where auth stood.
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    CHECK(migrated.dump() == nlohmann::ordered_json::parse(R"({
+      "fetch": {"timeout_ms": 5000},
+      "search": {"api_url": "https://searx.example/search?format=json", "backend": "searxng",
+                 "options": {"auth": "basic"}, "api_key": "secret:searx", "max_results": 10},
+      "permissions": {"default": "ask"}
+    })").dump());
+    // What it wrote is what tools-web accepts.
+    nlohmann::json settings = nlohmann::json::parse(migrated.dump());
+    settings.erase("permissions");   // core's member, lifted out before the plugin parses
+    settings["search"].erase("api_key");  // the secret is not set here
+    CHECK_NOTHROW(tools_web::ParseWebSettings(settings));
+
+    // A re-run finds nothing left to move.
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
 TEST_CASE("providers.json: cache markers only the openrouter dialect sends are not dropped silently",
           "[config_migration][providers]") {
     tools::PermissionModelRegistry models;
@@ -762,5 +806,116 @@ TEST_CASE("providers.json: cache markers only the openrouter dialect sends are n
         CHECK(AnyContains(report.errors, "cache_control asks for cache markers only the openrouter "
                                          "dialect sends"));
         CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
+    }
+}
+
+TEST_CASE("tools-web's search migration leaves alone what needs nothing",
+          "[config_migration][tools_web]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* text : {
+             R"({"fetch": {"timeout_ms": 5000}})",
+             R"({"search": {"api_url": ""}})",
+             R"({"search": {"max_results": 3}})",
+             R"({"search": {"api_url": "https://api.search.brave.com/res/v1/web/search",
+                            "backend": "brave"}})",
+         }) {
+        CAPTURE(text);
+        testing::TempDir config;
+        WriteFile(config.path() / "plugins.d" / "tools-web.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(report.errors.empty());
+        CHECK(report.files.empty());
+    }
+    // auth alone (no api_url yet) still moves: it is the searxng option now.
+    testing::TempDir config;
+    const auto path = config.path() / "plugins.d" / "tools-web.json";
+    WriteFile(path, R"({"search": {"auth": "bearer", "options": {"//": "kept"}}})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(common::ReadFile(path).contents ==
+          nlohmann::ordered_json::parse(R"({"search": {"options": {"//": "kept",
+              "auth": "bearer"}}})").dump(2) + "\n");
+}
+
+TEST_CASE("tools-web's empty search.backend is filled in as a missing one",
+          "[config_migration][tools_web]") {
+    // The host refuses "" beside an api_url, so it cannot be left as written.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "plugins.d" / "tools-web.json";
+    WriteFile(path, R"({"search": {"api_url": "https://s.example/search", "backend": "",
+                                   "auth": "basic"}})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(nlohmann::ordered_json::parse(common::ReadFile(path).contents).dump() ==
+          nlohmann::ordered_json::parse(R"({"search": {"api_url": "https://s.example/search",
+              "backend": "searxng", "options": {"auth": "basic"}}})").dump());
+}
+
+TEST_CASE("tools-web.json touched by both migrations: one entry, and an honest failure",
+          "[config_migration][tools_web]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const char* permissions = R"({"plugins": {"tools-web": {"default": "allow"}}})";
+
+    SECTION("both apply: the report holds the file once, as it ends up") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json", permissions);
+        const auto path = config.path() / "plugins.d" / "tools-web.json";
+        WriteFile(path, R"({"search": {"api_url": "https://s.example/search"}})");
+        for (const bool dry_run : {true, false}) {
+            CAPTURE(dry_run);
+            const auto report = startup::MigrateConfig(config.path(), models, dry_run);
+            REQUIRE(report.errors.empty());
+            const auto entries = std::count_if(report.files.begin(), report.files.end(),
+                                               [&](const auto& file) { return file.first == path; });
+            CHECK(entries == 1);
+            const auto it = std::find_if(report.files.begin(), report.files.end(),
+                                         [&](const auto& file) { return file.first == path; });
+            REQUIRE(it != report.files.end());
+            const auto text = nlohmann::json::parse(it->second);
+            CHECK(text.at("search").at("backend") == "searxng");
+            CHECK(text.contains("permissions"));
+        }
+    }
+    SECTION("the search half fails: the error says the permission half's rewrite stands") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json", permissions);
+        const auto path = config.path() / "plugins.d" / "tools-web.json";
+        WriteFile(path, R"({"search": {"api_url": "u", "backend": "ateve", "auth": "basic"}})");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "keeps only the permission migration's rewrite"));
+        CHECK_FALSE(AnyContains(report.errors, "left unchanged"));
+        const auto on_disk = nlohmann::json::parse(common::ReadFile(path).contents);
+        CHECK(on_disk.contains("permissions"));
+        CHECK(on_disk.at("search").contains("auth"));
+        CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+    }
+}
+
+TEST_CASE("tools-web's search keys that cannot move exactly leave the file unchanged",
+          "[config_migration][tools_web]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* text : {
+             // auth was SearXNG's; another backend has no such option.
+             R"({"search": {"api_url": "u", "backend": "ateve", "auth": "basic"}})",
+             // An auth option already set to something else.
+             R"({"search": {"api_url": "u", "auth": "basic", "options": {"auth": "bearer"}}})",
+             R"({"search": {"api_url": "u", "auth": "basic", "options": []}})",
+             // A backend other than searxng, of any type.
+             R"({"search": {"api_url": "u", "backend": 5, "auth": "basic"}})",
+         }) {
+        CAPTURE(text);
+        testing::TempDir config;
+        const auto path = config.path() / "plugins.d" / "tools-web.json";
+        WriteFile(path, text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "plugins.d/tools-web.json"));
+        CHECK(AnyContains(report.errors, "left unchanged"));
+        CHECK(common::ReadFile(path).contents == text);
+        CHECK_FALSE(std::filesystem::exists(path.string() + ".pre-migrate"));
     }
 }
