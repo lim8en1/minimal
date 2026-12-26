@@ -66,6 +66,28 @@ TEST_CASE("a Provide after Seal is ignored, not registered", "[service_registry]
     CHECK(services.attributions().empty());
 }
 
+TEST_CASE("NamesWithPrefix lists one kind's strategies, sorted", "[service_registry]") {
+    // A host resolving "<host>.<kind>.<name>" names what it could have picked
+    // in its error. Sorted, so the message does not depend on hash order; a
+    // name that only starts like the prefix's host is not one of them.
+    plugins::ServiceRegistry services;
+    RecordingService service;
+    services.Provide("provider-openai.dialect.vllm", &service);
+    services.Provide("provider-openai.dialect.litellm", &service);
+    services.Provide("provider-openai.endpoint", &service);
+    services.Provide("provider-openai-extra.dialect.x", &service);
+    services.Provide("tools-web.search.ateve", &service);
+
+    CHECK(services.NamesWithPrefix("provider-openai.dialect.") ==
+          std::vector<std::string>{"provider-openai.dialect.litellm",
+                                   "provider-openai.dialect.vllm"});
+    CHECK(services.NamesWithPrefix("tools-web.search.") ==
+          std::vector<std::string>{"tools-web.search.ateve"});
+    CHECK(services.NamesWithPrefix("nothing.here.").empty());
+    services.Seal();  // read-only from here, and still answers
+    CHECK(services.NamesWithPrefix("").size() == 5);
+}
+
 TEST_CASE("a null Provide is ignored, not registered", "[service_registry]") {
     // Registering "nothing" would turn Find's null contract ("absent") into a
     // lie; it also must not leave an attribution behind.

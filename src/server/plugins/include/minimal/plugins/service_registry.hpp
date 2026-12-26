@@ -14,6 +14,9 @@
 // the interface header the PROVIDER ships (e.g. tools-bash's
 // bash_state_service.hpp). The name is the only runtime coupling; the header is
 // the contract, under the same source-compatibility model as everything else.
+// A header another plugin builds against ships under the host's
+// include/minimal/ext/<host>/, reached with minimal_add_plugin(... USES <host>)
+// (docs/EXTENSIBILITY.md §2.2).
 //
 // The provider's interface must be ABSTRACT (header-only, pure virtual). The
 // concrete object's symbols live inside the providing .so, which is loaded
@@ -27,6 +30,7 @@
 
 #include "minimal/common/logger.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -83,6 +87,20 @@ public:
             return it->second;
         }
         return nullptr;
+    }
+
+    // Every provided name starting with `prefix`, sorted. For a host that
+    // resolves a STRATEGY by name and must say what it could have picked
+    // instead: strategies are named "<host>.<kind>.<name>"
+    // ("provider-openai.dialect.openrouter", "tools-web.search.ateve"), so
+    // "<host>.<kind>." lists them all. Same threading rule as Find.
+    std::vector<std::string> NamesWithPrefix(std::string_view prefix) const {
+        std::vector<std::string> names;
+        for (const auto& [name, service] : services_) {
+            if (name.starts_with(prefix)) names.push_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        return names;
     }
 
     // Called once by main.cpp after all plugins load. From then on the map is

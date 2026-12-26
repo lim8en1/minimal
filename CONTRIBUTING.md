@@ -12,7 +12,10 @@ Security problems go through private reporting instead -- see
   ([docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md),
   [docs/PLUGINS.md](docs/PLUGINS.md); `scripts/new-plugin.sh` scaffolds one).
 - Plugins build against the SDK headers only (`scripts/sdk_headers.txt`,
-  `scripts/client_sdk_headers.txt`); the `plugin_conformance` test enforces it.
+  `scripts/client_sdk_headers.txt`), plus the contract headers of a host plugin
+  they name with `USES` ([docs/PLUGINS.md, "Extending another
+  plugin"](docs/PLUGINS.md#extending-another-plugin)); the `plugin_conformance`
+  test enforces it.
 
 ## Build and test
 

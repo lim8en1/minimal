@@ -16,6 +16,9 @@
 include_guard(GLOBAL)
 
 set(MINIMAL_DEPLOY_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/DeployUserPlugin.cmake")
+# Where a USES <host> is looked up (minimal_add_plugin below).
+get_filename_component(MINIMAL_SERVER_PLUGIN_SOURCE_DIR
+                       "${CMAKE_CURRENT_LIST_DIR}/../plugins/server" ABSOLUTE)
 
 # RPATH from each bundled plugin's install location back to the shared
 # library directory holding the core it links against, computed rather than a
@@ -59,7 +62,7 @@ _minimal_libdir_to_runtime_dep_rpath(MINIMAL_LIBDIR_TO_RUNTIME_DEP_RPATH)
 
 # --- Bundled -----------------------------------------------------------------
 
-# minimal_add_plugin(<name> [DISABLED_BY_DEFAULT] <sources>...)
+# minimal_add_plugin(<name> [DISABLED_BY_DEFAULT] <sources>... [USES <host>...])
 #
 # DISABLED_BY_DEFAULT: the plugin ships present but off until the operator
 # enables it in plugins.json (it spends tokens or sends data on its own
@@ -74,12 +77,37 @@ function(_minimal_plugin_disabled_marker name install_dir)
         DESTINATION "${install_dir}" RENAME "${marker}")
 endfunction()
 
+# USES <host>...: the plugin builds against another bundled plugin's CONTRACT
+# headers -- the abstract, header-only interfaces a host ships under
+# plugins/server/<host>/include/minimal/ext/<host>/ (a provider-openai dialect,
+# a tools-web search backend). Adds that include directory, nothing else: the
+# binding is the ServiceRegistry at run time, never a link. Sources come
+# before the keywords (cmake_parse_arguments takes everything after USES as
+# host names), and a name that is not a host exporting contracts is an error
+# here. scripts/check_module_deps.py --plugins reads the same USES list from
+# this call to allow the includes (ctest plugin_conformance).
 function(minimal_add_plugin name)
-    cmake_parse_arguments(PARSE_ARGV 1 map "DISABLED_BY_DEFAULT" "" "")
+    cmake_parse_arguments(PARSE_ARGV 1 map "DISABLED_BY_DEFAULT" "" "USES")
     add_library(${name} MODULE ${map_UNPARSED_ARGUMENTS})
     target_link_libraries(${name} PRIVATE minimal::server_core)
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
+    foreach(host IN LISTS map_USES)
+        set(_host_include "${MINIMAL_SERVER_PLUGIN_SOURCE_DIR}/${host}/include")
+        if(NOT IS_DIRECTORY "${_host_include}/minimal/ext/${host}")
+            message(FATAL_ERROR
+                "minimal_add_plugin(${name}): USES '${host}', but no bundled plugin of that "
+                "name exports contract headers (${_host_include}/minimal/ext/${host}/); "
+                "list sources before USES")
+        endif()
+        target_include_directories(${name} PRIVATE "${_host_include}")
+    endforeach()
+    # A HOST: its own sources reach its contracts by the same path its
+    # consumers do. The contracts are not installed: they include the SDK,
+    # which is not installed either, so an extension builds in this tree.
+    if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/minimal/ext")
+        target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    endif()
 
     # Membership in the bundled-plugins aggregate (plugins/CMakeLists.txt):
     # these plugins are loaded at RUNTIME by directory, so no ordinary link
