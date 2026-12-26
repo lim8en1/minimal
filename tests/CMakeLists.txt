@@ -265,6 +265,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # Its dialect plugins' logic, the same way (each plugin.cpp stays out).
     "${CMAKE_SOURCE_DIR}/plugins/server/openai-openrouter/openrouter_dialect.cpp"
     openai_openrouter_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/openai-litellm/litellm_dialect.cpp"
+    openai_litellm_test.cpp
     # Same pattern for provider-anthropic.
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_request.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_response.cpp"
