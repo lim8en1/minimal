@@ -63,17 +63,38 @@ TEST_CASE("ParseNonStreamingResponse: reasoning_content becomes a ThinkingBlock 
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "the answer");
 }
 
-TEST_CASE("ParseNonStreamingResponse: only reasoning_content is the plain protocol's; empty and "
-          "null tolerated", "[openai_response]") {
-    // Another spelling is a platform's, read by its dialect.
+TEST_CASE("ParseNonStreamingResponse: reasoning under either name, reasoning_content first; empty "
+          "and null tolerated", "[openai_response]") {
+    // `reasoning` (newer vLLM, Ollama, Groq, LM Studio) needs no dialect.
     auto other = nlohmann::json::parse(R"({
         "id": "c", "model": "m",
         "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
             "reasoning": "hmm", "content": "ok"}}]
     })");
     llm::ChatResponse response = ParseNonStreamingResponse(other);
-    REQUIRE(response.content.size() == 1);
-    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "ok");
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
+    CHECK(std::get<llm::TextBlock>(response.content[1]).text == "ok");
+
+    // Both: the plain protocol's spelling wins, and they are never joined.
+    auto both = nlohmann::json::parse(R"({
+        "id": "c", "model": "m",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+            "reasoning_content": "this", "reasoning": "not this", "content": "ok"}}]
+    })");
+    response = ParseNonStreamingResponse(both);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "this");
+
+    // A null reasoning_content is absent: `reasoning` beside it is read.
+    auto nulled_first = nlohmann::json::parse(R"({
+        "id": "c", "model": "m",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+            "reasoning_content": null, "reasoning": "hmm", "content": "ok"}}]
+    })");
+    response = ParseNonStreamingResponse(nulled_first);
+    REQUIRE(response.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
 
     // Empty reasoning: no phantom block.
     auto empty = nlohmann::json::parse(R"({

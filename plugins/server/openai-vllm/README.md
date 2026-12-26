@@ -21,12 +21,14 @@ It has no options.
 - **Model catalog.** Discovery reads `max_model_len`, the window the server
   was started with, as each model's context window. A missing, non-positive
   or fractional value is absent, never guessed.
-- **Reasoning** is read from `reasoning_content`, or from `reasoning`, the
-  newer servers' name for it, and sent back to the model that wrote it as
-  `reasoning_content`, the name chat templates read.
-- **Errors.** vLLM names the exception class as `error.type`:
-  `BadRequestError` is a request error (not retried) and
-  `InternalServerError` a server error (retried). A numeric `error.code` is
-  the HTTP status the failure would have had, so an error reported
-  mid-stream retries on 429 and 5xx and not on 400. When an error carries no
-  `message`, FastAPI's `{"detail": "..."}` is the message.
+
+Its errors need no dialect: provider-openai reads vLLM's exception classes
+(`BadRequestError`, `InternalServerError`), the numeric `error.code` and
+FastAPI's `{"detail": ...}` on every entry. So an entry without
+`"dialect": "vllm"` classifies them as before; what it does not get is the
+window above. An entry written before dialects existed that discovers its
+models should add `"dialect": "vllm"`, or compaction never fires on them.
+
+Reasoning needs no dialect: provider-openai reads both `reasoning_content`
+and `reasoning`, the newer servers' name for it, and sends it back to the
+model that wrote it as `reasoning_content`, the name chat templates read.

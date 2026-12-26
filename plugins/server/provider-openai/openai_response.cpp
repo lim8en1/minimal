@@ -87,12 +87,19 @@ bool IsErrorFinishReason(const nlohmann::json& choice) {
 ext::provider_openai::ReasoningPiece ReadReasoning(const nlohmann::json& message_or_delta,
                                                   const Dialect& dialect) {
     if (auto piece = dialect.ReadReasoning(message_or_delta)) return std::move(*piece);
-    // The plain protocol's spelling (DeepSeek's, and what llama.cpp and most
-    // OpenAI-compatible servers send). Present-but-null, or any other
-    // non-string, is no reasoning.
+    // Two spellings of the same text: `reasoning_content` (DeepSeek's, and
+    // what llama.cpp and older vLLM send) first, then `reasoning` (newer
+    // vLLM, Ollama, Groq, LM Studio). The first string present wins; never
+    // both. Present-but-null, or any other non-string, is no reasoning.
+    // Reading is tolerance only: replay still sends `reasoning_content`.
     ext::provider_openai::ReasoningPiece piece;
-    const auto it = message_or_delta.find("reasoning_content");
-    if (it != message_or_delta.end() && it->is_string()) piece.text = it->get<std::string>();
+    for (const char* key : {"reasoning_content", "reasoning"}) {
+        const auto it = message_or_delta.find(key);
+        if (it != message_or_delta.end() && it->is_string()) {
+            piece.text = it->get<std::string>();
+            break;
+        }
+    }
     return piece;
 }
 

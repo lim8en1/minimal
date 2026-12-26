@@ -114,8 +114,9 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         nlohmann::json delta = choice.value("delta", nlohmann::json::object());
 
         // Reasoning deltas, in the dialect's spelling (ReadReasoning):
-        // `reasoning_content` unless the platform says otherwise;
-        // present-but-null is tolerated like every other delta field.
+        // `reasoning_content` or `reasoning` unless the platform says
+        // otherwise; present-but-null is tolerated like every other delta
+        // field.
         // Captured as a Thinking block so the transcript and TUI get the same
         // treatment provider-anthropic gives thinking.
         ext::provider_openai::ReasoningPiece piece =

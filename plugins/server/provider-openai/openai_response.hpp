@@ -27,7 +27,8 @@ llm::StopReason MapFinishReason(const std::string& finish_reason);
 llm::Usage ParseUsage(const nlohmann::json& usage_json, const Dialect& dialect = GenericDialect());
 
 // A response message's or stream delta's reasoning: the dialect's reading,
-// else the `reasoning_content` string (anything else is none) and no data.
+// else the `reasoning_content` string, else the `reasoning` string (anything
+// else is none), and no data.
 ext::provider_openai::ReasoningPiece ReadReasoning(const nlohmann::json& message_or_delta,
                                                   const Dialect& dialect);
 

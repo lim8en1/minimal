@@ -498,11 +498,32 @@ TEST_CASE("a dialect's reasoning spelling is captured the same way; present-but-
     REQUIRE(response.content.size() == 1);
     CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "hmm");
 
-    // The generic dialect reads reasoning_content only.
-    OpenAiStreamReassembler plain;
-    REQUIRE(plain.FeedFrame(R"({"id":"c","model":"m","choices":[{"delta":{"reasoning":"x"}}]})", sink));
-    REQUIRE(plain.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
-    CHECK(plain.Finalize().content.empty());
+    // The dialect's reading replaces the host's: `reasoning` is not read.
+    OpenAiStreamReassembler thoughts(dialect);
+    REQUIRE(thoughts.FeedFrame(R"({"id":"c","model":"m","choices":[{"delta":{"reasoning":"x"}}]})", sink));
+    REQUIRE(thoughts.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
+    CHECK(thoughts.Finalize().content.empty());
+}
+
+TEST_CASE("with no dialect, reasoning deltas under either name stream; reasoning_content first",
+          "[openai_stream]") {
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+
+    // `reasoning` beside a null reasoning_content, then reasoning_content,
+    // then both (the plain protocol's spelling wins): one block.
+    REQUIRE(reassembler.FeedFrame(
+        R"({"id":"c","model":"m","choices":[{"delta":{"reasoning":"a","reasoning_content":null}}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{"reasoning_content":"b"}}]})", sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"reasoning_content":"c","reasoning":"not this"}}]})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
+
+    const llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 1);
+    CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "abc");
 }
 
 TEST_CASE("reasoning -> text -> reasoning stays three blocks in arrival order",
