@@ -40,6 +40,7 @@ minimal/config/project_trust.hpp
 minimal/config/provider_config_extensions.hpp
 minimal/config/policy.hpp
 minimal/config/secrets.hpp
+minimal/config/secret_importer.hpp   # SecretImporter: /secret import's formats, Provided as core.secret_import.<type>
 minimal/hooks/hook_dispatcher.hpp
 minimal/hooks/policy.hpp
 minimal/llm/metadata_catalog.hpp

@@ -30,6 +30,7 @@
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "mcp_command.hpp"
 #include "temp_dir.hpp"
 
@@ -98,7 +99,7 @@ public:
                 return agent::CompactionResult{UserText("[summary]"), 42};
             });
 
-        for (auto& command : commands_core::MakeCoreCommands()) {
+        for (auto& command : commands_core::MakeCoreCommands(&services)) {
             registry.Register(std::move(command));
         }
         registry.Register(commands_core::MakeHelpCommand(registry));
@@ -243,6 +244,9 @@ public:
     void SetDiscoveryHook(config::DiscoveryHook hook) { catalog_->SetDiscoveryHook(std::move(hook)); }
 
     commands::CommandRegistry registry;
+    // What /secret import finds its importers in; a test Provides into it
+    // (never sealed here) before running the command.
+    plugins::ServiceRegistry services;
     FakeConfirmationBroker confirmations;
 
     // Accessors for tests that build their OWN CommandContext (the sessionless

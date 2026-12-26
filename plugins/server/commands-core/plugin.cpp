@@ -17,8 +17,10 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("commands-core")
 
 void minimal_plugin_register_commands(
     minimal::commands::CommandRegistry& registry,
-    const minimal::plugins::PluginRegistrationContext&) {
-    for (auto& command : minimal::commands_core::MakeCoreCommands()) {
+    const minimal::plugins::PluginRegistrationContext& context) {
+    // The services pointer, not a lookup: /secret import finds the importers
+    // when it runs, so a plugin loading after this one still provides one.
+    for (auto& command : minimal::commands_core::MakeCoreCommands(context.services)) {
         registry.Register(std::move(command));
     }
     // Last, and holding a reference to the registry: /help lists what is

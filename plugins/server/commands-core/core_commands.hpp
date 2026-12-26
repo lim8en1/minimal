@@ -23,11 +23,18 @@ namespace minimal::commands {
 class CommandRegistry;
 }  // namespace minimal::commands
 
+namespace minimal::plugins {
+class ServiceRegistry;
+}  // namespace minimal::plugins
+
 namespace minimal::commands_core {
 
 // Everything this plugin registers. A free function rather than a registration
 // call so the same list can be built in a test without a CommandRegistry.
-std::vector<std::unique_ptr<minimal::commands::Command>> MakeCoreCommands();
+// `services` (nullable) is where /secret import finds the SecretImporters;
+// without it no format is known.
+std::vector<std::unique_ptr<minimal::commands::Command>> MakeCoreCommands(
+    const minimal::plugins::ServiceRegistry* services = nullptr);
 
 // Separate because /help lists the registry it lives in, so it needs a reference
 // to the thing it is about to be inserted into.
