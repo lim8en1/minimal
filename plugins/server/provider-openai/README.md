@@ -77,10 +77,10 @@ applies as for any other backend.
 
 ### Reasoning replay
 
-Reasoning a model returns (`reasoning_content`, or the dialect's field) is
-kept in the transcript, stamped with the model name the request was sent
-under, and sent back on that assistant message in later requests to the
-same model: `reasoning_content` by default, or the dialect's field plus what
+Reasoning a model returns (`reasoning_content` or `reasoning`, or the
+dialect's field) is kept in the transcript, stamped with the model name the
+request was sent under, and sent back on that assistant message in later
+requests to the same model: `reasoning_content` by default, or the dialect's field plus what
 the dialect kept beside it. Models with interleaved thinking (GLM, Kimi,
 MiniMax, gpt-oss, Qwen3 and DeepSeek in tool loops) lose quality without it,
 and DeepSeek's API refuses a tool round whose assistant turn lacks it. A
@@ -127,7 +127,8 @@ are honored on any retryable status.
 ### Response shapes
 
 Beyond `content` and `tool_calls`, the parser reads reasoning
-(`reasoning_content`, or the dialect's field), OpenAI's refusal (a `refusal`
+(`reasoning_content`, else `reasoning` — the name newer vLLM, Ollama, Groq
+and LM Studio send — or the dialect's field), OpenAI's refusal (a `refusal`
 string on the message or stream delta, kept as the reply's text and reported
 as a refusal), usage (`prompt_tokens_details.cached_tokens` is the cached
 part of the prompt, plus whatever the dialect reads), and the legacy

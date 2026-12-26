@@ -149,6 +149,23 @@ TEST_CASE("captured reasoning is stamped with the request's model", "[openai_rea
     CHECK(std::get<llm::ThinkingBlock>(reassembler.Finalize().content[0]).producer == kModel);
 }
 
+TEST_CASE("with no dialect, reasoning read as `reasoning` goes back as reasoning_content",
+          "[openai_reasoning]") {
+    // Ollama, Groq and LM Studio spell it `reasoning`; reading it is
+    // tolerance, not a dialect -- what goes back is the plain protocol's.
+    const auto body = nlohmann::json::parse(R"({"id": "c", "model": "m",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant",
+            "reasoning": "BANANA42", "content": "reading",
+            "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "read", "arguments": "{}"}}]}}]})");
+    const auto parsed = ParseNonStreamingResponse(body, GenericDialect(), kModel);
+    REQUIRE(parsed.content.size() == 3);
+    Conversation same(std::get<llm::ThinkingBlock>(parsed.content[0]));
+    const nlohmann::json message = Assistant(same.request);
+    CHECK(message.at("reasoning_content") == "BANANA42");
+    CHECK_FALSE(message.contains("reasoning"));
+}
+
 TEST_CASE("OpenAiProvider's captured reasoning is what the next request sends back",
           "[openai_reasoning]") {
     // Turn one captures reasoning through the real provider; turn two, the

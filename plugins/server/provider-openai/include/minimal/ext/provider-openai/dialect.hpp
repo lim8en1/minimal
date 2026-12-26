@@ -16,9 +16,13 @@
 //
 // The host keeps the protocol itself: the request body, SSE, tool calls,
 // finish_reason, refusal, the legacy function_call shape, [DONE], in-band
-// `error` objects, Retry-After, `reasoning_content` (read, and replayed to the
-// model that wrote it), prompt_tokens_details and OpenAI's own error words. A
-// dialect adds to it; it never replaces it.
+// `error` objects, Retry-After, reasoning (read as `reasoning_content` or
+// `reasoning`, replayed as `reasoning_content` to the model that wrote it),
+// prompt_tokens_details, and what every OpenAI-compatible server's errors
+// say: OpenAI's error words and the local servers' (llama.cpp's context
+// overflow, vLLM's exception classes), a FastAPI `detail`, a numeric
+// error.code standing in for the status. A dialect adds to it; it never
+// replaces it, and the host bounds what it adds.
 
 #include <cstdint>
 #include <functional>
@@ -46,20 +50,13 @@ inline std::string DialectServiceName(std::string_view dialect) {
     return name;
 }
 
-// What an error code or type means for the retry decision. Quota and Request
-// are final, RateLimit and Server retry, Auth is final and named as such.
-enum class ErrorKind { Quota, RateLimit, Auth, Request, Server };
-
 // What the host read from an error document, for a dialect to complete.
 struct ErrorFacts {
-    // The server's own words (error.message); empty means the host's
-    // fallback ("HTTP 503", the raw frame).
+    // The server's own words (error.message, else a FastAPI detail); empty
+    // means the host's fallback ("HTTP 503", the raw frame).
     std::string message;
-    // An HTTP status the body names in place of one on the wire (a numeric
-    // error.code): an in-band error is classified by it.
-    std::optional<int> status;
     // Detail appended to the message in parentheses: which upstream failed
-    // and what it said. Bounded by the dialect.
+    // and what it said. The host flattens it to one line and caps it.
     std::string upstream;
 };
 
@@ -148,8 +145,9 @@ public:
     // --- response -------------------------------------------------------------
 
     // The reasoning of a response message or a stream delta, when the
-    // platform spells it other than `reasoning_content` or sends more beside
-    // it. nullopt: the host reads `reasoning_content`, and no data.
+    // platform spells it other than `reasoning_content` or `reasoning`, or
+    // sends more beside it. nullopt: the host reads `reasoning_content`, else
+    // `reasoning`, and no data.
     virtual std::optional<ReasoningPiece> ReadReasoning(const nlohmann::json& message_or_delta) const {
         (void)message_or_delta;
         return std::nullopt;
@@ -183,20 +181,13 @@ public:
 
     // --- errors ---------------------------------------------------------------
 
-    // Completes `facts` from the error object (the body's `error`, or the
-    // body itself for a flat {"message", ...} shape). Called for every
-    // classified error: HTTP failures, `event: error` frames and in-band
-    // errors alike.
+    // Completes `facts` from the error object: the body's `error` object, or
+    // the body itself for a flat {"message", ...} or {"error": "text"} shape.
+    // Called for every classified error: HTTP failures, `event: error`
+    // frames and in-band errors alike. What it writes is capped by the host.
     virtual void EnrichError(const nlohmann::json& error, ErrorFacts& facts) const {
         (void)error;
         (void)facts;
-    }
-
-    // What a lower-cased error.code / error.type the host does not know
-    // means. The host's own (OpenAI's) words are matched first.
-    virtual std::optional<ErrorKind> ClassifyErrorToken(std::string_view lowered) const {
-        (void)lowered;
-        return std::nullopt;
     }
 
     // --- model catalog --------------------------------------------------------
