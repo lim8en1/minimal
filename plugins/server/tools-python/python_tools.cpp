@@ -272,13 +272,20 @@ public:
         const auto slice = ParseSlice(ctx.tool_config);
         const auto plan = MakeEnvPlan(ctx.project_root, slice, S());
 
-        if (clean) store_.Erase(ctx.session_id, "clean restart requested");
+        // Whether clean=true threw away a live interpreter: a failed start
+        // afterwards must not claim nothing was lost.
+        bool discarded = false;
+        if (clean) {
+            const auto old = store_.Find(ctx.session_id);
+            discarded = old && old->alive();
+            store_.Erase(ctx.session_id, "clean restart requested");
+        }
 
         auto interp = store_.Find(ctx.session_id);
         std::string advisory;
         if (!interp || !interp->alive()) {
             std::string start_error;
-            interp = Start(plan, ctx, &advisory, &start_error);
+            interp = Start(plan, ctx, &advisory, &start_error, discarded);
             if (!interp) return Error(start_error);
         } else {
             const auto diff_error = ApplyDiff(interp, plan, ctx, &advisory);
@@ -349,7 +356,8 @@ private:
     // "what do other sessions depend on" check and this interpreter's
     // registration are atomic with respect to every other session's.
     std::shared_ptr<Interpreter> Start(const EnvPlan& plan, tools::ToolContext& ctx,
-                                       std::string* advisory, std::string* error) {
+                                       std::string* advisory, std::string* error,
+                                       bool discarded) {
         std::unique_lock<std::mutex> project_lock;
         std::vector<std::string> record = plan.declared;
         std::string note;
@@ -364,7 +372,9 @@ private:
             note = EnsureEnvironment(install_plan, S(), ctx.logger, &ensure_error);
             if (!ensure_error.empty()) {
                 *error = "could not prepare the python environment: " + ensure_error +
-                         "\nThe interpreter was not started; nothing was lost.";
+                         (discarded ? "\nThe interpreter was not started; the previous one's "
+                                      "state was already discarded by clean=true."
+                                    : "\nThe interpreter was not started; nothing was lost.");
                 return nullptr;
             }
             record = shared.record;

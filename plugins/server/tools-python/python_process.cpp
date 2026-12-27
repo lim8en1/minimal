@@ -106,7 +106,10 @@ CapturedRun RunCaptured(const std::vector<std::string>& argv, const std::filesys
     }
     if (outcome.reap_error) {
         // The pid was reaped out from under us; the status is meaningless.
+        // Said in `error`: callers report a failure by its error, and an
+        // empty one left them with no reason at all.
         run.exit_status = -1;
+        run.error = "its exit status was lost (the process was reaped elsewhere)";
         return run;
     }
     run.ok = true;
