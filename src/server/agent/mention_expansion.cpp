@@ -91,7 +91,13 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
          it.increment(ec)) {
         entries.push_back(it->path());
     }
-    if (ec) return true;  // unreadable subdirectory: stop this branch silently
+    if (ec) {
+        // Said, so an unreadable directory does not read as an empty one;
+        // the branch stops here and the rest of the listing goes on.
+        out += "[could not list " + (rel_prefix.empty() ? std::string("this directory")
+                                                         : rel_prefix) + "]\n";
+        return true;
+    }
     std::sort(entries.begin(), entries.end());
 
     for (const auto& path : entries) {
@@ -120,7 +126,11 @@ std::string FrameTree(const std::string& path_attr, const std::filesystem::path&
     std::size_t count = 0;
     std::error_code ec;
     const std::filesystem::path canonical_root = std::filesystem::weakly_canonical(project_root, ec);
-    if (!ec) AppendTree(listing, dir, canonical_root, rel_prefix, /*depth=*/1, count);
+    if (ec) {
+        listing = "[could not list this directory]\n";
+    } else {
+        AppendTree(listing, dir, canonical_root, rel_prefix, /*depth=*/1, count);
+    }
     std::string out = "<file-tree path=\"" + path_attr + "\">\n";
     // Always-on, self-describing: the listing lines are project-root-relative
     // -- the coordinate system read/write/edit resolve against -- so a line is
