@@ -2111,7 +2111,7 @@ Two checks specifically for the naming model: warn when a preset's `tools:` or `
 
 ## Non-goals
 
-Deliberately not built — not deferred, and not gaps to fill. Each was weighed against what already covers it:
+Deliberately not built — not deferred, and not gaps to fill. Each was weighed against what already covers it. (Structured final output is not on this list: it exists: a node preset ends its turn through `submit_result` against its `tool_config.node.output_schema`, read as `TurnCompletedEvent.result_json` or `minimal -p --output-format result` — [plugins/server/node/README.md](plugins/server/node/README.md).)
 
 - **Open or extensible tool categories.** A plugin's permission model already rules its tools in their own shape (§ *Permission model*, "Why there are no categories").
 - **A replaceable agent loop.** The parent/subagent model on the one loop covers most alternative shapes; a pluggable loop is maintenance with no need behind it.
@@ -2120,7 +2120,6 @@ Deliberately not built — not deferred, and not gaps to fill. Each was weighed 
 - **Timer or scheduled triggers in core.** A scheduled event already arrives as a signal, from an MCP channel or a producer plugin on `core.signals` (§ *Signals*).
 - **Multimodal content.** Text-only is deliberate: the provider half is small, but attaching, commanding and rendering images or documents is a large UX cost for the value.
 - **Temporary per-turn context injection** (context sent for one turn and never persisted). Much complexity, no clear value; contributions stay persisted or per-session (§ *Deferred / open items*, "Event pipelines").
-- **Structured final output from the provider** (a response-format mode). Not a priority: a preset that needs a typed result ends its turn through a tool (`ToolResult::turn_result`; the `node` plugin's `submit_result`).
 
 ## Deferred / open items
 
