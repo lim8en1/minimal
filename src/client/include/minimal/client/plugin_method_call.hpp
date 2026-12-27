@@ -15,7 +15,9 @@ class SessionClient;
 struct PluginMethodOutcome {
     enum class Kind {
         kAnswered,    // `text` is the payload
-        kNoPlugin,    // no client plugin by that name loaded
+        kNoPlugin,    // no client plugin by that name loaded; `text`, when
+                      // set, lists the ones that failed before naming
+                      // themselves (one of them may be it)
         kRefused,     // `text` is the reason: a PluginRefusal, or no such method
         kFault,       // `text` says what the plugin threw
     };

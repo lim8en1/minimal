@@ -300,8 +300,8 @@ answer is the plugin's -- JSON for most, or text where a method offers it (peek'
 not end a line. `subscribe` runs until the plugin or server ends the stream or
 stdout closes, and prints every payload -- a plugin's keep-alive lines too
 (cost-tracker's and checklist's `{"type":"heartbeat"}`), which a script
-filters. A refused call exits 1; no server, or one that stopped answering
-(gone mid-call, or past the call's deadline), 69. Example: the
+filters. A refused call or subscription exits 1; no server, or one that
+stopped answering (gone mid-call, or past the call's deadline), 69. Example: the
 cost of a running `-p` session (cost-tracker's README, "From a shell").
 
 `call` also reaches a **client** plugin's method (`PluginMethod`, below) when

@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/json_fields.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/logger.hpp"
 #include "policy.hpp"
@@ -290,10 +291,9 @@ void MemoryFeed::Delete(const EntryKey& key) {
         if (!answer) {
             error = "delete failed: memory plugin unavailable";
         } else if (const auto doc = nlohmann::json::parse(*answer, nullptr, false);
-                   !doc.is_object() || !doc.value("ok", false)) {
-            error = "delete failed: " +
-                    (doc.is_object() ? doc.value("error", std::string("unknown error"))
-                                     : std::string("bad answer"));
+                   !doc.is_object() || !client::FieldOr(doc, "ok", false)) {
+            error = "delete failed: " + (doc.is_object() ? client::FieldOr(doc, "error", "unknown error")
+                                                         : std::string("bad answer"));
         }
         FetchList(session);
         if (!error.empty()) {

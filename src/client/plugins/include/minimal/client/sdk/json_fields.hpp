@@ -27,20 +27,23 @@ T FieldOr(const nlohmann::json& object, std::string_view key, T fallback) {
     } else if constexpr (std::is_same_v<T, bool>) {
         return it->is_boolean() ? it->template get<bool>() : fallback;
     } else if constexpr (std::is_integral_v<T>) {
+        const auto max = static_cast<std::uint64_t>(std::numeric_limits<T>::max());
         if (it->is_number_unsigned()) {
             const auto value = it->template get<std::uint64_t>();
-            return value <= static_cast<std::uint64_t>(std::numeric_limits<T>::max())
-                       ? static_cast<T>(value)
-                       : fallback;
+            return value <= max ? static_cast<T>(value) : fallback;
         }
-        if (it->is_number_integer()) {
-            const auto value = it->template get<std::int64_t>();
-            return value >= static_cast<std::int64_t>(std::numeric_limits<T>::min()) &&
-                           value <= static_cast<std::int64_t>(std::numeric_limits<T>::max())
-                       ? static_cast<T>(value)
-                       : fallback;
+        if (!it->is_number_integer()) return fallback;
+        const auto value = it->template get<std::int64_t>();
+        if (value < 0) {
+            if constexpr (std::is_signed_v<T>) {
+                return value >= static_cast<std::int64_t>(std::numeric_limits<T>::min())
+                           ? static_cast<T>(value)
+                           : fallback;
+            } else {
+                return fallback;
+            }
         }
-        return fallback;
+        return static_cast<std::uint64_t>(value) <= max ? static_cast<T>(value) : fallback;
     } else {
         static_assert(std::is_floating_point_v<T>, "FieldOr reads strings, bools and numbers");
         return it->is_number() ? it->template get<T>() : fallback;

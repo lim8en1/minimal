@@ -177,10 +177,10 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
                 std::count_if(records.begin(), records.end(), [&file](const auto& other) {
                     return other.file.filename().string() == file;
                 }) > 1;
-            info.id = shared_name ? file + (record.provenance == plugins::Provenance::Bundled
-                                                ? " (bundled)"
-                                                : " (user)")
-                                  : file;
+            info.file = file;
+            info.provenance =
+                record.provenance == plugins::Provenance::Bundled ? "bundled" : "user";
+            info.id = shared_name ? file + " (" + info.provenance + ")" : file;
             info.name = record.name.empty() ? record.file.stem().string() : record.name;
             info.enabled = record.status != plugins::LoadStatus::Disabled;
             info.enabled_in_file = info.enabled;

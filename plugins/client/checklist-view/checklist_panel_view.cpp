@@ -140,7 +140,7 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
         auto line = hbox({
             text(tab.session_id == focused_session ? "▸ " : "  ") |
                 color(ColorFor("border_focused")),
-            text(tab.display_name.empty() ? tab.session_id : tab.display_name) |
+            text(tab.display_name.empty() ? std::string("new session") : tab.display_name) |
                 color(ColorFor("assistant_message")),
             text("  " + std::to_string(counts.done) + "/" + std::to_string(counts.total)) |
                 color(ColorFor("system_message")),

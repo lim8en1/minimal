@@ -31,20 +31,31 @@ PluginMethodOutcome CallClientPluginMethod(SessionClient* client, const std::str
     plugins::ClientPluginLoader loader(registries, {.client_api = api.get()}, "methods");
     bool loaded = false;
     std::string load_error;
+    std::string unnamed_failures;   // failed before their name was read
     for (const auto& record : loader.LoadAll(candidates)) {
-        if (record.name != plugin) continue;
-        if (record.ok()) {
-            loaded = true;
-        } else if (!record.error.empty()) {
+        if (record.ok() || record.error.empty()) {
+            if (record.ok() && record.name == plugin) loaded = true;
+            continue;
+        }
+        if (record.name == plugin) {
             load_error = record.error;
+        } else if (record.name.empty()) {
+            unnamed_failures += (unnamed_failures.empty() ? "" : "; ") +
+                                record.file.filename().string() + ": " + record.error;
         }
     }
     // A plugin that is there but failed to load says why: "no such plugin"
-    // sent the user looking for a typo.
+    // sent the user looking for a typo. One that failed before its name was
+    // read (dlopen, the ABI gate) cannot be matched to the name asked for,
+    // so the failures ride the "no such plugin" answer as a hint.
     if (!loaded && !load_error.empty()) {
         return {Kind::kFault, "client plugin " + plugin + " failed to load: " + load_error};
     }
-    if (!loaded) return {Kind::kNoPlugin, {}};
+    if (!loaded) {
+        return {Kind::kNoPlugin, unnamed_failures.empty()
+                                     ? std::string()
+                                     : "client plugins that failed to load: " + unnamed_failures};
+    }
 
     plugins::PluginMethod* handler = plugins::FindPluginMethod(registries.methods, plugin, method);
     if (handler == nullptr) {

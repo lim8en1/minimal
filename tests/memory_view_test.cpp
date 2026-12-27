@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -14,6 +15,7 @@
 #include "ftxui_harness.hpp"
 #include "memory_view.hpp"
 #include "memory_view_model.hpp"
+#include "minimal/client/sdk/json_fields.hpp"
 #include "widget_kit_fixture.hpp"
 
 using namespace minimal::memory_view;
@@ -292,4 +294,24 @@ TEST_CASE("memory-view: Escape clears a typed filter first; a filter matching no
     minimal_test::SendEvent(component, ftxui::Event::Escape);
     (void)minimal_test::RenderFrame(component, 120, 30);
     CHECK_FALSE(aware->WantsEscape());
+}
+
+TEST_CASE("FieldOr: typed reads answer the fallback for anything else", "[memory_view][json_fields]") {
+    using minimal::client::FieldOr;
+    const auto doc = nlohmann::json::parse(
+        R"({"s": "x", "b": true, "n": 5, "neg": -3, "big": 70000, "f": 1.5, "wrong": [1]})");
+    CHECK(FieldOr(doc, "s", "fb") == "x");
+    CHECK(FieldOr(doc, "n", "fb") == "fb");
+    CHECK(FieldOr(doc, "b", false));
+    CHECK_FALSE(FieldOr(doc, "s", false));
+    CHECK(FieldOr(doc, "n", 0) == 5);
+    CHECK(FieldOr(doc, "neg", 0) == -3);
+    CHECK(FieldOr<unsigned>(doc, "neg", 7U) == 7U);         // negative into unsigned
+    CHECK(FieldOr<unsigned>(nlohmann::json{{"v", 5}}, "v", 7U) == 5U);   // a signed 5 is in range
+    CHECK(FieldOr<std::int16_t>(doc, "big", 1) == 1);       // out of range
+    CHECK(FieldOr(doc, "f", 0) == 0);                        // not an integer
+    CHECK(FieldOr(doc, "f", 0.0) == 1.5);
+    CHECK(FieldOr(doc, "wrong", 9) == 9);
+    CHECK(FieldOr(doc, "absent", 9) == 9);
+    CHECK(FieldOr(nlohmann::json::array(), "s", "fb") == "fb");
 }
