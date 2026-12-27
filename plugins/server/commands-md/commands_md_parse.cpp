@@ -236,22 +236,78 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
     return spec;
 }
 
+// The stem is what the user types after '/': anything outside this set
+// (a space, a quote) would register a command no one can invoke.
+bool ValidCommandName(const std::string& stem) {
+    return !stem.empty() && std::isalnum(static_cast<unsigned char>(stem.front())) != 0 &&
+           std::all_of(stem.begin(), stem.end(), [](char c) {
+               return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' ||
+                      c == '.';
+           });
+}
+
+struct CommandFile {
+    std::filesystem::path path;
+    bool trusted = true;
+};
+
+// The files LoadCommands parses: regular *.md entries, nearest directory
+// first, one per stem. Shadowing is decided by NAME before parsing: a
+// malformed project file must not silently fall back to a global command the
+// author was overriding -- it is skipped with a warning like any other broken
+// file. Only error_code overloads: an entry that cannot be stat'ed (a
+// dangling link, EACCES) or a directory that fails mid-read is skipped with a
+// warning; a throw would escape the plugin's registration hooks and lose
+// every other command with it. `log` is off for the trust prompt's count,
+// which must not repeat the load's warnings.
+std::vector<CommandFile> ScanCommandFiles(const std::vector<CommandDir>& dirs, bool log) {
+    std::vector<CommandFile> files;
+    std::map<std::string, std::filesystem::path> seen;
+    for (const auto& command_dir : dirs) {
+        const std::filesystem::path& dir = command_dir.path;
+        std::error_code ec;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec) || ec) continue;
+        std::filesystem::directory_iterator it(dir, ec);
+        for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
+            const auto& entry = *it;
+            if (entry.path().extension() != ".md") continue;
+            std::error_code stat_ec;
+            const bool regular = entry.is_regular_file(stat_ec);
+            if (stat_ec) {
+                if (log) {
+                    common::DefaultLogger().warn("command '{}' skipped: {}",
+                                                 entry.path().string(), stat_ec.message());
+                }
+                continue;
+            }
+            if (!regular) continue;
+            const std::string stem = entry.path().stem().string();
+            if (!seen.emplace(stem, entry.path()).second) {
+                if (log) {
+                    common::DefaultLogger().warn(
+                        "command '{}' from {} shadows {} (nearer directory wins)", stem,
+                        entry.path().string(), seen.at(stem).string());
+                }
+                continue;
+            }
+            files.push_back({entry.path(), command_dir.trusted});
+        }
+        if (ec && log) {
+            common::DefaultLogger().warn("command directory {} not fully read: {}", dir.string(),
+                                         ec.message());
+        }
+    }
+    return files;
+}
+
 }  // namespace
 
 MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted) {
     common::ReadFileResult file = common::ReadFile(path, kMaxCommandFileBytes);
     if (!file.ok()) throw std::runtime_error(file.error);
 
-    // The stem is what the user types after '/': anything outside this set
-    // (a space, a quote) would register a command no one can invoke.
     const std::string stem = path.stem().string();
-    const bool valid_name =
-        !stem.empty() && std::isalnum(static_cast<unsigned char>(stem.front())) != 0 &&
-        std::all_of(stem.begin(), stem.end(), [](char c) {
-            return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' ||
-                   c == '.';
-        });
-    if (!valid_name) {
+    if (!ValidCommandName(stem)) {
         throw std::runtime_error("command file: invalid name '" + stem +
                                  "' (letters, digits, '-', '_' and '.', starting with a "
                                  "letter or digit)");
@@ -261,46 +317,28 @@ MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted) 
 
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(
     const std::vector<CommandDir>& dirs) {
-    std::vector<std::unique_ptr<commands::Command>> out;
-    // Nearest dir wins a stem collision: keep the first spec per stem in walk
-    // order, and log what was shadowed. Callers list project directories
-    // before the global one -- see CommandDir's doc -- so "nearest" and "first
-    // in this loop" agree.
-    std::map<std::string, std::filesystem::path> seen;
     std::vector<MdCommandSpec> specs;
-
-    for (const auto& command_dir : dirs) {
-        const std::filesystem::path& dir = command_dir.path;
-        std::error_code ec;
-        if (dir.empty() || !std::filesystem::is_directory(dir, ec) || ec) continue;
-        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file() || entry.path().extension() != ".md") continue;
-            const std::string stem = entry.path().stem().string();
-            // Shadowing is decided by NAME before parsing: a malformed project
-            // file must not silently fall back to a global command the author
-            // was overriding -- it is skipped with a warning like any other
-            // broken file.
-            if (!seen.emplace(stem, entry.path()).second) {
-                common::DefaultLogger().warn("command '{}' from {} shadows {} (nearer directory "
-                                             "wins)",
-                                             stem, entry.path().string(),
-                                             seen.at(stem).string());
-                continue;
-            }
-            try {
-                specs.push_back(ParseCommandFile(entry.path(), command_dir.trusted));
-            } catch (const std::exception& error) {
-                // One malformed command must not hide the rest from the picker.
-                common::DefaultLogger().warn("command '{}' skipped in listing: {}",
-                                             entry.path().string(), error.what());
-            }
+    for (const auto& file : ScanCommandFiles(dirs, /*log=*/true)) {
+        try {
+            specs.push_back(ParseCommandFile(file.path, file.trusted));
+        } catch (const std::exception& error) {
+            // One malformed command must not hide the rest from the picker.
+            common::DefaultLogger().warn("command '{}' skipped in listing: {}",
+                                         file.path.string(), error.what());
         }
     }
-
+    std::vector<std::unique_ptr<commands::Command>> out;
     out.reserve(specs.size());
     for (auto& spec : specs) out.push_back(MakeCommand(std::move(spec)));
     return out;
+}
+
+std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs) {
+    std::size_t count = 0;
+    for (const auto& file : ScanCommandFiles(dirs, /*log=*/false)) {
+        if (ValidCommandName(file.path.stem().string())) ++count;
+    }
+    return count;
 }
 
 std::string FingerprintCommandDirs(const std::vector<CommandDir>& dirs) {

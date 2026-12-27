@@ -101,6 +101,13 @@ struct CommandDir {
 // time instead (commands::ProjectMayShadow).
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(const std::vector<CommandDir>& dirs);
 
+// How many commands LoadCommands(dirs) would offer, without parsing: the same
+// regular, nearest-wins *.md files, minus untypeable names. A file whose
+// frontmatter is malformed still counts (finding that out means parsing it).
+// Backs the trust prompt's content count, which must not promise more than a
+// grant enables. Never throws.
+std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs);
+
 // What LoadCommands(dirs) would read, summarized at stat level: each existing
 // dir's mtime (catches a file added, removed or renamed) and each *.md file's
 // mtime and size (catches an edit). Never parses; never throws. Backs the
