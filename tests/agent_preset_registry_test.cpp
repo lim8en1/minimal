@@ -12,6 +12,7 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/spawn_subagent_tool.hpp"
 #include "minimal/agent/subagent_spawn.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "tools-bash/permission.hpp"
@@ -1136,6 +1137,29 @@ TEST_CASE("AgentPresetRegistry: a malformed project preset still shadows the glo
     } catch (const std::exception& e) {
         CHECK_THAT(e.what(), Catch::Matchers::StartsWith("agent preset 'build': "));
         CHECK_THAT(e.what(), !Catch::Matchers::ContainsSubstring("proj/.minimal"));
+    }
+}
+
+TEST_CASE("AgentPresetRegistry: an unreadable preset file is reported without its path",
+          "[agent_preset_registry][project]") {
+    // Regression: the read error (which embeds the absolute path) was passed
+    // through to the caller -- and through a failed spawn, to the model.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    // Over the config read cap: a read failure, whatever the user.
+    config.Write("proj/.minimal/agents/big.md",
+                 "---\nname: big\n---\n" + std::string(common::kMaxConfigFileBytes + 1, 'x'));
+
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    try {
+        registry.Resolve("big", config.dir / "proj");
+        FAIL("an unreadable preset resolved");
+    } catch (const std::exception& e) {
+        CHECK_THAT(e.what(), Catch::Matchers::StartsWith("agent preset 'big': "));
+        CHECK_THAT(e.what(), !Catch::Matchers::ContainsSubstring(config.dir.string()));
+        CHECK_THAT(e.what(), !Catch::Matchers::ContainsSubstring(".md"));
     }
 }
 
