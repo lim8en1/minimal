@@ -27,7 +27,7 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 | `hooks.json` | server | optional | missing → no hooks; empty file treated as absent; malformed → **fatal** |
 | `mcps.json` | server (`mcp` plugin) | optional | read by the `mcp` plugin; missing → no MCP; an invalid entry (unknown field included) → warning naming it, that server is skipped, the others load |
 | `channels.json` | server (`mcp` plugin) | optional | same degrade-to-warning behavior as `mcps.json` |
-| `plugins.json` | server | optional | malformed, or any entry invalid → **fatal**, no plugin loads and the file is not rewritten (see docs/PLUGINS.md) |
+| `plugins.json` | server | optional | malformed, or any entry invalid → **fatal**, no plugin loads and the file is not rewritten (see docs/PLUGINS.md). Top-level `retire_missing_bundled` (bool, written as `true` unless set): `false` keeps the entries of bundled plugins this build does not ship — for several builds sharing one config dir; any other value is invalid |
 | `plugins.d/<name>.json` | server | optional | one per plugin: that plugin's own settings (its README documents them), plus an optional `permissions` member — the operator's permission rules for the plugin's tools ([Permissions](#permissions)); read only for enabled plugins; missing → defaults; not a JSON object, an unknown field or a bad value → that plugin does not load (named field) -- in a plugin that takes no settings (checklist, tool-ask, ...), any key but `permissions` and `//` comments is an unknown field; a malformed `permissions` member → an error naming the key, and no preset resolves until it is fixed |
 | `agents/<name>.md` | server | **at least one required** | none resolvable → **fatal** |
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
@@ -35,7 +35,7 @@ beside the ones you did. Nothing is seeded at server runtime. Copyable example a
 | `cost-rates.json` | server | optional | cost-tracker's fallback price table |
 | `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |
-| `client-plugins.json` | client | optional | malformed or an invalid entry → warning; the file is not rewritten, and a plugin whose entry is invalid stays as the entry said (`enabled`, when that much reads) or off -- never back on by default |
+| `client-plugins.json` | client | optional | malformed or an invalid entry → warning; the file is not rewritten, and a plugin whose entry is invalid stays as the entry said (`enabled`, when that much reads) or off -- never back on by default. `retire_missing_bundled` as in `plugins.json` |
 | `client-plugins.d/<name>.json` | client | optional | one per client plugin, the same rules as `plugins.d/` (a bad file → that plugin does not load, with a warning), except that a client plugin declares no schema, so the file of one that takes no settings is not checked |
 | `client-plugins/` (dir) | client | optional | user client plugins scanned here |
 | `keybindings.json` | client | optional | missing → built-in defaults; malformed → load fails (named path) |

@@ -12,7 +12,7 @@ not binary-compatible: rebuild them with the harness.
 
 ## Bundled server plugins (`plugins/server/`)
 
-Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled plugins a release no longer ships, and the server then drops their `plugins.json` entries (BUILD.md, "What gets installed"). All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
+Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled plugins a release no longer ships, and the server then drops their `plugins.json` entries unless the file says `"retire_missing_bundled": false` (see "Discovery, enablement, replacement"; BUILD.md, "What gets installed"). All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
 
 | Plugin | Provides |
 |---|---|
@@ -173,7 +173,8 @@ Enablement is recorded in `<config>/plugins.json` (client:
   "plugins": [
     { "file": "tools-fs.so", "provenance": "bundled", "enabled": true }
   ],
-  "aliases": { "bash_over_ssh.bash": "ssh_bash" }
+  "aliases": { "bash_over_ssh.bash": "ssh_bash" },
+  "retire_missing_bundled": true
 }
 ```
 
@@ -189,6 +190,19 @@ Enablement is recorded in `<config>/plugins.json` (client:
 - A hand-written entry may omit `provenance` (the file name picks the
   plugin; an error when both directories ship that name) and `enabled` (the
   default above). Both are written back once resolved.
+- **A bundled plugin a release no longer ships** has its entry dropped at
+  the next start while `"retire_missing_bundled"` is `true`, noted once (the
+  server prints it; the client prints it to the terminal before the TUI
+  starts). Only `"provenance": "bundled"` entries, only when the bundled dir
+  was read whole and holds at least one plugin (a missing or empty dir
+  retires nothing); user entries are never dropped. The key is always written, `true`
+  unless you set it `false` (a file without it gets `true` added on the next
+  rewrite). Set it `false` when several builds share one config dir (an
+  installed server and a build-tree one) and their plugin sets differ: each
+  would otherwise drop the other's entries, and a plugin you disabled would
+  come back enabled. A value other than `true`/`false` is an invalid entry
+  (fatal for `plugins.json`, a warning for `client-plugins.json`) and
+  retires nothing.
 - **A plugin's own settings** live in their own file, one per plugin:
   `<config>/plugins.d/<stem>.json` (client: `<config>/client-plugins.d/`),
   where `<stem>` is the module's file name without its extension — the
