@@ -290,6 +290,19 @@ PermissionMode PermissionPolicy::outside_mode_for(
         mode = Evaluate(*rule->outside, std::string(key) + " outside the project",
                         Ticked(key) + " outside the project", subjects,
                         /*subject_is_path=*/true, why);
+        // A path that did not resolve could be any path, so any deny or ask
+        // pattern of the rule may cover it: it is never freer than the
+        // strictest of them. Judged by the mode alone, `default: allow` with
+        // `deny: [...]` let `> $OUT` through to wherever $OUT points.
+        if (!absolute) {
+            for (const auto& pattern : rule->outside->patterns) {
+                if (pattern.mode == PermissionMode::AlwaysAllow || pattern.mode >= mode) continue;
+                mode = pattern.mode;
+                why.text = "the path is unknown, and " + Quote(pattern.glob, pattern.mode) +
+                           " may cover it";
+                why.model = why.text;
+            }
+        }
     } else {
         why = {"no outside-the-project rule for " + std::string(key),
                "no rule covers " + Ticked(key) + " outside the project"};
@@ -328,10 +341,27 @@ bool PermissionPolicy::ask_pattern_matches(std::string_view key, const PatternSu
     return false;
 }
 
+bool PermissionPolicy::outside_ask_pattern_matches(
+    std::string_view key, const std::optional<std::filesystem::path>& absolute) const {
+    if (operator_only && operator_only->outside_ask_pattern_matches(key, absolute)) return true;
+    const ToolRule* rule = RuleFor(*this, key);
+    if (rule == nullptr || !rule->outside) return false;
+    for (const auto& pattern : rule->outside->patterns) {
+        if (pattern.mode != PermissionMode::Ask) continue;
+        // An unresolved path may be the one the pattern names
+        // (outside_mode_for judges it so).
+        if (!absolute || GlobMatch(pattern.glob, absolute->string(), /*slash_terminates=*/true)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool PermissionPolicy::has_patterns(std::string_view key) const {
     if (operator_only && operator_only->has_patterns(key)) return true;
     const ToolRule* rule = RuleFor(*this, key);
-    return rule != nullptr && !rule->call.patterns.empty();
+    return rule != nullptr &&
+           (!rule->call.patterns.empty() || (rule->outside && !rule->outside->patterns.empty()));
 }
 
 }  // namespace minimal::tools
