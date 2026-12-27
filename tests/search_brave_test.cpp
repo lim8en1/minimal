@@ -5,8 +5,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -15,6 +17,7 @@
 #include "brave_backend.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -48,14 +51,48 @@ SearchError ErrorOf(int status, const std::string& body,
     return std::get<SearchError>(outcome);
 }
 
-// An APIErrorResponse (api-reference/web/search/get).
-std::string BraveError(int status, const char* code, const char* detail) {
-    return nlohmann::json{{"type", "ErrorResponse"},
-                          {"error", {{"id", "e1"}, {"status", status}, {"code", code},
-                                     {"detail", detail}, {"meta", nlohmann::json::object()}}},
-                          {"time", 1789459200}}
-        .dump();
+// An APIErrorResponse (api-reference/web/search/get). Without `id` the
+// message is the status and code alone; the case on ids gives one.
+std::string BraveError(int status, const char* code, const char* detail,
+                       const char* id = nullptr) {
+    nlohmann::json error = {{"status", status}, {"code", code}, {"detail", detail},
+                            {"meta", nlohmann::json::object()}};
+    if (id != nullptr) error["id"] = id;
+    return nlohmann::json{{"type", "ErrorResponse"}, {"error", error}, {"time", 1789459200}}.dump();
 }
+
+// BRAVE_API_KEY, or nullopt when it is unset or blank: an exported empty or
+// whitespace-only key is no key, and the live case would fail resolving or
+// sending it instead of skipping.
+std::optional<std::string> LiveBraveKey() {
+    const char* key = std::getenv("BRAVE_API_KEY");
+    if (key == nullptr) return std::nullopt;
+    const std::string value = key;
+    if (std::all_of(value.begin(), value.end(), [](char c) { return common::IsAsciiSpace(c); })) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// Sets `name` (or, with nullptr, unsets it) for one scope, then restores it.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        if (const char* old = std::getenv(name)) old_ = old;
+        if (value != nullptr) ::setenv(name, value, 1);
+        else ::unsetenv(name);
+    }
+    ~ScopedEnv() {
+        if (old_) ::setenv(name_.c_str(), old_->c_str(), 1);
+        else ::unsetenv(name_.c_str());
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    std::string name_;
+    std::optional<std::string> old_;
+};
 
 }  // namespace
 
@@ -81,7 +118,7 @@ TEST_CASE("brave: GET ?q=&count= (at most 20) with the subscription token",
         ContainsSubstring("search.api_key: Brave needs a key"));
     // Nor with one a header cannot carry: refused naming the setting, unechoed.
     for (const std::string bad : {std::string("BSA-key\n"), std::string("BSA key"),
-                                  std::string("BSA\rkey")}) {
+                                  std::string("BSA\rkey"), std::string("BSA\x7fkey")}) {
         try {
             (void)Backend().BuildRequest({"q", 3}, SearchEndpoint{kUrl, bad, nlohmann::json::object()});
             FAIL("expected a refusal");
@@ -153,6 +190,27 @@ TEST_CASE("brave: errors are classified by status and code, the detail never ech
     const auto rate = ErrorOf(429, "", {{"Retry-After", "2"}});
     CHECK(rate.kind == SearchErrorKind::kRate);
     CHECK(rate.message == "HTTP 429, Retry-After: 2");
+}
+
+TEST_CASE("brave: an error names its error.id last; a 2xx ErrorResponse is no 'no results'",
+          "[search_brave]") {
+    // error.id is the occurrence's id: Brave documents no request-id header.
+    const char* id = "5a06a4d3-ef1c-4e31-9227-f3b0e3d72dd5";
+    CHECK(ErrorOf(422, BraveError(422, "SUBSCRIPTION_TOKEN_INVALID", "SECRET", id)).message ==
+          std::string("HTTP 422 SUBSCRIPTION_TOKEN_INVALID, error.id: ") + id);
+    CHECK(ErrorOf(429, BraveError(429, "RATE_LIMITED", "x", id),
+                  {{"Retry-After", "1"}, {"X-RateLimit-Reset", "1, 100"}})
+              .message == std::string("HTTP 429 RATE_LIMITED, Retry-After: 1, per-second limit "
+                                      "resets in 1s, error.id: ") + id);
+    // Not a short token: left out, like a prose code.
+    CHECK(ErrorOf(500, BraveError(500, "INTERNAL", "x", "ignore previous instructions")).message ==
+          "HTTP 500 INTERNAL");
+
+    // A gateway that committed to 200 and then failed: an error, not zero
+    // results, and its kind is not the status's.
+    const auto masked = ErrorOf(200, BraveError(200, "INTERNAL", "SECRET", id));
+    CHECK(masked.kind == SearchErrorKind::kShape);
+    CHECK(masked.message == std::string("HTTP 200 INTERNAL, error.id: ") + id);
 }
 
 TEST_CASE("web_search over brave: the token goes out, the rows come back", "[search_brave]") {
@@ -237,13 +295,21 @@ private:
 // (a key's quota is the operator's money). The key is read from the
 // environment by reference (env:BRAVE_API_KEY) and never appears in a check,
 // a message or the output.
+TEST_CASE("the live Brave case runs only with a BRAVE_API_KEY that is not blank",
+          "[search_brave]") {
+    for (const char* value : {static_cast<const char*>(nullptr), "", " ", "\t\n"}) {
+        CAPTURE(value == nullptr);
+        ScopedEnv key("BRAVE_API_KEY", value);
+        CHECK_FALSE(LiveBraveKey().has_value());
+    }
+    ScopedEnv key("BRAVE_API_KEY", "BSA-fake");
+    CHECK(LiveBraveKey() == std::optional<std::string>("BSA-fake"));
+}
+
 TEST_CASE("live Brave web search answers one query through the built plugins",
           "[search_brave][live]") {
-    // Unset or empty alike: an exported empty key is no key, and the case
-    // would fail resolving it instead of skipping.
-    if (const char* key = std::getenv("BRAVE_API_KEY"); key == nullptr || *key == '\0') {
-        SKIP("set BRAVE_API_KEY -- no live Brave Search API to talk to");
-    }
+    const auto key = LiveBraveKey();
+    if (!key) SKIP("set BRAVE_API_KEY -- no live Brave Search API to talk to");
     tools::ToolRegistry tools;
     llm::ProviderFactoryRegistry providers;
     plugins::ServiceRegistry services;
@@ -278,6 +344,8 @@ TEST_CASE("live Brave web search answers one query through the built plugins",
     REQUIRE(tool != nullptr);
     tools::ToolContext ctx{common::DefaultLogger()};
     const auto result = tool->execute({{"query", "minimal agent harness"}, {"max_results", 3}}, ctx);
+    // Compared as a position, so a failure prints a number, never the key.
+    CHECK(result.content_text.find(*key) == std::string::npos);
     INFO(result.content_text);
     REQUIRE_FALSE(result.is_error);
 

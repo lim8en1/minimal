@@ -9,6 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "key_form.hpp"
+
 namespace minimal::search_brave {
 namespace {
 
@@ -51,12 +53,14 @@ bool OnApiHost(std::string_view url) {
 }
 
 // The URL is printed inside shell commands the user copies, and it comes from
-// a downloaded file: only characters that need no quoting are taken.
+// a downloaded file: only characters that need no quoting are taken. ASCII
+// by hand: std::isalnum follows the locale, under which a byte >= 0x80 may
+// count as a letter.
 bool PlainHttpsUrl(std::string_view url) {
     return url.rfind(kHttps, 0) == 0 && url.size() > kHttps.size() &&
            std::all_of(url.begin(), url.end(), [](unsigned char c) {
-               return std::isalnum(c) != 0 || c == '-' || c == '.' || c == '_' || c == '~' ||
-                      c == '/' || c == ':';
+               return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      c == '-' || c == '.' || c == '_' || c == '~' || c == '/' || c == ':';
            });
 }
 
@@ -117,7 +121,11 @@ std::optional<std::chrono::sys_seconds> ParseTimestamp(std::string_view text) {
             std::size_t minute_at = at + 3;
             if (minute_at < text.size() && text[minute_at] == ':') ++minute_at;
             const auto zone_minute = Digits(text, minute_at, 2);
-            if (!zone_hour || !zone_minute) return std::nullopt;
+            // Out of range is no offset: read as one, it would move the
+            // instant by days.
+            if (!zone_hour || !zone_minute || *zone_hour > 23 || *zone_minute > 59) {
+                return std::nullopt;
+            }
             const auto zone = std::chrono::hours(*zone_hour) + std::chrono::minutes(*zone_minute);
             offset -= ahead ? zone : -zone;
             at = minute_at + 2;
@@ -148,6 +156,12 @@ public:
         const std::string* key = StringAt(document, "key");
         if (key == nullptr || key->empty()) {
             throw SecretImportError("no key: \"key\" must be a non-empty string");
+        }
+        // Refused here, not at the first search: imported, it would replace
+        // a working `brave` secret with one no request can carry.
+        if (!HeaderSafeKey(*key)) {
+            throw SecretImportError(
+                "\"key\" holds whitespace or a control character: not a key the API takes");
         }
         // Absent is fine (the API takes only the one); present, it must say so.
         if (const auto header = document.find("header");
