@@ -115,6 +115,22 @@ TEST_CASE("a well-formed plugin loads and contributes its registrations", "[plug
     CHECK(params.at("fixture_effort") == "high");
 }
 
+TEST_CASE("a throwing identity symbol fails that plugin only", "[plugin_loader]") {
+    // Regression: abi_tag/name/version were called bare -- a throw escaped
+    // LoadAll with no record naming the file and skipped every later candidate.
+    Harness h;
+    const auto records =
+        h.loader.LoadAll({Enabled("fixture-throwing-name"), Enabled("fixture-good")});
+    REQUIRE(records.size() == 2);
+    CHECK(records[0].status == LoadStatus::RegistrationThrew);
+    CHECK(records[0].error.find("minimal_plugin_name threw: no name today") != std::string::npos);
+    CHECK(records[1].status == LoadStatus::Loaded);
+
+    const auto inspected =
+        plugins::InspectPluginConfig(FixturePath(SharedLibName("fixture-throwing-name")));
+    CHECK(inspected.error.find("minimal_plugin_name threw") != std::string::npos);
+}
+
 TEST_CASE("a DEPLOYED user plugin loads from its config-dir-shaped location",
           "[plugin_loader][user_plugins]") {
     // fixture-user is fixture_good.cpp built through minimal_add_user_plugin,
@@ -749,6 +765,20 @@ TEST_CASE("a plugin whose registration throws is reported, not fatal to the proc
     CHECK(records.front().error.find("registration is broken") != std::string::npos);
 }
 
+TEST_CASE("a plugin whose registration throws keeps no operator permission slice",
+          "[plugin_loader][config][permission]") {
+    // Regression: the slice was committed before the hooks ran and outlived
+    // the rollback -- warned as governing no tool, and inherited by a later
+    // plugin of the same name.
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-throws");
+    candidate.config = {{"permissions", {{"default", "deny"}}}};
+    const auto records = h.loader.LoadAll({candidate});
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().status == LoadStatus::RegistrationThrew);
+    CHECK(h.loader.OperatorPermissionSlices().empty());
+}
+
 TEST_CASE("an unreadable plugins.d file fails its plugin, naming the file",
           "[plugin_loader][config]") {
     // Loading it with {} would silently drop every setting the user wrote.
@@ -1173,6 +1203,20 @@ TEST_CASE("a project registry entry shadows a global prompt shorthand, never a h
     REQUIRE(project.Find("shared-harness") != nullptr);
     CHECK(commands::FindEffective(h.commands, &project, "shared-harness")->Summary() ==
           "from the global registry");
+}
+
+TEST_CASE("a project-commands hook that throws leaves none of its registrations behind",
+          "[plugin_loader][project_commands]") {
+    // Regression: the throw was caught and logged, but what the hook had
+    // registered before it stayed -- in a registry ProjectCommandSource caches.
+    Harness h;
+    REQUIRE(h.loader.LoadAll({Enabled("fixture-project-commands")}).front().status ==
+            LoadStatus::Loaded);
+
+    commands::CommandRegistry project;
+    h.loader.RegisterProjectCommands(project, "/repo/throws");
+    CHECK(project.Find("project-only") == nullptr);
+    CHECK(project.All().empty());
 }
 
 TEST_CASE("a plugin with no project-commands hook is silently skipped by "

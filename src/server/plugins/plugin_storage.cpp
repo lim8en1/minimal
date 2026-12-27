@@ -133,12 +133,21 @@ PluginStorage::PluginStorage(const std::filesystem::path& db_path) : path_(db_pa
     // read-while-write and crash-safe last-commit, NORMAL for WAL's recommended
     // durability point, busy_timeout for out-of-process readers. No
     // foreign_keys: the single table has none to enforce.
-    for (const char* pragma :
-         {"PRAGMA journal_mode=WAL;", "PRAGMA synchronous=NORMAL;", "PRAGMA busy_timeout=5000;"}) {
-        ExecChecked(db_, pragma, std::string("plugin storage: failed to set ") + pragma);
+    //
+    // A throw from here (a pragma, a newer-schema refusal) would skip the
+    // destructor: the connection is closed on the way out instead of leaking
+    // one handle per attempt while the lock it guarded is released.
+    try {
+        for (const char* pragma : {"PRAGMA journal_mode=WAL;", "PRAGMA synchronous=NORMAL;",
+                                   "PRAGMA busy_timeout=5000;"}) {
+            ExecChecked(db_, pragma, std::string("plugin storage: failed to set ") + pragma);
+        }
+        ApplyMigrations(db_, kSchemaVersion);
+    } catch (...) {
+        sqlite3_close(db_);
+        db_ = nullptr;
+        throw;
     }
-
-    ApplyMigrations(db_, kSchemaVersion);
 }
 
 PluginStorage::~PluginStorage() {

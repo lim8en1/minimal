@@ -597,7 +597,7 @@ target_include_directories(minimal_tests PRIVATE
 add_subdirectory(fixtures EXCLUDE_FROM_ALL)   # built via minimal_tests, not `all`
 add_dependencies(minimal_tests
     fixture-good fixture-collision fixture-bad-abi fixture-minimal fixture-not-a-plugin
-    fixture-throws fixture-advisor decision-advisor-fixture fixture-service fixture-service-b
+    fixture-throws fixture-throwing-name fixture-advisor decision-advisor-fixture fixture-service fixture-service-b
     fixture-hook
     fixture-lifecycle
     fixture-client fixture-client-exclusive fixture-client-partial-throw fixture-endpoint

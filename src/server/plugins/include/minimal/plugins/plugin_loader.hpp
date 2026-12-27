@@ -184,9 +184,9 @@ public:
     // minimal_plugin_register_project_commands hook against `registry` for
     // `project_root`. Called lazily, per root, by
     // commands::ProjectCommandSource -- never at startup. A throwing hook is
-    // caught and logged here (not rolled back: `registry` is a fresh,
-    // throwaway per-root instance the caller discards on failure, not the
-    // global one startup's rollback exists to protect). A no-op if `commands`
+    // caught and logged here, and what that plugin registered into `registry`
+    // is removed: the caller caches the registry for the root, and a
+    // half-registered plugin must not stay in it. A no-op if `commands`
     // was never given to the constructor (no CommandRegistry* means no plugin
     // could have exported the symbol in the first place -- see LoadOne).
     void RegisterProjectCommands(commands::CommandRegistry& registry,
