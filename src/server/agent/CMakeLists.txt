@@ -1,5 +1,5 @@
 minimal_server_module(agent
-    DEPS llm session policy config hooks tools preset commands
+    DEPS llm session policy config hooks tools preset commands sidecar
     SOURCES
         hook_observer_bridge.cpp
         mention_resolver.cpp

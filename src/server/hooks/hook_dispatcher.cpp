@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "minimal/hooks/hook_shell.hpp"
+#include "minimal/sidecar/launch_context.hpp"
 #include "minimal/common/policy.hpp"
 
 namespace minimal::hooks {
@@ -213,7 +214,11 @@ void HookDispatcher::EmitAsync(std::string_view point, nlohmann::json payload) c
     if (entry == nullptr || entry->actions.empty()) return;
 
     const PointEntry* immutable_entry = entry;
-    auto task = [this, immutable_entry, payload = Envelope(point, std::move(payload))]() mutable {
+    // Queued for the hook worker, but emitted on a session's behalf: its
+    // action is that session's process (sidecar/launch_context.hpp).
+    auto task = [this, immutable_entry, payload = Envelope(point, std::move(payload)),
+                 launch = sidecar::CurrentLaunchContext()]() mutable {
+        const sidecar::ScopedLaunchContext scope(launch);
         if (auto blocked = RunActions(*immutable_entry, std::move(payload), nullptr)) {
             // Observe-only points have no return path; a block verdict is
             // still interesting enough to log.

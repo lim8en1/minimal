@@ -1,5 +1,7 @@
 #include "minimal/sidecar/process.hpp"
 
+#include "minimal/sidecar/launch_context.hpp"
+
 #include "minimal/common/env.hpp"
 #include "minimal/common/fd_hygiene.hpp"
 #include "minimal/sidecar/policy.hpp"
@@ -340,9 +342,14 @@ Launched Launch(const LaunchSpec& spec) {
 
     // Built in the parent BEFORE fork so the child only dereferences, never
     // allocates, after it. The sorted env map gives deterministic envp order.
+    // The session identity variables (launch_context.hpp) are core's, set
+    // here for every child whatever its caller built: one place, so no
+    // spawner can forget them and none can forward a stale inherited copy.
+    std::map<std::string, std::string> env = spec.env;
+    ApplyLaunchContext(env);
     std::vector<std::string> env_strings;
-    env_strings.reserve(spec.env.size());
-    for (const auto& [key, value] : spec.env) env_strings.push_back(key + "=" + value);
+    env_strings.reserve(env.size());
+    for (const auto& [key, value] : env) env_strings.push_back(key + "=" + value);
     std::vector<char*> envp;
     envp.reserve(env_strings.size() + 1);
     for (auto& s : env_strings) envp.push_back(s.data());

@@ -16,6 +16,7 @@
 #include <thread>
 
 #include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/sidecar/launch_context.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/hooks/hook_shell.hpp"
 
@@ -403,4 +404,21 @@ TEST_CASE("a disabled handle passes and drops", "[hooks]") {
     CHECK_FALSE(disabled.enabled());
     CHECK_FALSE(disabled.Emit(nlohmann::json::object()).has_value());
     disabled.EmitAsync(nlohmann::json::object());  // no-op
+}
+
+TEST_CASE("a queued hook action runs as the session that emitted it", "[hooks][launch_context]") {
+    // EmitAsync hands the action to the hook worker: the session's identity
+    // (MINIMAL_SESSION_ID / MINIMAL_GROUP_ID) must travel with it.
+    TempDir dir;
+    Dispatcher d;
+    (void)d.dispatcher->Configure(OneAction(
+        "core.post_tool_use",
+        "echo \"$MINIMAL_SESSION_ID $MINIMAL_GROUP_ID\" > '" + dir.path.string() + "/env.txt'\n",
+        {}, 1000));
+    {
+        const minimal::sidecar::ScopedLaunchContext scope({"01EMITTER", "01GROUP"});
+        d.dispatcher->EmitAsync("core.post_tool_use", nlohmann::json{{"tool_name", "bash"}});
+    }
+    d.dispatcher->WaitForIdleForTesting();
+    CHECK(dir.Slurp("env.txt") == "01EMITTER 01GROUP\n");
 }

@@ -1,5 +1,7 @@
 #include "minimal/agent/session.hpp"
 
+#include "minimal/sidecar/launch_context.hpp"
+
 #include <algorithm>
 
 
@@ -459,7 +461,10 @@ AgentPreset Session::preset_snapshot() const {
 void Session::RunCommandNow(const QueuedCommand& command) {
     // Read-only only, and the caller guarantees that. Runs on the RPC layer's
     // bounded command pool -- never the reader, which must not block, and never
-    // the worker, which must not be preempted mid-turn.
+    // the worker, which must not be preempted mid-turn. A process the command
+    // starts (a commands-md source) is this session's, like one the worker
+    // starts.
+    const sidecar::ScopedLaunchContext launch_scope({params_.session_id, params_.group_id});
     ExecuteCommand(command, /*busy=*/false);
 }
 
@@ -1201,6 +1206,9 @@ void Session::SetName(std::string name) {
 }
 
 void Session::WorkerMain() {
+    // Every process this worker starts -- tool calls, commands, hooks it
+    // emits -- is this session's (sidecar/launch_context.hpp).
+    const sidecar::ScopedLaunchContext launch_scope({params_.session_id, params_.group_id});
     // Tool-source activation (MCP connect + tools/list) runs HERE, before the
     // first queued item, not in the constructor: Create/Resume RPCs have a
     // short client deadline and an unreachable server must never fail them.
