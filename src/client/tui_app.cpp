@@ -129,21 +129,6 @@ int TuiApp::Connect() {
                               args_.headless.allow_version_mismatch);
     if (!client_) return kUnavailable;
 
-    // The /-command catalog: SEEDED with one fetch at connect (the startup
-    // project root), so the very first `/` has something to show; from then
-    // on PULLED per tab scope by CommandCatalogCache (BuildState) -- every
-    // read answers from the last known list and, at most every 2 s,
-    // refetches in the background. So a command file added to the project
-    // mid-run appears the next time autocomplete or /help opens, and a tab in
-    // a different project lists that project's commands. The seed depends on
-    // nothing below, so it runs concurrently with the resume probe, the trust
-    // status and the client plugin load, and is collected in BuildEditor:
-    // those used to run one after another before the first frame.
-    seed_catalog_fetch_ = std::async(std::launch::async,
-                                     [client = client_, root = CurrentProjectRootOrEmpty()] {
-                                         return client->ListCommands(root);
-                                     });
-
     // The startup --resume probe: resolve the target session BEFORE the UI is
     // built, so a bad id fails fast with a clear line instead of an empty TUI.
     // What is kept from the summary is exactly what the attach step needs:
@@ -174,6 +159,22 @@ int TuiApp::Connect() {
         startup_resume_ = found.summary;
     }
 
+    // The /-command catalog: SEEDED with one fetch at connect (the startup
+    // project root), so the very first `/` has something to show; from then
+    // on PULLED per tab scope by CommandCatalogCache (BuildState) -- every
+    // read answers from the last known list and, at most every 2 s,
+    // refetches in the background. So a command file added to the project
+    // mid-run appears the next time autocomplete or /help opens, and a tab in
+    // a different project lists that project's commands. Started only once
+    // the resume probe has passed (an early return would otherwise wait out
+    // the call in ~TuiApp), it runs concurrently with the trust status and
+    // the client plugin load and is collected in BuildEditor: those used to
+    // run one after another before the first frame.
+    seed_catalog_fetch_ = std::async(std::launch::async,
+                                     [client = client_, root = CurrentProjectRootOrEmpty()] {
+                                         return client->ListCommands(root);
+                                     });
+
     // "Trust this directory?" -- for the project the first session will run
     // in: a resumed session keeps its stored root. A server without the
     // endpoint (another build) or a failed call asks nothing: the question
@@ -182,15 +183,23 @@ int TuiApp::Connect() {
     // frame, so the question is up before anything can be sent.
     const std::string trust_root = startup_resume_ ? startup_resume_->project_root()
                                                    : CurrentProjectRootOrEmpty();
+    // A root that JSON cannot carry (not UTF-8) is not asked about: a
+    // replaced path would ask about -- and record -- a different directory,
+    // and a throw here would abort startup over a convenience question.
+    std::string trust_request;
     if (!trust_root.empty()) {
+        try {
+            trust_request = nlohmann::json{{"project_root", trust_root}}.dump();
+        } catch (const nlohmann::json::exception& error) {
+            common::DefaultLogger().warn("tui: not asking about trust for {}: {}", trust_root,
+                                         error.what());
+        }
+    }
+    if (!trust_request.empty()) {
         startup_trust_fetch_ = std::async(
-            std::launch::async, [client = client_, trust_root]() -> std::optional<TrustQuestion> {
-                // replace, not throw: a project path that is not UTF-8 must
-                // not abort startup over a convenience question.
-                const auto status = client->PluginCall(
-                    "trust", "status",
-                    nlohmann::json{{"project_root", trust_root}}.dump(
-                        -1, ' ', false, nlohmann::json::error_handler_t::replace));
+            std::launch::async,
+            [client = client_, trust_request]() -> std::optional<TrustQuestion> {
+                const auto status = client->PluginCall("trust", "status", trust_request);
                 if (!status.status.ok()) return std::nullopt;
                 return TrustQuestionFrom(status.payload);
             });
@@ -250,11 +259,16 @@ void TuiApp::BuildState() {
     if (startup_resume_) {
         startup_resume_pending_.store(true, std::memory_order_release);
         app_->RunOnRpcQueue([this, app = app_.get(), resume = *startup_resume_] {
+            // Cleared however the job ends: the queue logs and swallows a
+            // throw, and a flag left set would hold every later submission.
+            struct ClearPending {
+                std::atomic<bool>& pending;
+                ~ClearPending() { pending.store(false, std::memory_order_release); }
+            } clear{startup_resume_pending_};
             const std::string& session_id = resume.session_id();
             if (!resume.is_live() || app->AttachSessionGroup(session_id).empty()) {
                 (void)app->ResumeTab(session_id);
             }
-            startup_resume_pending_.store(false, std::memory_order_release);
         });
         startup_resume_ = std::nullopt;
     }
@@ -784,6 +798,11 @@ void TuiApp::Shutdown() {
             std::fprintf(stderr, "minimal: waiting for a pending request to finish...\n");
         }
         app_->StopRpcQueue();
+        // A trust answer still queued was discarded with the queue: record it
+        // now rather than lose it (AnswerTrust).
+        if (pending_trust_decide_ && !pending_trust_decide_->claimed->exchange(true)) {
+            pending_trust_decide_->run();
+        }
 
         // S5.4: quitting the TUI DETACHES every remaining tab rather than
         // terminating it -- a session outlives the client that opened it, so
@@ -1010,9 +1029,13 @@ bool TuiApp::HeldForStartupResume(const std::string& text) {
         !app_->FocusedTabId().empty()) {
         return false;
     }
-    if (auto* editor = prompt_editors_.Editor(""); editor != nullptr && editor->Text().empty()) {
-        editor->SetText(text);
-    }
+    // Put back AFTER the editor's own clear: it empties its buffer once the
+    // submit returns, so a SetText here would be wiped.
+    screen_.Post([this, text] {
+        if (auto* editor = prompt_editors_.Editor(""); editor != nullptr && editor->Text().empty()) {
+            editor->SetText(text);
+        }
+    });
     FocusedNotice("still opening the resumed session -- send again in a moment");
     return true;
 }
@@ -1274,12 +1297,20 @@ void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
     if (chosen != "yes" && chosen != "no") return;
     // Recorded on the RPC worker: the server writes the trust file under a
     // lock, and the call's 5 s deadline must not freeze rendering and input
-    // (quit included) on the UI thread. Every AppState method is safe from
-    // there; the outcome only ever surfaces as a notice.
-    const std::string request =
-        nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump(
-            -1, ' ', false, nlohmann::json::error_handler_t::replace);
-    app_->RunOnRpcQueue([client = client_, app = app_.get(), root, request] {
+    // (quit included) on the UI thread. The queue's FIFO keeps it ahead of
+    // the first message's session creation. Every AppState method is safe
+    // from there; the outcome only ever surfaces as a notice. A quit before
+    // the job ran would drop it with the queue, so Shutdown runs it then
+    // (pending_trust_decide_) -- whichever claims it first.
+    std::string request;
+    try {   // the root was asked about, so JSON carried it once already
+        request = nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump();
+    } catch (const nlohmann::json::exception& error) {
+        common::DefaultLogger().warn("tui: not recording the trust answer for {}: {}", root,
+                                     error.what());
+        return;
+    }
+    auto decide = [client = client_, app = app_.get(), root, request] {
         const auto answer = client->PluginCall("trust", "decide", request);
         const auto doc = nlohmann::json::parse(answer.payload, nullptr, /*allow_exceptions=*/false);
         std::string problem;
@@ -1297,6 +1328,10 @@ void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
         } else {
             app->AppNotice(notice);
         }
+    };
+    pending_trust_decide_ = PendingTrustDecide{std::make_shared<std::atomic<bool>>(false), decide};
+    app_->RunOnRpcQueue([claimed = pending_trust_decide_->claimed, decide = std::move(decide)] {
+        if (!claimed->exchange(true)) decide();
     });
 }
 
