@@ -90,6 +90,18 @@ TEST_CASE("a cut on a stray continuation byte keeps the character before it",
     CHECK(Utf8FloorToBoundary("x\xE2\x82\xAC", 3) == 1);
 }
 
+TEST_CASE("truncating valid multi-byte text keeps whole characters only", "[utf8]") {
+    // Moved from the headless suite, which only ever called the helper.
+    using minimal::common::TruncateUtf8Bytes;
+    const std::string emoji = "\xf0\x9f\x99\x82";  // 4 bytes
+    std::string text;
+    for (int i = 0; i < 20; ++i) text += emoji;  // 80 bytes
+    CHECK(TruncateUtf8Bytes(text, 60) == text.substr(0, 60));  // 15 whole emoji
+    CHECK(TruncateUtf8Bytes(text, 62) == text.substr(0, 60));  // not half of the 16th
+    CHECK(TruncateUtf8Bytes(emoji + emoji, 6) == emoji);
+    CHECK(TruncateUtf8Bytes("ascii", 60) == "ascii");
+}
+
 // --- the primitives: the one home of the bit layout every encoder/decoder in
 // the tree goes through.
 
