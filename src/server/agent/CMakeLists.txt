@@ -3,6 +3,7 @@ minimal_server_module(agent
     SOURCES
         hook_observer_bridge.cpp
         mention_resolver.cpp
+        retention_sweeper.cpp
         mention_expansion.cpp
         compaction_boundary.cpp
         transcript_repair.cpp

@@ -135,6 +135,37 @@ inline constexpr std::size_t kMaxMentionBytesPerMessage = 8 * common::kMiB;
 // a picker shows, few enough to walk cheaply.
 inline constexpr int kDefaultMentionSuggestLimit = 50;
 
+// --- retention (retention_sweeper.hpp) ----------------------------------------
+
+// The periodic sweep, for a server that runs for days (server start and every
+// session leaving the registry wake it too, and those are what a short-lived
+// server relies on). Expiry is measured in minutes at the finest, so a
+// quarter hour late is never noticed.
+inline constexpr std::chrono::minutes kRetentionSweepInterval{15};
+
+// Sessions purged per batch before the sweeper yields the store: each purge
+// is a chunked transcript delete, and a backlog of thousands (a class edited
+// down) must not hold every other session's appends behind one pass.
+inline constexpr std::size_t kPurgeSessionsPerPass = 50;
+
+// A class-0 row with no messages younger than this is not expired: it is
+// most likely a session between its row being minted and its registration
+// (milliseconds; a slow provider resolve, seconds). A minute is far past
+// that and still "purged when it ends" to anyone watching.
+inline constexpr std::chrono::seconds kRetentionNewRowGrace{60};
+
+// One pass expiring more sessions than this is logged as such: the likely
+// cause is an edit to retention_classes, and the operator should hear about
+// it from the log rather than from a missing transcript.
+inline constexpr std::size_t kRetentionMassExpiryLogThreshold = 20;
+
+// A group still "running" with no live member and no member activity for
+// this long was abandoned (its tool died before `group finish`): the sweeper
+// closes it as done -- outcome unknown -- and its members' retention applies
+// from then on. Generous: a review's merger resumes its planner minutes
+// after the planner ended, and a night's batch can idle for hours.
+inline constexpr std::chrono::hours kAbandonedGroupIdle{24};
+
 // --- display -----------------------------------------------------------------
 
 // A session's default name (from its first turn): a tab label, not a summary.
