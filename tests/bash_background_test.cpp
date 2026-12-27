@@ -348,6 +348,9 @@ TEST_CASE("alt+b's footer rounds measured spans to seconds", "[tools_bash][backg
     CHECK(tools_bash::FormatSpan(1200) == "1 s");
     CHECK(tools_bash::FormatSpan(120000) == "120 s");
     CHECK(tools_bash::FormatSpan(300) == "under 1 s");
+    // Nothing elapsed yet, or a deadline already past: never "0 s" or "-3 s".
+    CHECK(tools_bash::FormatSpan(0) == "under 1 s");
+    CHECK(tools_bash::FormatSpan(-3000) == "under 1 s");
 }
 
 TEST_CASE("a detached task whose shell exits but grandchild holds the pipe completes at idle",
@@ -540,6 +543,8 @@ TEST_CASE("alt+b moves a running foreground command to the background",
     CHECK(ack.content_text.find("before-press") != std::string::npos);  // output so far
     CHECK(ack.content_text.find("after-press") == std::string::npos);
     CHECK(ack.content_text.find("moved to the background by the user") != std::string::npos);
+    // The footer's spans are rounded seconds, never raw milliseconds.
+    CHECK(ack.content_text.find(" ms") == std::string::npos);
     CHECK(ack.display.value("background_task", "").starts_with("bg-"));
 
     // The rest arrives the way a detached task's result does, keyed to the
