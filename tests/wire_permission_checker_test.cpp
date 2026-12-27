@@ -251,6 +251,46 @@ TEST_CASE("an incomplete disclosure says so on the wire", "[wire_permission]") {
     REQUIRE(answered.Ready());
 }
 
+TEST_CASE("an incomplete disclosure offers and accepts only a one-time allow",
+          "[wire_permission]") {
+    // The human could not see all the call does: a session grant would
+    // approve what nobody was shown. No grant is offered, and one echoed
+    // back anyway is refused -- the allow itself still stands.
+    auto harness = std::make_shared<Harness>();
+    auto answered =
+        RunInBackground([harness] { return harness->checker.check(BashRequest(false)); });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    CHECK(event->permission_request().grants_size() == 0);
+    harness->pending.Resolve(event->permission_request().request_id(),
+                             Answer(tools::PermissionDecision::Allow, {"bash:/usr/bin/make"}));
+
+    REQUIRE(answered.Ready());
+    const auto response = answered.Get();
+    CHECK(response.decision == tools::PermissionDecision::Allow);
+    CHECK(response.granted_keys.empty());
+}
+
+TEST_CASE("a complete disclosure offers its grants and accepts the one chosen",
+          "[wire_permission]") {
+    auto harness = std::make_shared<Harness>();
+    auto answered =
+        RunInBackground([harness] { return harness->checker.check(BashRequest(true)); });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    REQUIRE(event->permission_request().grants_size() == 1);
+    CHECK(event->permission_request().grants(0).key() == "bash:/usr/bin/make");
+    harness->pending.Resolve(event->permission_request().request_id(),
+                             Answer(tools::PermissionDecision::Allow, {"bash:/usr/bin/make"}));
+
+    REQUIRE(answered.Ready());
+    const auto response = answered.Get();
+    CHECK(response.decision == tools::PermissionDecision::Allow);
+    CHECK(response.granted_keys == std::vector<std::string>{"bash:/usr/bin/make"});
+}
+
 TEST_CASE("cancellation unblocks a waiting check as a denial", "[wire_permission]") {
     // Termination must not leave a worker parked on a prompt nobody will answer.
     // Deny is decided HERE rather than inside PendingRequests, which reports only
