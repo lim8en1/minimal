@@ -1,6 +1,7 @@
 #include "minimal/tools/permission_model.hpp"
 
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -29,6 +30,25 @@ const ToolPermissionSpec* SpecEntry(const PermissionSpec& spec, const std::strin
     }
     return nullptr;
 }
+
+// The permission key a registration answers to at runtime -- what models'
+// Claims and spec lookups see when it is called: qualified when name
+// resolution qualified it (another plugin registers the name), else bare.
+// Checking the bare name instead reported a false foreign claim for a
+// contested name and missed a model claiming another plugin's qualified key.
+class PermissionKeyOf {
+public:
+    explicit PermissionKeyOf(const ToolRegistry& tools) {
+        for (auto& key : tools.PermissionKeys()) live_.insert(std::move(key));
+    }
+    std::string operator()(const ToolRegistry::Attribution& attr) const {
+        std::string qualified = attr.plugin_name + "." + attr.tool_name;
+        return live_.count(qualified) ? qualified : attr.tool_name;
+    }
+
+private:
+    std::set<std::string> live_;
+};
 
 }  // namespace
 
@@ -132,9 +152,10 @@ PermissionModels PermissionModelRegistry::Bind(const nlohmann::json& operator_sl
     return out;
 }
 
-PermissionPolicy PermissionModelRegistry::BuildPolicy(const nlohmann::json& operator_slices,
-                                                      const nlohmann::json& preset_slices,
-                                                      bool preset_trusted) const {
+PermissionPolicy PermissionModelRegistry::BuildPolicy(
+    const nlohmann::json& operator_slices, const nlohmann::json& preset_slices,
+    bool preset_trusted,
+    const std::map<std::string, std::vector<std::string>>& keys_by_plugin) const {
     PermissionPolicy policy;
     PermissionPolicy operator_only;
     for (const auto& owner : specs_.kinds()) {
@@ -143,13 +164,27 @@ PermissionPolicy PermissionModelRegistry::BuildPolicy(const nlohmann::json& oper
             spec, SliceFor(operator_slices, owner), "plugins.d/" + owner + ".json: permissions");
         const StandardSlice from_preset =
             ParseStandardSlice(spec, SliceFor(preset_slices, owner), "plugins: " + owner);
-        // Under the bare name, and the qualified one a contested name's
-        // permission key is (name resolution: "<plugin>.<name>").
-        const auto add = [&owner](PermissionPolicy& into,
-                                  std::unordered_map<std::string, ToolRule> rules) {
+        const auto owned = keys_by_plugin.find(owner);
+        // Keyed qualified: another plugin registers the name too and this
+        // one's copy was aliased away, so the bare key is the other's.
+        const auto keyed_qualified = [&](const std::string& qualified) {
+            return owned != keys_by_plugin.end() &&
+                   std::find(owned->second.begin(), owned->second.end(), qualified) !=
+                       owned->second.end();
+        };
+        // Under the qualified name a contested name's permission key is (name
+        // resolution: "<plugin>.<name>"), and under the bare one unless this
+        // owner is keyed qualified. The bare emplace is first-wins: taking it
+        // regardless handed the alphabetically first owner's rule to the
+        // tool that does hold the bare key.
+        const auto add = [&owner, &keyed_qualified](
+                             PermissionPolicy& into,
+                             std::unordered_map<std::string, ToolRule> rules) {
             for (auto& [tool, rule] : rules) {
-                into.tools.emplace(owner + "." + tool, rule);
-                into.tools.emplace(tool, std::move(rule));
+                const std::string qualified = owner + "." + tool;
+                const bool bare = !keyed_qualified(qualified);
+                into.tools.emplace(qualified, rule);
+                if (bare) into.tools.emplace(tool, std::move(rule));
             }
         };
         add(policy, ResolveSpec(spec, owner, &from_operator, &from_preset));
@@ -171,16 +206,18 @@ std::vector<std::string> PermissionModelRegistry::ValidateClaims(const ToolRegis
                                return attr.plugin_name == plugin && attr.tool_name == tool;
                            });
     };
+    const PermissionKeyOf key_of(tools);
     for (const auto& attr : tools.attributions()) {
+        const std::string key = key_of(attr);
         // (owner, label) of every claimant.
         std::vector<std::pair<std::string, std::string>> claimants;
         for (const auto& name : models) {
-            if ((*FindEntry(name))->Claims(attr.tool_name)) {
+            if ((*FindEntry(name))->Claims(key)) {
                 claimants.emplace_back(*OwnerOf(name), "permission model '" + name + "'");
             }
         }
         for (const auto& owner : spec_owners) {
-            if (SpecEntry(*specs_.FindEntry(owner), owner, attr.tool_name) == nullptr) continue;
+            if (SpecEntry(*specs_.FindEntry(owner), owner, key) == nullptr) continue;
             const std::string& spec_plugin = *specs_.OwnerOf(owner);
             // A spec names its own plugin's tools. Another plugin's tool of the
             // same name is a claim only when the spec's own plugin does not
@@ -211,8 +248,9 @@ std::vector<std::string> PermissionModelRegistry::ValidateClaims(const ToolRegis
 
 std::vector<std::string> PermissionModelRegistry::UnclaimedTools(const ToolRegistry& tools) const {
     std::vector<std::string> out;
+    const PermissionKeyOf key_of(tools);
     for (const auto& attr : tools.attributions()) {
-        if (!OwnerOfTool(attr.tool_name)) out.push_back(attr.tool_name);
+        if (!OwnerOfTool(key_of(attr))) out.push_back(attr.tool_name);
     }
     return out;
 }

@@ -665,7 +665,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         try {
             const nlohmann::json slices = PresetPermissionSlices(*permission_models_, raw);
             preset.permission_mode =
-                permission_models_->BuildPolicy(operator_slices_, slices, !from_project);
+                permission_models_->BuildPolicy(operator_slices_, slices, !from_project,
+                                                tool_permission_keys_.by_plugin);
             preset.permission_models =
                 permission_models_->Bind(operator_slices_, slices, !from_project);
         } catch (const std::exception& e) {

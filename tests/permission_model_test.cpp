@@ -349,6 +349,43 @@ TEST_CASE("PermissionModelRegistry: a model may only claim its own plugin's tool
     }
 }
 
+TEST_CASE("PermissionModelRegistry: claims are checked under each tool's runtime key",
+          "[permission_model]") {
+    // a and b both register `foo`; a's copy was aliased away and answers to
+    // "a.foo", b's keeps "foo", which b's model claims. Checked under the
+    // bare name, a's registration looked claimed by b's model as well as a's
+    // spec: a false fatal at startup.
+    tools::ToolRegistry tools;
+    for (const std::string plugin : {"a", "b"}) {
+        tools.SetAttribution(plugin);
+        tools.Register(std::make_unique<FakeTool>("foo"));
+        tools.ClearAttribution();
+    }
+    tools.ApplyAliases({{"a.foo", "a_foo"}});
+    tools.SetPermissionKeys({{"a_foo", "a.foo"}, {"foo", "foo"}});
+
+    tools::PermissionModelRegistry models;
+    models.SetAttribution("a");
+    REQUIRE(models.RegisterSpec({.tools = {{"foo", PermissionMode::Ask}}}));
+    models.ClearAttribution();
+    models.SetAttribution("b");
+    models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"foo"}));
+    models.ClearAttribution();
+
+    CHECK(models.ValidateClaims(tools).empty());
+    CHECK(models.UnclaimedTools(tools).empty());
+
+    SECTION("a model claiming another plugin's qualified key is reported") {
+        models.SetAttribution("c");
+        models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"a.foo"}));
+        models.ClearAttribution();
+        const auto errors = models.ValidateClaims(tools);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().find("tool 'foo' is claimed by several") != std::string::npos);
+        CHECK(errors.front().find("permission model 'c'") != std::string::npos);
+    }
+}
+
 TEST_CASE("MCP permission model: operator and preset slices build the server policy",
           "[permission_model][mcp]") {
     const auto model = mcp::MakeMcpPermissionModel();

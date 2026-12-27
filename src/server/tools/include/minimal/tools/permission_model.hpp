@@ -215,9 +215,13 @@ public:
     // Resolves every spec over the same slices into the per-tool rules
     // ToolExecutor consults. An untrusted preset's policy carries the
     // operator-only rules as its floor (PermissionPolicy::operator_only).
-    // Throws on a malformed slice, naming the plugin.
-    PermissionPolicy BuildPolicy(const nlohmann::json& operator_slices,
-                                 const nlohmann::json& preset_slices, bool preset_trusted) const;
+    // Throws on a malformed slice, naming the plugin. `keys_by_plugin`
+    // (ToolRegistry::PermissionKeysByPlugin) says which owner of a contested
+    // tool name holds its bare key; without it the first owner does.
+    PermissionPolicy BuildPolicy(
+        const nlohmann::json& operator_slices, const nlohmann::json& preset_slices,
+        bool preset_trusted,
+        const std::map<std::string, std::vector<std::string>>& keys_by_plugin = {}) const;
 
     // Startup check: every statically registered tool (ToolRegistry
     // attributions) is claimed by at most one spec or model, and only by
