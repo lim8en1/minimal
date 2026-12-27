@@ -231,9 +231,13 @@ struct TurnOutcome {
     // never completed, so the run reports as unavailable rather than hanging
     // or claiming success.
     bool session_ended = false;
-    // The turn's structured result (nullopt = it produced none).
+    // The run's structured outcome: the latest turn that reported one wins,
+    // and a turn that reports neither leaves it standing (a wake turn that
+    // only acknowledges a task's output). A result after a failure is a run
+    // that recovered, and a failure after a result one that did not.
+    // The structured result (nullopt = none stands).
     std::optional<std::string> result;
-    // The reason the model reported the task failed (nullopt = it did not).
+    // The reason the model reported the task failed (nullopt = none stands).
     std::optional<std::string> failure;
 
     void Observe(const minimal::v1::ServerEvent& event) {
@@ -258,8 +262,14 @@ struct TurnOutcome {
             // unless the last round ended for a more specific reason (a
             // plugin's stop, a refusal), which then stands.
             if (completed.hit_max_turns() && exit_code == kOk) exit_code = kTruncated;
-            if (!completed.result_json().empty()) result = completed.result_json();
-            if (!completed.result_failure().empty()) failure = completed.result_failure();
+            if (!completed.result_json().empty()) {
+                result = completed.result_json();
+                failure.reset();
+            }
+            if (!completed.result_failure().empty()) {
+                failure = completed.result_failure();
+                result.reset();
+            }
         }
         if (event.has_error()) saw_error = true;
         if (event.has_session_ended()) session_ended = true;
