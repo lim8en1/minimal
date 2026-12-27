@@ -19,7 +19,8 @@ constexpr char kMethod[] = "spend";
 SpendFeed::SpendFeed(plugins::ClientApi* api, Timing timing)
     : api_(api), project_(api != nullptr ? api->ProjectRoot() : std::string()), timing_(timing) {
     // Constructor BODY, not an initializer -- see background_poller.hpp.
-    Start([this] { RunLoop(); });
+    // Deferred to the first Get(): the panel may never open.
+    Defer([this] { RunLoop(); });
 }
 
 SpendFeed::~SpendFeed() {
@@ -33,6 +34,7 @@ SpendFeed::View SpendFeed::Get(SpendKey key) const {
         none.unavailable = true;
         return none;
     }
+    EnsureStarted();
     const auto now = std::chrono::steady_clock::now();
     bool wake = false;
     View view;

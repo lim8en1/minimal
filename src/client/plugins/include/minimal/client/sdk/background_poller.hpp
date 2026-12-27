@@ -67,9 +67,24 @@ protected:
     // `[this] { RunLoop(); }`.
     void Start(std::function<void()> run_loop) { worker_ = std::thread(std::move(run_loop)); }
 
+    // The lazy form of Start(), for a feed most runs never read (a panel that
+    // may never open, a segment with no session to show): the derived
+    // constructor BODY hands the loop over with Defer(), and the first
+    // EnsureStarted() -- from any thread, a const render path included --
+    // starts it. Until then the feed costs no thread and no server stream.
+    // After Stop() nothing starts.
+    void Defer(std::function<void()> run_loop) { deferred_loop_ = std::move(run_loop); }
+    void EnsureStarted() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (stop_ || worker_.joinable() || !deferred_loop_) return;
+        worker_ = std::thread(deferred_loop_);
+    }
+
     // Sets stop_, wakes the loop, joins. Safe to call from the derived
     // destructor even though this base's own destructor also calls it --
-    // the second call sees `!worker_.joinable()` and is a no-op.
+    // the second call sees `!worker_.joinable()` and is a no-op. (worker_ is
+    // read unlocked: EnsureStarted writes it only under mtx_ and never once
+    // stop_ is set, which happens first, under mtx_.)
     void Stop() {
         {
             std::lock_guard<std::mutex> lock(mtx_);
@@ -86,7 +101,9 @@ protected:
     bool stop_ = false;
 
 private:
-    std::thread worker_;
+    std::function<void()> deferred_loop_;
+    // mutable: EnsureStarted runs from const read paths.
+    mutable std::thread worker_;
 };
 
 }  // namespace minimal::client::plugins

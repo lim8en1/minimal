@@ -96,43 +96,9 @@ private:
 
 }  // namespace
 
-McpFeed::McpFeed(plugins::ClientApi* api, plugins::HostUi* ui)
-    : api_(api), ui_(ui), worker_([this] { Run(); }) {}
+McpFeed::McpFeed(plugins::ClientApi* api, plugins::HostUi* ui) : api_(api), ui_(ui) {}
 
-McpFeed::~McpFeed() {
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        stop_ = true;
-    }
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
-}
-
-void McpFeed::Post(std::function<void()> task) {
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        tasks_.push_back(std::move(task));
-    }
-    cv_.notify_one();
-}
-
-void McpFeed::Run() {
-    for (;;) {
-        std::function<void()> task;
-        {
-            std::unique_lock<std::mutex> lock(mu_);
-            cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
-            if (stop_) return;
-            task = std::move(tasks_.front());
-            tasks_.pop_front();
-        }
-        try {
-            task();
-        } catch (const std::exception& e) {
-            common::DefaultLogger().warn("mcp-view: {}", e.what());
-        }
-    }
-}
+McpFeed::~McpFeed() = default;
 
 void McpFeed::Refresh() {
     {
@@ -141,7 +107,7 @@ void McpFeed::Refresh() {
         action_error_.clear();
         ++generation_;
     }
-    Post([this] { FetchList(); });
+    worker_.Post([this] { FetchList(); });
 }
 
 void McpFeed::Toggle(const std::string& name) {
@@ -156,7 +122,7 @@ void McpFeed::Toggle(const std::string& name) {
         action_error_.clear();
         ++generation_;
     }
-    Post([this, name, enabled] {
+    worker_.Post([this, name, enabled] {
         const auto answer = api_->PluginCall(
             kServerPlugin, "set_enabled",
             nlohmann::json{{"name", name}, {"enabled", !enabled}}.dump());

@@ -223,42 +223,9 @@ private:
 // --- feed -----------------------------------------------------------------------
 
 MemoryFeed::MemoryFeed(plugins::ClientApi* api, plugins::FocusProvider* focus, plugins::HostUi* ui)
-    : api_(api), focus_(focus), ui_(ui), worker_([this] { Run(); }) {}
+    : api_(api), focus_(focus), ui_(ui) {}
 
-MemoryFeed::~MemoryFeed() {
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        stop_ = true;
-    }
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
-}
-
-void MemoryFeed::Post(std::function<void()> task) {
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        tasks_.push_back(std::move(task));
-    }
-    cv_.notify_one();
-}
-
-void MemoryFeed::Run() {
-    for (;;) {
-        std::function<void()> task;
-        {
-            std::unique_lock<std::mutex> lock(mu_);
-            cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
-            if (stop_) return;
-            task = std::move(tasks_.front());
-            tasks_.pop_front();
-        }
-        try {
-            task();
-        } catch (const std::exception& e) {
-            common::DefaultLogger().warn("memory-view: {}", e.what());
-        }
-    }
-}
+MemoryFeed::~MemoryFeed() = default;
 
 nlohmann::json MemoryFeed::Payload(const std::string& session_id, const EntryKey* key) const {
     nlohmann::json payload{{"session_id", session_id}};
@@ -287,7 +254,7 @@ void MemoryFeed::Refresh() {
         if (!listing_) status_ = "loading";
         ++generation_;
     }
-    Post([this, session] { FetchList(session); });
+    worker_.Post([this, session] { FetchList(session); });
 }
 
 void MemoryFeed::Open(const EntryKey& key) {
@@ -298,7 +265,7 @@ void MemoryFeed::Open(const EntryKey& key) {
         entry_.reset();
         status_.clear();
     }
-    Post([this, session, key] {
+    worker_.Post([this, session, key] {
         const auto answer = api_->PluginCall(kServerPlugin, "get", Payload(session, &key).dump());
         auto entry = answer ? ParseEntry(*answer) : std::nullopt;
         {
@@ -316,7 +283,7 @@ void MemoryFeed::Delete(const EntryKey& key) {
         std::lock_guard<std::mutex> lock(mu_);
         session = session_id_;
     }
-    Post([this, session, key] {
+    worker_.Post([this, session, key] {
         const auto answer =
             api_->PluginCall(kServerPlugin, "delete", Payload(session, &key).dump());
         std::string error;

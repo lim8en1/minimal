@@ -69,17 +69,29 @@ public:
     void ToggleFold(Pane& origin, bool thinking);
     // Tab `tab_id`'s pane; null before its first frame.
     Pane* PaneFor(const std::string& tab_id) const;
-    int fold_thinking() const { return fold_thinking_; }
-    int fold_tools() const { return fold_tools_; }
+    int fold_thinking() const {
+        LoadSavedFolds();
+        return fold_thinking_;
+    }
+    int fold_tools() const {
+        LoadSavedFolds();
+        return fold_tools_;
+    }
     ClipboardResult Copy(const std::string& text) const { return copy_(text); }
 
 private:
+    // The saved toggles, read on the first fold read rather than at plugin
+    // registration: nothing needs them before the first pane, and the
+    // registration hook runs on the startup path. UI thread only.
+    void LoadSavedFolds() const;
+
     plugins::HostUi* ui_;
     CopyFn copy_;
     std::shared_ptr<SurfaceLink> link_;
     SurfaceConfig config_;   // as configured: what a saved toggle was made over
-    int fold_thinking_;
-    int fold_tools_;
+    mutable int fold_thinking_;
+    mutable int fold_tools_;
+    mutable bool folds_loaded_ = false;
     std::vector<Pane*> panes_;
 };
 

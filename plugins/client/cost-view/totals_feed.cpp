@@ -19,7 +19,10 @@ constexpr char kMethod[] = "totals";
 TotalsFeed::TotalsFeed(plugins::ClientApi* api, Timing timing)
     : api_(api), timing_(timing) {
     // Constructor BODY, not an initializer -- see background_poller.hpp.
-    Start([this] { RunLoop(); });
+    // Deferred to the first focus on a real session (SetFocus): with no
+    // session there are no totals, and the subscription is not paid for
+    // at every startup.
+    Defer([this] { RunLoop(); });
 }
 
 TotalsFeed::~TotalsFeed() {
@@ -29,6 +32,7 @@ TotalsFeed::~TotalsFeed() {
 }
 
 void TotalsFeed::SetFocus(const std::string& session_id) const {
+    if (!session_id.empty()) EnsureStarted();
     std::lock_guard<std::mutex> lock(mtx_);
     if (session_id == focused_session_id_) return;
     focused_session_id_ = session_id;

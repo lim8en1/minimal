@@ -15,20 +15,18 @@
 // blocks on the server. OnShow queues a fresh fetch; the component rebuilds
 // its list at render time when a newer snapshot has landed.
 
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
 
 #include <ftxui/component/component.hpp>
 
 #include "memory_view_model.hpp"
 #include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/task_worker.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/sdk/views.hpp"
 #include "minimal/client/sdk/widgets.hpp"
@@ -57,8 +55,6 @@ public:
     std::string status() const;          // "" | "loading" | an error line
 
 private:
-    void Post(std::function<void()> task);
-    void Run();
     void FetchList(const std::string& session_id);
     nlohmann::json Payload(const std::string& session_id, const EntryKey* key) const;
 
@@ -66,15 +62,15 @@ private:
     plugins::FocusProvider* focus_;
     plugins::HostUi* ui_;
     mutable std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<std::function<void()>> tasks_;
-    bool stop_ = false;
     std::string session_id_;
     std::optional<Listing> listing_;
     std::optional<EntryDetail> entry_;
     std::uint64_t generation_ = 0;
     std::string status_;
-    std::thread worker_;  // last: starts after every member above exists
+    // Last: destroyed first, while everything its tasks touch still exists.
+    // Its thread starts with the first task -- the modal's first open -- not
+    // at plugin load.
+    plugins::TaskWorker worker_{"memory-view"};
 };
 
 class MemoryView final : public plugins::View {

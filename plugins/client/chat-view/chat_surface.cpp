@@ -64,6 +64,11 @@ Surface::Surface(SurfaceConfig config, plugins::HostUi* ui, std::shared_ptr<Surf
       fold_thinking_(config.fold_thinking),
       fold_tools_(config.fold_tools) {
     if (link_) link_->surface = this;
+}
+
+void Surface::LoadSavedFolds() const {
+    if (folds_loaded_) return;
+    folds_loaded_ = true;
     // A toggle saved last session wins over the configured start -- while
     // the configuration is still the one it was made over. A config edited
     // since (here or in /config) wins: two sources of truth, and the newer
@@ -142,6 +147,7 @@ void Surface::ToggleFold(Pane& origin, bool thinking) {
             pane->view().SetToolFold(next);
         }
     }
+    LoadSavedFolds();   // the other fold's saved value is written back below
     (thinking ? fold_thinking_ : fold_tools_) = next;
     const bool saved = ui_ != nullptr &&
                        ui_->SaveState(
