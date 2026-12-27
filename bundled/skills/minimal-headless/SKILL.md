@@ -18,7 +18,7 @@ no command-line length limit, a leading `/` stays prompt text; `-p -` does the
 same from stdin. Either is capped at 8 MiB; a missing, empty or oversized
 prompt exits 64. Pass `--prompt-file` once and never beside `-p`.
 
-Without `--model` the run uses `settings.json` `default_model`; pass it to pin one.
+Without `--model` the run uses the configured default model; pass it to pin one.
 
 **Permissions.** Nobody can answer a prompt, so every tool call that would ask
 is denied. `--dangerously-bypass` approves them (denies still hold); use it
@@ -40,7 +40,7 @@ show ID` find a session again; `--retention CLASS` keeps a run for longer or
 shorter (`keep` keeps it).
 
 **Model errors.** A failed request (a transient network error, 429, 5xx) is
-retried with backoff (`settings.json` `provider_retry`; a `notice` per retry).
+retried with backoff (a `notice` per retry).
 A refused TLS certificate or a bad URL or header fails at once, "(not
 retried: ...)": fix the config, don't resume. Exit 3 means the turn failed:
 the session keeps everything done so far, and `--resume` continues it.

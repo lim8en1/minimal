@@ -63,9 +63,11 @@ struct SessionListQuery {
     // (newest activity first). <= 0: no bound. A live listing is the open set.
     int limit = 0;
     // Stored listings only: leave out the runs another session launched and
-    // the members of a run group (in their own project) -- a review's dozens
-    // of node sessions would otherwise fill a bounded window and push the
-    // sessions people started out of it.
+    // the members of a run group, where they fold under a launcher or group
+    // in their OWN project -- a review's dozens of node sessions would
+    // otherwise fill a bounded window and push the sessions people started
+    // out of it. A run or member in another project than its launcher or
+    // group stays listed there.
     bool roots_only = false;
 };
 
