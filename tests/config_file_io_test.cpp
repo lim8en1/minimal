@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
@@ -76,6 +77,17 @@ TEST_CASE("TryReadConfigFile fails on a directory and on a file over its cap") {
     CHECK(contents == "unchanged");
     CHECK(TryReadConfigFile(path, &contents, 64));
     CHECK(contents.size() == 64);
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("TryReadConfigFile refuses a FIFO without waiting for a writer") {
+    // Opening a FIFO for reading blocks until a writer appears: a config
+    // path that is one used to hang startup instead of failing.
+    const auto dir = TestDir("read-fifo");
+    const auto path = dir / "f.json";
+    REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+    std::string contents;
+    CHECK_FALSE(TryReadConfigFile(path, &contents));
     std::filesystem::remove_all(dir);
 }
 

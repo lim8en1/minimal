@@ -33,7 +33,10 @@ ReadFileResult ReadFile(const std::filesystem::path& path, std::size_t max_bytes
         return result;
     };
 
-    const Fd file{::open(path.c_str(), O_RDONLY | O_CLOEXEC)};
+    // O_NONBLOCK: opening a FIFO for reading otherwise blocks until a writer
+    // appears -- before the fstat below could refuse it. No effect on the
+    // regular files that pass that check.
+    const Fd file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
     if (file.fd < 0) {
         const int error = errno;
         return fail(error == ENOENT ? Status::kNotFound : Status::kCannotOpen,
