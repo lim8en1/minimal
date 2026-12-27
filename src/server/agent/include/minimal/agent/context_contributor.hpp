@@ -24,7 +24,7 @@
 //   - nullopt, or an empty body, contributes nothing (the normal state).
 //   - The body is capped by settings.json context_contributors
 //     .max_bytes_per_section, unless max_bytes() names the section's own cap
-//     (which replaces it; 0 = uncapped); an over-budget body is cut at a
+//     (which replaces it; 0 or less = uncapped); an over-budget body is cut at a
 //     UTF-8 boundary with a visible marker. Budget your own content; the cap
 //     is a backstop.
 
@@ -82,7 +82,7 @@ public:
     virtual ~ContextContributor() = default;
     virtual std::optional<ContextSection> Contribute(const ContextRequest& request) = 0;
     virtual int priority() const { return kDefaultContextPriority; }
-    // This section's own size cap in bytes (0 = uncapped), replacing the
+    // This section's own size cap in bytes (0 or less = uncapped), replacing the
     // operator's generic max_bytes_per_section -- for a contributor whose
     // size is configured where it is defined (project-context's max_bytes).
     // nullopt: the generic cap applies.

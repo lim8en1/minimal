@@ -89,9 +89,11 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         std::optional<ContextSection> section;
         std::optional<std::int64_t> own_cap;
         int priority = kDefaultContextPriority;
-        // Every call into the contributor is plugin code, the getters too.
+        // Every call into the contributor is plugin code, the getters too;
+        // they are asked only for a section that will be rendered.
         try {
             section = entry.contributor->Contribute(request);
+            if (!section || section->body.empty()) continue;
             own_cap = entry.contributor->max_bytes();
             priority = entry.contributor->priority();
         } catch (const std::exception& error) {
@@ -103,7 +105,6 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
                          request.session_id, entry.plugin);
             continue;
         }
-        if (!section || section->body.empty()) continue;
 
         const std::int64_t cap = own_cap.value_or(settings.max_bytes_per_section);
         CapBody(*section, cap, request.session_id, entry.plugin);

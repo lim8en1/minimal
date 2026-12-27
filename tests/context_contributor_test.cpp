@@ -218,6 +218,30 @@ TEST_CASE("a contributor's own cap replaces the generic one", "[context_contribu
     CHECK(sections[0].text ==
           "<context-section>\n" + std::string(100, 'x') + "\n</context-section>");
     CHECK(sections[1].text.find("[... section truncated]") != std::string::npos);
+
+    // A non-zero own cap replaces the generic one in the other direction too,
+    // and a negative one means uncapped, as 0 does.
+    class Capped final : public agent::ContextContributor {
+    public:
+        explicit Capped(std::int64_t cap) : cap_(cap) {}
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest&) override {
+            return agent::ContextSection{"", std::string(100, 'z'), ""};
+        }
+        std::optional<std::int64_t> max_bytes() const override { return cap_; }
+
+    private:
+        std::int64_t cap_;
+    };
+    agent::ContextContributorRegistry own(common::DefaultLogger());
+    own.Configure(settings);  // generic cap 10
+    own.Register(std::make_shared<Capped>(50));
+    own.Register(std::make_shared<Capped>(-1));
+    const auto capped = own.RenderSections(agent::ContextRequest{});
+    REQUIRE(capped.size() == 2);
+    CHECK(capped[0].text.find(std::string(50, 'z') + "\n[... section truncated]") !=
+          std::string::npos);
+    CHECK(capped[0].text.find(std::string(51, 'z')) == std::string::npos);
+    CHECK(capped[1].text.find(std::string(100, 'z')) != std::string::npos);
 }
 
 namespace {
