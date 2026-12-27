@@ -102,6 +102,9 @@ public:
         // One row past the window: a store holding exactly the window's worth
         // must not be told that older sessions went unchecked.
         if (!*active) query.limit = kStoredSessionScanLimit + 1;
+        // The window is for sessions people started: launched runs and run
+        // group members (a review's nodes) fold under their launcher.
+        query.roots_only = !*active;
 
         auto sessions = support->ListSessions(query);
         // Older stored sessions exist that the pattern never saw -- an empty

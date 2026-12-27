@@ -280,3 +280,35 @@ TEST_CASE("a user rename of an unknown name is refused, and an empty one never "
     CHECK(session->info().name.empty());
     CHECK(testing::DrainEvents(*session).empty());
 }
+
+TEST_CASE("a roots-only stored listing is not crowded out by a review's node runs",
+          "[session_support][signals_message]") {
+    // search_sessions scans a bounded window of the newest stored sessions;
+    // 600 node rows of one review used to fill it and push every session a
+    // person started out of reach.
+    SupportFixture fixture;
+    const auto real = fixture.db->CreateSession("the real work", std::nullopt, "/p", "build");
+    const auto launcher = fixture.db->CreateSession("review lead", std::nullopt, "/p", "build");
+    session::NewGroup group;
+    group.name = "review";
+    group.project_root = "/p";
+    const auto made = fixture.db->CreateGroup(group);
+    for (int i = 0; i < 600; ++i) {
+        session::SessionLinks links;
+        links.origin = "headless";
+        links.retention_class = "runs";
+        links.launched_by_session_id = launcher.session_id;
+        links.group_id = made.group_id;
+        (void)fixture.db->CreateSession("node", std::nullopt, "/p", "node", std::nullopt, links);
+    }
+    agent::SessionListQuery query;
+    query.live_only = false;
+    query.limit = 500;
+    query.roots_only = true;
+    const auto listed = fixture.support->ListSessions(query);
+    REQUIRE(listed.size() == 2);
+    CHECK(std::any_of(listed.begin(), listed.end(),
+                      [&](const auto& row) { return row.session_id == real.session_id; }));
+    query.roots_only = false;
+    CHECK(fixture.support->ListSessions(query).size() == 500);
+}

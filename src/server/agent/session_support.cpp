@@ -142,6 +142,7 @@ std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery&
     filter.project_root = query.project_root;
     filter.include_subagents = true;
     filter.limit = query.limit;
+    filter.roots_only = query.roots_only;
     for (const auto& row : db_->ListSessions(filter)) out.push_back(to_listing(row));
     return out;
 }
