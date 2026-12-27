@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/json_fields.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "policy.hpp"
 
@@ -22,17 +23,20 @@ std::string Pad(std::string text, std::size_t width) {
     return text;
 }
 
+// Every read is typed (FieldOr): json::value() threw on a mistyped member,
+// out of the feed's worker and past the reset of its in-flight mark, and the
+// view stayed "loading" for good.
 std::optional<EntrySummary> SummaryFrom(const nlohmann::json& j) {
     if (!j.is_object() || !j.contains("name") || !j["name"].is_string()) return std::nullopt;
     EntrySummary e;
     e.name = j["name"].get<std::string>();
-    e.type = j.value("type", "fact");
-    e.scope = j.value("scope", "project");
-    e.pinned = j.value("pinned", false);
-    e.tokens = j.value("tokens", 0);
-    e.description = j.value("description", "");
-    e.preview = j.value("preview", "");
-    e.error = j.value("error", "");
+    e.type = client::FieldOr(j, "type", "fact");
+    e.scope = client::FieldOr(j, "scope", "project");
+    e.pinned = client::FieldOr(j, "pinned", false);
+    e.tokens = client::FieldOr(j, "tokens", 0);
+    e.description = client::FieldOr(j, "description", "");
+    e.preview = client::FieldOr(j, "preview", "");
+    e.error = client::FieldOr(j, "error", "");
     return e;
 }
 
@@ -45,12 +49,12 @@ std::optional<Listing> ParseListing(const std::string& json) {
     }
     Listing out;
     if (const auto budget = doc.find("budget"); budget != doc.end() && budget->is_object()) {
-        out.used = budget->value("used", 0);
-        out.total = budget->value("total", 0);
+        out.used = client::FieldOr(*budget, "used", 0);
+        out.total = client::FieldOr(*budget, "total", 0);
     }
-    out.project_root = doc.value("project_root", "");
-    out.project_trusted = doc.value("project_trusted", false);
-    out.untrusted_entries = doc.value("untrusted_entries", 0);
+    out.project_root = client::FieldOr(doc, "project_root", "");
+    out.project_trusted = client::FieldOr(doc, "project_trusted", false);
+    out.untrusted_entries = client::FieldOr(doc, "untrusted_entries", 0);
     for (const auto& item : doc["entries"]) {
         if (auto entry = SummaryFrom(item)) out.entries.push_back(std::move(*entry));
     }
@@ -64,8 +68,8 @@ std::optional<EntryDetail> ParseEntry(const std::string& json) {
     if (!summary) return std::nullopt;
     EntryDetail out;
     out.summary = std::move(*summary);
-    out.body = doc["entry"].value("body", "");
-    out.path = doc["entry"].value("path", "");
+    out.body = client::FieldOr(doc["entry"], "body", "");
+    out.path = client::FieldOr(doc["entry"], "path", "");
     return out;
 }
 

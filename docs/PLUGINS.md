@@ -572,6 +572,11 @@ fake that predates them still builds. Server side, `SessionControl` gains
 
 `PluginCall` tries `.endpoint` first, then falls back to `.rpc`.
 
+A client view decoding such an answer reads its members with `FieldOr`
+(`sdk/json_fields.hpp`): an absent or mistyped member answers the fallback
+instead of throwing `type_error` out of the worker that parsed it, as
+`json::value()` does.
+
 **Plugin storage:** per-plugin namespaced KV store (SQLite, under the data
 dir) plus a per-plugin scratch directory `<data>/plugins/<plugin_name>/`.
 

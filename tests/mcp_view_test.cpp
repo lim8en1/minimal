@@ -63,6 +63,7 @@ public:
                    R"({"name":"beta","transport":"http","enabled":true,"alive":true}]})";
         }
         if (method == "set_enabled") {
+            if (mistyped) return R"({"ok":"no","error":42})";
             return refuse ? R"({"ok":false,"error":"spawn refused"})" : R"({"ok":true})";
         }
         return std::nullopt;
@@ -90,6 +91,7 @@ public:
 
     std::atomic<bool> down{false};
     std::atomic<bool> refuse{false};
+    std::atomic<bool> mistyped{false};
 };
 
 // Renders until `needle` shows (the feed answers on its own thread).
@@ -115,6 +117,33 @@ TEST_CASE("mcp-view: a refused toggle says why on screen", "[mcp_view]") {
     minimal_test::SendEvent(component, ftxui::Event::Return);   // alpha: enable
     const auto frame = FrameWith(component, "spawn refused");
     CHECK(frame.find("could not enable alpha: spawn refused") != std::string::npos);
+}
+
+TEST_CASE("mcp-view: a mistyped toggle answer is a failure, and the next toggle still runs",
+          "[mcp_view]") {
+    // json::value() threw on a non-bool `ok` inside the worker's task, before
+    // the in-flight toggle cleared: every later toggle was refused as "one at
+    // a time" and the row read "switching..." for good.
+    McpEndpoint api;
+    McpPickerView view(&api, &minimal_test::CoreWidgetKit());
+    auto component = view.component();
+    view.OnShow();
+    REQUIRE(FrameWith(component, "alpha").find("alpha") != std::string::npos);
+    api.mistyped = true;
+    minimal_test::SendEvent(component, ftxui::Event::Return);   // alpha: enable
+    CHECK(FrameWith(component, "could not enable alpha").find("could not enable alpha: refused") !=
+          std::string::npos);
+    api.mistyped = false;
+    api.refuse = true;
+    minimal_test::SendEvent(component, ftxui::Event::Return);   // runs: nothing is in flight
+    CHECK(FrameWith(component, "spawn refused").find("spawn refused") != std::string::npos);
+
+    CHECK_NOTHROW(ParseServerList(R"({"servers":[{"name":"x","enabled":"yes","error":1}]})"));
+    const auto mistyped = ParseServerList(R"({"servers":[{"name":"x","enabled":"yes","error":1}]})");
+    REQUIRE(mistyped.has_value());
+    REQUIRE(mistyped->size() == 1);
+    CHECK_FALSE(mistyped->front().enabled);
+    CHECK(mistyped->front().error.empty());
 }
 
 TEST_CASE("mcp-view: a failed fetch is an error, and leaves no stale rows", "[mcp_view]") {
