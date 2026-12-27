@@ -101,6 +101,7 @@ std::string_view ToString(LoadStatus status) {
         case LoadStatus::MissingRequiredSymbol: return "missing required symbol";
         case LoadStatus::AbiMismatch:           return "abi mismatch";
         case LoadStatus::RegistrationThrew:     return "registration threw";
+        case LoadStatus::ConfigRefused:         return "config unreadable";
         case LoadStatus::DuplicateName:         return "duplicate plugin name";
     }
     return "unknown";
@@ -182,7 +183,7 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
     // not loaded at all. (Its record names the file; the name it would
     // report is not read.)
     if (candidate.config_error) {
-        record.status = LoadStatus::RegistrationThrew;
+        record.status = LoadStatus::ConfigRefused;
         record.error = *candidate.config_error;
         return record;
     }

@@ -34,6 +34,7 @@ enum class LoadStatus {
     MissingRequiredSymbol,  // not a minimal client plugin, or built against a different ABI header
     AbiMismatch,            // built against a different toolchain; rebuild it
     RegistrationThrew,      // a registration callback threw (see the server loader's history)
+    ConfigRefused,          // its client-plugins.d file could not be read; never opened
     DuplicateName,          // an already-loaded plugin reported the same name
 };
 

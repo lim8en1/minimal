@@ -430,6 +430,10 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                              "keybindings.json\n",
                              surface.c_str(), bound.c_str(), clash->second.c_str());
             }
+            // Read here, inside the containment, for the role check below --
+            // before component(), so a view whose spec() throws is skipped
+            // before anything is built for it.
+            const std::string role = view->spec().role;
             auto component = view->component();
             // A null component is skipped like a throwing one: every event
             // path downstream (keybinding dispatch, modal routing) calls
@@ -443,19 +447,18 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                              surface.c_str());
                 continue;
             }
-            // Read here, inside the containment, for the role check below.
-            const std::string role = view->spec().role;
             PluginViewEntry entry{view.get(), std::move(component), false, false, surface, {}};
             entry.plugin = out.registries.views.owners()[i];
             out.plugin_views.push_back(std::move(entry));
             if (!role.empty()) view_roles.emplace_back(role, surface);
         } catch (const std::exception& error) {
-            std::fprintf(stderr, "minimal: warning: plugin view '%s' threw on component(): %s; "
-                                 "skipped\n",
+            // "while being set up": spec() and component() both run in here.
+            std::fprintf(stderr, "minimal: warning: plugin view '%s' threw while being set up: "
+                                 "%s; skipped\n",
                          surface.c_str(), error.what());
         } catch (...) {
             std::fprintf(stderr,
-                         "minimal: warning: plugin view '%s' threw on component() "
+                         "minimal: warning: plugin view '%s' threw while being set up "
                          "(non-standard exception); skipped\n",
                          surface.c_str());
         }
