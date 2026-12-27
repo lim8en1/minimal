@@ -1128,7 +1128,7 @@ Each action:
 | `on` | **yes** | hook point name. Unknown/never-registered point → warning, not fatal |
 | `command` | **yes** | run via `/bin/sh -c` with the JSON payload on stdin; never argv-interpolated |
 | `timeout_ms` | no | int ≥ 0; default = `default_timeout_ms` |
-| `filter` | no | object of string→string, exact-match, ANDed; only on fields the point declares filterable |
+| `filter` | no | object of string→string, exact-match, ANDed; only on fields the point declares filterable (a filter on any other field is a startup warning, and the action never runs) |
 
 Any other field in an action is an error — including Claude Code's `matcher`,
 which here is spelled `filter: {"tool_name": "..."}`.
@@ -1155,9 +1155,11 @@ bar's basis; `0` when none was reported). A failed or skipped attempt carries
 `error` or `skipped` instead.
 
 **Exit codes:** `0` = pass. `2` = block the emission (veto-capable points
-only; reason = first non-empty output line). Anything else **fails open** and
-logs — a broken hook never widens what the permission substrate allowed and
-never wedges the session.
+only; reason = first non-empty output line). Actions run in file order; on a
+veto-capable point the first block skips the rest, on an observe-only point
+every matching action runs. Anything else **fails open** and logs — a broken
+hook never widens what the permission substrate allowed and never wedges the
+session.
 
 **Environment:** hook commands run with the server process's full environment
 (no allowlist — unlike the `tools-bash` tool, which allowlists by default).

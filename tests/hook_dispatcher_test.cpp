@@ -422,3 +422,46 @@ TEST_CASE("a queued hook action runs as the session that emitted it", "[hooks][l
     d.dispatcher->WaitForIdleForTesting();
     CHECK(dir.Slurp("env.txt") == "01EMITTER 01GROUP\n");
 }
+
+TEST_CASE("a filter on a field the point does not declare never matches", "[hooks]") {
+    // The warning said "will never match", but the field was matched against
+    // the payload all the same: user_prompt_submit declares nothing
+    // filterable, and its prompt is model-adjacent input.
+    Dispatcher d;
+    const auto warnings = d.dispatcher->Configure(
+        OneAction("core.user_prompt_submit", "exit 2", {{"prompt", "hi"}}, 1000));
+    CHECK_FALSE(warnings.empty());
+    CHECK_FALSE(
+        d.dispatcher->Emit("core.user_prompt_submit", nlohmann::json{{"prompt", "hi"}}).has_value());
+}
+
+TEST_CASE("an observe-only point runs every action past a block", "[hooks]") {
+    // RunActions returned on the first exit 2 whatever the point: a later
+    // action on an observe-only point never ran, though its verdict is ignored.
+    TempDir dir;
+    Dispatcher d;
+    auto config = OneAction("core.post_tool_use", dir.Script("a.sh", "echo no\nexit 2\n"));
+    minimal::config::HookActionConfig second;
+    second.on = "core.post_tool_use";
+    second.command = dir.Script("b.sh", "touch '" + dir.path.string() + "/ran'\nexit 0\n");
+    config.hooks.push_back(std::move(second));
+    (void)d.dispatcher->Configure(config);
+
+    CHECK_FALSE(
+        d.dispatcher->Emit("core.post_tool_use", nlohmann::json{{"tool_name", "x"}}).has_value());
+    CHECK(std::filesystem::exists(dir.path / "ran"));
+}
+
+TEST_CASE("a cancelled emission starts no further action", "[hooks]") {
+    TempDir dir;
+    Dispatcher d;
+    auto config = OneAction("core.pre_tool_use",
+                            dir.Script("a.sh", "touch '" + dir.path.string() + "/ran'\nexit 0\n"));
+    (void)d.dispatcher->Configure(config);
+
+    CHECK_FALSE(d.dispatcher
+                    ->Emit("core.pre_tool_use", nlohmann::json{{"tool_name", "x"}},
+                           [] { return true; })
+                    .has_value());
+    CHECK_FALSE(std::filesystem::exists(dir.path / "ran"));
+}

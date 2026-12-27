@@ -141,6 +141,12 @@ std::vector<std::string> HookDispatcher::Configure(const config::HooksConfig& co
         const int timeout_ms = action.timeout_ms.value_or(config.default_timeout_ms);
         mapped.timeout = std::chrono::milliseconds(timeout_ms);
         mapped.filter = action.filter;
+        const auto& filterable = it->second.spec.filterable;
+        mapped.never_matches = std::any_of(
+            action.filter.begin(), action.filter.end(), [&filterable](const auto& entry) {
+                return std::find(filterable.begin(), filterable.end(), entry.first) ==
+                       filterable.end();
+            });
         it->second.actions.push_back(std::move(mapped));
     }
 
@@ -156,6 +162,7 @@ nlohmann::json HookDispatcher::Envelope(std::string_view point, nlohmann::json p
 }
 
 bool HookDispatcher::FilterMatches(const Action& action, const nlohmann::json& payload) {
+    if (action.never_matches) return false;
     // Every listed field must match. A field the payload does not carry, or
     // carries as a non-string, never matches: filters describe string payload
     // fields, and "absent" must not quietly mean "any".
@@ -175,7 +182,13 @@ std::optional<std::string> HookDispatcher::RunActions(
     // type_error.316 out of an Emit that is documented never to throw.
     const std::string payload_text =
         payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+    // An observe-only point has no verdict to short-circuit on: every
+    // matching action runs, and the first block reason is only reported.
+    std::optional<std::string> discarded_block;
     for (const auto& action : entry.actions) {
+        // A cancelled emission forks nothing more: each remaining action
+        // would only fail open at once and log that it did.
+        if (is_cancelled && is_cancelled()) break;
         if (!FilterMatches(action, payload)) continue;
         const auto result =
             RunShellAction(action.command, payload_text, action.timeout, is_cancelled);
@@ -188,7 +201,9 @@ std::optional<std::string> HookDispatcher::RunActions(
             case ShellActionOutcome::kPass:
                 break;
             case ShellActionOutcome::kBlock:
-                return result.block_reason;
+                if (entry.spec.veto_capable) return result.block_reason;
+                if (!discarded_block) discarded_block = result.block_reason;
+                break;
             case ShellActionOutcome::kFailOpen:
                 // THE fail-open rule, in one place. A veto-capable point whose
                 // guard script is broken must never silently become a deny --
@@ -198,7 +213,7 @@ std::optional<std::string> HookDispatcher::RunActions(
                 break;
         }
     }
-    return std::nullopt;
+    return discarded_block;
 }
 
 std::optional<std::string> HookDispatcher::Emit(
@@ -206,7 +221,9 @@ std::optional<std::string> HookDispatcher::Emit(
     const std::function<bool()>& is_cancelled) const {
     const PointEntry* entry = FindEntry(point);
     if (entry == nullptr || entry->actions.empty()) return std::nullopt;
-    return RunActions(*entry, Envelope(point, std::move(payload)), is_cancelled);
+    auto blocked = RunActions(*entry, Envelope(point, std::move(payload)), is_cancelled);
+    // An observe-only point's verdict is ignored, whichever Emit runs it.
+    return entry->spec.veto_capable ? blocked : std::nullopt;
 }
 
 void HookDispatcher::EmitAsync(std::string_view point, nlohmann::json payload) const {
