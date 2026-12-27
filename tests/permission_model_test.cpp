@@ -375,6 +375,15 @@ TEST_CASE("PermissionModelRegistry: claims are checked under each tool's runtime
     CHECK(models.ValidateClaims(tools).empty());
     CHECK(models.UnclaimedTools(tools).empty());
 
+    SECTION("a bare key whose holder nobody governs is unclaimed") {
+        // Without b's model, a's spec naming `foo` must not count as
+        // governing b's bare `foo`: that tool asks, and the check says so.
+        tools::PermissionModelRegistry spec_only;
+        spec_only.SetAttribution("a");
+        REQUIRE(spec_only.RegisterSpec({.tools = {{"foo", PermissionMode::Ask}}}));
+        spec_only.ClearAttribution();
+        CHECK(spec_only.UnclaimedTools(tools) == std::vector<std::string>{"foo"});
+    }
     SECTION("a model claiming another plugin's qualified key is reported") {
         models.SetAttribution("c");
         models.Register(std::make_shared<const FakeModel>(std::set<std::string>{"a.foo"}));

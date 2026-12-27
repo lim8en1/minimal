@@ -19,11 +19,12 @@
 
 namespace minimal::agent {
 
-nlohmann::json PresetPermissionSlices(const tools::PermissionModelRegistry& models,
-                                      const AgentPresetFrontmatter& raw) {
+nlohmann::json PresetPermissionSlices(
+    const tools::PermissionModelRegistry& models, const AgentPresetFrontmatter& raw,
+    const std::map<std::string, std::vector<std::string>>& keys_by_plugin) {
     nlohmann::json slices = raw.plugin_slices;
     for (const auto& [tool, slice] : raw.tool_slices.items()) {
-        const auto owner = models.OwnerOfTool(tool);
+        const auto owner = models.OwnerOfTool(tool, keys_by_plugin);
         if (!owner) throw std::runtime_error("tools: '" + tool + "' is governed by no plugin");
         if (models.FindSpec(*owner) == nullptr) {
             throw std::runtime_error("tools: '" + tool + "' takes its permissions on the plugin "
@@ -663,7 +664,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // never widen it.
     if (permission_models_ != nullptr) {
         try {
-            const nlohmann::json slices = PresetPermissionSlices(*permission_models_, raw);
+            const nlohmann::json slices =
+                PresetPermissionSlices(*permission_models_, raw, tool_permission_keys_.by_plugin);
             preset.permission_mode =
                 permission_models_->BuildPolicy(operator_slices_, slices, !from_project,
                                                 tool_permission_keys_.by_plugin);

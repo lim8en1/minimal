@@ -31,8 +31,11 @@ struct ToolPermissionKeys {
 // entries' slices, with each `tools:` entry's slice folded into its owning
 // plugin's under the tool's name (`- read: {...}` is tools-fs's `read` key).
 // Throws when a tool entry's slice has no spec-owning plugin to go to.
-nlohmann::json PresetPermissionSlices(const tools::PermissionModelRegistry& models,
-                                      const AgentPresetFrontmatter& raw);
+// `keys_by_plugin` routes a contested bare name to the plugin holding the
+// bare key (PermissionModelRegistry::OwnerOfTool).
+nlohmann::json PresetPermissionSlices(
+    const tools::PermissionModelRegistry& models, const AgentPresetFrontmatter& raw,
+    const std::map<std::string, std::vector<std::string>>& keys_by_plugin = {});
 
 // Loads providers.json/agents/*.md into fully resolved
 // AgentPresets, plus the settings.json handed to it. Config is read once at

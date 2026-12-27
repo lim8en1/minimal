@@ -124,9 +124,22 @@ const PermissionSpec* PermissionModelRegistry::FindSpec(std::string_view owner) 
 
 std::vector<std::string> PermissionModelRegistry::SpecOwners() const { return specs_.kinds(); }
 
-std::optional<std::string> PermissionModelRegistry::OwnerOfTool(std::string_view tool) const {
+std::optional<std::string> PermissionModelRegistry::OwnerOfTool(
+    std::string_view tool,
+    const std::map<std::string, std::vector<std::string>>& keys_by_plugin) const {
     for (const auto& owner : specs_.kinds()) {
-        if (SpecEntry(*specs_.FindEntry(owner), owner, tool) != nullptr) return owner;
+        if (SpecEntry(*specs_.FindEntry(owner), owner, tool) == nullptr) continue;
+        // A bare key is not this owner's when its copy of the name was
+        // aliased away and answers to "<owner>.<tool>": the bare key is the
+        // other claimant's, and a rule routed here would govern nothing.
+        if (const auto owned = keys_by_plugin.find(owner); owned != keys_by_plugin.end()) {
+            const std::string qualified = owner + "." + std::string(tool);
+            if (std::find(owned->second.begin(), owned->second.end(), qualified) !=
+                owned->second.end()) {
+                continue;
+            }
+        }
+        return owner;
     }
     for (const auto& name : kinds()) {
         if ((*FindEntry(name))->Claims(tool)) return name;
@@ -249,8 +262,9 @@ std::vector<std::string> PermissionModelRegistry::ValidateClaims(const ToolRegis
 std::vector<std::string> PermissionModelRegistry::UnclaimedTools(const ToolRegistry& tools) const {
     std::vector<std::string> out;
     const PermissionKeyOf key_of(tools);
+    const auto keys_by_plugin = tools.PermissionKeysByPlugin();
     for (const auto& attr : tools.attributions()) {
-        if (!OwnerOfTool(key_of(attr))) out.push_back(attr.tool_name);
+        if (!OwnerOfTool(key_of(attr), keys_by_plugin)) out.push_back(attr.tool_name);
     }
     return out;
 }

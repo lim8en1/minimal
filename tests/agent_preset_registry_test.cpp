@@ -523,6 +523,29 @@ TEST_CASE("PresetPermissionSlices folds tool entries into the owning plugin's sl
 }
 
 
+TEST_CASE("PresetPermissionSlices routes a contested bare name to the plugin holding it",
+          "[agent_preset_registry][permissions]") {
+    // a and b both register `foo`; a's copy was aliased away and answers to
+    // "a.foo", b's keeps the bare key. A preset's `foo` entry is b's rule:
+    // routed to a (whose spec names foo too) it landed on "a.foo" and left
+    // b's tool at its default.
+    tools::PermissionModelRegistry models;
+    for (const std::string plugin : {"a", "b"}) {
+        models.SetAttribution(plugin);
+        REQUIRE(models.RegisterSpec({.tools = {{"foo", tools::PermissionMode::Ask}}}));
+        models.ClearAttribution();
+    }
+    const std::map<std::string, std::vector<std::string>> keys = {{"a", {"a.foo"}},
+                                                                   {"b", {"foo"}}};
+    AgentPresetFrontmatter raw;
+    raw.tool_slices = {{"foo", "deny"}, {"a.foo", "allow"}};
+    const nlohmann::json slices = PresetPermissionSlices(models, raw, keys);
+    CHECK(slices == nlohmann::json::parse(R"({"a": {"foo": "allow"}, "b": {"foo": "deny"}})"));
+    const auto policy = models.BuildPolicy(nullptr, slices, true, keys);
+    CHECK(policy.mode_for("foo", {}, false) == tools::PermissionMode::AlwaysDeny);
+    CHECK(policy.mode_for("a.foo", {}, false) == tools::PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("a tool entry cannot join a plugin entry that is not a mode or a map",
           "[agent_preset_registry][permissions]") {
     // Indexing a list by name was undefined behaviour; it is the plugin

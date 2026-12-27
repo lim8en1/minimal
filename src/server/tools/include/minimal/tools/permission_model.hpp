@@ -200,8 +200,13 @@ public:
     // spec from one owner is a collision.
     bool RegisterSpec(PermissionSpec spec);
 
-    // The owner whose spec or model governs `tool`, or nullopt.
-    std::optional<std::string> OwnerOfTool(std::string_view tool) const;
+    // The owner whose spec or model governs `tool` (a permission key), or
+    // nullopt. `keys_by_plugin` (ToolRegistry::PermissionKeysByPlugin) skips
+    // an owner keyed qualified for a contested bare name: the bare key is
+    // the other claimant's.
+    std::optional<std::string> OwnerOfTool(
+        std::string_view tool,
+        const std::map<std::string, std::vector<std::string>>& keys_by_plugin = {}) const;
     const PermissionSpec* FindSpec(std::string_view owner) const;
     // Every owner with a spec, sorted.
     std::vector<std::string> SpecOwners() const;
