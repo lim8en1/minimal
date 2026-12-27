@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -314,12 +315,17 @@ std::string ShellQuote(const std::string& value) {
     return out + "'";
 }
 
-// A `sh:` script's reference to positional parameter `n`, written for the
-// quoting context the placeholder sits in so the author's own quotes keep
-// working: "${n}" bare, ${n} inside "...", and inside '...' a close, the
+// The shell variable a `sh:` script reads value `n` from. The script's
+// first line copies the positional parameters into these, so a `shift` or
+// `set --` in the script cannot change what a placeholder yields.
+std::string ShellVar(std::size_t n) { return "__minimal_arg" + std::to_string(n); }
+
+// A reference to value `n`, written for the quoting context the placeholder
+// sits in so the author's own quotes keep working: "${v}" bare, ${v} inside
+// "..." or an unquoted heredoc body, and inside '...' a close, the
 // double-quoted reference, a reopen.
-std::string ShellParamRef(std::size_t n, ShellQuoting context) {
-    const std::string ref = "${" + std::to_string(n) + "}";
+std::string ShellVarRef(std::size_t n, ShellQuoting context) {
+    const std::string ref = "${" + ShellVar(n) + "}";
     switch (context) {
         case ShellQuoting::kNone: return "\"" + ref + "\"";
         case ShellQuoting::kDouble: return ref;
@@ -345,56 +351,20 @@ std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
     return out;
 }
 
-// Substitutes {name} into one string (an argv entry or a shell script).
-// LENIENT by design: only KNOWN names substitute; anything else in braces
-// (JSON payloads, awk programs, shell parameter expansion) passes through
-// verbatim, with the same resume-at-the-next-character rule as
-// RenderTemplate. Returns false when the string names an unfilled optional --
-// the caller omits the whole entry, which is what "optional" means on a
-// command line.
-//
-// `shell_args`: null for a `run:` argv entry, the script's positional
-// parameters for a `sh:` script. A `run:` entry reaches execve() directly --
-// no shell ever parses it, so the substituted text cannot be reinterpreted
-// regardless of its content. A `sh:` script IS parsed by /bin/sh, so a value
-// written into it could supply shell syntax wherever the author placed the
-// placeholder -- true of a source's own STDOUT as much as a user-typed
-// argument, which is why the caller additionally restricts which values a
-// `sh:` script may see at all (only user-supplied arguments, never another
-// source's output -- see the `use_shell` branch in Execute()). So the value
-// never enters the script: the placeholder becomes a reference to a
-// positional parameter (ShellParamRef) and the value goes to `shell_args`,
-// handed to sh as an argument. Quoting the value into the text instead was
-// escaping for a context this scan cannot always see: inside a heredoc body
-// or after `#`, '...' is not parsed, so a newline in the value ran as
-// script. An expanded parameter is never re-parsed, whatever the context.
+// Substitutes {name} into one `run:` argv entry. LENIENT by design: only
+// KNOWN names substitute; anything else in braces (JSON payloads, awk
+// programs, shell parameter expansion) passes through verbatim, with the
+// same resume-at-the-next-character rule as RenderTemplate. Returns false
+// when the entry names an unfilled optional -- the caller omits the whole
+// entry, which is what "optional" means on a command line. The entry
+// reaches execve() directly: no shell ever parses it, so the substituted
+// text cannot be reinterpreted regardless of its content.
 bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::string>& values,
-                     const std::set<std::string>& omittable, std::string& out,
-                     std::vector<std::string>* shell_args = nullptr) {
-    const bool shell = shell_args != nullptr;
-    std::map<std::string, std::size_t> param_of;  // token -> its positional number
-    ShellQuoting quoting = ShellQuoting::kNone;
+                     const std::set<std::string>& omittable, std::string& out) {
     std::size_t i = 0;
     while (i < entry.size()) {
-        const char c = entry[i];
-        if (c != '{') {
-            if (shell) {
-                if (c == '\\' && quoting != ShellQuoting::kSingle && i + 1 < entry.size()) {
-                    out += c;
-                    out += entry[i + 1];
-                    i += 2;
-                    continue;
-                }
-                if (c == '\'' && quoting != ShellQuoting::kDouble) {
-                    quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone
-                                                               : ShellQuoting::kSingle;
-                } else if (c == '"' && quoting != ShellQuoting::kSingle) {
-                    quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone
-                                                               : ShellQuoting::kDouble;
-                }
-            }
-            out += c;
-            ++i;
+        if (entry[i] != '{') {
+            out += entry[i++];
             continue;
         }
         const auto close = entry.find('}', i);
@@ -402,33 +372,197 @@ bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::
             out += entry[i++];
             continue;
         }
-        const std::string token = entry.substr(i + 1, close - i - 1);
-        const auto it = values.find(token);
+        const auto it = values.find(entry.substr(i + 1, close - i - 1));
         if (it == values.end()) {
             // Unknown token: literal, not a mistake. The BODY render is where a
-            // typo must fail loudly; a source argument is more likely shell/JSON
-            // syntax than a mistyped parameter name. For a `sh:` script this ALSO
-            // covers a {sourcename}/{output:...} reference: those keys are
-            // deliberately absent from the restricted map Execute() passes in
-            // here, so they fall through to this same literal-passthrough path
-            // rather than substituting attacker-reachable generator output into
-            // a shell string.
+            // typo must fail loudly; an argv entry is more likely shell/JSON
+            // syntax than a mistyped parameter name.
             out += entry[i++];
             continue;
         }
-        if (omittable.count(token) != 0 && it->second.empty()) {
+        if (omittable.count(it->first) != 0 && it->second.empty()) {
             return false;  // unfilled optional: the whole entry is omitted
         }
-        if (shell) {
-            auto [param, added] = param_of.emplace(token, shell_args->size() + 1);
-            if (added) shell_args->push_back(it->second);
-            out += ShellParamRef(param->second, quoting);
-        } else {
-            out += it->second;
-        }
+        out += it->second;
         i = close + 1;
     }
     return true;
+}
+
+// A `sh:` script with its placeholders resolved: the text to run and the
+// values it reads (value n is "$n" to sh).
+struct ScriptSubstitution {
+    std::string script;
+    std::vector<std::string> values;
+    bool omitted = false;  // names an unfilled optional: a script cannot drop a piece
+    std::string error;     // a placeholder no reference can serve
+};
+
+// Separates words and operators: what may precede `#` for it to start a
+// comment, and what ends a heredoc delimiter word.
+bool IsShellBreak(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' ||
+           c == ')' || c == '<' || c == '>';
+}
+
+// Resolves a `sh:` script's placeholders. /bin/sh parses the script, so a
+// value written into it could supply shell syntax wherever the author placed
+// the placeholder -- true of a source's own STDOUT as much as a user-typed
+// argument, which is why the caller also restricts which values a script may
+// see (only user-supplied arguments, never another source's output -- see
+// the `use_shell` branch in Execute()). So no value enters the script: a
+// placeholder becomes a reference to a shell variable (ShellVarRef) the
+// script's first line fills from the positional parameters sh is handed,
+// and an expanded variable is never re-parsed. Quoting the value into the
+// text was escaping for contexts the scan could not see: in a heredoc body
+// or after `#` sh parses no quotes, and a newline in the value ran as script.
+//
+// The scan follows what decides a reference's form: '...', "..." and
+// backslash escapes; comments (left alone -- nothing there runs); heredocs
+// (`<<WORD`/`<<-WORD`: an unquoted body expands a bare ${v}, a quoted one
+// expands nothing, so a placeholder there is an error). Unknown {tokens}
+// pass through verbatim, as in an argv entry. For a `sh:` script that ALSO
+// covers a {sourcename}/{output:...} reference: those keys are deliberately
+// absent from the restricted map Execute() passes in.
+ScriptSubstitution SubstituteScript(const std::string& script,
+                                    const std::map<std::string, std::string>& values,
+                                    const std::set<std::string>& omittable) {
+    ScriptSubstitution result;
+    std::string& out = result.script;
+    std::map<std::string, std::size_t> number_of;  // token -> its value number
+    // The value number of a known placeholder at `at`, and where it ends.
+    const auto placeholder = [&](std::size_t at, std::size_t& close) -> std::optional<std::size_t> {
+        if (script[at] != '{') return std::nullopt;
+        close = script.find('}', at);
+        if (close == std::string::npos) return std::nullopt;
+        const auto it = values.find(script.substr(at + 1, close - at - 1));
+        if (it == values.end()) return std::nullopt;
+        if (omittable.count(it->first) != 0 && it->second.empty()) result.omitted = true;
+        const auto [number, added] = number_of.emplace(it->first, result.values.size() + 1);
+        if (added) result.values.push_back(it->second);
+        return number->second;
+    };
+
+    struct Heredoc {
+        std::string delimiter;
+        bool quoted = false;
+        bool strip_tabs = false;
+    };
+    std::vector<Heredoc> pending;
+    ShellQuoting quoting = ShellQuoting::kNone;
+    std::size_t i = 0;
+    while (i < script.size() && !result.omitted && result.error.empty()) {
+        const char c = script[i];
+        std::size_t close = 0;
+        if (quoting == ShellQuoting::kNone) {
+            if (c == '#' && (i == 0 || IsShellBreak(script[i - 1]))) {
+                const std::size_t end = std::min(script.find('\n', i), script.size());
+                out.append(script, i, end - i);
+                i = end;
+                continue;
+            }
+            if (script.compare(i, 2, "<<") == 0 && script.compare(i, 3, "<<<") != 0) {
+                Heredoc doc;
+                out += "<<";
+                i += 2;
+                if (i < script.size() && script[i] == '-') {
+                    doc.strip_tabs = true;
+                    out += script[i++];
+                }
+                while (i < script.size() && (script[i] == ' ' || script[i] == '\t')) {
+                    out += script[i++];
+                }
+                while (i < script.size() && !IsShellBreak(script[i])) {
+                    const char w = script[i];
+                    if (w == '\'' || w == '"') {
+                        // A quoted part: its text joins the delimiter, and
+                        // the body is not expanded.
+                        doc.quoted = true;
+                        const std::size_t end = std::min(script.find(w, i + 1), script.size());
+                        doc.delimiter.append(script, i + 1, end - i - 1);
+                        const std::size_t stop = std::min(end + 1, script.size());
+                        out.append(script, i, stop - i);
+                        i = stop;
+                        continue;
+                    }
+                    if (w == '\\') {
+                        doc.quoted = true;
+                        out += script[i++];
+                        if (i < script.size()) {
+                            doc.delimiter += script[i];
+                            out += script[i++];
+                        }
+                        continue;
+                    }
+                    doc.delimiter += w;
+                    out += script[i++];
+                }
+                pending.push_back(std::move(doc));
+                continue;
+            }
+            if (c == '\n' && !pending.empty()) {
+                out += script[i++];
+                // The bodies follow, one after another, each up to a line
+                // that is exactly its delimiter.
+                for (const Heredoc& doc : pending) {
+                    bool ended = false;
+                    while (i < script.size() && !ended) {
+                        const std::size_t nl = script.find('\n', i);
+                        const std::size_t end = nl == std::string::npos ? script.size() : nl;
+                        std::string_view line(script.data() + i, end - i);
+                        std::string_view bare = line;
+                        if (doc.strip_tabs) {
+                            while (!bare.empty() && bare.front() == '\t') bare.remove_prefix(1);
+                        }
+                        ended = bare == doc.delimiter;
+                        for (std::size_t at = i; at < end;) {
+                            const auto n = ended ? std::nullopt : placeholder(at, close);
+                            if (n && close < end) {
+                                if (doc.quoted) {
+                                    result.error = "a placeholder in a quoted heredoc body "
+                                                   "('<<\'" + doc.delimiter +
+                                                   "\'') is never expanded; leave the delimiter "
+                                                   "unquoted";
+                                    return result;
+                                }
+                                out += ShellVarRef(*n, ShellQuoting::kDouble);
+                                at = close + 1;
+                                continue;
+                            }
+                            out += script[at++];
+                        }
+                        if (nl != std::string::npos) out += '\n';
+                        i = nl == std::string::npos ? script.size() : nl + 1;
+                    }
+                }
+                pending.clear();
+                continue;
+            }
+        }
+        if (c == '\\' && quoting != ShellQuoting::kSingle && i + 1 < script.size()) {
+            out += script[i++];
+            out += script[i++];
+            continue;
+        }
+        if (c == '\'' && quoting != ShellQuoting::kDouble) {
+            quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone : ShellQuoting::kSingle;
+        } else if (c == '"' && quoting != ShellQuoting::kSingle) {
+            quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone : ShellQuoting::kDouble;
+        } else if (const auto n = placeholder(i, close)) {
+            out += ShellVarRef(*n, quoting);
+            i = close + 1;
+            continue;
+        }
+        out += script[i++];
+    }
+    if (!result.values.empty()) {
+        std::string header;
+        for (std::size_t n = 1; n <= result.values.size(); ++n) {
+            header += (n == 1 ? "" : " ") + ShellVar(n) + "=\"${" + std::to_string(n) + "}\"";
+        }
+        out = header + "\n" + out;
+    }
+    return result;
 }
 
 std::string JsonValueToText(const nlohmann::json& value) {
@@ -588,24 +722,26 @@ public:
                 }
                 std::vector<std::string> argv;
                 if (source.use_shell) {
-                    std::string script;
-                    std::vector<std::string> params;
+                    // arg_values (not values): see the comment above the source
+                    // loop -- only user-supplied arguments may reach a `sh:`
+                    // script, and even those only as the arguments sh is
+                    // handed, never as script text.
+                    ScriptSubstitution substituted =
+                        SubstituteScript(source.script, arg_values, unfilled);
                     // A shell string cannot omit pieces; an unfilled optional in
-                    // a script is an error rather than a silent gap. arg_values
-                    // (not values): see the comment above the source loop --
-                    // only user-supplied arguments may reach a `sh:` script, and
-                    // even those only as positional parameters, never as
-                    // script text.
-                    const bool substituted =
-                        SubstituteEntry(source.script, arg_values, unfilled, script, &params);
-                    if (!substituted) {
+                    // a script is an error rather than a silent gap.
+                    if (substituted.omitted) {
                         return CommandResult::Error(
                             "source '" + source.name +
                             "': an optional argument it references was not provided");
                     }
-                    // `sh -c script name args...`: name is $0, the values $1...
-                    argv = {"/bin/sh", "-c", std::move(script), "sh"};
-                    for (auto& param : params) argv.push_back(std::move(param));
+                    if (!substituted.error.empty()) {
+                        return CommandResult::Error("source '" + source.name + "': " +
+                                                    substituted.error);
+                    }
+                    // `sh -c script name values...`: name is $0, the values $1...
+                    argv = {"/bin/sh", "-c", std::move(substituted.script), "sh"};
+                    for (auto& value : substituted.values) argv.push_back(std::move(value));
                 } else {
                     for (const auto& entry : source.argv) {
                         std::string piece;

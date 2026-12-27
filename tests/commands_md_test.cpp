@@ -893,10 +893,64 @@ TEST_CASE("commands-md: a sh: value cannot run as script from a heredoc body or 
     CHECK_FALSE(std::filesystem::exists(marker));
     REQUIRE(result.status == commands::CommandResult::Status::kOk);
     REQUIRE(fixture.submitted_turns().size() == 1);
-    // The heredoc printed the value as text; the comment stayed a comment.
-    CHECK(fixture.submitted_turns().front().find("touch " + marker.string()) !=
-          std::string::npos);
+    // The heredoc printed the value exactly, as text; the comment stayed a
+    // comment.
+    CHECK(fixture.submitted_turns().front().find("doc=" + value) != std::string::npos);
     CHECK(fixture.submitted_turns().front().find("note=ok") != std::string::npos);
+}
+
+TEST_CASE("commands-md: sh: placeholders read values that shift cannot move",
+          "[commands_md]") {
+    // A placeholder names its argument, not a position at run time: a script
+    // that shifts its own parameters still reads {1} and {2}, each as often
+    // as it is written, in whatever order, and in a heredoc body bare.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(
+        files.path(), "order.md",
+        "---\nsources:\n"
+        "  x: {sh: \"shift; set -- z; printf '%s|%s|%s' {2} \\\"{1}\\\" '{2}'\"}\n"
+        "  doc: {sh: \"cat <<-EOF\\n\\t<{1}>\\n\\tEOF\\n\"}\n"
+        "---\nx={x} doc={doc}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    const std::string first = "a'b \"c\" $HOME";
+    const auto result = DispatchOne(registry, fixture, "order", {first, "two"});
+    CAPTURE(result.message);
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    CHECK(fixture.submitted_turns().front().find("x=two|" + first + "|two") != std::string::npos);
+    CHECK(fixture.submitted_turns().front().find("doc=<" + first + ">") != std::string::npos);
+}
+
+TEST_CASE("commands-md: a sh: placeholder a script cannot serve is an error, nothing runs",
+          "[commands_md]") {
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    const auto marker = files.path() / "RAN";
+    (void)WriteAndLoad(
+        files.path(), "quoted.md",
+        "---\nsources:\n  x: {sh: \"touch " + marker.string() +
+            "; cat <<'EOF'\\n{1}\\nEOF\\n\"}\n---\n{x}\n");
+    auto optional = WriteAndLoad(
+        files.path(), "opt.md",
+        "---\noptional: [extra]\nsources:\n  x: {sh: \"touch " + marker.string() +
+            "; echo {extra}\"}\n---\n{x}\n");
+    // The second load sees both files.
+    for (auto& command : optional) registry.Register(std::move(command));
+
+    // A quoted heredoc body expands nothing: the value would be lost.
+    const auto quoted = DispatchOne(registry, fixture, "quoted", {"v"});
+    CHECK(quoted.status == commands::CommandResult::Status::kError);
+    CHECK(quoted.message.find("quoted heredoc") != std::string::npos);
+    // A script cannot omit a piece the way an argv list can.
+    const auto unfilled = DispatchOne(registry, fixture, "opt", {});
+    CHECK(unfilled.status == commands::CommandResult::Status::kError);
+    CHECK(unfilled.message.find("optional argument") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(marker));
+    CHECK(fixture.submitted_turns().empty());
 }
 
 TEST_CASE("ParseCommandFile: reserved names and duplicates are load errors",

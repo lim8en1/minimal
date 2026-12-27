@@ -108,12 +108,16 @@ Review the uncommitted work with a focus on {focus}:
 - **`run:` is an argv list** — each entry reaches `execve()` directly, no
   shell ever parses it. Substituted values cannot be reinterpreted
   regardless of their content.
-- **`sh:` is a shell string** — run as `/bin/sh -c`. Values never become
-  script text: each placeholder turns into a positional parameter
-  (`"${1}"` bare, `${1}` inside `"..."`, closed and reopened inside
-  `'...'`, so `"{1}"` gets exactly the value) and the value is passed to
-  the shell as that argument, which it never parses — not even in a
-  heredoc body or a comment. It may reference **only user-supplied arguments** — never
+- **`sh:` is a shell string** — run as `/bin/sh -c script sh value...`.
+  Values never become script text: the script gets a first line copying
+  each value from its positional parameter into a shell variable, and each
+  placeholder becomes a reference to that variable, written for where it
+  sits (quoted when bare, plain inside `"..."` and in a `<<EOF` heredoc
+  body, closed and reopened inside `'...'`), so `"{1}"` gets exactly the
+  value and a `shift` or `set --` in the script does not change it. The
+  shell never parses a value. A placeholder in a quoted heredoc body
+  (`<<'EOF'`), which expands nothing, is an error; one in a comment is
+  left alone. It may reference **only user-supplied arguments** — never
   another source's output. Generator output (network
   data, git log text) must not be spliced into a shell string.
 - A source declaring **both** `run:` and `sh:` fails to load.
