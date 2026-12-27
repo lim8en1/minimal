@@ -1,6 +1,9 @@
 #include "file_editor.hpp"
 
-#include <fstream>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
 #include <optional>
 #include <sstream>
 #include <vector>
@@ -38,20 +41,35 @@ LoadedFile LoadWholeFile(const std::filesystem::path& path, std::int64_t max_byt
         return loaded;
     }
 
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    // POSIX read, not an ifstream: libc++'s filebuf reports a read error
+    // (EIO) as end of file -- eofbit, never badbit -- so the stream could not
+    // tell a failed read from a finished one, and the prefix read so far
+    // loaded as the whole file, for an edit to write back.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
         loaded.error = "cannot open: " + path.string();
         return loaded;
     }
+    struct Closer {
+        int fd;
+        ~Closer() { ::close(fd); }
+    } closer{fd};
     // The size check above is a stat taken BEFORE the open; a file still
     // being appended to (a live log) can be past the cap by the time it is
     // read. The read itself is bounded, and crossing the cap rejects the
     // whole file exactly like the stat path -- never a truncated prefix, which
     // would edit (and write back) only part of the file.
     char chunk[common::kReadChunkBytes];
-    while (in) {
-        in.read(chunk, sizeof(chunk));
-        loaded.content.append(chunk, static_cast<std::size_t>(in.gcount()));
+    for (;;) {
+        const ssize_t got = ::read(fd, chunk, sizeof(chunk));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            loaded.content.clear();
+            loaded.error = "cannot read: " + path.string();
+            return loaded;
+        }
+        if (got == 0) break;
+        loaded.content.append(chunk, static_cast<std::size_t>(got));
         if (static_cast<std::int64_t>(loaded.content.size()) > max_bytes) {
             loaded.content.clear();
             loaded.error = "file grew past the " + std::to_string(max_bytes) +
@@ -59,13 +77,6 @@ LoadedFile LoadWholeFile(const std::filesystem::path& path, std::int64_t max_byt
                            "files this large";
             return loaded;
         }
-    }
-    // The loop also ends on a read ERROR (EIO): badbit, not EOF. What was
-    // read is then a prefix, and an edit would write it back as the file.
-    if (in.bad() || !in.eof()) {
-        loaded.content.clear();
-        loaded.error = "cannot read: " + path.string();
-        return loaded;
     }
     loaded.ok = true;
     return loaded;
