@@ -14,8 +14,8 @@ every segment (`plugins::TabStatus`):
 | `{model}`, `{agent}` | what the session runs with; a staged choice as `→ value` | |
 | `{tokens}` | context use, `62k/200k · 31%`, tinted as the window fills | |
 | `{paused}` | `paused`, when the agent is suspended | |
-| `{retention}` | how long the session is kept, when not forever: `runs · 7d`, `scratch · at end`, `nightly · ?` (a class the server no longer defines; kept). Nothing for `keep` | |
-| `{session}` | the session's name; the one value the bar may cut short | |
+| `{retention}` | the session's retention class and how long after its last activity it is kept, when not forever: `runs · 7d`, `scratch · at end`. `nightly · ?`, tinted for attention: a class the server no longer defines, so the session is never purged. Nothing for `keep` | second |
+| `{session}` | the session's name; the one value the bar may cut short | third |
 | `{version}` | the build | first |
 
 Each segment places itself (left: `version` 2, `session` 4, `activity` 10,
