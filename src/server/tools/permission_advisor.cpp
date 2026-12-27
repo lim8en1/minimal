@@ -60,6 +60,16 @@ AdvisedPermissionChecker::AdvisedPermissionChecker(std::shared_ptr<PermissionAdv
     }
 }
 
+PermissionResponse AdvisedPermissionChecker::FallThrough(const PermissionRequest& request) {
+    // A cancelled turn is not handed to the human. Session::Cancel sets this
+    // flag before it retires the turn's pending requests, so a prompt raised
+    // now would register past that retirement and park the worker on a turn
+    // that is over. The advisor abstaining (or being abandoned) because of
+    // the cancel is the common way here.
+    if (cancel_source_->is_cancelled()) return PermissionResponse{PermissionDecision::Deny, {}};
+    return inner_->check(request);
+}
+
 PermissionResponse AdvisedPermissionChecker::check(const PermissionRequest& request) {
     if (timeout_ > std::chrono::milliseconds::zero()) return CheckWithTimeout(request);
     return CheckDirect(request);
@@ -85,7 +95,7 @@ PermissionResponse AdvisedPermissionChecker::CheckDirect(const PermissionRequest
             "wire prompt",
             request.tool_name);
     }
-    return inner_->check(request);
+    return FallThrough(request);
 }
 
 PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRequest& request) {
@@ -97,7 +107,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
         common::DefaultLogger().warn(
             "permission advisor has {} abandoned threads in flight; skipping it for tool '{}'",
             abandoned_count_->load(std::memory_order_relaxed), request.tool_name);
-        return inner_->check(request);
+        return FallThrough(request);
     }
     // Advise runs on its own thread so a plugin that ignores the cancellation
     // contract cannot wedge the session worker -- and through it Terminate(),
@@ -153,9 +163,9 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
             worker.detach();
             common::DefaultLogger().warn(
                 "permission advisor still running at cancellation for tool '{}'; abandoning it "
-                "and falling through to the wire prompt",
+                "and denying the cancelled turn's call",
                 request.tool_name);
-            return inner_->check(request);
+            return FallThrough(request);
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             worker.detach();
@@ -164,7 +174,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
                 "wire prompt",
                 std::chrono::duration_cast<std::chrono::milliseconds>(timeout_).count(),
                 request.tool_name);
-            return inner_->check(request);
+            return FallThrough(request);
         }
     }
     worker.join();
@@ -187,7 +197,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
             "wire prompt",
             request.tool_name);
     }
-    return inner_->check(request);
+    return FallThrough(request);
 }
 
 void PermissionAdvisorRegistry::Register(std::shared_ptr<PermissionAdvisor> advisor) {

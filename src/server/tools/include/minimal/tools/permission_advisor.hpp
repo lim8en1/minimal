@@ -58,6 +58,11 @@ struct AdvisorCancelSource {
 // everything below it (mode lattice, precedence chains, ceilings, run modes,
 // grant filtering) is enforced by ToolExecutor before the checker is ever
 // consulted. See docs/EXTENSIBILITY.md §3.
+//
+// Thread safety: one registered advisor is shared by every session and the
+// subagents they spawn, so Advise is called concurrently from many session
+// workers, and from advise threads a timeout or cancel abandoned (detached,
+// still running). An implementation guards whatever state it keeps.
 class PermissionAdvisor {
 public:
     virtual ~PermissionAdvisor() = default;
@@ -98,7 +103,7 @@ public:
     // reaper and process shutdown. An abandoned advisor thread is detached and
     // self-contained (owned copies, no `this`); its discarded answer is
     // harmless. Cancellation abandons the wait immediately, before the budget
-    // is spent.
+    // is spent, and denies: a cancelled turn's call never reaches the human.
     PermissionResponse check(const PermissionRequest& request) override;
 
     // Diagnostic/test seam: advisor threads launched and not yet exited. The
@@ -110,6 +115,9 @@ public:
     }
 
 private:
+    // inner_->check, unless the turn is cancelled: then a denial.
+    PermissionResponse FallThrough(const PermissionRequest& request);
+
     PermissionResponse CheckDirect(const PermissionRequest& request);
     PermissionResponse CheckWithTimeout(const PermissionRequest& request);
 
