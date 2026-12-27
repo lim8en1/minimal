@@ -547,6 +547,14 @@ public:
             case Interpreter::InterruptOutcome::kIdleInterrupt:
                 return ToolResult{false, "nothing was running; the interpreter is idle and "
                                          "unaffected"};
+            case Interpreter::InterruptOutcome::kDied:
+                return ToolResult{
+                    true, ctx.ResolveToolReferences(
+                              "the interpreter died after the interrupt; all state is lost. The "
+                              "next {tool:python_exec} starts a fresh interpreter.")};
+            case Interpreter::InterruptOutcome::kCancelled:
+                return ToolResult{true, "SIGINT sent, but the wait for its effect was cancelled; "
+                                        "whether it landed is unknown"};
             case Interpreter::InterruptOutcome::kNoReaction:
             default:
                 return ToolResult{

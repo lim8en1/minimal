@@ -2376,3 +2376,23 @@ TEST_CASE("python_input and python_interrupt disclose what they do",
     const auto soft = interrupt->Disclose(nlohmann::json::object(), builder.ctx);
     CHECK(soft.summary.find("SIGINT") != std::string::npos);
 }
+
+TEST_CASE("an interrupt that kills the interpreter is reported as a death",
+          "[tools_python][tool][interrupt]") {
+    // Regression: MarkDead bumps the progress counter WaitForInterrupt
+    // watches, and it was checked before death, so the tool told the model
+    // the interpreter and its state survived.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    const auto started = f.Exec(nlohmann::json{
+        {"code",
+         "import os, signal, time\nsignal.signal(signal.SIGINT, lambda *a: os._exit(3))\n"
+         "while True: time.sleep(0.05)"}});
+    REQUIRE_FALSE(started.result.is_error);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // let the loop start
+
+    const auto run = f.Interrupt(nlohmann::json{{"kill", false}});
+    CHECK(run.result.is_error);
+    CHECK(run.result.content_text.find("died") != std::string::npos);
+    CHECK(run.result.content_text.find("survive") == std::string::npos);
+}
