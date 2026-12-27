@@ -64,23 +64,35 @@ preset frontmatter, and (as warnings) the client files. Keys starting with
 
 ## settings.json
 
-Full example (`bundled/settings.json`):
+The seeded file (`bundled/settings.json`); every other key is at its default:
 
 ```json
 {
   "default_agent_preset": "helper",
   "max_concurrent_subagents": 4,
+
   "background_wake": true,
+  "pause_auto_resume_on_submit": true,
+
   "memory": {
     "auto_compact": true,
     "context_compaction_trigger": { "percent": 80 },
+    "compaction_replace_percent": 80,
+    "compaction_strategy": "structured",
     "scrollback_page_size": 100
   },
+
   "tools": {},
-  "tools_view": { "stdout_buffer_lines": 100 },
-  "project_local": { "mode": "trusted" },
-  "context_contributors": { "disabled": [], "max_bytes_per_section": 16384 },
-  "logging": { "level": "info", "max_size_mb": 10, "max_files": 5 }
+
+  "tools_view": {
+    "stdout_buffer_lines": 100
+  },
+
+  "logging": {
+    "level": "info",
+    "max_size_mb": 10,
+    "max_files": 5
+  }
 }
 ```
 
