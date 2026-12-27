@@ -114,17 +114,20 @@ WorkingHistory::TruncateResult WorkingHistory::TruncateAfter(std::int64_t target
     // after one to the transcript's start left the working set empty, and the
     // durable marks are still the Session's to make.
     if (messages_.empty()) return TruncateResult::kNothingToTruncate;
-    if (!first_persisted_seq_.has_value() && !head_is_summary_) {
-        return TruncateResult::kUnmapped;
-    }
+    // A summary head alone maps nothing: seq arithmetic needs the persisted
+    // portion's start, and base 0 would erase from a made-up index.
+    if (!first_persisted_seq_.has_value()) return TruncateResult::kUnmapped;
     // Index of the first message that must go. The contiguous-suffix invariant
     // makes this arithmetic exact: the persisted portion starts at
     // first_persisted_seq_, and the synthetic summary (when present) sits one
     // slot above the arithmetic.
-    const std::int64_t base = first_persisted_seq_.value_or(0);
+    const std::int64_t base = *first_persisted_seq_;
     const std::int64_t signed_idx = target_seq - base + (head_is_summary_ ? 1 : 0);
     // A rewind to the transcript's very start leaves the working set empty.
     const std::size_t idx = static_cast<std::size_t>(std::max<std::int64_t>(signed_idx, 0));
+    // A target past the working set's end removes nothing (callers validate
+    // against the store, but an erase from past end() is UB, not a no-op).
+    if (idx > messages_.size()) return TruncateResult::kNothingToTruncate;
     messages_.erase(messages_.begin() + static_cast<long>(idx), messages_.end());
     Recount();
     if (messages_.empty()) {

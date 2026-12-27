@@ -214,14 +214,21 @@ struct LoopConfig {
     // that never built one): steps 2 is skipped, 3/4 still apply.
     Compactor EffectiveCompactor(const AgentPreset& preset,
                                  const CompactionStrategyRegistry* strategies) const {
+        const CompactionStrategy& strategy = EffectiveStrategy(preset, strategies);
+        return strategy.summarize ? strategy.summarize : Compactor(compact_messages);
+    }
+
+    // The strategy steps 2-3 above pick, WHOLE: the cut and the summary come
+    // from the same one, so a preset's strategy cuts where it summarizes. A
+    // registered strategy always has both halves (Register refuses less);
+    // the settings-level one may have neither (a hand-built LoopConfig),
+    // which means the built-in cut and compactor.
+    const CompactionStrategy& EffectiveStrategy(const AgentPreset& preset,
+                                                const CompactionStrategyRegistry* strategies) const {
         if (!preset.compaction_strategy.empty() && strategies != nullptr) {
-            const std::string_view name = preset.compaction_strategy;
-            if (const auto* found = strategies->Find(name)) {
-                if (found->summarize) return found->summarize;
-            }
+            if (const auto* found = strategies->Find(preset.compaction_strategy)) return *found;
         }
-        return compaction_strategy.summarize ? compaction_strategy.summarize
-                                             : Compactor(compact_messages);
+        return compaction_strategy;
     }
 };
 

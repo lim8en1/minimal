@@ -21,6 +21,7 @@
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
+#include "minimal/agent/working_history.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
@@ -188,6 +189,8 @@ struct Harness {
     // The run identity round gates see (SessionContext); set before Build().
     std::string root_session_id;
     nlohmann::json run_options = nlohmann::json::object();
+    // What a preset's compaction_strategy: resolves against; null skips it.
+    const agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
     // The pause probe the loop polls at its top; tests raise it to model
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
@@ -272,7 +275,8 @@ struct Harness {
                 seen_events.push_back(e);
                 return !cancel_flag.load();
             },
-            std::move(compactor), std::move(seed), std::move(project_context));
+            std::move(compactor), std::move(seed), std::move(project_context),
+            compaction_strategies);
     }
 };
 
@@ -438,6 +442,23 @@ TEST_CASE("HistoryUnanswered tracks who owes a reply", "[agent_loop]") {
         CHECK_THROWS(h.loop->RunTurn());
         CHECK(h.loop->HistoryUnanswered() == UnansweredTail::kUserText);
     }
+}
+
+TEST_CASE("a store failure flushing injections after the turn keeps the finished turn",
+          "[agent_loop]") {
+    // The trailing flush ran unguarded: a throw there replaced a completed
+    // turn with a failed one and dropped its answer.
+    Harness h;
+    h.provider.PushResponseDuring(TextResponse("answered"), [&h] {
+        h.loop->PushInjectedMessage(UserText("arrived mid-turn"));
+    });
+    h.Build();
+    h.store.fail_append_at = 2;  // seed (0), answer (1), then the injection
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    REQUIRE(h.store.messages.size() == 2);
+    CHECK(llm::TextOf(h.store.messages[1]) == "answered");
 }
 
 TEST_CASE("the loop's own reminders are not an unanswered tail", "[agent_loop]") {
@@ -1715,6 +1736,24 @@ TEST_CASE("the running history estimate matches a full walk through every rewrit
     h.loop->TruncateAfter(5);  // rewind: drops "again" (seq 5)
     CHECK(h.loop->history().size() == before_rewind - 1);
     check_running();
+}
+
+TEST_CASE("TruncateAfter never erases from an unmapped or out-of-range index",
+          "[agent_loop][rewind]") {
+    // A summary head with no persisted portion passed the guard as base 0,
+    // and the erase index was never clamped: erasing from past end() is UB.
+    using Result = agent::WorkingHistory::TruncateResult;
+    InMemoryHistoryStore store;
+    agent::WorkingHistory summary_only(store, {UserText("[summary]"), UserText("a")},
+                                       std::nullopt, /*head_is_summary=*/true);
+    CHECK(summary_only.TruncateAfter(10) == Result::kUnmapped);
+    CHECK(summary_only.messages().size() == 2);
+
+    agent::WorkingHistory mapped(store, {UserText("a"), UserText("b")}, 5, false);
+    CHECK(mapped.TruncateAfter(100) == Result::kNothingToTruncate);
+    CHECK(mapped.messages().size() == 2);
+    CHECK(mapped.TruncateAfter(6) == Result::kTruncated);  // drops b (seq 6)
+    CHECK(mapped.messages().size() == 1);
 }
 
 TEST_CASE("project context rides the session, not the preset", "[agent_loop][invariant]") {
@@ -4231,6 +4270,82 @@ TEST_CASE("a cut_selector declining to cut (candidate 0) is 'nothing to compact'
     REQUIRE(surviving.content.size() == 1);
     const auto& text = std::get<llm::TextBlock>(surviving.content[0]);
     CHECK(text.text == std::string(5000, 'x'));
+}
+
+TEST_CASE("a preset's compaction strategy cuts where it summarizes",
+          "[agent_loop][compaction]") {
+    // THE BUG: the summarizer came from the preset's compaction_strategy,
+    // but the cut always from the settings-level strategy -- a preset-only
+    // plugin strategy never had its cut used.
+    agent::CompactionStrategyRegistry strategies;
+    std::size_t preset_cut_calls = 0;
+    agent::CompactionStrategy preset_strategy;
+    preset_strategy.cut_selector = [&preset_cut_calls](const std::vector<llm::Message>&,
+                                                       std::int64_t) {
+        ++preset_cut_calls;
+        return std::size_t{2};
+    };
+    bool preset_summarized = false;
+    preset_strategy.summarize = [&preset_summarized](std::span<const llm::Message>,
+                                                     llm::LlmProvider&,
+                                                     const agent::CompactionRequest&)
+        -> std::optional<agent::CompactionResult> {
+        preset_summarized = true;
+        return agent::CompactionResult{UserText("[preset summary]"), 0};
+    };
+    REQUIRE(strategies.Register("preset-only", preset_strategy));
+
+    Harness h;
+    h.compaction_strategies = &strategies;
+    agent::LoopConfig config;
+    std::size_t settings_cut_calls = 0;
+    config.compaction_strategy.cut_selector = [&settings_cut_calls](
+                                                  const std::vector<llm::Message>&, std::int64_t) {
+        ++settings_cut_calls;
+        return std::size_t{1};
+    };
+    agent::AgentPreset preset;
+    preset.compaction_strategy = "preset-only";
+    h.Build(preset, config, {},
+            agent::ResumeSeed{.history = {UserText("a"), UserText("b"), UserText("c"),
+                                          UserText("d")}});
+
+    REQUIRE(h.loop->CompactNow().has_value());
+    CHECK(preset_cut_calls == 1);
+    CHECK(settings_cut_calls == 0);
+    CHECK(preset_summarized);
+}
+
+TEST_CASE("a throwing cut selector still emits post_compact", "[agent_loop][compaction][hooks]") {
+    // ChooseCut promises every nullopt exit emitted post_compact; the throw
+    // path returned without it, so a hook consumer missed the failure.
+    testing::TempDir arena;
+    const auto log = arena.path() / "post_compact.json";
+    minimal::config::HookActionConfig action;
+    action.on = minimal::hooks::kPostCompact;
+    action.command = "cat > '" + log.string() + "'";
+    minimal::config::HooksConfig hooks_config;
+    hooks_config.hooks.push_back(action);
+    hooks::HookDispatcher dispatcher{common::DefaultLogger()};
+    (void)dispatcher.Configure(hooks_config);
+
+    Harness h;
+    agent::LoopConfig config;
+    config.hooks = &dispatcher;
+    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
+                                                 std::int64_t) -> std::size_t {
+        throw std::runtime_error("selector bug");
+    };
+    h.Build({}, config, {},
+            agent::ResumeSeed{.history = {UserText("a"), UserText("b"), UserText("c")}});
+
+    CHECK_FALSE(h.loop->CompactNow().has_value());
+    dispatcher.WaitForIdleForTesting();
+    std::ifstream in(log);
+    REQUIRE(in.good());
+    const auto payload = nlohmann::json::parse(in);
+    CHECK(payload.at("trigger") == "manual");
+    CHECK(payload.at("error") == "compaction cut selector threw");
 }
 
 TEST_CASE("no safe compaction boundary elides the largest tool result instead of accepting "
