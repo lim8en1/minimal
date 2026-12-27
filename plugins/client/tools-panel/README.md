@@ -15,5 +15,5 @@ transcript is the record.
 
 `client-plugins.d/tools-panel.json`:
 
-- `output_lines` (integer, at least 1, default 100): trailing output lines
+- `output_lines` (integer, 1 to 10000, default 100): trailing output lines
   shown per tool.

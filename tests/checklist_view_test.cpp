@@ -464,7 +464,7 @@ TEST_CASE("the panel renders the focused surface, and Tab flips to the summary",
 
     auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
     auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
-    ChecklistPanelView view(feed, &focus);
+    ChecklistPanelView view(feed, &focus, nullptr);
     view.OnTheme(theme);
     ftxui::Component component = view.component();
 
@@ -502,7 +502,7 @@ TEST_CASE("the panel degrades: unfetched, stale, empty and sessionless states",
 
     auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
     auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
-    ChecklistPanelView view(feed, &focus);
+    ChecklistPanelView view(feed, &focus, nullptr);
     view.OnTheme(theme);
     ftxui::Component component = view.component();
 
@@ -538,9 +538,42 @@ TEST_CASE("the panel says the server is not answering once fetching has gone on 
     api.SetFail(true);
     auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
     auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
-    ChecklistPanelView view(feed, &focus, std::chrono::milliseconds{0});
+    ChecklistPanelView view(feed, &focus, nullptr, std::chrono::milliseconds{0});
     view.OnTheme(theme);
     const std::string text = ToText(view.component()->Render());
     CHECK(text.find("fetching") == std::string::npos);
     CHECK(text.find("checklist") != std::string::npos);   // the cells skip paragraph gaps
+}
+
+TEST_CASE("while it says fetching, the panel asks for the frame that will say it is not",
+          "[checklist_view][panel]") {
+    // Nothing else changes when the bound passes: on an idle screen the
+    // panel read "fetching…" until an unrelated redraw.
+    class RedrawUi final : public plugins::HostUi {
+    public:
+        void RequestRedraw() override {}
+        void RequestRedrawAfter(std::chrono::milliseconds delay) override { asked.push_back(delay); }
+        void ShowView(const std::string&) override {}
+        void CloseView(const std::string&) override {}
+        void SetPanelVisible(const std::string&, bool) override {}
+        void FocusPanel(const std::string&) override {}
+        std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+        std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+            return {};
+        }
+        std::vector<std::string> ThemeNames() const override { return {}; }
+        std::vector<std::chrono::milliseconds> asked;
+    } ui;
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {});
+    api.SetFail(true);
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, &ui, std::chrono::hours(1));
+    view.OnTheme(theme);
+    CHECK(ToText(view.component()->Render()).find("fetching") != std::string::npos);
+    REQUIRE_FALSE(ui.asked.empty());
+    CHECK(ui.asked.back() > std::chrono::minutes(59));
+    CHECK(ui.asked.back() <= std::chrono::hours(1));
 }

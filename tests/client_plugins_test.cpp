@@ -902,6 +902,25 @@ TEST_CASE("the md4c engine carries the streaming contract", "[client_plugins]") 
     CHECK(finalized.find("part two") != std::string::npos);
 }
 
+TEST_CASE("the md4c engine mutes a whole image annotation, not its last word",
+          "[client_plugins]") {
+    // Text is pushed one run per word, and the annotation's mute reached
+    // only the last run: "[image: " kept the body colour.
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{"muted":"#ff0000"}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(60), ftxui::Dimension::Fixed(3));
+    ftxui::Render(screen, renderer.Render("see ![alt](pic.png) here\n"));
+    std::string row;
+    for (int x = 0; x < screen.dimx(); ++x) row += screen.PixelAt(x, 0).character;
+    const auto at = row.find("[image:");
+    REQUIRE(at != std::string::npos);
+    const ftxui::Color muted = theme.ColorFor("muted");
+    for (std::size_t x = at; x < at + std::string("[image: pic.png]").size(); ++x) {
+        INFO("column " << x);
+        CHECK(screen.PixelAt(static_cast<int>(x), 0).foreground_color == muted);
+    }
+}
+
 TEST_CASE("the md4c engine renders GFM table HEADER cells", "[client_plugins]") {
     // md4c emits the distinct MD_BLOCK_TH enum for a header cell, which the
     // renderer's cell handling used to key on MD_BLOCK_TD alone -- header

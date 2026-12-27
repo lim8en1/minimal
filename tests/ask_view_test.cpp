@@ -640,3 +640,58 @@ TEST_CASE("chat view: an ask row starts expanded by its display kind, whatever t
     CHECK(frame.find("Approach: which approach?") != std::string::npos);
     CHECK(frame.find("-> one") != std::string::npos);
 }
+
+TEST_CASE("chat view: a display renderer whose collapse opinion throws costs that row's default, "
+          "not the pane",
+          "[ask_view]") {
+    // IsCollapsed called collapsed_by_default() unguarded while every render
+    // call around it is contained: one throwing kind took down the whole
+    // pane's rebuild for the tab.
+    class ThrowingOpinion final : public plugins::DisplayRenderer {
+    public:
+        std::string_view kind() const override { return "flaky"; }
+        std::optional<bool> collapsed_by_default() const override {
+            throw std::runtime_error("no opinion");
+        }
+        ftxui::Element Render(const plugins::ToolResultView&, const minimal::client::Theme&,
+                              const plugins::RowRenderContext&) const override {
+            return ftxui::text("flaky body");
+        }
+    };
+    const auto theme = TestTheme();
+    plugins::MarkdownEngineRegistry engine_registry;
+    minimal::client::markdown_md4c::RegisterEngine(engine_registry, nullptr, nullptr);
+    plugins::MessageRendererRegistry messages;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal::client::chat_renderers::RegisterMessageRenderers(messages, *engine_registry.get());
+    display_renderers.Register(std::make_unique<ThrowingOpinion>());
+
+    v1::StoredMessage call;
+    call.set_seq(1);
+    call.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    auto* use = call.mutable_message()->add_content()->mutable_tool_use();
+    use->set_id("call-1");
+    use->set_name("probe");
+    v1::StoredMessage result;
+    result.set_seq(2);
+    result.mutable_message()->set_role(v1::ROLE_USER);
+    auto* tool_result = result.mutable_message()->add_content()->mutable_tool_result();
+    tool_result->set_tool_use_id("call-1");
+    tool_result->add_content()->mutable_text()->set_text("probed");
+    tool_result->set_display_json(nlohmann::json{{"kind", "flaky"}}.dump());
+    v1::StoredMessage answer;
+    answer.set_seq(3);
+    answer.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+    answer.mutable_message()->add_content()->mutable_text()->set_text("the pane still draws");
+
+    minimal_test::ChatViewHarness view(theme, messages, tool_renderers, display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "session-flaky";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{answer, result, call});
+    std::string frame;
+    CHECK_NOTHROW(frame = RenderElement(view.Render(snap), 100, 30));
+    CHECK(frame.find("the pane still draws") != std::string::npos);
+}
