@@ -176,9 +176,12 @@ TEST_CASE("work admitted before the cap does not grow the pool past it",
     std::atomic<int> timeouts{0};
     std::atomic<int> started{0};
     std::atomic<bool> third_ran{false};
+    // A deadline long enough that all three posts are admitted before the
+    // first task times out, even on a slow runner: past the cap TryPost
+    // refuses, which is not what this case is about.
     rpc::CommandExecutor pool(
         /*threads=*/1, /*max_backlog=*/8,
-        rpc::CommandExecutor::Options{.max_per_key = 8, .deadline = 40ms, .max_abandoned = 1});
+        rpc::CommandExecutor::Options{.max_per_key = 8, .deadline = 1s, .max_abandoned = 1});
     ReleaseOnExit guard{release};
     const auto stuck = [&release, &started] {
         ++started;
@@ -194,9 +197,10 @@ TEST_CASE("work admitted before the cap does not grow the pool past it",
         while (timeouts.load() < 2) std::this_thread::sleep_for(1ms);
         return true;
     });
-    REQUIRE(both_timed_out.WaitFor(5s));
+    REQUIRE(both_timed_out.WaitFor(30s));
     // Several watchdog ticks: an over-cap replacement would have run it.
-    std::this_thread::sleep_for(200ms);
+    // (Both tasks started: a task times out only once it runs.)
+    std::this_thread::sleep_for(500ms);
     CHECK(started.load() == 2);
     CHECK_FALSE(third_ran.load());
 
@@ -206,5 +210,19 @@ TEST_CASE("work admitted before the cap does not grow the pool past it",
         while (!third_ran.load()) std::this_thread::sleep_for(1ms);
         return true;
     });
-    CHECK(drained.WaitFor(5s));
+    CHECK(drained.WaitFor(30s));
+}
+
+TEST_CASE("a pool tolerating no stuck thread still takes work while none is stuck",
+          "[command_executor]") {
+    // max_abandoned 0 refused every post: 0 stuck >= a cap of 0.
+    std::atomic<bool> ran{false};
+    rpc::CommandExecutor pool(/*threads=*/1, /*max_backlog=*/4,
+                              rpc::CommandExecutor::Options{.max_abandoned = 0});
+    REQUIRE(pool.TryPost([&ran] { ran = true; }));
+    auto done = testing::RunInBackground([&ran] {
+        while (!ran.load()) std::this_thread::sleep_for(1ms);
+        return true;
+    });
+    CHECK(done.WaitFor(30s));
 }

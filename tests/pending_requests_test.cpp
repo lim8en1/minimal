@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -389,22 +390,26 @@ TEST_CASE("a prompt is published before any replay or answer can see its slot",
     auto replay_saw = std::make_shared<std::atomic<int>>(-1);
     auto resolve_saw = std::make_shared<std::atomic<int>>(-1);
 
-    std::thread replay;
-    std::thread answer;
+    // Detached probes owning what they touch (deadline.hpp): a deadlock
+    // fails the WaitFor below instead of hanging the suite.
+    std::optional<minimal::testing::BackgroundResult<bool>> replay;
+    std::optional<minimal::testing::BackgroundResult<bool>> answer;
     auto registration = pending->Register("req-1", prompt, PendingRequests::kAnyKind, [&] {
-        replay = std::thread([pending, published, replay_saw] {
+        replay.emplace(RunInBackground([pending, published, replay_saw] {
             pending->DeliverOpenPrompts(
                 [&](minimal::v1::ServerEvent) { *replay_saw = published->load() ? 1 : 0; });
-        });
-        answer = std::thread([pending, published, resolve_saw] {
+            return true;
+        }));
+        answer.emplace(RunInBackground([pending, published, resolve_saw] {
             pending->Resolve("req-1", ConfirmationAnswer{"yes"},
                              [&] { *resolve_saw = published->load() ? 1 : 0; });
-        });
+            return true;
+        }));
         std::this_thread::sleep_for(20ms);
         *published = true;
     });
-    replay.join();
-    answer.join();
+    REQUIRE(replay->WaitFor(30s));
+    REQUIRE(answer->WaitFor(30s));
     // The replay may run after the answer took the slot (nothing to replay);
     // whatever it saw, it never saw the slot ahead of its broadcast.
     CHECK(*replay_saw != 0);
