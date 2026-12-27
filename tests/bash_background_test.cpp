@@ -341,6 +341,15 @@ TEST_CASE("a background timeout footer speaks seconds, the unit of the timeout i
     CHECK(tools_bash::FormatDuration(300) == "300 ms");
 }
 
+TEST_CASE("alt+b's footer rounds measured spans to seconds", "[tools_bash][background]") {
+    // Elapsed and remaining times are measurements, never whole seconds:
+    // through FormatDuration they read "1798765 ms left".
+    CHECK(tools_bash::FormatSpan(1798765) == "1799 s");
+    CHECK(tools_bash::FormatSpan(1200) == "1 s");
+    CHECK(tools_bash::FormatSpan(120000) == "120 s");
+    CHECK(tools_bash::FormatSpan(300) == "under 1 s");
+}
+
 TEST_CASE("a detached task whose shell exits but grandchild holds the pipe completes at idle",
           "[tools_bash][background]") {
     // The nohup/& trap inside a DETACHED task: `sleep 30 &` with no redirect
@@ -631,7 +640,10 @@ TEST_CASE("a refused alt+b keeps one spill file with the whole output",
             h, "yes first-half | head -c 5000; sleep 0.3; yes second-half | head -c 5000",
             "first-half");
         INFO(result.content_text);
-        CHECK(result.content_text.find("of 10000 bytes") != std::string::npos);
+        // The cap is the call's: each drain capped afresh showed up to twice
+        // max_output_bytes.
+        CHECK(result.content_text.find("cut to 1024 of 10000 bytes") != std::string::npos);
+        CHECK(result.content_text.find("[Output cut to") < 1024 + 2 * 64);  // + omission markers
         const auto spilled = SpillNamedIn(h, result.content_text);
         REQUIRE(std::filesystem::is_regular_file(spilled));
         const auto saved = ReadFile(spilled);
@@ -643,7 +655,7 @@ TEST_CASE("a refused alt+b keeps one spill file with the whole output",
         const auto result = RunForegroundAndPress(
             h, "echo first-half; sleep 0.3; yes second-half | head -c 5000", "first-half");
         INFO(result.content_text);
-        CHECK(result.content_text.find("of 5011 bytes") != std::string::npos);
+        CHECK(result.content_text.find("cut to 1024 of 5011 bytes") != std::string::npos);
         const auto saved = ReadFile(SpillNamedIn(h, result.content_text));
         CHECK(saved.size() == 5011);
         CHECK(saved.starts_with("first-half\nsecond-half\n"));

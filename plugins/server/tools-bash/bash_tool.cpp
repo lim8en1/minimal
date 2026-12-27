@@ -138,7 +138,9 @@ struct RunOutcome {
 // output is final. `spill_lead`: what earlier drains printed that never
 // reached the file (uncut, so it is the raw text), written ahead of this
 // drain's first spilled chunk so the file stays the whole output.
-RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& settings,
+// `output_cap`: what this drain may show -- the call's max_output_bytes less
+// what earlier drains already show, so the call's result stays within it.
+RunOutcome RunProcess(minimal::sidecar::Launched launched, std::int64_t output_cap,
                       std::int64_t timeout_ms, ToolContext& ctx, tools::ToolOutputSpill& spill,
                       std::string spill_lead, std::function<bool()> handoff = {}) {
     // `launched` arrives as the real sidecar::Launched LaunchProcess got back
@@ -148,7 +150,7 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     // where a throw in between would leak both fds and the child.
     std::vector<minimal::sidecar::PipeSink> sinks(2);
     sinks[0].mode = minimal::sidecar::PipeSink::Mode::kCapped;
-    sinks[0].cap = settings.max_output_bytes;
+    sinks[0].cap = output_cap;
     // Live channel to the operator, lossy by design; the capped record is
     // the sink's rendered text below.
     if (ctx.emit_output) sinks[0].emit = ctx.emit_output;
@@ -194,7 +196,7 @@ RunOutcome RunProcess(minimal::sidecar::Launched launched, const BashSettings& s
     outcome.wait_status = drained.wait_status;
     outcome.output = std::move(drained.sinks[0].text);
     outcome.total = drained.sinks[0].total;
-    outcome.shown = std::min(outcome.total, static_cast<std::size_t>(settings.max_output_bytes));
+    outcome.shown = std::min(outcome.total, static_cast<std::size_t>(output_cap));
     // Uncut, after an earlier drain of this call was cut: the file already
     // holds that part, and this one belongs after it.
     if (outcome.shown == outcome.total && spill.started()) spill.Append(outcome.output);
@@ -717,7 +719,8 @@ public:
         };
         tools::ToolOutputSpill spill = tools::ToolOutputSpill::For(ctx);
         auto outcome =
-            RunProcess(std::move(proc), *settings, timeout_ms, ctx, spill, std::string(), handoff);
+            RunProcess(std::move(proc), settings->max_output_bytes, timeout_ms, ctx, spill,
+                       std::string(), handoff);
         while (outcome.handed_off) {
             if (auto ack = HandOff(ctx, *settings, command, state, started, outcome, spill)) {
                 return with_standing_note(std::move(*ack));
@@ -729,7 +732,11 @@ public:
             // truncate the file the first part may already have filled).
             ctx.background_base = ctx.cancel_token ? ctx.cancel_token->BackgroundGeneration() : 0;
             const std::int64_t remaining = std::max<std::int64_t>(1, timeout_ms - ElapsedMs(started));
-            auto rest = RunProcess(std::move(outcome.proc), *settings, remaining, ctx, spill,
+            // The cap is the call's, not each drain's: what was shown so far
+            // comes off it, or every refused press added another cap's worth.
+            const std::int64_t cap_left = std::max<std::int64_t>(
+                0, settings->max_output_bytes - static_cast<std::int64_t>(outcome.shown));
+            auto rest = RunProcess(std::move(outcome.proc), cap_left, remaining, ctx, spill,
                                    spill.started() ? std::string() : outcome.output, handoff);
             rest.output = outcome.output + rest.output;
             rest.total += outcome.total;
@@ -740,13 +747,6 @@ public:
         }
         FinishSpill(outcome, spill);
         const auto duration_ms = ElapsedMs(started);
-
-        if (outcome.io_error) {
-            ctx.logger.warn("bash[{}] io error running '{}': {} ({} ms)", ctx.session_id, command,
-                            outcome.io_error_message, duration_ms);
-            return with_standing_note(
-                Error("failed reading command output: " + outcome.io_error_message));
-        }
 
         // A grandchild held the output pipe past the shell's exit and was
         // killed by the idle rule. The shell's real status stays the primary
@@ -761,10 +761,19 @@ public:
         // The captured output leads every failure result: it is usually the most
         // useful thing the model can see (the error message, the partial log).
         // With no note, the output is returned verbatim -- no separator churn.
-        // Only the cancel and timeout returns use it: they adopt no state.
+        // Only the io-error, cancel and timeout returns use it: they adopt no
+        // state.
         const auto with_output = [&](const std::string& footer) {
             return ComposeResult(outcome.output, footer, JoinNotes(grandchild_note, standing_note));
         };
+        // What was read before the error, and FinishSpill's note on where the
+        // rest is saved, lead this one too.
+        if (outcome.io_error) {
+            ctx.logger.warn("bash[{}] io error running '{}': {} ({} ms)", ctx.session_id, command,
+                            outcome.io_error_message, duration_ms);
+            return Error(
+                with_output("[failed reading command output: " + outcome.io_error_message + "]"));
+        }
         // The run's facts as fields -- a client shows the status as a badge
         // instead of parsing the footer text the model gets.
         const auto display = [&](const nlohmann::json& facts) {
@@ -978,8 +987,8 @@ private:
                         ctx.session_id, task->id, elapsed_ms, command, task->pid, remaining);
 
         const std::string footer =
-            "[moved to the background by the user after " + FormatDuration(elapsed_ms) + " as task " +
-            task->id + " (pid " + std::to_string(task->pid) + ", " + FormatDuration(remaining) +
+            "[moved to the background by the user after " + FormatSpan(elapsed_ms) + " as task " +
+            task->id + " (pid " + std::to_string(task->pid) + ", " + FormatSpan(remaining) +
             " left); the output above is what it printed so far. The rest of its output and "
             "its exit status will be reported automatically at a turn boundary once it "
             "finishes. To stop it: kill -- -" + std::to_string(task->pid) + "]";
