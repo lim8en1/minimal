@@ -161,8 +161,9 @@ What stays in code is protocol or representation, not tuning:
   interrupted TLS handshakes, transfers broken mid-way, and timeouts. HTTP
   semantics (TypeSafe's SDK policy), plus llama-server's 501 for a model that
   no retry fixes.
-- **The 25 ms cancel poll** during backoff sleeps: the longest a cancel waits
-  to be noticed, below what anyone waiting on a prompt perceives.
+- **The 100 ms cancel poll** during backoff sleeps (the harness-wide
+  `kCancelPollSlice`): the longest a cancel waits to be noticed, below what
+  anyone waiting on a prompt perceives.
 - **200 characters** of a server's error quoted in the warn line, so it stays
   one line.
 - **Range bounds**: probabilities and `jitter` in [0, 1]; milliseconds at
