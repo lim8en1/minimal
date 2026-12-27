@@ -102,6 +102,9 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
     request.set_agent_preset(options.agent_preset);
     // Sent either way -- see CreateOptions::model.
     request.set_model(options.model);
+    // Sent either way, as Stream::Open does: without it a remembered pick
+    // the server can no longer honor is refused instead of falling back.
+    request.set_remembered_selection(options.remembered_selection);
     request.set_run_mode(options.run_mode);
     for (const auto& selector : options.signals) {
         request.add_signals(selector);
