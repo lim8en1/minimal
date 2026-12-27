@@ -1575,4 +1575,8 @@ TEST_CASE("grep and glob disclose where a search root really resolves",
     f.Write("src/a.txt", "x");
     CHECK(grep->Disclose({{"pattern", "x"}, {"path", "src"}}, ctx).summary == "grep: x in src");
     CHECK(glob->Disclose({{"pattern", "*"}}, ctx).summary == "glob: * in .");
+    // A `..` names a place only relative to the project: spelled out too.
+    const auto parent = std::filesystem::weakly_canonical(f.dir.path()).parent_path().string();
+    CHECK(grep->Disclose({{"pattern", "x"}, {"path", ".."}}, ctx).summary ==
+          "grep: x in .. (resolves to " + parent + ")");
 }
