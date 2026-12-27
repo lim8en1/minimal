@@ -698,7 +698,7 @@ public:
             const auto duration_ms = ElapsedMs(started);
             ctx.logger.warn("bash[{}] spawn failed: {} ({} ms)", ctx.session_id, proc.spawn_error,
                             duration_ms);
-            return with_standing_note(Error("failed to start shell: " + proc.spawn_error));
+            return with_standing_note(Error(kShellNotStarted));
         }
         // Degraded backstops (host caps RLIMIT_* below the request) still run:
         // say so, or a capped host's commands run silently weaker than asked.
