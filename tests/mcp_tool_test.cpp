@@ -185,7 +185,8 @@ TEST_CASE("McpTool: disconnected invoker degrades to an error result", "[mcp_too
     ToolContext ctx{minimal::common::DefaultLogger()};
     const ToolResult result = tool.execute(nlohmann::json::object(), ctx);
     CHECK(result.is_error);
-    CHECK(result.content_text.find("not connected") != std::string::npos);
+    CHECK(result.content_text ==
+          "MCP server 'dead' is not available -- use another tool, or tell the user");
 }
 
 TEST_CASE("ReplaceGroupTools swaps a server's set atomically; an in-flight tool survives", "[mcp_tool]") {

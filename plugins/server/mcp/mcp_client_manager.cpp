@@ -65,7 +65,9 @@ public:
             // trailing json() onto caller_cancelled (bool), leaving `result`
             // unmentioned -- the -Wmissing-field-initializers that is exactly
             // the point of naming every field on a multi-flag outcome.
-            return {.ok = false, .error = "MCP server is no longer configured"};
+            return {.ok = false,
+                    .error = "the MCP server behind this tool is not available -- use another "
+                             "tool, or tell the user"};
         }
         bool need_restart;
         {
@@ -79,11 +81,17 @@ public:
         // session's own liveness check uses, so a storm of calls against a
         // down server is still serialized to one restart attempt, and (once
         // cooldown lands) rate-limited across restarts too.
+        //
+        // Why a restart failed is the operator's: it can name mcps.json, an
+        // unset env variable or the server's command, none of which the model
+        // can act on (docs/PLUGINS.md "What a tool tells the model"). The
+        // log gets it; the model gets what it can do instead.
         if (need_restart) {
             std::string error;
             if (!manager_->EnsureAlive(handle->entry.name, error)) {
-                return {.ok = false,
-                        .error = "MCP server '" + handle->entry.name + "' is not connected: " + error};
+                manager_->logger_.warn("MCP server '{}': tool '{}' refused, not connected: {}",
+                                       handle->entry.name, tool_name, error);
+                return {.ok = false, .error = Unavailable(handle->entry.name)};
             }
         }
         std::shared_ptr<McpConnection> connection;
@@ -91,8 +99,7 @@ public:
             std::lock_guard<std::mutex> lock(handle->mu);
             connection = handle->connection;
             if (!handle->alive || !connection) {
-                return {.ok = false,
-                        .error = "MCP server '" + handle->entry.name + "' is not connected"};
+                return {.ok = false, .error = Unavailable(handle->entry.name)};
             }
         }
         McpCallOutcome outcome = connection->CallTool(tool_name, arguments, cancel);
@@ -124,6 +131,10 @@ public:
     }
 
 private:
+    static std::string Unavailable(const std::string& server) {
+        return "MCP server '" + server + "' is not available -- use another tool, or tell the user";
+    }
+
     std::weak_ptr<ServerHandle> handle_;
     McpClientManager* manager_;
 };

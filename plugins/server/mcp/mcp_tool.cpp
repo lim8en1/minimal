@@ -118,7 +118,9 @@ McpTool::McpTool(std::string server_name, llm::ToolDefinition definition,
 tools::ToolResult McpTool::execute(const nlohmann::json& input, tools::ToolContext& ctx) {
     auto invoker = invoker_;  // alive even if the manager already re-registered us
     if (!invoker) {
-        return ErrorResult("MCP server '" + server_name_ + "' is not connected");
+        // The manager's own wording for a server that is down (HandleInvoker).
+        return ErrorResult("MCP server '" + server_name_ +
+                           "' is not available -- use another tool, or tell the user");
     }
 
     const auto started = std::chrono::steady_clock::now();
