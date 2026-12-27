@@ -1,10 +1,18 @@
 #include "minimal/config/project_trust.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
@@ -12,9 +20,9 @@
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/project_dirs.hpp"
-#include "minimal/store/file_lock.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/config/policy.hpp"
 
 namespace minimal::config {
 
@@ -54,7 +62,58 @@ std::filesystem::path ProjectTrust::RootFor(const std::filesystem::path& project
     return dirs.dirs().empty() ? std::filesystem::path{} : dirs.dirs().back();
 }
 
+// Allows runs on every project-content lookup (each command listing, skill
+// and context read), and RootFor canonicalizes and stats .git up the whole
+// ancestry: the answer is remembered per project root. A root that gains or
+// loses its .git mid-run keeps its first answer until the server restarts.
+std::filesystem::path ProjectTrust::MemoRootFor(const std::filesystem::path& project_root) const {
+    const std::string key = project_root.string();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = root_memo_.find(key); it != root_memo_.end()) return it->second;
+    }
+    std::filesystem::path root = RootFor(project_root);  // filesystem walk, unlocked
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (root_memo_.size() >= kTrustRootMemoEntries) root_memo_.clear();
+    root_memo_.emplace(key, root);
+    return root;
+}
+
 namespace {
+
+// The cross-process half of Update's read-modify-write: an flock on the
+// state file's DIRECTORY, so no lock file is left behind, waited for up to
+// kTrustFileLockWait -- two servers answering at once both get recorded.
+// flock belongs to the open file description, so the mutex Update already
+// holds covers this process and this covers the others.
+class TrustFileLock {
+public:
+    explicit TrustFileLock(const std::filesystem::path& dir)
+        : fd_(::open(dir.c_str(), O_RDONLY | O_CLOEXEC)) {
+        if (fd_ < 0) {
+            throw std::runtime_error("cannot open " + dir.string() + ": " + std::strerror(errno));
+        }
+        const auto deadline = std::chrono::steady_clock::now() + kTrustFileLockWait;
+        while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+            const int error = errno;
+            if (error != EWOULDBLOCK && error != EINTR) {
+                ::close(fd_);
+                throw std::runtime_error(std::strerror(error));
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                ::close(fd_);
+                throw std::runtime_error("another minimal-server is recording a trust answer");
+            }
+            std::this_thread::sleep_for(kTrustFileLockPoll);
+        }
+    }
+    ~TrustFileLock() { ::close(fd_); }  // closing releases the flock
+    TrustFileLock(const TrustFileLock&) = delete;
+    TrustFileLock& operator=(const TrustFileLock&) = delete;
+
+private:
+    int fd_;
+};
 
 std::size_t CountFiles(const std::filesystem::path& dir, std::string_view extension) {
     std::error_code ec;
@@ -118,14 +177,14 @@ std::string ProjectLocalInventory::Describe() const {
 }
 
 bool ProjectTrust::IsTrusted(const std::filesystem::path& project_root) const {
-    const std::filesystem::path root = RootFor(project_root);
+    const std::filesystem::path root = MemoRootFor(project_root);
     if (root.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     return recorded_.trusted.count(root.string()) != 0;
 }
 
 TrustDecision ProjectTrust::Decision(const std::filesystem::path& project_root) const {
-    const std::filesystem::path root = RootFor(project_root);
+    const std::filesystem::path root = MemoRootFor(project_root);
     if (root.empty()) return TrustDecision::kUndecided;
     std::lock_guard<std::mutex> lock(mutex_);
     if (recorded_.trusted.count(root.string()) != 0) return TrustDecision::kTrusted;
@@ -145,7 +204,7 @@ bool ProjectTrust::Allows(const std::filesystem::path& project_root) const {
 
 bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
                           std::string& error) {
-    const std::filesystem::path root = RootFor(project_root);
+    const std::filesystem::path root = MemoRootFor(project_root);
     if (root.empty()) {
         if (!trust) return true;
         error = "no project directory to trust";
@@ -155,10 +214,10 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
     // Read-modify-write under the cross-process lock, starting from the FILE:
     // another server sharing this config dir may have recorded grants since
     // this one loaded, and writing the in-memory set would drop them.
-    std::optional<store::ExclusiveFileLock> file_lock;
+    std::optional<TrustFileLock> file_lock;
     try {
         std::filesystem::create_directories(state_file_.parent_path());
-        file_lock.emplace(state_file_);
+        file_lock.emplace(state_file_.parent_path());
     } catch (const std::exception& e) {
         error = "could not lock " + state_file_.string() + ": " + e.what();
         return false;

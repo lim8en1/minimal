@@ -17,13 +17,14 @@
 // the TUI's startup question is asked once per project, not every start. A
 // missing file is "nothing decided"; so is an unreadable or malformed one --
 // the fail-closed direction -- and the problem is logged. A grant or decline
-// re-reads the file under a cross-process lock, so servers sharing a config
-// dir do not overwrite each other's answers.
+// re-reads the file under a cross-process lock (waited for, briefly), so
+// servers sharing a config dir do not overwrite each other's answers.
 //
 // Thread-safe.
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -126,12 +127,15 @@ private:
     };
     static Recorded Read(const std::filesystem::path& state_file);
     bool Update(const std::filesystem::path& project_root, bool trust, std::string& error);
+    // RootFor, remembered per project root (see the definition).
+    std::filesystem::path MemoRootFor(const std::filesystem::path& project_root) const;
 
     std::filesystem::path state_file_;
     ProjectLocalMode mode_;
     const ProjectContentProvider* content_provider_ = nullptr;
     mutable std::mutex mutex_;
     Recorded recorded_;  // guarded by mutex_
+    mutable std::map<std::string, std::filesystem::path> root_memo_;  // guarded by mutex_
 };
 
 }  // namespace minimal::config
