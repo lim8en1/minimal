@@ -13,7 +13,7 @@ transcript is the record.
 
 ## Configuration
 
-`client-plugins.json`, this plugin's `config`:
+`client-plugins.d/tools-panel.json`:
 
 - `output_lines` (integer, at least 1, default 100): trailing output lines
   shown per tool.

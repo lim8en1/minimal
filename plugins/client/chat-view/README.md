@@ -46,7 +46,7 @@ every frame. With no chat surface the TUI refuses to start.
 
 ## Configuration
 
-`client-plugins.json`, this plugin's `config`:
+`client-plugins.d/chat-view.json`:
 
 - `fold_thinking`, `fold_tools` (`"auto"`, `"expanded"` or `"collapsed"`,
   default `"auto"`): how thinking and tool rows start. The fold toggles

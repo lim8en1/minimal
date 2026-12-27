@@ -17,7 +17,6 @@ The built-in `/-commands`, as one plugin.
 | `/subagents` | `/subagents` | Opens the subagent picker for this session's children. Read-only. |
 | `/rename` | `/rename <name>` | Renames this session (the raw tail, spaces allowed); an explicit name is never overwritten by the titler. |
 | `/retention` | `/retention [class]` | Bare: the retention class this session is kept under (a subagent: its root's), why, and the classes there are. With a class: sets it (`keep`, or one `settings.json` `sessions.retention_classes` defines); the status bar's `{retention}` follows. |
-| `/mcp` | `/mcp [name enable\|disable]` | Bare form opens the MCP picker; with a name, enables/disables that server live, without a restart. Needs no session. |
 | `/permissions` | `/permissions [revoke <key>\|all] [check <tool> <json-input>]` | Shows this session's effective permission rules and grants; revokes grants; dry-runs a call through the gate. |
 | `/trust-directory` | `/trust-directory` | Trusts this project's git root (asks for confirmation): its own agents, skills and commands load in every session under it (`project_local.mode: "trusted"`). Takes effect for what is resolved from now on. |
 | `/untrust-directory` | `/untrust-directory` | Records "not trusted" for this project's git root: its own content stops loading, and the startup question is not asked again. |
