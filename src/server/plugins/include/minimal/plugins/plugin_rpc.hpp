@@ -50,7 +50,8 @@ public:
         bool ok = true;
         // The response JSON, plugin-defined, passed through verbatim.
         std::string payload;
-        // REQUIRED when !ok; ignored otherwise.
+        // The reason, when !ok (core names a generic one if it is left empty,
+        // but only the plugin knows the real one); ignored otherwise.
         std::string error;
     };
 
