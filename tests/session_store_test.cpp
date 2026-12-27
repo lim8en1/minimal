@@ -1531,6 +1531,51 @@ TEST_CASE("the startup orphan sweep removes rows whose session is gone",
     CHECK_FALSE(reopened.LoadCompactionCheckpoint(id).has_value());
 }
 
+TEST_CASE("the read-only probe answers what a real open would refuse, and writes nothing",
+          "[session][store][check]") {
+    TempDir dir;
+    const auto path = dir.path() / "s.db";
+    // The probe adds no file beside the database: no lock, no -wal/-shm.
+    const auto files = [&] {
+        std::set<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
+            names.insert(entry.path().filename().string());
+        }
+        return names;
+    };
+
+    SECTION("a missing database is no problem, and stays missing") {
+        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+        CHECK_FALSE(std::filesystem::exists(path));
+    }
+    SECTION("a sound database passes") {
+        { SessionDatabase db(path); }
+        const auto before = files();
+        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+        CHECK(files() == before);
+    }
+    SECTION("a newer schema is named") {
+        { SessionDatabase db(path); }
+        (void)RawScalar(path, "PRAGMA user_version = 999;");
+        const auto before = files();
+        const auto problem = minimal::session::ProbeSessionDatabase(path);
+        REQUIRE(problem.has_value());
+        CHECK(problem->find("newer than this binary") != std::string::npos);
+        CHECK(files() == before);
+    }
+    SECTION("a file that is not a database is named") {
+        std::ofstream(path) << std::string(4096, 'x');
+        const auto problem = minimal::session::ProbeSessionDatabase(path);
+        REQUIRE(problem.has_value());
+        CHECK(problem->find(path.string()) != std::string::npos);
+    }
+    SECTION("an older schema is no problem: a real start migrates it") {
+        { SessionDatabase db(path); }
+        (void)RawScalar(path, "PRAGMA user_version = 12;");
+        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+    }
+}
+
 // --- Crash safety ---------------------------------------------------------------------
 
 TEST_CASE("a second open of the same database is refused, holder pid named",

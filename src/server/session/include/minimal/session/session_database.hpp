@@ -106,6 +106,13 @@ struct Migration {
 
 const std::vector<Migration>& DefaultMigrations();
 
+// `minimal-server --check`'s look at the database: opened READ-ONLY, without
+// the writer lock, migrations or the orphan sweep, so it answers beside a live
+// server and changes nothing. Returns what a real open would refuse over --
+// not a database, a schema it cannot read, a schema version newer than this
+// binary -- or nullopt. A missing file is no problem: a real start creates it.
+std::optional<std::string> ProbeSessionDatabase(const std::filesystem::path& db_path);
+
 struct SessionSummary {
     std::string session_id;
     std::optional<std::string> parent_session_id;  // set for subagents
@@ -308,7 +315,8 @@ struct OpenOptions {
 // sub-millisecond transaction against second-scale LLM turns, so contention is
 // negligible, and a single writer removes every intra-process locking question
 // SQLite would otherwise raise. WAL plus busy_timeout still protect
-// out-of-process readers (the startup sanity check, any future CLI).
+// out-of-process readers -- ProbeSessionDatabase, which `minimal-server
+// --check` runs beside a live server without this class's writer lock.
 //
 // Expensive pure computation over caller data runs OUTSIDE the lock; only the
 // transaction and the timestamp allocation serialize. The JSON encode of an

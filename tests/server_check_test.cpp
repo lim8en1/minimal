@@ -2,7 +2,7 @@
 // config and plugins would serve, and changes nothing while answering -- no
 // rewritten plugins.json, no plugin store, no session database (each of which
 // a running server holds locked, and a fresh install would have created), no
-// log file. It does not open the session database, so it cannot vouch for it.
+// log file. The session database it does look at, read-only.
 
 #include <sys/wait.h>
 
@@ -12,7 +12,9 @@
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
+#include "minimal/session/session_database.hpp"
 #include "temp_dir.hpp"
 
 namespace {
@@ -99,4 +101,56 @@ TEST_CASE("a server whose config cannot start creates no session database",
     INFO(Slurp(dir.path() / "server.log"));
     CHECK(code == 1);
     CHECK_FALSE(std::filesystem::exists(data / "minimal" / "sessions.db"));
+}
+
+TEST_CASE("minimal-server --check reports a session database newer than this binary",
+          "[server_check][e2e]") {
+    // A real start refuses this database; --check used to skip the database
+    // and answer 0. Read-only: the file is left byte for byte, with no lock
+    // file and no WAL side files beside it.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    const auto data = dir.path() / "data";
+    SeedConfig(config);
+    const auto db_path = data / "minimal" / "sessions.db";
+    std::filesystem::create_directories(db_path.parent_path());
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, "CREATE TABLE t (x); PRAGMA user_version = 999;", nullptr,
+                             nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    const auto before = Slurp(db_path);
+
+    const int code = RunServer(config, data, "--check", dir.path() / "check.log");
+    const auto log = Slurp(dir.path() / "check.log");
+    INFO(log);
+    CHECK(code == 1);
+    CHECK(log.find("newer than this binary") != std::string::npos);
+    CHECK(Slurp(db_path) == before);
+    for (const char* side : {"-wal", "-shm", ".lock"}) {
+        CHECK_FALSE(std::filesystem::exists(db_path.string() + side));
+    }
+}
+
+TEST_CASE("minimal-server --check reads the session database beside a live holder",
+          "[server_check][e2e]") {
+    // The holder here is this process: the database open with its writer lock
+    // and WAL files, as a running server keeps it. --check must neither need
+    // the lock nor disturb it.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    const auto data = dir.path() / "data";
+    SeedConfig(config);
+    const auto db_path = data / "minimal" / "sessions.db";
+    std::filesystem::create_directories(db_path.parent_path());
+    minimal::session::SessionDatabase live(db_path);
+    const auto id = live.CreateSession("", std::nullopt, "/p", "main").session_id;
+
+    const int code = RunServer(config, data, "--check", dir.path() / "check.log");
+    INFO(Slurp(dir.path() / "check.log"));
+    CHECK(code == 0);
+    CHECK(live.GetSession(id).has_value());  // still ours, still writable
+    CHECK(live.UpdateSessionName(id, "renamed"));
 }

@@ -87,4 +87,10 @@ private:
 std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const config::ConfigBundle& bundle,
                                                               std::vector<CheckResult>& problems);
 
+// --check's half: the same database looked at READ-ONLY (no lock, no
+// migration, no sweep -- session::ProbeSessionDatabase), so a database a real
+// start would refuse is reported beside a live server too. A Fatal is
+// appended to `problems` for each problem found.
+void CheckSessionDatabase(const config::ConfigBundle& bundle, std::vector<CheckResult>& problems);
+
 }  // namespace minimal::startup

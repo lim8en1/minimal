@@ -943,19 +943,33 @@ std::vector<CheckResult> StartupSanityCheck::check_hooks() {
     return results;
 }
 
+namespace {
+
+// A settings.json that failed to load falls back to the default path: the
+// config_parse Fatal already names that problem, and the database check
+// reports whether the database itself is sound.
+std::filesystem::path SessionDbPathOf(const ConfigBundle& bundle) {
+    return session::ResolveSessionDbPath(bundle.settings_loaded ? bundle.settings.session_db_path
+                                                                : std::string{});
+}
+
+}  // namespace
+
 std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const ConfigBundle& bundle,
                                                               std::vector<CheckResult>& problems) {
-    // A settings.json that failed to load falls back to the default path: the
-    // config_parse Fatal already names that problem, and this one reports
-    // whether the database itself is sound.
-    const auto db_path = session::ResolveSessionDbPath(
-        bundle.settings_loaded ? bundle.settings.session_db_path : std::string{});
+    const auto db_path = SessionDbPathOf(bundle);
     try {
         return std::make_unique<session::SessionDatabase>(db_path);
     } catch (const std::exception& e) {
         problems.push_back(
             Fatal("session_db", "session database '" + db_path.string() + "': " + e.what()));
         return nullptr;
+    }
+}
+
+void CheckSessionDatabase(const ConfigBundle& bundle, std::vector<CheckResult>& problems) {
+    if (auto problem = session::ProbeSessionDatabase(SessionDbPathOf(bundle))) {
+        problems.push_back(Fatal("session_db", std::move(*problem)));
     }
 }
 

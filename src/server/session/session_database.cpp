@@ -321,6 +321,25 @@ void CheckRowLoopEnd(sqlite3* db, int rc, const std::string& context) {
     if (rc != SQLITE_DONE) ThrowSqliteError(db, context);
 }
 
+// The schema version the database records. A step ERROR is not "version 0":
+// silently treating it as 0 would re-run every migration and die on the first
+// CREATE TABLE with a "table already exists" that names the wrong disease.
+// PRAGMA user_version yields exactly one row, so SQLITE_DONE is the only
+// non-row success.
+int ReadUserVersion(sqlite3* db) {
+    Stmt stmt(db, "PRAGMA user_version;", "failed to read schema version");
+    const int rc = sqlite3_step(stmt.stmt);
+    if (rc == SQLITE_ROW) return sqlite3_column_int(stmt.stmt, 0);
+    CheckRowLoopEnd(db, rc, "failed to read schema version");
+    return 0;
+}
+
+std::string NewerSchemaError(int current, int target) {
+    return "session database schema version " + std::to_string(current) +
+           " is newer than this binary understands (" + std::to_string(target) +
+           "); refusing to open -- do not downgrade over a newer database";
+}
+
 // Reads user_version, refuses a database ahead of this binary, and applies every
 // pending migration inside one transaction. A failure anywhere rolls back to the
 // version the database was opened at -- never a half-applied schema.
@@ -347,31 +366,9 @@ void ApplyMigrations(sqlite3* db, int target_version, const std::vector<Migratio
     // what gives the loser of that race something to wait on instead of an error.
     ExecChecked(db, "BEGIN IMMEDIATE;", "failed to begin migration");
     try {
-        int current = 0;
-        sqlite3_stmt* stmt = nullptr;
-        if (sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, nullptr) != SQLITE_OK) {
-            ThrowSqliteError(db, "failed to read schema version");
-        }
-        // A step ERROR is not "version 0": silently treating it as 0 would
-        // re-run every migration and die on the first CREATE TABLE with a
-        // "table already exists" that names the wrong disease. PRAGMA
-        // user_version yields exactly one row, so SQLITE_DONE is the only
-        // non-row success.
-        const int step_rc = sqlite3_step(stmt);
-        if (step_rc == SQLITE_ROW) {
-            current = sqlite3_column_int(stmt, 0);
-        } else if (step_rc != SQLITE_DONE) {
-            const std::string message = sqlite3_errmsg(db);
-            sqlite3_finalize(stmt);
-            throw std::runtime_error("failed to read schema version: " + message);
-        }
-        sqlite3_finalize(stmt);
-
+        const int current = ReadUserVersion(db);
         if (current > target_version) {
-            throw std::runtime_error(
-                "session database schema version " + std::to_string(current) +
-                " is newer than this binary understands (" + std::to_string(target_version) +
-                "); refusing to open -- do not downgrade over a newer database");
+            throw std::runtime_error(NewerSchemaError(current, target_version));
         }
 
         std::vector<const Migration*> pending;
@@ -626,6 +623,66 @@ void RequireRow(sqlite3* db, const char* sql, const std::string& id, const std::
 
 const std::vector<Migration>& DefaultMigrations() { return DefaultMigrationsImpl(); }
 
+namespace {
+
+// A path as a SQLite URI filename: every byte outside the unreserved set is
+// percent-encoded, so a '?', '#' or '%' in the path cannot be read as a query.
+std::string UriPath(const std::filesystem::path& path) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out = "file:";
+    for (const unsigned char c : path.string()) {
+        if (std::isalnum(c) || c == '/' || c == '.' || c == '-' || c == '_' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);  // NOLINT(readability-magic-numbers): a nibble
+            out.push_back(kHex[c & 0xF]);  // NOLINT(readability-magic-numbers): a nibble
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::optional<std::string> ProbeSessionDatabase(const std::filesystem::path& db_path) {
+    std::error_code ec;
+    if (!std::filesystem::exists(db_path, ec)) return std::nullopt;
+    // Read-only and writing nothing. A read-only connection to a WAL database
+    // still creates the -wal/-shm files when they are missing; with no -wal
+    // there is nothing beyond the main file to read, so `immutable` opens it
+    // without them. A live server keeps both files, which mode=ro then reads.
+    const bool has_wal = std::filesystem::exists(db_path.string() + "-wal", ec);
+    const std::string uri = UriPath(db_path) + (has_wal ? "?mode=ro" : "?mode=ro&immutable=1");
+    sqlite3* db = nullptr;
+    const int rc = sqlite3_open_v2(uri.c_str(), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
+                                   nullptr);
+    struct Close {
+        sqlite3*& db;
+        ~Close() { sqlite3_close(db); }
+    } close{db};
+    if (rc != SQLITE_OK) {
+        return "session database '" + db_path.string() +
+               "': cannot open it read-only: " + (db ? sqlite3_errmsg(db) : "out of memory");
+    }
+    try {
+        // The first read is where a file that is not a database fails.
+        const int version = ReadUserVersion(db);
+        if (version > SessionDatabase::kSchemaVersion) {
+            return "session database '" + db_path.string() +
+                   "': " + NewerSchemaError(version, SessionDatabase::kSchemaVersion);
+        }
+        // Every table definition parses, or the schema is damaged. (Older
+        // versions are fine: a real start migrates them.)
+        Stmt schema(db, "SELECT COUNT(*) FROM sqlite_schema;", "failed to read the schema");
+        if (sqlite3_step(schema.stmt) != SQLITE_ROW) {
+            ThrowSqliteError(db, "failed to read the schema");
+        }
+    } catch (const std::exception& e) {
+        return "session database '" + db_path.string() + "': " + e.what();
+    }
+    return std::nullopt;
+}
+
 SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const OpenOptions& options)
     : path_(db_path) {
     // The directory FIRST: ExclusiveFileLock opens `db_path + ".lock"` below,
@@ -672,7 +729,8 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // committed state intact. foreign_keys is OFF by default in SQLite and the
     // cascade deletes depend on it. synchronous=NORMAL is WAL's recommended
     // setting (durability under process crash, not power loss). busy_timeout
-    // covers out-of-process readers rather than failing them instantly.
+    // covers out-of-process readers (`minimal-server --check`'s read-only
+    // probe) rather than failing them instantly.
     // wal_autocheckpoint=0: the default (checkpoint every ~1000 WAL pages)
     // landed checkpoint I/O inside a committing append -- under mu_, on the
     // tool-result path -- instead of on the reaper's tick (see
@@ -1010,7 +1068,7 @@ SessionDatabase::CheckpointOutcome SessionDatabase::MaybeRunPassiveCheckpoint() 
     // restarts from the head of the log. The blocking RESTART accepts is only
     // against out-of-process readers -- in-process there is exactly one
     // connection and the reaper already holds mu_ -- and it is bounded by
-    // busy_timeout (5 s), rare (the startup sanity check, a future CLI), and
+    // busy_timeout (5 s), rare (`--check`'s read-only probe), and
     // amortized: once per kCheckpointAppends appends instead of inside every
     // committing append. A busy result loses nothing; the frames remain and
     // a later attempt picks them up. Failures are deliberately not thrown:
@@ -1910,7 +1968,7 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
         sqlite3_bind_null(query.stmt, 4);
     }
     // -1 is SQLite's "no limit", which keeps the unbounded case expressible for
-    // a caller that genuinely wants every row (the sanity check, a future CLI).
+    // a caller that genuinely wants every row.
     sqlite3_bind_int(query.stmt, 5, filter.limit > 0 ? filter.limit : -1);
     sqlite3_bind_int(query.stmt, 6, filter.roots_only ? 1 : 0);
     BindOptionalText(query.stmt, 7, filter.children_of);

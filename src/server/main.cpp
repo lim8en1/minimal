@@ -184,9 +184,9 @@ static int RunServer(int argc, char** argv) {
     // preset registry, then exit -- 0 when the config and plugins would serve,
     // 1 when not. Read-only: it writes no file (logging goes to the console
     // only) and takes no lock a running server holds (plugins.db, the session
-    // database), so it answers beside a live server. The price: the session
-    // database and plugin store are not opened, so a database a real start
-    // would refuse (corrupt, or newer than this binary) is not caught here.
+    // database), so it answers beside a live server. The session database is
+    // looked at read-only instead (startup::CheckSessionDatabase); the plugin
+    // store is not opened.
     bool check_only = false;
     // --migrate-config [--dry-run]: rewrite the config dir from the category
     // permission model to the per-plugin one, and from the shapes earlier
@@ -790,14 +790,18 @@ static int RunServer(int argc, char** argv) {
             if (result.severity == minimal::config::CheckSeverity::Fatal) any_fatal = true;
         }
     }
-    // The session database last, and only for a server about to serve:
-    // opening it creates, migrates and sweeps the file under its exclusive
-    // lock, which neither a config that cannot start nor --check (read-only)
-    // may do. Its own failure is one more Fatal, printed the same way.
+    // The session database last. Opening it creates, migrates and sweeps the
+    // file under its exclusive lock, which only a server about to serve may
+    // do; --check looks at it read-only instead, whatever else it found. Its
+    // own failure is one more Fatal, printed the same way.
     std::unique_ptr<minimal::session::SessionDatabase> session_db;
-    if (!any_fatal && !check_only) {
+    if (check_only || !any_fatal) {
         std::vector<minimal::config::CheckResult> db_problems;
-        session_db = minimal::startup::OpenSessionDatabase(bundle, db_problems);
+        if (check_only) {
+            minimal::startup::CheckSessionDatabase(bundle, db_problems);
+        } else {
+            session_db = minimal::startup::OpenSessionDatabase(bundle, db_problems);
+        }
         for (const auto& result : db_problems) {
             std::printf("\nsession database:\n  FATAL   [%s] %s\n", result.check_name.c_str(),
                         result.message.c_str());
