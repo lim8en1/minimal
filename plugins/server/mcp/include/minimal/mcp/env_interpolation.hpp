@@ -11,9 +11,10 @@ namespace minimal::mcp {
 // ::getenv directly so tests can inject an environment.
 using EnvLookup = std::function<std::optional<std::string>(std::string_view name)>;
 
-// Fired for a bare `$NAME` reference (not followed by `{`) that looks like a
-// variable name (`[A-Za-z_][A-Za-z0-9_]*`) -- never for an incidental `$` in
-// unrelated text (a price, a shell-unrelated symbol). Diagnostic only: the
+// Fired for a bare `$NAME` reference (not followed by `{`) spelled like an
+// environment variable (`[A-Z_][A-Z0-9_]*`) -- never for an incidental `$`
+// in unrelated text (a price, a shell-unrelated symbol), nor for a
+// lowercase run that may be an inline secret (`$sk_live_...`). Diagnostic only: the
 // passthrough behavior below is unchanged either way.
 using BareVarWarning = std::function<void(std::string_view name)>;
 

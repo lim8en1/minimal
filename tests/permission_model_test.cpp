@@ -643,6 +643,14 @@ TEST_CASE("the mcp model gates channel signals by key, channel, then wildcard",
     CHECK(mode("ci/build.failed") == PermissionMode::Ask);
     CHECK(mode("pager/alert") == PermissionMode::AlwaysDeny);
 
+    // A trusted preset's rule replaces the operator's for the same key.
+    const auto replaced = model->BuildLayer({{"signals", {{"ci", "deny"}}}},
+                                            {{"signals", {{"ci", "allow"}}}},
+                                            /*preset_trusted=*/true);
+    const tools::PermissionSubject ci_x{"signal", "ci/x"};
+    CHECK(model->ResolveSubject(tools::SubjectQuery{ci_x, replaced.get()})->mode ==
+          PermissionMode::AlwaysAllow);
+
     // No signal rules at all: no answer (delivered, the subscription consented).
     const auto bare = model->BuildLayer(nullptr, nullptr, true);
     const tools::PermissionSubject subject{"signal", "ci/x"};
