@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <functional>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 namespace minimal::client::plugins {
@@ -74,10 +75,17 @@ protected:
     // starts it. Until then the feed costs no thread and no server stream.
     // After Stop() nothing starts.
     void Defer(std::function<void()> run_loop) { deferred_loop_ = std::move(run_loop); }
+    // Started under mtx_ so a concurrent Stop() cannot miss it (Stop reads
+    // worker_ once stop_ is set); a one-time cost on the first read. A thread
+    // that cannot be started (EAGAIN) is not this read's problem: the feed
+    // stays empty and the next read tries again.
     void EnsureStarted() const {
         std::lock_guard<std::mutex> lock(mtx_);
         if (stop_ || worker_.joinable() || !deferred_loop_) return;
-        worker_ = std::thread(deferred_loop_);
+        try {
+            worker_ = std::thread(deferred_loop_);
+        } catch (const std::system_error&) {
+        }
     }
 
     // Sets stop_, wakes the loop, joins. Safe to call from the derived

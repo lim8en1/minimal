@@ -1,6 +1,7 @@
 #include "minimal/client/sdk/task_worker.hpp"
 
 #include <exception>
+#include <system_error>
 #include <utility>
 
 #include "minimal/common/logger.hpp"
@@ -42,7 +43,19 @@ void TaskWorker::Post(std::function<void()> task) {
         // Started on the first task, not at construction: every view owns a
         // worker, and most views are never opened -- a thread each, parked
         // for the life of the process, bought nothing.
-        if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+        if (!thread_.joinable()) {
+            // Post runs on UI paths (a view's open): a thread that cannot be
+            // started (EAGAIN) drops the task, said in the log, rather than
+            // throwing into the caller. The next Post tries again.
+            try {
+                thread_ = std::thread([this] { Run(); });
+            } catch (const std::system_error& error) {
+                tasks_.clear();
+                common::DefaultLogger().warn("{}: could not start its worker: {}", name_,
+                                             error.what());
+                return;
+            }
+        }
     }
     cv_.notify_one();
 }
