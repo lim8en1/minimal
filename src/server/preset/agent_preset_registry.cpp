@@ -7,6 +7,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/common/logger.hpp"
@@ -175,8 +176,9 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
     // shadows it by name in every lookup.
     std::set<std::string> project_declared;
 
-    // `record` collects every parseable id (project scans); `skip` suppresses
-    // ids owned elsewhere (the global scan skips project-owned ids).
+    // `record` collects every id a project file claims -- parseable or not:
+    // the stem is reserved before parsing (see below); `skip` suppresses ids
+    // owned elsewhere (the global scan skips project-owned ids).
     //
     // Keyed on the FILE STEM, not raw.name (the frontmatter display value):
     // Resolve()/ResolveUncached() look presets up by filename, never by the
@@ -197,7 +199,15 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
     auto scan_dir = [&](const std::filesystem::path& agents_dir,
                         std::set<std::string>* record, const std::set<std::string>* skip) {
         std::error_code ec;
-        if (!std::filesystem::exists(agents_dir, ec) || ec) return;
+        const bool present = std::filesystem::exists(agents_dir, ec);
+        if (ec) {
+            // Not the same as absent (the normal case): say it, like every
+            // other way this scan can come up short.
+            common::DefaultLogger().warn("agent presets in {} not listed: {}",
+                                         agents_dir.string(), ec.message());
+            return;
+        }
+        if (!present) return;
 
         std::filesystem::directory_iterator it(agents_dir, ec);
         for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
@@ -432,13 +442,22 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             "project agent preset '{}' ({}) shadows the global one", preset_name,
             preset_path.string());
     }
+    // Attributed to the preset: a bare parser message reached the client
+    // naming neither. Paths go to the log only -- this error can reach the
+    // model through a failed spawn. So the file is read HERE: a read error
+    // (permissions, over the size cap, vanished since FindPresetPath) names
+    // the path, and is reported to the caller without its text; a parse
+    // error names fields, never paths, and is passed on.
     AgentPresetFrontmatter raw;
+    const auto file = common::ReadFile(preset_path, common::kMaxConfigFileBytes);
+    if (!file.ok()) {
+        common::DefaultLogger().warn("agent preset '{}' failed to load: {}", preset_name,
+                                     file.error);
+        throw std::runtime_error("agent preset '" + preset_name + "': its file could not be read");
+    }
     try {
-        raw = LoadAgentPresetFrontmatter(preset_path);
+        raw = ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(file.contents));
     } catch (const std::exception& error) {
-        // Attributed to the preset: a bare parser message reached the client
-        // naming neither. The path goes to the log only -- this error can
-        // reach the model through a failed spawn.
         common::DefaultLogger().warn("agent preset '{}' ({}) failed to load: {}", preset_name,
                                      preset_path.string(), error.what());
         std::string reason = error.what();
