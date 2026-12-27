@@ -320,7 +320,7 @@ enum class ShellQuoting { kNone, kSingle, kDouble };
 //   - inside '...': the same, minus the outer quotes the author already wrote;
 //   - inside "...": backslash-escape the four characters special there
 //     (\ " $ `).
-// Context-blind wrapping turned opencode's idiomatic `echo "$1"` into
+// Context-blind wrapping turned the idiomatic `echo "{1}"` into
 // `echo "'foo'"`, which prints the quotes.
 std::string ShellEscape(const std::string& value, ShellQuoting context) {
     std::string out;
@@ -450,8 +450,8 @@ public:
         // Unfilled optional names for THIS invocation (command objects are
         // shared across sessions; per-invocation state stays local).
         std::set<std::string> unfilled;
-        // args[x] -> positional x+1; optional fills after the required ones; the
-        // opencode desugared names ({args}, {1}..) come along for free.
+        // args[x] -> positional x+1; optional fills after the required ones;
+        // {args} and {1}.. come along for free.
         std::map<std::string, std::string> values;
         std::string joined;
         for (std::size_t i = 0; i < args.positional.size(); ++i) {
@@ -460,10 +460,9 @@ public:
             values[std::to_string(i + 1)] = args.positional[i];
         }
         values["args"] = joined;
-        // A position the invocation did not supply renders EMPTY, as
-        // opencode's `$N` does: `$2` left in the prompt as a literal `{2}`
-        // was neither the argument nor nothing. (Positions are the single
-        // digits the desugarer and the reserved-name check know.)
+        // A position the invocation did not supply renders EMPTY: `{2}` left
+        // in the prompt as a literal was neither the argument nor nothing.
+        // (Positions are the single digits the reserved-name check knows.)
         for (char digit = '1'; digit <= '9'; ++digit) values.emplace(std::string(1, digit), "");
 
         for (std::size_t i = 0; i < spec_.args.size(); ++i) {

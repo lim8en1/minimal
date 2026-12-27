@@ -1566,9 +1566,8 @@ Every `commands/*.md` file becomes a `/`-command (the file stem is the name).
 Step-by-step walkthrough with runnable examples:
 **[docs/COMMANDS_HOWTO.md](COMMANDS_HOWTO.md)**.
 Discovery merges `<config>/commands/` (global, registered once at server
-startup) with the SESSION's own project root's `.minimal/commands/` and
-`.opencode/commands/` (opencode's layout, so existing command files work
-zero-copy; registered lazily, the first time a session rooted there needs its
+startup) with the SESSION's own project root's `.minimal/commands/`
+(registered lazily, the first time a session rooted there needs its
 catalog, then cached for that root and rebuilt when a file there changes —
 `ProjectCommandSource`); the nearest
 directory wins a stem collision, and a project command may shadow a global
@@ -1614,15 +1613,16 @@ Deploy {env} from {branch} per {output:summary.plan}.
   referencing one errors.
 - **No body** → the prompt is the sole text source's stdout (a CLI util that
   computes the whole prompt).
-- **opencode syntax desugars at load**: `$ARGUMENTS`→`{args}`, `$1`..`$9`→
-  positionals, each `` !`cmd` ``→an anonymous `sh` source. Mixing desugared
-  constructs with declared sources works and is lint-warned. Frontmatter
-  `model: <provider>/<model>` and `agent: <preset>` ride as PER-TURN
-  overrides: the turn the command submits runs on the borrowed model and/or
-  preset (a borrowed preset brings its prompt and policy, not its `model:`),
-  the session's sticky choices untouched; a malformed `model:` refuses to
-  load, an unresolvable one fails the turn with a named error. `subtask:`
-  still warns as not-yet-supported.
+- **Per-turn overrides**: frontmatter `model: <provider>/<model>` and
+  `agent: <preset>` ride as PER-TURN overrides: the turn the command submits
+  runs on the borrowed model and/or preset (a borrowed preset brings its
+  prompt and policy, not its `model:`), the session's sticky choices
+  untouched; a malformed `model:` refuses to load, an unresolvable one fails
+  the turn with a named error.
+- **Only `{name}` is filled in.** A `$` or a backticked `!` in the body is
+  prose. A `$ARGUMENTS` (opencode's spelling, which an older release
+  rewrote) fails to load, naming `{args}`; `minimal-server --migrate-config`
+  converts old files (see [Coming from opencode](#coming-from-opencode)).
 - **Failures** (nonzero exit, timeout, missing JSON field, declined cap) surface
   as error status lines; nothing is submitted and nothing reaches the model.
 

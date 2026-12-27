@@ -31,7 +31,7 @@ Nearest directory wins a stem collision; project shadows global:
 
 | Directory | Trust |
 |---|---|
-| `<project_root>/.minimal/commands/`, `<project_root>/.opencode/commands/` — the session's own project root and ancestors up to the git root | untrusted (project-local) |
+| `<project_root>/.minimal/commands/` — the session's own project root and ancestors up to the git root | untrusted (project-local) |
 | `<config>/commands/` (your own config dir) | trusted |
 
 The two rows register at different times, because there is no session (and so
@@ -110,12 +110,11 @@ Review the uncommitted work with a focus on {focus}:
   regardless of their content.
 - **`sh:` is a shell string** — run as `/bin/sh -c`. Values substituted into
   it are escaped for the quoting they land in (single-quoted when bare,
-  escaped inside `"..."` or `'...'`, so opencode's `"$1"` gets exactly the
+  escaped inside `"..."` or `'...'`, so `"{1}"` gets exactly the
   value), and it may reference **only user-supplied arguments** — never
   another source's output. Generator output (network
   data, git log text) must not be spliced into a shell string.
-- A source declaring **both** `run:` and `sh:` fails to load. A file mixing
-  declared sources with the `!`cmd`` shortcut (§7) loads but is lint-warned.
+- A source declaring **both** `run:` and `sh:` fails to load.
 - Sources run **in declaration order**, and later sources can use earlier
   ones' values in `run:` argv entries (`{branch}` in a later `run:`) — but
   not in a `sh:` string (§4's shell restriction), and not in the
@@ -130,7 +129,7 @@ Every value the invocation has, by the time the body renders:
 | Placeholder | Filled from |
 |---|---|
 | `{args}` | all positionals joined with spaces |
-| `{1}` … `{9}` | positional N (not supplied renders as nothing, like opencode's `$N`) |
+| `{1}` … `{9}` | positional N (not supplied renders as nothing) |
 | `{argname}` | a required `args:` entry |
 | `{optname}` | an `optional:` entry (unfilled renders as nothing) |
 | `{sourcename}` | that source's stdout (trailing newlines stripped) |
@@ -195,24 +194,33 @@ ONE entry. `["git", "log", "-n", "{count}"]` with `count` unfilled runs
 A `sh:` script cannot omit pieces — an optional it references that was not
 provided is an error, not a silent gap.
 
-## 7. opencode shorthand (desugars at load)
+## 7. A shell pipeline as a source
 
-Existing opencode command files work zero-copy:
-
-- `$ARGUMENTS` → `{args}`; `$1` … `$9` → positionals (whole-token only).
-- `` !`cmd` `` → an anonymous `sh` source, and the token becomes `{cmd1}`,
-  `{cmd2}`, … in appearance order. `$1`/`$ARGUMENTS` **inside** the script
-  desugar too — they are the command's own arguments.
+When the data comes from a pipeline, declare it as a `sh:` source and place
+it in the body like any other value:
 
 ```markdown
 ---
-description: Draft release notes from recent commits
+description: Draft release notes from recent commits (pass the version)
+args: [version]
+sources:
+  commits:
+    sh: "tag=$(git describe --tags --abbrev=0) || exit 1; git log --oneline \"$tag\"..HEAD | head -n 40"
 ---
-Draft release notes for $1.
+Draft release notes for {version}.
 
 Commits since the last tag:
-!`git log --oneline $(git describe --tags --abbrev=0)..HEAD | head -n 40`
+{commits}
 ```
+
+A pipeline's status is its last command's: a failing first stage would pass
+as success and submit a prompt built on nothing, so run the step that can
+fail on its own first (`|| exit 1`), as above. A `$` or a backticked `!` in
+the body is prose; only `{name}` is filled in.
+(Command files written in opencode's syntax -- `$ARGUMENTS`, `$1`,
+`` !`cmd` `` -- are converted by `minimal-server --migrate-config`: see
+CONFIGURATION.md, "Coming from opencode". A `$ARGUMENTS` left in a file
+fails to load, naming `{args}`.)
 
 `@file` expansion is not implemented.
 
@@ -266,8 +274,10 @@ load (shape is checked at parse time).
 
 ## 11. Trying the examples
 
-[`examples/commands/`](../examples/commands/) holds the four files used in
-this walkthrough. Copy one into a discovery directory and restart the server:
+[`examples/commands/`](../examples/commands/) holds the files used in this
+walkthrough. Copy one into a discovery directory: a project's
+`.minimal/commands/` is picked up on the next invocation (§2); a copy in the
+global `commands/` needs a server restart.
 
 ```sh
 mkdir -p .minimal/commands
@@ -275,5 +285,3 @@ cp examples/commands/greet.md .minimal/commands/   # project-local (untrusted)
 # or, to make it trusted:
 cp examples/commands/greet.md ~/.config/minimal/commands/
 ```
-
-(`.opencode/commands/` works too — opencode's own layout, loaded as-is.)

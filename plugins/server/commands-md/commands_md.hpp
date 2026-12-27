@@ -9,12 +9,6 @@
 // All execution lives in declared `sources`, evaluated in declaration order,
 // flat and independent; the body is a single-pass render of already-evaluated
 // values, and inserted values are never re-scanned.
-//
-// opencode syntax is desugared at load, not run through a second engine:
-// $ARGUMENTS -> {args}, $1..$9 -> positional entries, and each !`cmd` becomes
-// an anonymous `sh` source. A file mixing desugared constructs with native
-// sources works (every construct is just another flat source) and is
-// lint-warned.
 
 #include <filesystem>
 #include <map>
@@ -70,7 +64,7 @@ struct MdCommandSpec {
     // config_dir/commands/) stays trusted and runs without that extra prompt,
     // matching every other command in the harness.
     bool trusted = true;
-    // PER-TURN overrides (opencode `model:`/`agent:` frontmatter): the turn
+    // PER-TURN overrides (`model:`/`agent:` frontmatter): the turn
     // this command submits runs on the given model and/or agent preset; the
     // session's sticky choices are untouched. The model is kept in raw
     // "<provider>/<model>" form (SplitModelRef-shaped; malformed refs fail
