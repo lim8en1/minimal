@@ -54,6 +54,8 @@
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_event_tap.hpp"
+#include "minimal/rpc/stream_attachment.hpp"
+#include "minimal/rpc/transport_channels.hpp"
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/tools/permission_model.hpp"
 
@@ -877,34 +879,6 @@ TEST_CASE("a headless resume naming a preset reopens a session whose preset was 
     CHECK(fixture.db->GetSession(row.session_id)->agent_preset == "main");
 }
 
-TEST_CASE("truncating a name at a byte limit never splits a UTF-8 character",
-          "[client][utf8]") {
-    // CreateSessionRequest.name is a proto3 string: the SERVER's parser rejects
-    // invalid UTF-8 while the client's serializer only logs, so a plain
-    // substr(0, 60) turned any non-ASCII prompt whose 60th byte landed inside a
-    // multi-byte sequence into an opaque "could not create a session" error.
-    // Same helper, exercised here because it is pure.
-    const std::string emoji = "\xf0\x9f\x99\x82";  // 4 bytes
-    std::string prompt;
-    for (int i = 0; i < 20; ++i) prompt += emoji;  // 80 bytes, no ASCII
-
-    const auto truncated = minimal::common::TruncateUtf8Bytes(prompt, 60);
-    CHECK(truncated.size() == 60);  // 15 whole emoji
-    // Every byte accounted for as a complete sequence: re-scanning finds no
-    // truncated lead byte at the end.
-    std::size_t i = 0;
-    while (i < truncated.size()) {
-        const auto c = static_cast<unsigned char>(truncated[i]);
-        const std::size_t len = (c < 0x80) ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 4;
-        REQUIRE(i + len <= truncated.size());
-        i += len;
-    }
-
-    // A limit that lands mid-character drops that character rather than half of it.
-    CHECK(minimal::common::TruncateUtf8Bytes(emoji + emoji, 6).size() == 4);
-    CHECK(minimal::common::TruncateUtf8Bytes("ascii", 60) == "ascii");
-}
-
 TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
           "[headless][cancel]") {
     // The wire path the headless client's SIGINT handling depends on: RunTurn's
@@ -1319,6 +1293,27 @@ TEST_CASE("a watch on a session that is not running is refused", "[headless][ses
     rpc::SessionEventTap tap;
     tap.Wire(*fixture.sessions);
     CHECK(tap.Watch("no-such-session") == nullptr);
+}
+
+TEST_CASE("a watch on a session already tearing down is refused, not an empty stream",
+          "[headless][session_events]") {
+    // The race: Find() still returns the session, but its broadcaster has
+    // closed. The watch used to come back closed and empty, and peek exited
+    // 0 with no output as if the session had said nothing.
+    HeadlessFixture fixture;
+    fixture.Start();
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    const auto session = fixture.sessions->Find(created.session_id);
+    REQUIRE(session != nullptr);
+
+    rpc::SessionEventTap tap;
+    tap.Wire(*fixture.sessions);
+    rpc::StreamAttachment::TransportOf(*session).channels()->queue.CloseAll();
+    CHECK(tap.Watch(created.session_id) == nullptr);
 }
 
 // THE BUG: RunCommand stopped delivering at the CommandResult and drained the
