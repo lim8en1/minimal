@@ -1,8 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
 #include <string>
 
 #include "anthropic_response.hpp"
+#include "anthropic_thinking.hpp"
 #include "minimal/llm/policy.hpp"
 
 using namespace minimal;
@@ -75,12 +77,10 @@ TEST_CASE("ParseNonStreamingResponse: thinking blocks are captured, not dropped"
     REQUIRE(response.content.size() == 3);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text == "reasoning...");
-    REQUIRE(thinking.signature.has_value());
-    CHECK(*thinking.signature == "sig");
+    CHECK(ReadThinkingRecord(thinking).signature == std::optional<std::string>("sig"));
     const auto& redacted = std::get<llm::ThinkingBlock>(response.content[1]);
     CHECK(redacted.text.empty());
-    REQUIRE(redacted.redacted_data.has_value());
-    CHECK(*redacted.redacted_data == "encrypted-blob");
+    CHECK(ReadThinkingRecord(redacted).data == std::optional<std::string>("encrypted-blob"));
     CHECK(std::get<llm::TextBlock>(response.content[2]).text == "answer");
 }
 
@@ -96,8 +96,7 @@ TEST_CASE("ParseNonStreamingResponse: unsigned thinking parses without a signatu
     REQUIRE(response.content.size() == 1);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text == "reasoning...");
-    CHECK_FALSE(thinking.signature.has_value());
-    CHECK_FALSE(thinking.redacted_data.has_value());
+    CHECK_FALSE(thinking.provider_data.has_value());
 }
 
 TEST_CASE("ParseNonStreamingResponse: missing content array is a parse error",

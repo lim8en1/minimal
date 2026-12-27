@@ -1069,7 +1069,7 @@ TEST_CASE("a stream guard's stop cuts the response off and ends the turn Guarded
     Harness h;
     const auto stream = LoopingStream(50);
     llm::ChatResponse partial = TextResponse("thinking it over");
-    partial.content.front() = llm::ThinkingBlock{"thinking it over", std::string("sig")};
+    partial.content.front() = llm::ThinkingBlock{"thinking it over", "m", std::string("sig")};
     partial.content.push_back(llm::TextBlock{"the loop so far"});
     h.provider.PushPartialOnAbort(std::move(partial), stream);
     agent::StreamGuardRegistry guards(minimal::common::DefaultLogger());
@@ -1091,11 +1091,12 @@ TEST_CASE("a stream guard's stop cuts the response off and ends the turn Guarded
     // The tripping delta and everything after it never reached the client.
     CHECK(TextDeltasSeen(h.seen_events) == 9);
     // Stored with the guard's trim on the text block only; the thinking
-    // block it did not touch keeps its signature.
+    // block it did not touch keeps its producer and provider record.
     const auto& stored = h.store.messages.back();
     REQUIRE(stored.content.size() == 2);
     const auto& thinking = std::get<llm::ThinkingBlock>(stored.content[0]);
-    CHECK(thinking.signature == std::optional<std::string>("sig"));
+    CHECK(thinking.producer == "m");
+    CHECK(thinking.provider_data == std::optional<std::string>("sig"));
     CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "kept");
 }
 
@@ -1488,9 +1489,9 @@ private:
 
 llm::ChatResponse ThinkingThenText(const std::string& thinking, const std::string& text) {
     llm::ChatResponse response = TextResponse(text);
-    llm::ThinkingBlock block{thinking, std::string("sig")};
+    llm::ThinkingBlock block{thinking};
     block.producer = "m";  // as the provider stamps it
-    block.provider_data = R"([{"type":"reasoning.text"}])";  // a platform's record of it
+    block.provider_data = R"({"signature":"sig"})";  // a platform's record of it
     response.content.insert(response.content.begin(), std::move(block));
     return response;
 }
@@ -1519,7 +1520,7 @@ TEST_CASE("a stream guard's throwing trim keeps the block as streamed, still Gua
     CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "the loop so far");
 }
 
-TEST_CASE("a thinking-channel stop trims the thinking block and drops its signature, producer and data",
+TEST_CASE("a thinking-channel stop trims the thinking block and drops its producer and provider_data",
           "[agent_loop][stream_guard]") {
     Harness h;
     std::vector<llm::StreamEvent> stream{llm::StreamEvent{llm::MessageStartEvent{"m-1", "m"}},
@@ -1539,12 +1540,11 @@ TEST_CASE("a thinking-channel stop trims the thinking block and drops its signat
     REQUIRE(stored.content.size() == 2);
     const auto& thinking = std::get<llm::ThinkingBlock>(stored.content[0]);
     CHECK(thinking.text == "again");
-    CHECK_FALSE(thinking.signature.has_value());   // it covered the text as streamed
     CHECK(thinking.producer.empty());              // no longer what the model wrote: never replayed
-    CHECK_FALSE(thinking.provider_data.has_value());  // nor the platform's record of it
+    CHECK_FALSE(thinking.provider_data.has_value());  // the record covered the text as streamed
     CHECK(std::get<llm::TextBlock>(stored.content[1]).text == "text");   // other channel untouched
 
-    SECTION("a trim that changes nothing keeps the signature") {
+    SECTION("a trim that changes nothing keeps the producer and record") {
         Harness k;
         k.provider.PushPartialOnAbort(ThinkingThenText("fine", "text"), stream);
         agent::StreamGuardRegistry same(minimal::common::DefaultLogger());
@@ -1555,9 +1555,8 @@ TEST_CASE("a thinking-channel stop trims the thinking block and drops its signat
         k.Build({}, same_config);
         k.loop->RunTurn(UserText("do it"));
         const auto& kept = std::get<llm::ThinkingBlock>(k.store.messages.back().content[0]);
-        CHECK(kept.signature == std::optional<std::string>("sig"));
         CHECK(kept.producer == "m");
-        CHECK(kept.provider_data.has_value());
+        CHECK(kept.provider_data == std::optional<std::string>(R"({"signature":"sig"})"));
     }
 }
 
@@ -4642,7 +4641,7 @@ TEST_CASE("the kept tail loses its thinking blocks when the provider binds them 
     config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
                                                  std::int64_t) { return std::size_t{2}; };
     llm::Message thought{llm::Role::Assistant,
-                         {llm::ThinkingBlock{"reasoning", std::string("sig")},
+                         {llm::ThinkingBlock{"reasoning", "", std::string("sig")},
                           llm::TextBlock{"answer"}}};
     h.Build({}, config, RecordingCompactor(seen_size),
             agent::ResumeSeed{.history = {UserText("q1"), thought, UserText("q2"), thought}});
@@ -4786,7 +4785,7 @@ TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
     // Unsigned, with a producer: chat-completions reasoning, which the
     // provider replays to its model -- DeepSeek refuses a tool round whose
     // retained assistant turn lost it.
-    llm::ThinkingBlock reasoning{"reasoning", std::nullopt};
+    llm::ThinkingBlock reasoning{"reasoning"};
     reasoning.producer = "m";
     llm::Message thought{llm::Role::Assistant, {reasoning, llm::TextBlock{"answer"}}};
     h.Build({}, config, RecordingCompactor(seen_size),
@@ -4808,7 +4807,7 @@ TEST_CASE("a checkpoint resume drops thinking only from the messages the fold ke
     Harness h;
     h.provider.binds_thinking = true;
     llm::Message thought{llm::Role::Assistant,
-                         {llm::ThinkingBlock{"reasoning", std::string("sig")},
+                         {llm::ThinkingBlock{"reasoning", "", std::string("sig")},
                           llm::TextBlock{"answer"}}};
     h.Build({}, agent::LoopConfig{}, {},
             agent::ResumeSeed{.history = {UserText("[summary]"), thought, thought},
@@ -5314,12 +5313,12 @@ TEST_CASE("last round, second tier: only after a first-tier miss, narrowed and f
     llm::ChatResponse prose = TextResponse("I think I am done");
     SECTION("required, prose") {}
     SECTION("required, thinking alone") {
-        prose.content = {llm::ThinkingBlock{"submit next", std::string("sig")}};
+        prose.content = {llm::ThinkingBlock{"submit next", "", std::string("sig")}};
     }
     SECTION("final, prose") { choice = agent::PresetToolChoice::Final; }
     SECTION("final, thinking alone") {
         choice = agent::PresetToolChoice::Final;
-        prose.content = {llm::ThinkingBlock{"submit next", std::string("sig")}};
+        prose.content = {llm::ThinkingBlock{"submit next", "", std::string("sig")}};
     }
     Harness h;
     h.provider.PushResponse(ToolUseResponse("t0", "read"));
@@ -5529,7 +5528,7 @@ namespace {
 
 llm::ChatResponse ThinkingOnlyResponse() {
     llm::ChatResponse response;
-    response.content.push_back(llm::ThinkingBlock{"I should submit now", std::string("sig")});
+    response.content.push_back(llm::ThinkingBlock{"I should submit now", "", std::string("sig")});
     response.stop_reason = llm::StopReason::EndTurn;
     response.usage.input_tokens = 10;
     response.usage.output_tokens = 5;

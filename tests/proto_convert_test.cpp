@@ -86,35 +86,40 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK(std::get<llm::TextBlock>(out).text == "hello");
     }
 
-    SECTION("thinking, with and without a signature") {
-        const llm::ContentBlock with{llm::ThinkingBlock{"reasoning", "sig-abc"}};
-        const auto out = RoundTrip(with);
+    SECTION("thinking") {
+        const auto out = RoundTrip(llm::ContentBlock{llm::ThinkingBlock{"reasoning"}});
         REQUIRE(std::holds_alternative<llm::ThinkingBlock>(out));
         CHECK(std::get<llm::ThinkingBlock>(out).text == "reasoning");
-        CHECK(std::get<llm::ThinkingBlock>(out).signature == "sig-abc");
-
-        const llm::ContentBlock without{llm::ThinkingBlock{"reasoning", std::nullopt}};
-        CHECK_FALSE(std::get<llm::ThinkingBlock>(RoundTrip(without)).signature.has_value());
+        CHECK_FALSE(ToProto(llm::ContentBlock{llm::ThinkingBlock{"reasoning"}}).thinking().redacted());
     }
 
     SECTION("thinking: the replay state stays on the server") {
-        llm::ThinkingBlock block{"reasoning", std::nullopt};
-        block.producer = "glm-5.3";
-        block.provider_data = R"([{"type":"reasoning.encrypted","data":"blob"}])";
-        const auto wire = ToProto(llm::ContentBlock{block}).SerializeAsString();
-        CHECK(wire.find("glm-5.3") == std::string::npos);
-        CHECK(wire.find("reasoning.encrypted") == std::string::npos);
-        CHECK(std::get<llm::ThinkingBlock>(RoundTrip(llm::ContentBlock{block})).text == "reasoning");
+        for (const std::string& data : {std::string(R"([{"type":"reasoning.encrypted","data":"blob"}])"),
+                                       std::string(R"({"signature":"sig-abc"})")}) {
+            CAPTURE(data);
+            llm::ThinkingBlock block{"reasoning"};
+            block.producer = "glm-5.3";
+            block.provider_data = data;
+            const auto proto = ToProto(llm::ContentBlock{block});
+            const auto wire = proto.SerializeAsString();
+            CHECK(wire.find("glm-5.3") == std::string::npos);
+            CHECK(wire.find(data) == std::string::npos);
+            CHECK_FALSE(proto.thinking().redacted());  // it has text to show
+            CHECK(std::get<llm::ThinkingBlock>(RoundTrip(llm::ContentBlock{block})).text ==
+                  "reasoning");
+        }
     }
 
-    SECTION("thinking, redacted data round-trips") {
-        const llm::ContentBlock redacted{llm::ThinkingBlock{"", std::nullopt, "encrypted-blob"}};
-        const auto out = RoundTrip(redacted);
-        REQUIRE(std::holds_alternative<llm::ThinkingBlock>(out));
-        const auto& thinking = std::get<llm::ThinkingBlock>(out);
-        CHECK_FALSE(thinking.signature.has_value());
-        REQUIRE(thinking.redacted_data.has_value());
-        CHECK(*thinking.redacted_data == "encrypted-blob");
+    SECTION("thinking with a record and no text is redacted, the record stays home") {
+        llm::ThinkingBlock block;
+        block.producer = "claude-x";
+        block.provider_data = R"({"data":"encrypted-blob"})";
+        const auto proto = ToProto(llm::ContentBlock{block});
+        CHECK(proto.thinking().redacted());
+        CHECK(proto.thinking().text().empty());
+        CHECK(proto.SerializeAsString().find("encrypted-blob") == std::string::npos);
+        // No text and no record: nothing withheld, just an empty block.
+        CHECK_FALSE(ToProto(llm::ContentBlock{llm::ThinkingBlock{}}).thinking().redacted());
     }
 
     SECTION("tool_use with nested-object input") {
@@ -213,7 +218,7 @@ TEST_CASE("a message with mixed block kinds round-trips in order", "[proto_conve
     llm::Message message;
     message.role = llm::Role::Assistant;
     message.content.push_back(llm::TextBlock{"let me look"});
-    message.content.push_back(llm::ThinkingBlock{"planning", std::nullopt});
+    message.content.push_back(llm::ThinkingBlock{"planning"});
     message.content.push_back(llm::ToolUseBlock{"c1", "bash", {{"command", "ls"}}});
 
     const llm::Message out = FromProto(ToProto(message));

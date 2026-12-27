@@ -148,6 +148,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     context_contributor_test.cpp
     session_store_test.cpp
     session_retention_store_test.cpp
+    session_thinking_migration_test.cpp
     session_naming_test.cpp
     session_test.cpp
     tool_source_activation_test.cpp
@@ -285,6 +286,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_request.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_response.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_stream_reassembler.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_thinking.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_error_mapping.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_variant_params.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/provider-anthropic/anthropic_model_catalog.cpp"

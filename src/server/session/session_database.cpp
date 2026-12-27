@@ -11,6 +11,8 @@
 #include <cerrno>
 #include <fstream>
 #include <chrono>
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -18,6 +20,7 @@
 #include <unordered_map>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "minimal/common/config_paths.hpp"
 #include "minimal/store/file_lock.hpp"
@@ -39,6 +42,96 @@ using store::ExecChecked;
 using common::NowMillis;
 using store::Stmt;
 using store::ThrowSqliteError;
+
+// --- thinking blocks' provider record moves into provider_data (v15) -------
+//
+// The codec used to store a provider's replay record of a thinking block as
+// two named keys beside its text, `signature` (written null when unset) and
+// `data`. Now that record is opaque to core: one `provider_data`
+// string, shaped by the provider that wrote it. The provider that wrote the
+// two keys reads its provider_data as a JSON object of those same keys, so
+// the rewrite moves them verbatim and needs to know nothing about them.
+// Returns the rewritten row, or nullopt when it has nothing to move (which
+// makes a second run over a migrated row a no-op).
+std::optional<std::string> MoveThinkingRecordIntoProviderData(const std::string& content_json) {
+    nlohmann::json doc = nlohmann::json::parse(content_json, nullptr, /*allow_exceptions=*/false);
+    if (doc.is_discarded() || !doc.is_object()) return std::nullopt;
+    const auto content = doc.find("content");
+    if (content == doc.end() || !content->is_array()) return std::nullopt;
+    bool changed = false;
+    for (auto& block : *content) {
+        if (!block.is_object()) continue;
+        const auto type = block.find("type");
+        if (type == block.end() || !type->is_string() || *type != "thinking") continue;
+        // A block that already has provider_data never had the two keys set
+        // by any writer; should one turn up anyway, its keys stay where they
+        // are rather than be dropped or overwrite the record it has.
+        const bool has_record = block.contains("provider_data");
+        nlohmann::json record = nlohmann::json::object();
+        for (const char* key : {"signature", "data"}) {
+            const auto field = block.find(key);
+            if (field == block.end()) continue;
+            if (field->is_null()) {
+                block.erase(field);
+                changed = true;
+            } else if (field->is_string() && !has_record) {
+                record[key] = *field;
+                block.erase(field);
+                changed = true;
+            }
+        }
+        if (!record.empty()) block["provider_data"] = record.dump();
+    }
+    if (!changed) return std::nullopt;
+    return doc.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// Runs the rewrite over every row of `table` whose `column` may hold a
+// thinking block, kMigrationRowsPerChunk rows at a time: the chunk is read
+// whole (no update interleaves with an open scan), then written back.
+void RewriteThinkingRows(sqlite3* db, const std::string& table, const std::string& column) {
+    const std::string select = "SELECT id, " + column + " FROM " + table + " WHERE id > ?1 AND " +
+                               column + " LIKE '%\"thinking\"%' ORDER BY id LIMIT ?2;";
+    const std::string update = "UPDATE " + table + " SET " + column + " = ?1 WHERE id = ?2;";
+    const std::string context = "migration: thinking records in " + table;
+    Stmt read(db, select.c_str(), context);
+    Stmt write(db, update.c_str(), context);
+    std::int64_t after = 0;
+    std::vector<std::pair<std::int64_t, std::string>> chunk;
+    chunk.reserve(kMigrationRowsPerChunk);
+    while (true) {
+        chunk.clear();
+        sqlite3_reset(read.stmt);
+        sqlite3_bind_int64(read.stmt, 1, after);
+        sqlite3_bind_int(read.stmt, 2, kMigrationRowsPerChunk);
+        int rc = SQLITE_ROW;
+        while ((rc = sqlite3_step(read.stmt)) == SQLITE_ROW) {
+            const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(read.stmt, 1));
+            chunk.emplace_back(sqlite3_column_int64(read.stmt, 0),
+                               text ? std::string(text, static_cast<std::size_t>(
+                                                            sqlite3_column_bytes(read.stmt, 1)))
+                                    : std::string());
+        }
+        if (rc != SQLITE_DONE) ThrowSqliteError(db, context);
+        sqlite3_reset(read.stmt);
+        for (const auto& [id, json] : chunk) {
+            const auto rewritten = MoveThinkingRecordIntoProviderData(json);
+            if (!rewritten) continue;
+            sqlite3_reset(write.stmt);
+            sqlite3_bind_text(write.stmt, 1, rewritten->data(), static_cast<int>(rewritten->size()),
+                              SQLITE_STATIC);
+            sqlite3_bind_int64(write.stmt, 2, id);
+            if (sqlite3_step(write.stmt) != SQLITE_DONE) ThrowSqliteError(db, context);
+        }
+        if (chunk.size() < static_cast<std::size_t>(kMigrationRowsPerChunk)) return;
+        after = chunk.back().first;
+    }
+}
+
+void MoveThinkingRecords(sqlite3* db) {
+    RewriteThinkingRows(db, "messages", "content_json");
+    RewriteThinkingRows(db, "compactions", "summary_content_json");
+}
 
 const std::vector<Migration>& DefaultMigrationsImpl() {
     static const std::vector<Migration> migrations = {{
@@ -294,6 +387,9 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              "ALTER TABLE groups ADD COLUMN title TEXT NOT NULL DEFAULT '';",
              "ALTER TABLE groups ADD COLUMN title_source TEXT NOT NULL DEFAULT '';",
          }},
+        // A thinking block's provider record (the named signature/data keys)
+        // becomes its opaque provider_data. Rows only: no schema change.
+        {15, {}, &MoveThinkingRecords},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -386,6 +482,7 @@ void ApplyMigrations(sqlite3* db, int target_version, const std::vector<Migratio
             for (const auto& statement : migration->statements) {
                 ExecChecked(db, statement.c_str(), "migration v" + std::to_string(migration->version));
             }
+            if (migration->rewrite) migration->rewrite(db);
         }
         ExecChecked(db, ("PRAGMA user_version = " + std::to_string(target_version) + ";").c_str(),
                     "failed to record schema version");

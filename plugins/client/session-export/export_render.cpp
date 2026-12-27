@@ -293,7 +293,7 @@ std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOp
         } else if (block.has_thinking()) {
             if (!options.thinking) continue;
             const auto& thinking = block.thinking();
-            const std::string text = thinking.text().empty() && thinking.has_data()
+            const std::string text = thinking.text().empty() && thinking.redacted()
                                          ? std::string("(redacted)")
                                          : TrimTrailingNewlines(thinking.text());
             if (text.empty()) continue;

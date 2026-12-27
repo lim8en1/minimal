@@ -59,7 +59,7 @@ TEST_CASE("ParseNonStreamingResponse: reasoning_content becomes a ThinkingBlock 
     REQUIRE(response.content.size() == 2);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text == "let me think");
-    CHECK_FALSE(thinking.signature.has_value());
+    CHECK_FALSE(thinking.provider_data.has_value());
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "the answer");
 }
 

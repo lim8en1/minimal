@@ -79,6 +79,16 @@ the listing.
 
 ## Notes
 
+- Thinking replay: a `thinking` block's signature and a `redacted_thinking`
+  block's data blob are kept in the block's opaque `provider_data`, as a JSON
+  object of the wire field (`{"signature": "..."}` or `{"data": "..."}`;
+  `anthropic_thinking.hpp`). Core stores it and never reads it. The request
+  builder sends a block back only when it has one of the two and the block's
+  `producer` is the request's model (a block stored before blocks were
+  stamped has no producer and goes back too); an unsigned block, or one a
+  stream guard edited (which clears `producer` and `provider_data`), stays in
+  the transcript but is never replayed. Sessions stored before schema v15
+  kept these as named fields; the store migrates them to this shape once.
 - Errors: an `error.type` in the body classifies the failure (an
   `overloaded_error` retries, an `invalid_request_error` does not). Below
   HTTP, the rule is provider-openai's: a dropped connection, interrupted TLS

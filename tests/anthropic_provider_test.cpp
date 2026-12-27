@@ -5,12 +5,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "anthropic_provider.hpp"
+#include "anthropic_request.hpp"
+#include "anthropic_thinking.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/llm/policy.hpp"
 
@@ -133,13 +136,54 @@ TEST_CASE("AnthropicProvider: thinking is stamped with the request's model",
     CHECK(std::get<llm::ThinkingBlock>(response.content[0]).producer == "claude-opus-5");
 }
 
+TEST_CASE("AnthropicProvider: signed and redacted thinking replay to their model only",
+          "[anthropic_provider]") {
+    // The whole round: the response's blocks as the provider hands them to
+    // the loop (stamped, the record in provider_data), then the next request
+    // to the same model and to another one.
+    LoopbackHttpServer server({HttpResponseOf(
+        200, "OK", "application/json",
+        R"({"id":"msg_1","type":"message","role":"assistant","model":"served",)"
+        R"("content":[{"type":"thinking","thinking":"hm","signature":"s"},)"
+        R"({"type":"redacted_thinking","data":"blob"},)"
+        R"({"type":"text","text":"ok"}],"stop_reason":"end_turn",)"
+        R"("usage":{"input_tokens":1,"output_tokens":1}})")});
+    Request first;
+    first.request.model = "claude-opus-5";
+    const llm::ChatResponse response = ProviderFor(server).Complete(first.request);
+    REQUIRE(response.content.size() == 3);
+
+    const std::vector<llm::Message> history{
+        llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
+        llm::Message{llm::Role::Assistant, response.content},
+        llm::Message{llm::Role::User, {llm::TextBlock{"more"}}}};
+    const auto replayed = [&](const std::string& model) {
+        llm::ChatRequest next;
+        next.messages = history;
+        next.model = model;
+        next.max_tokens = 1024;
+        return nlohmann::json::parse(provider_anthropic::BuildRequestBody(next, /*stream=*/false))
+            ["messages"][1]["content"];
+    };
+
+    const nlohmann::json same = replayed("claude-opus-5");
+    REQUIRE(same.size() == 3);
+    CHECK(same[0] == nlohmann::json({{"type", "thinking"}, {"thinking", "hm"}, {"signature", "s"}}));
+    CHECK(same[1] == nlohmann::json({{"type", "redacted_thinking"}, {"data", "blob"}}));
+    CHECK(same[2]["type"] == "text");
+
+    const nlohmann::json other = replayed("claude-sonnet-5");
+    REQUIRE(other.size() == 1);
+    CHECK(other[0]["type"] == "text");
+}
+
 TEST_CASE("AnthropicProvider: redacted thinking is stamped and keeps its data",
           "[anthropic_provider]") {
     const auto check_redacted = [](const llm::ChatResponse& response) {
         REQUIRE_FALSE(response.content.empty());
         REQUIRE(std::holds_alternative<llm::ThinkingBlock>(response.content[0]));
         const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
-        CHECK(thinking.redacted_data == std::optional<std::string>("blob"));
+        CHECK(provider_anthropic::ReadThinkingRecord(thinking).data == std::optional<std::string>("blob"));
         CHECK(thinking.producer == "claude-opus-5");
     };
     SECTION("complete") {
@@ -191,7 +235,7 @@ TEST_CASE("AnthropicProvider::StreamComplete: thinking is stamped, its signature
         REQUIRE_FALSE(response.content.empty());
         const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
         CHECK(thinking.text == "hm");
-        CHECK(thinking.signature == std::optional<std::string>("s"));
+        CHECK(provider_anthropic::ReadThinkingRecord(thinking).signature == std::optional<std::string>("s"));
         CHECK(thinking.producer == "claude-opus-5");
     };
 

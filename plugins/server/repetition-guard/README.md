@@ -25,7 +25,8 @@ decides what counts as stuck; core does the stopping:
   and `minimal -p` exits 8.
 
 Text and thinking are watched separately. A thinking block that is cut loses
-its signature and is not replayed to the model.
+its producer and its provider's record of it (a signature, say), so it is not
+replayed to the model.
 
 ## Config (`plugins.d/repetition-guard.json`, all live)
 

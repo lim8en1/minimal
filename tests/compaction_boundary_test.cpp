@@ -25,7 +25,7 @@ Message AssistantToolUse(std::vector<std::pair<std::string, std::string>> id_nam
 Message AssistantThinkingThenToolUse(std::string thinking, std::string id, std::string name) {
     Message m{Role::Assistant, {}};
     m.content.push_back(
-        ContentBlock{ThinkingBlock{std::move(thinking), std::nullopt, std::nullopt}});
+        ContentBlock{ThinkingBlock{std::move(thinking)}});
     m.content.push_back(ContentBlock{ToolUseBlock{std::move(id), std::move(name),
                                                   nlohmann::json::object()}});
     return m;

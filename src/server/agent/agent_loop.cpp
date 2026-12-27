@@ -60,13 +60,12 @@ void ApplyStreamStop(llm::ChatResponse& response, const StreamGuardSet::Stop& st
                 return;
             }
         } else if (auto* thinking = std::get_if<llm::ThinkingBlock>(&*it)) {
-            // The signature covered the text as streamed: an edited block
-            // replayed with it would be refused, so it is not replayed. Nor
-            // is it its model's reasoning any more: without a producer, no
-            // provider sends it back, and the platform's record of the
-            // reasoning as written (provider_data) goes with it.
+            // An edited block is not its model's reasoning any more: without
+            // a producer, no provider sends it back. The platform's record of
+            // the reasoning as written (provider_data -- a signature over the
+            // streamed text, say) goes with it: replayed beside the edited
+            // text it would be refused, or vouch for words never written.
             if (trimmed(thinking->text)) {
-                thinking->signature.reset();
                 thinking->producer.clear();
                 thinking->provider_data.reset();
             }

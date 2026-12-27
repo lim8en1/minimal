@@ -1,4 +1,5 @@
 #include "anthropic_request.hpp"
+#include "anthropic_thinking.hpp"
 #include "api_limits.hpp"
 #include "policy.hpp"
 
@@ -297,17 +298,18 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
                 // its signature; anything else stays dropped. So does one
                 // another model wrote: its signature is no proof to this one.
                 if (!thinking->producer.empty() && thinking->producer != request.model) continue;
+                const ThinkingRecord record = ReadThinkingRecord(*thinking);
                 std::string item;
-                if (thinking->redacted_data) {
+                if (record.data) {
                     item = R"({"type":"redacted_thinking","data":)";
-                    AppendStringValue(item, *thinking->redacted_data);
+                    AppendStringValue(item, *record.data);
                     item += '}';
                     append_block(std::move(item));
-                } else if (thinking->signature && !thinking->signature->empty()) {
+                } else if (record.signature && !record.signature->empty()) {
                     item = R"({"type":"thinking","thinking":)";
                     AppendStringValue(item, thinking->text);
                     item += R"(,"signature":)";
-                    AppendStringValue(item, *thinking->signature);
+                    AppendStringValue(item, *record.signature);
                     item += '}';
                     append_block(std::move(item));
                 }

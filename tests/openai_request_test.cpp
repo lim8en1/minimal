@@ -236,7 +236,7 @@ TEST_CASE("BuildRequestBody: whitespace-only text is absent on the wire, never b
 TEST_CASE("BuildRequestBody: ThinkingBlock is dropped silently", "[openai_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {llm::ThinkingBlock{"pondering", std::nullopt}, llm::TextBlock{"answer"}}}});
+        {llm::ThinkingBlock{"pondering"}, llm::TextBlock{"answer"}}}});
 
     const nlohmann::json messages = ParseBody(fixture.request)["messages"];
 
@@ -256,7 +256,7 @@ TEST_CASE("BuildRequestBody: an assistant message whose only content was a dropp
     // don't accidentally fold into one in its absence.
     Fixture fixture({
         llm::Message{llm::Role::User, {llm::TextBlock{"question one"}}},
-        llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"pondering", std::nullopt}}},
+        llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"pondering"}}},
         llm::Message{llm::Role::User, {llm::TextBlock{"question two"}}},
     });
 

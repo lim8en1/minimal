@@ -49,8 +49,7 @@ bool BlocksEqual(const llm::ContentBlock& a, const llm::ContentBlock& b) {
             } else if constexpr (std::is_same_v<TX, llm::TextBlock>) {
                 return x.text == y.text;
             } else if constexpr (std::is_same_v<TX, llm::ThinkingBlock>) {
-                return x.text == y.text && x.signature == y.signature &&
-                       x.redacted_data == y.redacted_data && x.producer == y.producer &&
+                return x.text == y.text && x.producer == y.producer &&
                        x.provider_data == y.provider_data;
             } else if constexpr (std::is_same_v<TX, llm::ToolUseBlock>) {
                 return x.id == y.id && x.name == y.name && x.input == y.input;
@@ -206,7 +205,7 @@ TEST_CASE("codec round-trips every content block variant", "[session][codec]") {
     llm::Message message{llm::Role::Assistant, {}};
     message.content.push_back(llm::TextBlock{"plain text with \"quotes\" and \\ backslash"});
     message.content.push_back(
-        llm::ThinkingBlock{"reasoning here", std::string("sig-abc")});
+        llm::ThinkingBlock{"reasoning here", "claude-x", std::string(R"({"signature":"sig-abc"})")});
     message.content.push_back(
         llm::ToolUseBlock{"toolu_1", "bash",
                           {{"command", "make 2>&1 | tail -50"}, {"timeout", 30}}});
@@ -219,41 +218,40 @@ TEST_CASE("codec round-trips every content block variant", "[session][codec]") {
     CHECK(MessagesEqual(RoundTrip(message), message));
 }
 
-TEST_CASE("codec round-trips thinking without a signature", "[session][codec]") {
-    const llm::Message message{llm::Role::Assistant, {llm::ThinkingBlock{"thought", std::nullopt}}};
+TEST_CASE("codec round-trips thinking with no producer or provider data", "[session][codec]") {
+    const llm::Message message{llm::Role::Assistant, {llm::ThinkingBlock{"thought"}}};
     CHECK(MessagesEqual(RoundTrip(message), message));
 }
 
-TEST_CASE("codec round-trips redacted thinking data", "[session][codec]") {
-    const llm::Message message{llm::Role::Assistant,
-                               {llm::ThinkingBlock{"", std::nullopt, std::string("encrypted-blob")}}};
-    const llm::Message back = RoundTrip(message);
-    CHECK(MessagesEqual(back, message));
-    const auto* thinking = std::get_if<llm::ThinkingBlock>(&back.content[0]);
-    REQUIRE(thinking != nullptr);
-    REQUIRE(thinking->redacted_data.has_value());
-    CHECK(*thinking->redacted_data == "encrypted-blob");
-    CHECK_FALSE(thinking->signature.has_value());
-}
-
-TEST_CASE("codec round-trips who produced the thinking and its platform data",
+TEST_CASE("codec round-trips who produced the thinking and its provider data verbatim",
           "[session][codec]") {
-    llm::ThinkingBlock thinking{"pondering", std::nullopt};
-    thinking.producer = "z-ai/glm-5.3-flash";
-    thinking.provider_data = R"([{"type":"reasoning.encrypted","data":"xyz"}])";
-    const llm::Message message{llm::Role::Assistant, {thinking}};
-    const llm::Message back = RoundTrip(message);
-    CHECK(MessagesEqual(back, message));
+    // provider_data is the provider's string: stored and read back byte for
+    // byte, whatever it holds -- an object, an array, or no JSON at all.
+    for (const std::string& data : {std::string(R"({"signature":"sig-abc"})"),
+                                   std::string(R"({"data":"encrypted-blob"})"),
+                                   std::string(R"([{"type":"reasoning.encrypted","data":"xyz"}])"),
+                                   std::string("not json"), std::string()}) {
+        CAPTURE(data);
+        llm::ThinkingBlock thinking{"pondering"};
+        thinking.producer = "z-ai/glm-5.3-flash";
+        thinking.provider_data = data;
+        const llm::Message message{llm::Role::Assistant, {thinking}};
+        const llm::Message back = RoundTrip(message);
+        CHECK(MessagesEqual(back, message));
+        const nlohmann::json row = MessageToJson(message).at("content")[0];
+        CHECK(row.at("provider_data") == data);
+        // The record has one home: no named per-provider fields beside it.
+        CHECK(row.size() == 4);  // type, text, producer, provider_data
+    }
 
-    // Unset, neither is written: rows from before they existed read the same.
+    // Unset, neither is written.
     const nlohmann::json plain =
-        MessageToJson(llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"t", std::nullopt}}});
-    CHECK_FALSE(plain.at("content")[0].contains("producer"));
-    CHECK_FALSE(plain.at("content")[0].contains("provider_data"));
-    const llm::Message legacy = JsonToMessage(
-        {{"role", "assistant"},
-         {"content", {{{"type", "thinking"}, {"text", "t"}, {"signature", nullptr}}}}});
-    const auto& old = std::get<llm::ThinkingBlock>(legacy.content[0]);
+        MessageToJson(llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"t"}}});
+    CHECK(plain.at("content")[0] == nlohmann::json({{"type", "thinking"}, {"text", "t"}}));
+    const llm::Message bare =
+        JsonToMessage({{"role", "assistant"},
+                       {"content", {{{"type", "thinking"}, {"text", "t"}}}}});
+    const auto& old = std::get<llm::ThinkingBlock>(bare.content[0]);
     CHECK(old.producer.empty());
     CHECK_FALSE(old.provider_data.has_value());
 
@@ -263,16 +261,6 @@ TEST_CASE("codec round-trips who produced the thinking and its platform data",
                               {"content", {{{"type", "thinking"}, {"text", "t"}, {key, 7}}}}};
         CHECK_THROWS_AS(JsonToMessage(bad), std::runtime_error);
     }
-}
-
-TEST_CASE("codec rejects a thinking block whose data is not a string", "[session][codec]") {
-    const nlohmann::json doc = {
-        {"role", "assistant"},
-        {"content", nlohmann::json::array({
-            {{"type", "thinking"}, {"text", ""}, {"signature", nullptr}, {"data", 42}},
-        })},
-    };
-    CHECK_THROWS_AS(JsonToMessage(doc), std::runtime_error);
 }
 
 TEST_CASE("codec preserves arbitrary tool input JSON verbatim", "[session][codec]") {

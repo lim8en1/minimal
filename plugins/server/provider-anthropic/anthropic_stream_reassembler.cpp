@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include "anthropic_response.hpp"
+#include "anthropic_thinking.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/llm/policy.hpp"
@@ -272,11 +273,9 @@ llm::ChatResponse AnthropicStreamReassembler::Finalize(bool tolerate_malformed_t
             // thinking still reaches the transcript and the client's
             // scrollback even though it can never be resent.
             if (block.redacted_data) {
-                response.content.push_back(
-                    llm::ThinkingBlock{"", std::nullopt, std::move(*block.redacted_data)});
+                response.content.push_back(RedactedThinking(std::move(*block.redacted_data)));
             } else {
-                response.content.push_back(llm::ThinkingBlock{
-                    block.text, std::move(block.signature), std::nullopt});
+                response.content.push_back(SignedThinking(block.text, std::move(block.signature)));
             }
         }
     }

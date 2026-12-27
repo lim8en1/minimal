@@ -23,14 +23,6 @@ struct TextBlock {
 
 struct ThinkingBlock {
     std::string text;
-    // Populated end-to-end by provider-anthropic from the stream's
-    // signature_delta; REQUIRED to replay a thinking block to the API (an
-    // unsigned block is dropped at request-build time rather than sent).
-    std::optional<std::string> signature;
-    // Anthropic's redacted_thinking payload: replayed verbatim, carries no
-    // text and no signature. Mutually exclusive with signature by
-    // construction (one block kind on the wire).
-    std::optional<std::string> redacted_data = std::nullopt;
     // The wire model name of the request that produced the block, stamped by
     // the provider that built it. Reasoning is replayed only to the model
     // that wrote it: after a mid-session model switch the old model's
@@ -39,8 +31,13 @@ struct ThinkingBlock {
     // guard's trim), so neither is replayed where the producer decides.
     std::string producer = {};
     // What the producing provider's platform sent beside the text and wants
-    // back with it (OpenRouter's reasoning_details, as JSON): opaque to
-    // everyone else, read only by the provider and dialect that wrote it.
+    // back with it -- a signature over the text, a redacted or encrypted
+    // blob, a platform's own reasoning record -- in a shape the provider
+    // chooses. Opaque to everyone else: read only by the provider (and
+    // dialect) that wrote it, and dropped with the producer when the text is
+    // edited, since what it vouches for is the text as written. A block with
+    // provider_data and no text is reasoning whose text the platform
+    // withheld.
     std::optional<std::string> provider_data = std::nullopt;
 };
 

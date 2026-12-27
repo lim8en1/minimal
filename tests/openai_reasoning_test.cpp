@@ -29,7 +29,7 @@ constexpr const char* kModel = "glm-5.3";
 
 llm::ThinkingBlock Thought(std::string text, std::string producer,
                            std::optional<std::string> data = std::nullopt) {
-    llm::ThinkingBlock block{std::move(text), std::nullopt};
+    llm::ThinkingBlock block{std::move(text)};
     block.producer = std::move(producer);
     block.provider_data = std::move(data);
     return block;

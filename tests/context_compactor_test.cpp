@@ -274,7 +274,7 @@ TEST_CASE("the estimate counts a thinking block's provider data", "[compactor]")
     // It goes back to the model beside the text (OpenRouter's
     // reasoning_details), and encrypted reasoning has no text at all: left
     // out, a long tool loop could miss the compaction trigger.
-    llm::ThinkingBlock sealed{"", std::nullopt};
+    llm::ThinkingBlock sealed{""};
     sealed.provider_data = std::string(4000, 'd');
     llm::Message message;
     message.role = llm::Role::Assistant;

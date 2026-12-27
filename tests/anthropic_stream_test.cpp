@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
+
 #include "anthropic_response.hpp"
 #include "anthropic_stream_reassembler.hpp"
+#include "anthropic_thinking.hpp"
 
 #include "minimal/llm/policy.hpp"
 
@@ -177,7 +180,7 @@ TEST_CASE("AnthropicStreamReassembler: thinking deltas stream live and survive F
     // Unsigned thinking is captured faithfully (scrollback shows it); the
     // REQUEST builder is what drops it at replay time.
     CHECK(std::get<llm::ThinkingBlock>(response.content[0]).text == "pondering");
-    CHECK_FALSE(std::get<llm::ThinkingBlock>(response.content[0]).signature.has_value());
+    CHECK_FALSE(std::get<llm::ThinkingBlock>(response.content[0]).provider_data.has_value());
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "answer");
 }
 
@@ -226,8 +229,8 @@ TEST_CASE("AnthropicStreamReassembler: signature_delta fragments concatenate int
     REQUIRE(response.content.size() == 1);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text == "deep thought");
-    REQUIRE(thinking.signature.has_value());
-    CHECK(*thinking.signature == "sig-part-2");   // concatenated, not overwritten
+    // concatenated, not overwritten
+    CHECK(ReadThinkingRecord(thinking).signature == std::optional<std::string>("sig-part-2"));
 }
 
 TEST_CASE("AnthropicStreamReassembler: redacted_thinking captures its data blob",
@@ -250,9 +253,8 @@ TEST_CASE("AnthropicStreamReassembler: redacted_thinking captures its data blob"
     REQUIRE(response.content.size() == 1);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text.empty());
-    CHECK_FALSE(thinking.signature.has_value());
-    REQUIRE(thinking.redacted_data.has_value());
-    CHECK(*thinking.redacted_data == "encrypted-blob");
+    CHECK_FALSE(ReadThinkingRecord(thinking).signature);
+    CHECK(ReadThinkingRecord(thinking).data == std::optional<std::string>("encrypted-blob"));
 }
 
 TEST_CASE("AnthropicStreamReassembler: CloseOpenBlocks closes an announced but unstopped block",

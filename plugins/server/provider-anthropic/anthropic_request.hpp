@@ -46,7 +46,8 @@ namespace minimal::provider_anthropic {
 //
 // THINKING BLOCKS ARE REPLAYED WHEN REPLAYABLE. A block the provider signed
 // (signature captured from the stream's signature_delta) or a redacted block
-// (opaque data blob) goes back to the API exactly as it was stored -- both are
+// (opaque data blob) -- both kept in the block's provider_data, see
+// anthropic_thinking.hpp -- goes back to the API exactly as it was stored: both are
 // REQUIRED for extended-thinking tool loops: Anthropic rejects an assistant
 // history whose thinking blocks were dropped. An UNSIGNED, non-redacted
 // thinking block is still dropped: the API rejects or silently mishandles a

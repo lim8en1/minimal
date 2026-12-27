@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "anthropic_request.hpp"
+#include "anthropic_thinking.hpp"
 
 using namespace minimal;
 using namespace minimal::provider_anthropic;
@@ -290,7 +292,7 @@ TEST_CASE("BuildRequestBody: unsigned thinking blocks are dropped on replay",
     // mishandles a resynthesized signature), so it stays dropped.
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {llm::ThinkingBlock{"reasoning...", std::nullopt}, llm::TextBlock{"answer"}}}});
+        {SignedThinking("reasoning...", std::nullopt), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -303,8 +305,7 @@ TEST_CASE("BuildRequestBody: signed thinking blocks replay with their signature"
           "[anthropic_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {llm::ThinkingBlock{"reasoning...", std::string("sig-abc"), std::nullopt},
-         llm::TextBlock{"answer"}}}});
+        {SignedThinking("reasoning...", std::string("sig-abc")), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -324,9 +325,8 @@ TEST_CASE("BuildRequestBody: thinking another model wrote is not replayed; unkno
     // proof to the new one. A block stored before producers were stamped
     // goes as it always did.
     const auto block = [](std::string producer, bool redacted) {
-        llm::ThinkingBlock thinking = redacted
-                                          ? llm::ThinkingBlock{"", std::nullopt, std::string("blob")}
-                                          : llm::ThinkingBlock{"r", std::string("sig"), std::nullopt};
+        llm::ThinkingBlock thinking =
+            redacted ? RedactedThinking("blob") : SignedThinking("r", std::string("sig"));
         thinking.producer = std::move(producer);
         return thinking;
     };
@@ -351,8 +351,7 @@ TEST_CASE("BuildRequestBody: redacted thinking replays its data verbatim",
           "[anthropic_request]") {
     Fixture fixture({llm::Message{
         llm::Role::Assistant,
-        {llm::ThinkingBlock{"", std::nullopt, std::string("encrypted-blob")},
-         llm::TextBlock{"answer"}}}});
+        {RedactedThinking("encrypted-blob"), llm::TextBlock{"answer"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
 
@@ -363,6 +362,58 @@ TEST_CASE("BuildRequestBody: redacted thinking replays its data verbatim",
     CHECK(block["data"] == "encrypted-blob");
     CHECK_FALSE(block.contains("thinking"));
     CHECK_FALSE(block.contains("signature"));
+}
+
+TEST_CASE("anthropic thinking: the signature and redacted data live in provider_data",
+          "[anthropic_request]") {
+    const llm::ThinkingBlock signed_block = SignedThinking("r", std::string("sig"));
+    CHECK(signed_block.text == "r");
+    REQUIRE(signed_block.provider_data);
+    CHECK(nlohmann::json::parse(*signed_block.provider_data) == nlohmann::json{{"signature", "sig"}});
+    CHECK(ReadThinkingRecord(signed_block).signature == std::optional<std::string>("sig"));
+    CHECK_FALSE(ReadThinkingRecord(signed_block).data);
+
+    const llm::ThinkingBlock redacted = RedactedThinking("blob");
+    CHECK(redacted.text.empty());
+    REQUIRE(redacted.provider_data);
+    CHECK(nlohmann::json::parse(*redacted.provider_data) == nlohmann::json{{"data", "blob"}});
+    CHECK(ReadThinkingRecord(redacted).data == std::optional<std::string>("blob"));
+    CHECK_FALSE(ReadThinkingRecord(redacted).signature);
+
+    // Unsigned: no record at all.
+    CHECK_FALSE(SignedThinking("r", std::nullopt).provider_data);
+
+    // What this plugin did not write reads as no record.
+    for (const std::string& foreign : {std::string(R"([{"type":"reasoning.text","signature":"s"}])"),
+                                      std::string("not json"), std::string(R"({"signature":7})"),
+                                      std::string()}) {
+        CAPTURE(foreign);
+        llm::ThinkingBlock block{"r"};
+        block.provider_data = foreign;
+        const ThinkingRecord record = ReadThinkingRecord(block);
+        CHECK_FALSE(record.signature);
+        CHECK_FALSE(record.data);
+    }
+}
+
+TEST_CASE("BuildRequestBody: thinking with no record of this plugin's is not replayed",
+          "[anthropic_request]") {
+    // Another platform's record under a matching model name, an empty
+    // signature, and a block a stream guard edited (producer and record
+    // cleared) all have nothing the API would verify.
+    llm::ThinkingBlock foreign{"r", "claude-opus-5",
+                               std::string(R"([{"type":"reasoning.text","signature":"s"}])")};
+    llm::ThinkingBlock empty_signature = SignedThinking("r", std::string());
+    empty_signature.producer = "claude-opus-5";
+    llm::ThinkingBlock edited{"r edited"};
+    for (const auto& block : {foreign, empty_signature, edited}) {
+        Fixture fixture({llm::Message{llm::Role::Assistant, {block, llm::TextBlock{"answer"}}}});
+        fixture.request.model = "claude-opus-5";
+        fixture.request.max_tokens = 1024;
+        const nlohmann::json content = ParseBody(fixture.request)["messages"][0]["content"];
+        REQUIRE(content.size() == 1);
+        CHECK(content[0]["type"] == "text");
+    }
 }
 
 TEST_CASE("BuildRequestBody: invalid UTF-8 is replaced with U+FFFD, never thrown",
@@ -423,7 +474,7 @@ TEST_CASE("BuildRequestBody: a message whose content is entirely dropped is skip
     // replayable, so dropped) would otherwise serialize as "content":[] --
     // which the API rejects outright.
     Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
-                     llm::Message{llm::Role::Assistant, {llm::ThinkingBlock{"hmm", std::nullopt}}},
+                     llm::Message{llm::Role::Assistant, {SignedThinking("hmm", std::nullopt)}},
                      llm::Message{llm::Role::User, {llm::TextBlock{"continue"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;
@@ -442,7 +493,7 @@ TEST_CASE("BuildRequestBody: a signed thinking-only assistant turn renders as it
     // extended-thinking tool loop the signature exists to serve.
     Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
                      llm::Message{llm::Role::Assistant,
-                                  {llm::ThinkingBlock{"hmm", std::string("sig"), std::nullopt}}},
+                                  {SignedThinking("hmm", std::string("sig"))}},
                      llm::Message{llm::Role::User, {llm::TextBlock{"continue"}}}});
     fixture.request.model = "claude-opus-5";
     fixture.request.max_tokens = 1024;

@@ -6,6 +6,7 @@
 #include <optional>
 #include <vector>
 
+#include "anthropic_thinking.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/policy.hpp"
@@ -166,18 +167,19 @@ llm::ChatResponse ParseResponse(const nlohmann::json& body,
                 // Signed thinking is replayable; an unsigned block would be
                 // dropped at request-build time, so it is emitted here with
                 // whatever signature the body carried.
-                llm::ThinkingBlock thinking;
-                thinking.text = block.value("thinking", "");
+                std::optional<std::string> signature;
                 if (block.contains("signature") && block.at("signature").is_string()) {
-                    thinking.signature = block.at("signature").get<std::string>();
+                    signature = block.at("signature").get<std::string>();
                 }
-                response.content.push_back(std::move(thinking));
+                response.content.push_back(
+                    SignedThinking(block.value("thinking", ""), std::move(signature)));
             } else if (type == "redacted_thinking") {
-                llm::ThinkingBlock thinking;
-                if (block.contains("data") && block.at("data").is_string()) {
-                    thinking.redacted_data = block.at("data").get<std::string>();
-                }
-                response.content.push_back(std::move(thinking));
+                // Without its data blob there is nothing to replay or show:
+                // an empty block, as an unsigned one.
+                response.content.push_back(
+                    block.contains("data") && block.at("data").is_string()
+                        ? RedactedThinking(block.at("data").get<std::string>())
+                        : llm::ThinkingBlock{});
             } else if (type == "tool_use") {
                 llm::ToolUseBlock tool_use;
                 tool_use.id = block.at("id").get<std::string>();

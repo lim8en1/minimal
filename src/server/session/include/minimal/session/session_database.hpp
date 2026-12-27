@@ -134,9 +134,12 @@ inline constexpr std::string_view kOrphanedCompactionSessionsSql =
 // One schema change: the user_version it establishes plus the statements that
 // establish it. Applied in order; all pending migrations run in a single
 // transaction, so a failure leaves the database exactly as it was opened.
+// `rewrite` reshapes stored rows a statement cannot (stored JSON): it runs
+// after `statements`, inside the same transaction, and throws to abort it.
 struct Migration {
     int version = 0;
     std::vector<std::string> statements;
+    void (*rewrite)(sqlite3* db) = nullptr;
 };
 
 const std::vector<Migration>& DefaultMigrations();
@@ -396,7 +399,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 14;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 15;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this

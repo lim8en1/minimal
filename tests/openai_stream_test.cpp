@@ -458,7 +458,7 @@ TEST_CASE("reasoning_content deltas stream live and survive Finalize as a Thinki
     REQUIRE(response.content.size() == 2);
     const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
     CHECK(thinking.text == "pondering deeply");
-    CHECK_FALSE(thinking.signature.has_value());
+    CHECK_FALSE(thinking.provider_data.has_value());
     CHECK(std::get<llm::TextBlock>(response.content[1]).text == "The answer.");
 }
 

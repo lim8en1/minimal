@@ -3,6 +3,7 @@ minimal_add_plugin(provider-anthropic
     anthropic_request.cpp
     anthropic_response.cpp
     anthropic_stream_reassembler.cpp
+    anthropic_thinking.cpp
     anthropic_error_mapping.cpp
     anthropic_model_catalog.cpp
     anthropic_provider.cpp

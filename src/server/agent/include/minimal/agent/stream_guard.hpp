@@ -56,7 +56,8 @@ struct StreamStop {
     // Rewrites the cut block -- the newest block of the channel that tripped
     // -- before it is stored: the stored message is what the model reads
     // back next turn. Null keeps it as streamed. A thinking block it rewrites
-    // loses its signature (it no longer matches) and is not replayed. Only
+    // loses its producer and provider_data (a signature over the text as
+    // streamed no longer matches) and is not replayed. Only
     // the stored copy changes: the deltas before the trip were already
     // streamed to the client, so the live view keeps them until the
     // transcript is next loaded -- by design, the trim is for the model.

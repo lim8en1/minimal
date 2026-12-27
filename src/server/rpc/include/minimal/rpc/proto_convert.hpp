@@ -64,7 +64,8 @@ std::optional<tools::PermissionRunMode> FromProto(v1::PermissionRunMode value);
 // direction is lossless -- for what a client is shown. A thinking block's
 // `producer` and `provider_data` are the server's replay state (which model
 // gets the reasoning back, and a platform's opaque record of it), persisted by
-// the session store and deliberately kept off the client wire.
+// the session store and deliberately kept off the client wire; the client sees
+// only `redacted`, that a block with no text still holds such a record.
 
 v1::Usage ToProto(const llm::Usage& value);
 

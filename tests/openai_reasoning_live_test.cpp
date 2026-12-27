@@ -65,7 +65,7 @@ TEST_CASE("an older turn's reasoning reaches a live llama.cpp chat template",
 
     // The older assistant turn -- before the latest user message, where
     // templates differ -- carries the marker as reasoning this model wrote.
-    llm::ThinkingBlock thought{"BANANA42 is the marker", std::nullopt};
+    llm::ThinkingBlock thought{"BANANA42 is the marker"};
     thought.producer = model;
     std::vector<llm::Message> messages = {
         llm::Message{llm::Role::User, {llm::TextBlock{"What is 2+2?"}}},

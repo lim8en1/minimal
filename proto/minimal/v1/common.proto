@@ -14,12 +14,14 @@ message TextBlock {
 
 message ThinkingBlock {
   string text = 1;
-  // Populated by provider-anthropic (signature_delta); required to replay a
-  // thinking block to the API. Clients render only `text`.
-  optional string signature = 2;
-  // Anthropic's redacted_thinking payload, replayed verbatim; carries no
-  // text and no signature.
-  optional string data = 3;
+  // A provider's replay record of the reasoning (a signature, a redacted
+  // blob) used to ride here as named fields. It is server-side state in a
+  // shape only that provider reads, so it stays off the wire.
+  reserved 2, 3;
+  reserved "signature", "data";
+  // Reasoning whose text the platform withheld: the server keeps an opaque
+  // record of it but there is no text to show. Clients render a placeholder.
+  bool redacted = 4;
 }
 
 message ToolUseBlock {

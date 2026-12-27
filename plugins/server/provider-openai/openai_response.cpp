@@ -143,7 +143,7 @@ llm::ChatResponse ParseNonStreamingResponse(const nlohmann::json& body, const Di
             std::optional<std::string> data;
             if (!piece.data.is_null()) data = dialect.FoldReasoningData({std::move(piece.data)});
             if (!piece.text.empty() || data) {
-                llm::ThinkingBlock thinking{std::move(piece.text), std::nullopt, std::nullopt};
+                llm::ThinkingBlock thinking{std::move(piece.text)};
                 thinking.producer = producer;
                 thinking.provider_data = std::move(data);
                 response.content.push_back(std::move(thinking));

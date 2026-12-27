@@ -23,6 +23,12 @@ inline constexpr int kRowsPerLockedChunk = 500;
 // seconds turn a collision into a wait instead of an error.
 inline constexpr int kBusyTimeoutMs = 5000;
 
+// Rows a data migration reads into memory at once before rewriting them.
+// Message rows can each be hundreds of KB (a tool result), so a whole table
+// at once is unbounded; a few hundred keeps a chunk small and the per-chunk
+// query overhead negligible. Every chunk is in the one migration transaction.
+inline constexpr int kMigrationRowsPerChunk = 256;
+
 // Appends between passive WAL checkpoints (and between retries of a failed
 // one): keeps the WAL from growing without bound while a busy session
 // writes, without checkpointing on every append.

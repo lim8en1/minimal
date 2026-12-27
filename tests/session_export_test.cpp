@@ -115,6 +115,29 @@ TEST_CASE("session-export: thinking and tool calls follow their checkboxes",
     CHECK(filtered.messages == 4);
 }
 
+TEST_CASE("session-export: redacted thinking shows a placeholder, empty thinking nothing",
+          "[session_export]") {
+    v1::StoredMessage stored;
+    stored.set_seq(0);
+    auto* message = stored.mutable_message();
+    message->set_role(v1::ROLE_ASSISTANT);
+    message->add_content()->mutable_thinking()->set_redacted(true);
+    message->add_content()->mutable_text()->set_text("the answer");
+    Transcript transcript;
+    transcript.messages = {stored};
+    ExportOptions options;
+    options.session_id = "abc";
+    options.thinking = true;
+    CHECK(Contains(Render(transcript, options).document, "(redacted)"));
+
+    // No text and not redacted: a block that never got any, left out.
+    message->mutable_content(0)->mutable_thinking()->set_redacted(false);
+    transcript.messages = {stored};
+    const std::string doc = Render(transcript, options).document;
+    CHECK_FALSE(Contains(doc, "(redacted)"));
+    CHECK_FALSE(Contains(doc, "Thinking"));
+}
+
 TEST_CASE("session-export: a compaction start writes its summary, then what followed it",
           "[session_export]") {
     const Transcript transcript = Sample();

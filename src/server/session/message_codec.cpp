@@ -21,14 +21,8 @@ nlohmann::json BlockToJson(const llm::ContentBlock& block) {
                 return TextBlockToJson(b);
             } else if constexpr (std::is_same_v<T, llm::ThinkingBlock>) {
                 nlohmann::json j = {{"type", "thinking"}, {"text", b.text}};
-                j["signature"] = b.signature ? nlohmann::json(*b.signature) : nlohmann::json(nullptr);
-                // Redacted thinking carries no text and no signature -- only
-                // the opaque data blob the API hands back and expects verbatim
-                // on replay. Absent for ordinary thinking blocks, so existing
-                // rows decode unchanged.
-                if (b.redacted_data) j["data"] = *b.redacted_data;
-                // Who wrote it and what its platform wants back on replay.
-                // Absent when unset, so rows without them decode unchanged.
+                // Who wrote it and what its platform wants back on replay,
+                // stored as the provider left it. Absent when unset.
                 if (!b.producer.empty()) j["producer"] = b.producer;
                 if (b.provider_data) j["provider_data"] = *b.provider_data;
                 return j;
@@ -73,18 +67,6 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
         }
         llm::ThinkingBlock b;
         b.text = j.at("text").get<std::string>();
-        if (j.contains("signature") && !j.at("signature").is_null()) {
-            if (!j.at("signature").is_string()) {
-                throw std::runtime_error(ctx + ": thinking block 'signature' must be a string or null");
-            }
-            b.signature = j.at("signature").get<std::string>();
-        }
-        if (j.contains("data")) {
-            if (!j.at("data").is_string()) {
-                throw std::runtime_error(ctx + ": thinking block 'data' must be a string");
-            }
-            b.redacted_data = j.at("data").get<std::string>();
-        }
         for (const char* key : {"producer", "provider_data"}) {
             if (j.contains(key) && !j.at(key).is_string()) {
                 throw std::runtime_error(ctx + ": thinking block '" + key + "' must be a string");

@@ -364,7 +364,7 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
         if (blocks_[i].kind == Block::Kind::Thinking) last_thinking = i;
     }
     const auto thinking_block = [&](std::string text, std::vector<nlohmann::json> pieces) {
-        llm::ThinkingBlock thinking{std::move(text), std::nullopt, std::nullopt};
+        llm::ThinkingBlock thinking{std::move(text)};
         thinking.producer = producer_;
         if (!pieces.empty()) thinking.provider_data = dialect_.FoldReasoningData(pieces);
         return thinking;
