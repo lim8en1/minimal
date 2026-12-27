@@ -161,7 +161,8 @@ struct ToolContext {
     // no interactive prompt", which a tool treats as PromptOutcome::
     // Unavailable rather than a hang. Not safe to call from a detached
     // thread: it parks on the session's PendingRequests, so it must run where
-    // blocking is allowed, exactly like a permission prompt. UNLIKE the
+    // blocking is allowed, exactly like a permission prompt -- the session
+    // worker, so a tool that calls it is not parallel_safe(). UNLIKE the
     // deferred-completion handles above it is NOT lifetime-safe: it borrows
     // the Session's own broker, so it may be called only during the
     // invocation it was handed to, never retained for work that outlives it.

@@ -31,7 +31,9 @@ struct PreparedInvocation {
     std::string tool_use_id;
     std::string tool_name;
     nlohmann::json input;
-    std::shared_ptr<Tool> tool;  // null iff denial is set
+    // Null only for an unknown tool (or a gate that threw); a known tool's
+    // denial keeps it. Callers test `denial`, never this.
+    std::shared_ptr<Tool> tool;
     std::optional<llm::ToolResultBlock> denial;
     // The operator denied this call AND asked to end the turn ("deny and
     // stop"). Only ever set alongside `denial`; the agent loop honors it after
@@ -42,8 +44,9 @@ struct PreparedInvocation {
     // The confinement verdict Prepare's out-of-workdir fold used, carried so
     // Execute can re-check it (TOCTOU: the two phases are separated by the rest
     // of the round's gating, including Ask prompts that can sit for minutes).
-    // checked=false when the fold never ran -- tool not path-bearing, no path
-    // extractable, or the call already denied.
+    // checked=false when the fold never ran -- tool not path-bearing or no
+    // path extractable. A denied call may carry it too; Execute never reads
+    // it then.
     bool path_confinement_checked = false;
     bool was_inside_project_root = false;
 
