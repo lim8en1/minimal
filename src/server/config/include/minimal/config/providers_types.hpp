@@ -123,8 +123,8 @@ std::vector<std::string> EffortsFor(const std::string& backend_kind, const nlohm
 // and a backend that rejects it fails the turn with the API's own message
 // rather than silently doing nothing.
 //
-// `max_tokens` is the base model's resolved output cap (nullopt = unknown),
-// forwarded to the hook for backends whose wire shape needs it (Anthropic's
+// `max_tokens` is the output cap the variant is sent with -- its own when it
+// sets one, else the base model's (nullopt = unknown) -- forwarded to the hook for backends whose wire shape needs it (Anthropic's
 // budget clamp). The second element of the returned pair is false when a
 // value was clamped, so the caller can warn.
 std::pair<nlohmann::json, bool> VariantParametersFor(

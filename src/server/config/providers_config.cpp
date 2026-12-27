@@ -372,10 +372,16 @@ std::string DescribeModels(const ProvidersConfig& providers) {
     if (refs.empty()) {
         // Discover-only entries list nothing until their catalog answers:
         // "empty" would send the operator to a file that is not.
-        return providers.provider_entries().empty()
-                   ? "no models at all (providers.json is empty)"
-                   : "no models yet (its providers only discover theirs, and no catalog has "
-                     "listed any)";
+        if (providers.provider_entries().empty()) {
+            return "no models at all (providers.json is empty)";
+        }
+        // Static models that are all filtered out of the listing are not a
+        // discovery problem: point at the filter, not the catalog.
+        if (!providers.empty()) {
+            return "no models listed (every model the file declares is filtered out by a "
+                   "whitelist/blacklist)";
+        }
+        return "no models yet (its providers only discover theirs, and no catalog has listed any)";
     }
     std::string out;
     for (const auto& ref : refs) {
@@ -512,6 +518,11 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         const auto claim = [&](const std::string& model_segment, const std::string& key,
                                const std::string& what) {
             const auto [it, inserted] = claimed.try_emplace(key, what);
+            if (!inserted && it->second == what) {
+                // The same claim twice: one entry listed twice ("variants":
+                // ["high", "high"]), not two names colliding.
+                provider.Fail(model_segment, what + " is declared twice");
+            }
             if (!inserted) {
                 provider.Fail(model_segment, "'" + key + "' is both " + it->second + " and " +
                                                  what + "; rename one of them");

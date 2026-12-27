@@ -2580,6 +2580,32 @@ TEST_CASE("DescribeModels does not call a discover-only providers.json empty",
           std::string::npos);
 }
 
+TEST_CASE("DescribeModels points at the filter when every static model is filtered out",
+          "[providers][compat]") {
+    // Not "discover" -- nothing here discovers.
+    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1", "blacklist": ["m"],
+                          "models": {"m": {}}}}
+    })"));
+    const auto described = DescribeModels(config);
+    CHECK(described.find("filtered out") != std::string::npos);
+    CHECK(described.find("discover") == std::string::npos);
+}
+
+TEST_CASE("an effort listed twice in variants is named as a duplicate", "[providers][variants]") {
+    try {
+        (void)ParseProvidersConfig(nlohmann::json::parse(R"({
+          "providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                              "models": {"m": {"variants": ["high", "high"]}}}}
+        })"));
+        FAIL("expected the duplicate to be refused");
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        CHECK(message.find("declared twice") != std::string::npos);
+        CHECK(message.find("rename one of them") == std::string::npos);
+    }
+}
+
 TEST_CASE("a config with no secret: reference parses without a data directory",
           "[providers][secrets]") {
     // The secret store's path is the data dir's; only a secret: key needs it.

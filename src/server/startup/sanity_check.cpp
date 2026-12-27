@@ -749,6 +749,7 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
 
 std::vector<CheckResult> StartupSanityCheck::check_advisor() {
     std::vector<CheckResult> results;
+    if (!bundle_.settings_loaded) return results;  // already Fatal; nothing to judge
     const auto& permissions = bundle_.settings.permissions;
     if (permissions.advisor) {
         const bool resolved = inputs_.registries.permission_advisors != nullptr &&
