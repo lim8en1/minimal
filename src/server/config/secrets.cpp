@@ -11,7 +11,6 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/env.hpp"
 #include "minimal/common/read_file.hpp"
-#include "minimal/config/provider_config_extensions.hpp"
 
 namespace minimal::config {
 namespace {
@@ -127,9 +126,8 @@ bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url) 
     });
 }
 
-SecretResolver::SecretResolver(std::filesystem::path store_path,
-                               const ProviderConfigExtensions* sources)
-    : store_path_(std::move(store_path)), sources_(sources) {}
+SecretResolver::SecretResolver(std::filesystem::path store_path)
+    : store_path_(std::move(store_path)) {}
 
 common::SecretHandle SecretResolver::Bind(const std::string& ref,
                                           const std::string& destination_url) const {
@@ -169,39 +167,23 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
         return common::SecretHandle::Literal(ref);
     }
 
-    const std::string rest = ref.substr(kSecretPrefix.size());
-    const auto colon = rest.find(':');
-    const std::string plugin = colon == std::string::npos ? "" : rest.substr(0, colon);
-    const std::string name = colon == std::string::npos ? rest : rest.substr(colon + 1);
-    if (name.empty() || (colon != std::string::npos && plugin.empty())) {
-        throw std::runtime_error("'" + ref +
-                                 "' is malformed: expected secret:NAME or secret:<plugin>:NAME");
+    const std::string name = ref.substr(kSecretPrefix.size());
+    if (name.empty()) {
+        throw std::runtime_error("'" + ref + "' names no secret: expected secret:NAME");
+    }
+    // A stored name never holds ':' (/secret set refuses one). The form
+    // "secret:<plugin>:NAME" once named a plugin's secret source; there are
+    // none, and the store is the one place secrets live.
+    if (name.find(':') != std::string::npos) {
+        throw std::runtime_error("'" + ref + "' is not a secret reference: expected secret:NAME, "
+                                 "a name without ':' stored with /secret set");
     }
 
-    auto get = [store_path = store_path_, sources = sources_, plugin, name, ref,
-                destination_url]() -> common::SecretValue {
-        std::optional<SecretEntry> entry;
-        std::string source;
-        if (plugin.empty()) {
-            entry = ReadStoreEntry(store_path, name);
-            source = store_path.string();
-            if (!entry) {
-                throw std::runtime_error("secret '" + name + "' is not set (/secret set " + name +
-                                         " <value>)");
-            }
-        } else {
-            const SecretSource* provider =
-                sources != nullptr ? sources->FindSecretSource(plugin) : nullptr;
-            if (provider == nullptr) {
-                throw std::runtime_error("'" + ref + "': no loaded plugin '" + plugin +
-                                         "' provides secrets");
-            }
-            entry = provider->Lookup(name);
-            source = plugin + ": " + provider->Describe();
-            if (!entry) {
-                throw std::runtime_error("'" + ref + "': plugin '" + plugin +
-                                         "' has no secret '" + name + "'");
-            }
+    auto get = [store_path = store_path_, name, ref, destination_url]() -> common::SecretValue {
+        std::optional<SecretEntry> entry = ReadStoreEntry(store_path, name);
+        if (!entry) {
+            throw std::runtime_error("secret '" + name + "' is not set (/secret set " + name +
+                                     " <value>)");
         }
         if (entry->value.empty()) throw std::runtime_error("'" + ref + "' is empty");
         if (!HostAllowed(entry->hosts, destination_url)) {
@@ -210,7 +192,7 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
             throw std::runtime_error("'" + ref + "' is bound to hosts [" + bound +
                                      "] and may not be sent to " + DescribeHost(destination_url));
         }
-        return {std::move(entry->value), std::move(source)};
+        return {std::move(entry->value), store_path.string()};
     };
     return common::SecretHandle(ref, ref, std::move(get));
 }

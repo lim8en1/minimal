@@ -18,8 +18,8 @@ struct RateSourceSettings {
     std::string name;
     RateFormat format = RateFormat::kLiteLlm;
     std::string url;
-    // A key reference ("secret:NAME", "env:NAME", "secret:<plugin>:NAME", or a
-    // literal) sent as Authorization: Bearer; empty = no header. Bound to
+    // A key reference ("secret:NAME", "env:NAME", or a literal) sent as
+    // Authorization: Bearer; empty = no header. Bound to
     // `url`'s host at parse time, read per fetch -- a secret stored later
     // reaches the next refresh.
     std::string api_key_ref;
@@ -80,7 +80,7 @@ struct CostSettings {
 // field of the wrong type or out of range, an unknown field, a duplicate
 // source name, or a malformed api_key reference throws config::ConfigError
 // naming it -- the plugin then fails to load, loudly. `secrets` null = the
-// default resolver (the operator's store, no plugin namespaces).
+// default resolver (the operator's store).
 CostSettings ParseCostSettings(const nlohmann::json& config,
                                const config::SecretResolver* secrets = nullptr);
 

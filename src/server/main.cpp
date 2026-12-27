@@ -450,8 +450,8 @@ static int RunServer(int argc, char** argv) {
     // fatal at startup via the name resolution below. Also handed to every
     // plugin as the consumer side, through PluginRegistrationContext.
     minimal::plugins::ServiceRegistry services;
-    // providers.json translators and secret sources plugins add (provider-openai's
-    // and provider-anthropic's entry checks).
+    // providers.json translators plugins add (provider-openai's and
+    // provider-anthropic's entry checks).
     minimal::config::ProviderConfigExtensions provider_config_extensions;
     // Per-preset tool definitions and prompt appendices plugins add (skills).
     minimal::agent::PresetExtensionRegistry preset_extensions;
@@ -512,11 +512,8 @@ static int RunServer(int argc, char** argv) {
     services.Provide(minimal::config::kProjectTrustServiceName,
                      static_cast<minimal::config::ProjectTrustQuery*>(&project_trust));
     // core.secrets: binds "env:"/"secret:" key references for plugins that
-    // send a credential (memory embeddings, web search). Plugin secret
-    // namespaces are read at use time, so sources registered later in the
-    // load below are reachable.
-    minimal::config::SecretResolver secret_resolver(minimal::config::SecretStorePath(),
-                                                    &provider_config_extensions);
+    // send a credential (memory embeddings, web search).
+    minimal::config::SecretResolver secret_resolver(minimal::config::SecretStorePath());
     services.Provide(minimal::config::kSecretsServiceName, &secret_resolver);
 
     // The tools slice of settings.json is forwarded verbatim to every plugin;

@@ -419,7 +419,7 @@ is a commented starting point.
 |---|---|---|---|---|
 | `backend` | **yes** | string | — | a provider *kind*: `"openai"`, `"anthropic"` (bundled) or anything a plugin registered. Unknown kind → warning |
 | `url` | **yes** | string | — | `openai` backend: includes `/v1`. `anthropic` backend: **without** `/v1` — the provider appends `/v1/messages` itself |
-| `api_key` | no | string | — | a key reference — see [Secrets](#secrets): `"secret:NAME"`, `"secret:<plugin>:NAME"`, `"env:NAME"`, or a literal key (keep the file private if you use one). A reference that does not resolve yet is a startup warning and that provider's requests fail naming it; other providers are unaffected. Absent: no auth header, which a local server needs |
+| `api_key` | no | string | — | a key reference — see [Secrets](#secrets): `"secret:NAME"`, `"env:NAME"`, or a literal key (keep the file private if you use one). A reference that does not resolve yet is a startup warning and that provider's requests fail naming it; other providers are unaffected. Absent: no auth header, which a local server needs |
 | `discover` | no | bool | `false` | `true`: models are listed lazily from the backend (`GET <url>/models`) instead of a `models` object; never written back; failures fall back to any static entries; the cache is warmed in the background at server start (`server.discovery_warmup_timeout_seconds`), and the `/model` picker's refresh (ctrl+r) re-fetches |
 | `models` | yes (unless `discover`) | object | — | keyed by model name |
 | `parameters` | no | object | `{}` | arbitrary sampling/generation knobs passed through to the backend (e.g. `temperature`, `top_p`, `cache_ttl` for anthropic: `"5m"` or `"1h"`). Model-level `parameters` **replaces** (does not merge) the provider's. A few keys steer the backend instead of passing through: `session_id` (below) and, for the `openai` backend with `"dialect": "openrouter"`, `cache_control: true` (opt-in Anthropic-style content-part caching) with `cache_ttl: "5m"`/`"1h"` (any other `cache_ttl` fails the request naming it, when `cache_control` is on). To a backend whose dialect does not consume them they are ordinary body fields, and a startup warning names the entry and the keys |
@@ -563,7 +563,7 @@ plugin settings that send one (`tools-web`'s
 | Reference | Resolves to | When it is read |
 |---|---|---|
 | `"secret:NAME"` | `NAME` in the data dir's `secrets.json` | at every use: `/secret set` reaches the next request, no restart |
-| `"secret:<plugin>:NAME"` | `NAME` from that plugin's secret source (no bundled plugin has one) | at every use |
+| `"secret:a:b"` (a name with `:`) | refused at startup, naming `secret:NAME`: no stored name holds `:` | — |
 | `"env:NAME"` | the environment variable | once, at startup; unset → startup warning, each use fails |
 | `"word:..."` (any other letters-only scheme) | refused at startup — a typo'd scheme like `secrets:` is never sent as the key; store a literal of that shape with `/secret set` | — |
 | anything else | the literal key | — |

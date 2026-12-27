@@ -1044,7 +1044,7 @@ TEST_CASE("concurrent Resolve is safe and fetches once", "[providers][discover]"
     CHECK(hook.calls == 1);  // one fetch, not eight
 }
 
-// --- plugin extensions: entry translators and secret sources ----------------------
+// --- plugin extensions: entry translators -------------------------------------------
 
 namespace {
 
@@ -1054,14 +1054,6 @@ struct RenameTranslator final : ProviderEntryTranslator {
             entry["url"] = entry.at("endpoint");
             entry.erase("endpoint");
         }
-    }
-};
-
-struct FixedSource final : SecretSource {
-    std::string Describe() const override { return "fixed source"; }
-    std::optional<SecretEntry> Lookup(const std::string& name) const override {
-        if (name != "remote") return std::nullopt;
-        return SecretEntry{"plugin-key", {}};
     }
 };
 
@@ -1082,37 +1074,34 @@ TEST_CASE("a plugin translator rewrites an entry before core parses it", "[provi
     CHECK(model->provider.base_url == "http://x/v1");
 }
 
-TEST_CASE("a plugin secret source answers only its own namespace", "[providers][extensions]") {
+TEST_CASE("a translator is its plugin's: listed by OwnedBy, rolled back by RemoveByAttribution",
+          "[providers][extensions]") {
+    // The plugin loader's bookkeeping: a plugin that fails after registering
+    // must take its translator with it.
+    const nlohmann::json doc = nlohmann::json::parse(R"({
+      "providers": {"local": {"backend": "openai", "endpoint": "http://x/v1", "models": {"m": {}}}}
+    })");
     ProviderConfigExtensions extensions;
-    extensions.SetAttribution("fixture");
-    extensions.AddSecretSource(std::make_shared<FixedSource>());
+    extensions.SetAttribution("renamer");
+    extensions.AddTranslator(std::make_shared<RenameTranslator>());
     extensions.ClearAttribution();
+    CHECK(extensions.OwnedBy("renamer") == std::vector<std::string>{"providers.json translator"});
+    CHECK(extensions.OwnedBy("other").empty());
+    CHECK_NOTHROW(ParseProvidersConfig(doc, {}, &extensions));
 
-    const auto key_for = [&](const std::string& ref) {
-        nlohmann::json doc = nlohmann::json::parse(R"({
-          "providers": {"remote": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}}})");
-        doc["providers"]["remote"]["api_key"] = ref;
-        return ParseProvidersConfig(doc, {}, &extensions)
-            .Resolve(ModelRef{"remote", "m"})
-            ->provider.api_key;
-    };
+    extensions.RemoveByAttribution("renamer");
+    CHECK(extensions.OwnedBy("renamer").empty());
+    CHECK_THROWS(ParseProvidersConfig(doc, {}, &extensions));  // no url without it
+}
 
-    const auto key = key_for("secret:fixture:remote").Get();
-    CHECK(key.value == "plugin-key");
-    CHECK(key.source == "fixture: fixed source");
-
-    // A name the source does not have, and a namespace no plugin registered:
-    // both bind (the source may answer later) and fail at use, by name.
-    CHECK_THROWS_WITH(key_for("secret:fixture:other").Get(),
-                      Catch::Matchers::ContainsSubstring("has no secret 'other'"));
-    CHECK_THROWS_WITH(key_for("secret:elsewhere:remote").Get(),
-                      Catch::Matchers::ContainsSubstring("no loaded plugin 'elsewhere'"));
-
-    // A source registered outside a plugin's registration window has no
-    // namespace, so it is refused rather than answering for everyone.
-    ProviderConfigExtensions unattributed;
-    unattributed.AddSecretSource(std::make_shared<FixedSource>());
-    CHECK(unattributed.FindSecretSource("") == nullptr);
+TEST_CASE("an api_key naming a plugin namespace is a load error", "[providers]") {
+    // secret:<plugin>:NAME once reached a plugin's secret source; there are
+    // none now, so the entry is refused at load rather than failing per request.
+    const nlohmann::json doc = nlohmann::json::parse(R"({
+      "providers": {"remote": {"backend": "openai", "url": "http://x/v1",
+                               "api_key": "secret:fixture:remote", "models": {"m": {}}}}})");
+    CHECK_THROWS_WITH(ParseProvidersConfig(doc),
+                      Catch::Matchers::ContainsSubstring("expected secret:NAME"));
 }
 
 TEST_CASE("a model-level options is not core's: it is an unknown field", "[providers]") {

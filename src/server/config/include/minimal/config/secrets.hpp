@@ -3,11 +3,10 @@
 // Named secrets: one place an operator keeps credentials, one reference syntax
 // every config field that carries a key accepts, one resolver.
 //
-//   "env:NAME"              an environment variable (fixed for the process)
-//   "secret:NAME"           the operator's store, <data dir>/secrets.json
-//   "secret:<plugin>:NAME"  a plugin's SecretSource; the namespace is the
-//                           plugin's own name, so no plugin answers for another
-//   anything else           a literal key
+//   "env:NAME"     an environment variable (fixed for the process)
+//   "secret:NAME"  the operator's store, <data dir>/secrets.json
+//   anything else  a literal key, except "word:..." (a typo'd scheme is
+//                  refused, never sent)
 //
 // There is no implicit lookup: a config entry gets a stored secret only by
 // naming it. The store keeps names, not provider names -- an embedding
@@ -33,24 +32,11 @@
 
 namespace minimal::config {
 
-class ProviderConfigExtensions;
-
 inline constexpr const char* kSecretsServiceName = "core.secrets";
 
 struct SecretEntry {
     std::string value;
     std::vector<std::string> hosts;  // empty = unrestricted
-};
-
-// A plugin's secrets, reachable as "secret:<plugin>:NAME". Registered through
-// ProviderConfigExtensions::AddSecretSource during plugin load.
-class SecretSource {
-public:
-    virtual ~SecretSource() = default;
-    // Where the values come from, for logs ("~/.local/share/foo/auth.json").
-    virtual std::string Describe() const = 0;
-    // The secret called `name`, or nullopt. Called per use; must not throw.
-    virtual std::optional<SecretEntry> Lookup(const std::string& name) const = 0;
 };
 
 // <data dir>/secrets.json -- the file /secret writes and the resolver reads.
@@ -68,10 +54,7 @@ bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url);
 // kSecretsServiceName; providers.json gets it directly.
 class SecretResolver {
 public:
-    // `sources` (nullable): plugin secret namespaces. Read at Get time, so a
-    // resolver constructed before plugin load sees every source.
-    explicit SecretResolver(std::filesystem::path store_path = SecretStorePath(),
-                            const ProviderConfigExtensions* sources = nullptr);
+    explicit SecretResolver(std::filesystem::path store_path = SecretStorePath());
 
     // `ref` as configured; `destination_url` is where the value will be sent
     // ("" when the consumer has no URL to check). Throws std::runtime_error
@@ -86,7 +69,6 @@ public:
 
 private:
     std::filesystem::path store_path_;
-    const ProviderConfigExtensions* sources_;
 };
 
 }  // namespace minimal::config
