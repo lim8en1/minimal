@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <system_error>
 
@@ -71,12 +72,55 @@ std::string ResolveServerTarget(std::string_view value) {
            (ec ? expanded : absolute.lexically_normal().string());
 }
 
+std::string ResolveGroupRefPath(std::string_view value) {
+    const auto at = value.find('@');
+    if (at == std::string_view::npos) return std::string(value);
+    const std::string expanded = ExpandTilde(value.substr(at + 1));
+    std::error_code ec;
+    auto path = std::filesystem::absolute(expanded, ec);
+    if (ec) return std::string(value);
+    const auto resolved = std::filesystem::weakly_canonical(path, ec);
+    std::string out = (ec ? path.lexically_normal() : resolved).string();
+    while (out.size() > 1 && out.back() == '/') out.pop_back();
+    return std::string(value.substr(0, at)) + "@" + out;
+}
+
+std::optional<std::int64_t> ParseDurationSeconds(std::string_view text) {
+    // NOLINTBEGIN(readability-magic-numbers) -- the calendar's units.
+    constexpr std::int64_t kMinute = 60;
+    constexpr std::int64_t kHour = 60 * kMinute;
+    constexpr std::int64_t kDay = 24 * kHour;
+    constexpr std::int64_t kWeek = 7 * kDay;
+    // NOLINTEND(readability-magic-numbers)
+    if (text.size() < 2) return std::nullopt;
+    std::int64_t unit = 0;
+    switch (text.back()) {
+        case 'm': unit = kMinute; break;
+        case 'h': unit = kHour; break;
+        case 'd': unit = kDay; break;
+        case 'w': unit = kWeek; break;
+        default: return std::nullopt;
+    }
+    const std::string_view digits = text.substr(0, text.size() - 1);
+    std::int64_t count = 0;
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), count);
+    if (ec != std::errc() || end != digits.data() + digits.size() || count < 0 ||
+        count > std::numeric_limits<std::int64_t>::max() / unit) {
+        return std::nullopt;
+    }
+    return count * unit;
+}
+
 std::string DefaultServerTarget() {
     return std::string(common::kUnixSocketScheme) + common::DefaultSocketPath().string();
 }
 
 std::string UsageText() {
     return "usage: minimal [options] [-p PROMPT]\n"
+           "       minimal sessions [...]    stored sessions: list, show, retention, prune,\n"
+           "                                 delete (minimal sessions --help)\n"
+           "       minimal group [...]       run groups: create, rename, add, finish, show,\n"
+           "                                 retention, delete (minimal group --help)\n"
            "       minimal plugin [...]      plugin configuration, and calls into a plugin\n"
            "                                 (minimal plugin --help)\n"
            "       minimal status-bar [...]  the status bar's layout, a sample, and a\n"
@@ -90,9 +134,7 @@ std::string UsageText() {
            "      --resume SESSION_ID   open a stored session: attach to it in the TUI\n"
            "                              (or run one headless turn with -p); it keeps its\n"
            "                              stored preset and project_root\n"
-           "      --list-sessions       list stored sessions (id, name, messages, last\n"
-           "                              activity) for the current project and exit\n"
-           "      --all-dirs            with --list-sessions: list every project's sessions\n"
+
            "      --workdir DIR         run as if started in DIR: the session's project\n"
            "                              root (for a caller that cannot cd first);\n"
            "                              other relative paths stay relative to here\n"
@@ -105,8 +147,7 @@ std::string UsageText() {
            "                              default_model, or this project's last pick)\n"
            "      --output-format FMT   text (default), jsonl, or result (only the turn's\n"
            "                              structured result, e.g. a node preset's\n"
-           "                              submit_result; exit 6 when there is none);\n"
-           "                              json is a --list-sessions listing for scripts\n"
+           "                              submit_result; exit 6 when there is none)\n"
            "      --max-steps N         at most N tool rounds per turn (replaces the\n"
            "                              preset's steps; the last round answers with\n"
            "                              tools off, and the run exits 2)\n"
@@ -114,6 +155,16 @@ std::string UsageText() {
            "                            a per-run option for a plugin's request gates,\n"
            "                              e.g. cost-tracker.max_usd=5 (repeatable;\n"
            "                              VALUE is JSON when it parses, else text)\n"
+           "      --retention CLASS     the retention class the new session is kept under\n"
+           "                              (keep, or one settings.json defines)\n"
+           "      --parent ID           link the run to the session that launched it; by\n"
+           "                              default MINIMAL_SESSION_ID, which minimal sets\n"
+           "                              for every process a session starts\n"
+           "      --no-parent           no launch link, whatever the environment says\n"
+           "      --group REF           join a run group: new:NAME[@DIR] creates one,\n"
+           "                              NAME, NAME@DIR or its id joins one (default:\n"
+           "                              MINIMAL_GROUP_ID); with --resume, the session's\n"
+           "                              own group\n"
            "      --signals LIST        comma-separated signal subscriptions for this\n"
            "                              session: 'channel/signal', 'channel' (extended\n"
            "                              channels), or 'sessions' (agent-to-agent)\n"
@@ -147,7 +198,6 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
     ParsedArgs parsed;
     bool headless = false;
     bool prompt_set = false;
-    bool list_sessions = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -274,23 +324,36 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 return parsed;
             }
             parsed.headless.resume_session_id = *value;
-        } else if (name == "--list-sessions") {
-            list_sessions = true;
-        } else if (name == "--all-dirs") {
-            bool flag_value = true;
-            if (has_inline) {
-                if (inline_value == "true") {
-                    flag_value = true;
-                } else if (inline_value == "false") {
-                    flag_value = false;
-                } else {
-                    parsed.action = ParsedArgs::Action::Error;
-                    parsed.error = std::string(name) + "= expects true or false, got '" +
-                                   std::string(inline_value) + "'";
-                    return parsed;
-                }
+        } else if (name == "--parent") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--parent needs a session id";
+                return parsed;
             }
-            parsed.headless.all_dirs = flag_value;
+            parsed.headless.parent_session_id = *value;
+        } else if (name == "--group") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--group needs a group: new:NAME, NAME, NAME@DIR or its id";
+                return parsed;
+            }
+            // Resolved here, before --workdir moves the process, like
+            // --prompt-file: a relative DIR is relative to where minimal
+            // started.
+            parsed.headless.group = ResolveGroupRefPath(*value);
+        } else if (name == "--retention") {
+            const auto value = take_value(name);
+            if (!value) return parsed;
+            if (value->empty()) {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--retention needs a class name";
+                return parsed;
+            }
+            parsed.headless.retention_class = *value;
         } else if (name == "--workdir") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -324,17 +387,14 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             // format is its own bool, so an earlier one must not survive.
             parsed.headless.jsonl = false;
             parsed.headless.result_only = false;
-            parsed.headless.list_json = false;
             if (*value == "jsonl") {
                 parsed.headless.jsonl = true;
             } else if (*value == "result") {
                 parsed.headless.result_only = true;
-            } else if (*value == "json") {
-                parsed.headless.list_json = true;
             } else if (*value != "text") {
                 parsed.action = ParsedArgs::Action::Error;
                 parsed.error = "unknown --output-format '" + std::string(*value) +
-                               "' (want text, jsonl, result or json)";
+                               "' (want text, jsonl or result)";
                 return parsed;
             }
         } else if (name == "--max-steps") {
@@ -404,7 +464,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 rest = rest.substr(comma + 1);
             }
         } else if (name == "--dangerously-bypass" || name == "--no-autospawn" ||
-                   name == "--allow-version-mismatch") {
+                   name == "--allow-version-mismatch" || name == "--no-parent") {
             // Boolean flags honor the inline form too: `--dangerously-bypass=false`
             // used to DISCARD the inline value and enable the bypass anyway --
             // the one direction where silence is dangerous.
@@ -425,6 +485,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.headless.bypass = flag_value;
             } else if (name == "--allow-version-mismatch") {
                 parsed.headless.allow_version_mismatch = flag_value;
+            } else if (name == "--no-parent") {
+                parsed.headless.no_parent = flag_value;
             } else {
                 parsed.headless.autospawn = !flag_value;
             }
@@ -462,53 +524,39 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         parsed.error = "--prompt-file cannot be combined with -p: a run has one prompt";
         return parsed;
     }
-    // --list-sessions is a standalone action: it reads, it runs no turn and
-    // opens no session, so the session-shaping flags are refused rather than
-    // silently ignored.
-    if (list_sessions) {
-        if (headless) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--list-sessions cannot be combined with -p or --prompt-file";
-            return parsed;
-        }
-        if (!parsed.headless.resume_session_id.empty()) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--list-sessions cannot be combined with --resume";
-            return parsed;
-        }
-        if (!parsed.headless.agent_preset.empty() || !parsed.headless.model.empty() ||
-            !parsed.headless.signals.empty() || parsed.headless.max_steps > 0 ||
-            !parsed.headless.plugin_options.empty()) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--list-sessions takes no session options "
-                           "(--agent/--model/--signals/--max-steps/--plugin-option)";
-            return parsed;
-        }
-        if (parsed.headless.bypass) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--list-sessions cannot be combined with --dangerously-bypass: "
-                           "a listing runs nothing to bypass";
-            return parsed;
-        }
-        if (parsed.headless.jsonl || parsed.headless.result_only) {
-            parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--output-format jsonl/result are turn formats; use json for a "
-                           "--list-sessions listing";
-            return parsed;
-        }
-        parsed.action = ParsedArgs::Action::ListSessions;
+    // The launch link and the class are fixed when a session is created: a
+    // resume keeps both, and saying otherwise would be ignored without a word.
+    if (!parsed.headless.parent_session_id.empty() && parsed.headless.no_parent) {
+        parsed.action = ParsedArgs::Action::Error;
+        parsed.error = "--parent and --no-parent contradict each other";
         return parsed;
     }
-    // Same rule the other way: --all-dirs shapes only a listing, and would
-    // otherwise be ignored without a word.
-    if (parsed.headless.all_dirs) {
-        parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--all-dirs is only available for --list-sessions";
-        return parsed;
+    if (!parsed.headless.resume_session_id.empty()) {
+        if (!parsed.headless.parent_session_id.empty()) {
+            parsed.action = ParsedArgs::Action::Error;
+            parsed.error = "--parent cannot be combined with --resume: a resumed session keeps "
+                           "the launch link it was created with";
+            return parsed;
+        }
+        if (!parsed.headless.retention_class.empty()) {
+            parsed.action = ParsedArgs::Action::Error;
+            parsed.error = "--retention cannot be combined with --resume: a resumed session "
+                           "keeps its class (change it with `minimal sessions retention`)";
+            return parsed;
+        }
+        if (parsed.headless.group.rfind("new:", 0) == 0) {
+            parsed.action = ParsedArgs::Action::Error;
+            parsed.error = "--group new:... cannot be combined with --resume: a resumed session "
+                           "can only name the group it is in";
+            return parsed;
+        }
     }
-    if (parsed.headless.list_json) {
+    if (!headless && (!parsed.headless.parent_session_id.empty() || parsed.headless.no_parent ||
+                      !parsed.headless.group.empty() ||
+                      !parsed.headless.retention_class.empty())) {
         parsed.action = ParsedArgs::Action::Error;
-        parsed.error = "--output-format json is only available for --list-sessions";
+        parsed.error = "--parent/--no-parent/--group/--retention need -p: they shape a headless "
+                       "run";
         return parsed;
     }
     if (!headless && !parsed.headless.resume_session_id.empty()) {

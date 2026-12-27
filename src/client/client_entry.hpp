@@ -1,7 +1,7 @@
 #pragma once
 
 // Private to the `minimal` executable: what its three entry points share --
-// main (app.cpp), the headless -p / --list-sessions paths (headless.cpp) and
+// main (app.cpp), the headless -p path (headless.cpp), `minimal sessions|group` (sessions_command.cpp) and
 // the TUI (tui_app.cpp). app.cpp used to be all three in one 2,300-line file.
 
 #include <memory>
@@ -61,7 +61,10 @@ bool IsPluginRpcCommand(const std::vector<std::string>& args);
 int RunPluginRpcCommand(const std::vector<std::string>& args);
 
 int RunHeadless(const HeadlessOptions& options);
-int RunListSessions(const HeadlessOptions& options);
+// `minimal sessions ...` / `minimal group ...` (sessions_command.cpp):
+// `args` is everything after the subcommand word.
+int RunSessionsCommand(const std::vector<std::string>& args);
+int RunGroupCommand(const std::vector<std::string>& args);
 int RunTui(const ParsedArgs& args);
 
 }  // namespace minimal::client::app

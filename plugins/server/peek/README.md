@@ -9,7 +9,7 @@ minimal plugin subscribe peek watch '{"session_id": "<id>", "format": "text"}'  
 minimal plugin subscribe peek watch '{"session_id": "<id>", "follow": true}'    # until it ends
 ```
 
-- **`session_id`** (required): a live session's id (`minimal --list-sessions`,
+- **`session_id`** (required): a live session's id (`minimal sessions list`,
   or the `session_created` line of `-p --output-format jsonl`).
 - **`follow`** (default `false`): keep watching until the session ends instead
   of stopping at the end of its next turn.

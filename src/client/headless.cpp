@@ -1,6 +1,6 @@
 // The non-interactive client: `minimal -p` (a prompt, run until the session is
 // idle; text, JSONL or the structured result on stdout) and
-// `minimal --list-sessions`.
+// `minimal sessions` (sessions_command.cpp).
 
 #include "client_entry.hpp"
 
@@ -37,6 +37,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
+#include "minimal/common/env.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/logging_setup.hpp"
 #include "minimal/common/model_ref.hpp"
@@ -291,6 +292,65 @@ struct TurnOutcome {
     }
 };
 
+// The launch link and run group of a new headless session. Explicit flags
+// win: --parent / --no-parent for the link, --group for the group. Otherwise
+// the environment a session's process was started with (MINIMAL_SESSION_ID,
+// MINIMAL_GROUP_ID, set by the server for every child): used only when
+// MINIMAL_SERVER names the server this run talks to and the session (group)
+// still exists there -- anything else is dropped with a notice, never an
+// error, so a stale variable cannot break a run. --no-parent ignores both
+// variables. A resume keeps its link and membership, so the environment is
+// not read for one.
+void ApplyLaunchLinks(SessionClient& client, const std::string& target,
+                      const HeadlessOptions& options, SessionClient::CreateOptions& create) {
+    create.group = options.group;
+    if (!options.resume_session_id.empty()) return;
+    create.launched_by_session_id = options.parent_session_id;
+    if (options.no_parent) return;
+    const bool want_parent = options.parent_session_id.empty();
+    const bool want_group = options.group.empty();
+    const auto env_session = common::LookupEnv("MINIMAL_SESSION_ID");
+    const auto env_group = common::LookupEnv("MINIMAL_GROUP_ID");
+    if ((!want_parent || !env_session) && (!want_group || !env_group)) return;
+    const auto env_server = common::LookupEnv("MINIMAL_SERVER");
+    std::string env_target;
+    if (env_server) {
+        try {
+            env_target = minimal::client::ResolveServerTarget(*env_server);
+        } catch (const std::exception&) {
+        }
+    }
+    if (env_target != target) {
+        std::fprintf(stderr,
+                     "minimal: not linking this run to the session that started it: that one "
+                     "ran on another server (%s)\n",
+                     env_server ? env_server->c_str() : "unknown");
+        return;
+    }
+    if (want_parent && env_session) {
+        const auto row = client.GetSession(*env_session);
+        if (row.status.ok()) {
+            create.launched_by_session_id = *env_session;
+        } else {
+            std::fprintf(stderr,
+                         "minimal: not linking this run to session %s (MINIMAL_SESSION_ID): %s\n",
+                         env_session->c_str(), row.status.error_message().c_str());
+        }
+    }
+    if (want_group && env_group) {
+        const auto group =
+            client.GetGroup(*env_group, minimal::client::CurrentProjectRootOrEmpty());
+        if (group.status.ok() && group.response.deleted_at_unix_ms() == 0) {
+            create.group = *env_group;
+        } else {
+            std::fprintf(stderr, "minimal: not joining group %s (MINIMAL_GROUP_ID): %s\n",
+                         env_group->c_str(),
+                         group.status.ok() ? "it was deleted"
+                                           : group.status.error_message().c_str());
+        }
+    }
+}
+
 }  // namespace
 
 int RunHeadless(const HeadlessOptions& parsed_options) {
@@ -375,6 +435,9 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     create.signals = options.signals;
     create.max_steps = options.max_steps;
     create.plugin_options = options.plugin_options;
+    create.origin = minimal::v1::SESSION_ORIGIN_HEADLESS;
+    create.retention_class = options.retention_class;
+    ApplyLaunchLinks(client, target, options, create);
 
     // SESSIONLESS COMMAND FAST PATH. A command the server catalog marks
     // requires_session=false runs via RunSessionlessCommand with NO session
@@ -429,7 +492,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         std::fprintf(stderr, "%s a session: %s\n",
                      options.resume_session_id.empty() ? "could not create" : "could not resume",
                      created.status.error_message().c_str());
-        return kUnavailable;
+        // A request the server calls malformed -- an unknown class, group or
+        // --parent, a resume naming another group -- is the caller's to fix.
+        return created.status.error_code() == grpc::StatusCode::INVALID_ARGUMENT ? kUsage
+                                                                                  : kUnavailable;
     }
 
     // THE SESSION ID, out where its consumer can find it. Without this the
@@ -443,9 +509,17 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         nlohmann::json line;
         line["type"] = "session_created";
         line["session_id"] = created.session_id;
+        // The run group, by id and public name: what a later call passes as
+        // --group (a `new:` group's name may carry a collision suffix).
+        line["group_id"] = created.summary.group_id();
+        line["group_name"] = created.summary.group_name();
         PrintJsonLine(line);
     } else {
         std::fprintf(stderr, "[session %s]\n", created.session_id.c_str());
+        if (!created.summary.group_id().empty()) {
+            std::fprintf(stderr, "[group %s %s]\n", created.summary.group_id().c_str(),
+                         created.summary.group_name().c_str());
+        }
     }
 
     TurnOutcome outcome;
@@ -705,93 +779,6 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                                        publish_turn_handle, /*until_idle=*/true);
     unwire();
     return finish(status);
-}
-
-// --- --list-sessions ---------------------------------------------------------
-//
-// The headless answer to "which session do I resume?": the picker's data,
-// printed. Subagents stay excluded (they belong to their parent's group, like
-// the picker's list); the server sorts newest-activity-first already.
-
-int RunListSessions(const minimal::client::HeadlessOptions& options) {
-    const std::string target =
-        options.server.empty() ? minimal::client::DefaultServerTarget() : options.server;
-
-    const auto connected = ConnectOrReport(target, options.autospawn,
-                                           options.allow_version_mismatch);
-    if (!connected) return kUnavailable;
-    SessionClient& client = *connected;
-
-    minimal::client::SessionClient::ListSessionsOptions opts;
-    opts.include_all_dirs = options.all_dirs;
-    if (!options.all_dirs) opts.project_root = minimal::client::CurrentProjectRootOrEmpty();
-    auto listed = client.ListAllSessions(opts);
-    if (!listed.status.ok()) {
-        std::fprintf(stderr, "could not list sessions: %s\n",
-                     listed.status.error_message().c_str());
-        return kUnavailable;
-    }
-    const std::vector<minimal::v1::SessionSummary> sessions = std::move(listed.sessions);
-
-    if (options.list_json) {
-        // ONE array, not NDJSON: a listing is consumed whole
-        // (`--list-sessions --output-format json | jq -r '.[0].session_id'`),
-        // unlike a turn's jsonl stream which is parsed incrementally by design.
-        nlohmann::json out = nlohmann::json::array();
-        for (const auto& row : sessions) {
-            nlohmann::json item;
-            item["session_id"] = row.session_id();
-            item["name"] = row.name();
-            item["message_count"] = row.message_count();
-            item["updated_at_unix_ms"] = row.updated_at_unix_ms();
-            item["is_live"] = row.is_live();
-            item["project_root"] = row.project_root();
-            out.push_back(std::move(item));
-        }
-        std::fputs(out.dump(2).c_str(), stdout);
-        std::fputc('\n', stdout);
-        return kOk;
-    }
-
-    // Human table. ID first and whole (it is the --resume argument; a ULID is
-    // 26 columns, so it gets exactly that), then the quick facts, then the
-    // name -- which truncates, being the only column of unbounded width.
-    const auto human_time = [](int64_t unix_ms) {
-        if (unix_ms <= 0) return std::string("-");
-        const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
-        std::tm local{};
-        localtime_r(&seconds, &local);
-        char buffer[sizeof("YYYY-MM-DD HH:MM")];
-        std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local);
-        return std::string(buffer);
-    };
-    if (sessions.empty()) {
-        const std::string root =
-            options.all_dirs ? std::string() : minimal::client::CurrentProjectRootOrEmpty();
-        if (root.empty()) {
-            std::fprintf(stderr, "no stored sessions\n");
-        } else {
-            std::fprintf(stderr, "no stored sessions for %s\n", root.c_str());
-        }
-        return kOk;
-    }
-    for (const auto& row : sessions) {
-        // A server-titler-generated name is untrusted display text: a raw
-        // ESC or newline in it would either break this table's layout or
-        // inject a terminal escape sequence. TruncateUtf8 (not substr) for
-        // the same reason options.prompt-derived names already use it at
-        // :256 -- a raw byte cut can split a codepoint.
-        std::string name =
-            row.name().empty() ? "(unnamed)" : minimal::client::StripControlChars(row.name());
-        if (name.empty()) name = "(unnamed)";   // a name that was ONLY control chars
-        if (name.size() > kSessionListNameColumnChars) {
-            name = common::TruncateUtf8Bytes(name, kSessionListNameColumnChars - 1) + "…";
-        }
-        std::printf("%-26s  %6d  %s  %s  %s\n", row.session_id().c_str(),
-                    row.message_count(), human_time(row.updated_at_unix_ms()).c_str(),
-                    row.is_live() ? "live" : "    ", name.c_str());
-    }
-    return kOk;
 }
 
 }  // namespace minimal::client::app
