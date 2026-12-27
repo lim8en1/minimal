@@ -13,7 +13,9 @@ namespace {
 
 // nullopt: the file exists but could not be read (permissions, I/O). Never
 // "empty" (config_file_io.hpp): a Record after that rewrote the file with
-// only the new pick, dropping every other project's.
+// only the new pick, dropping every other project's. A file that reads but
+// does not parse as an object is a different case: there is nothing in it
+// to keep, and the cache heals by being replaced on the next pick.
 std::optional<nlohmann::json> ReadDoc(const std::filesystem::path& file) {
     std::error_code ec;
     if (!std::filesystem::exists(file, ec)) return nlohmann::json::object();

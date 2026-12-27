@@ -150,8 +150,9 @@ void minimal_client_plugin_register_renderers(
     const minimal::client::plugins::ClientPluginRegistrationContext&);
 
 // OPTIONAL, additive: renderers for one KIND of tool-result display payload
-// ("diff", "file", ...), for every tool that emits it. Core fills the core
-// kinds no plugin claims; two plugins claiming one kind is fatal at startup.
+// ("diff", "file", ...), for every tool that emits it. The bundled
+// chat-renderers plugin registers the fallbacks for core's kinds; two plugins
+// claiming one kind is fatal at startup.
 void minimal_client_plugin_register_display_renderers(
     minimal::client::plugins::DisplayRendererRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);
@@ -159,7 +160,10 @@ void minimal_client_plugin_register_display_renderers(
 // OPTIONAL, additive: modal renderers for one KIND of plugin prompt (the
 // client half of a server tool calling ToolContext::prompt_user), keyed by
 // kind. Two plugins claiming one kind is fatal at startup. A prompt whose kind
-// no plugin claims is answered UNAVAILABLE by the host.
+// no plugin claims is answered UNAVAILABLE by the host -- except core's own
+// two questions, the `permission` and `confirmation` kinds: some plugin must
+// render those, or the TUI refuses to start (the bundled consent-prompts
+// does).
 void minimal_client_plugin_register_prompt_renderers(
     minimal::client::plugins::PromptRendererRegistry&,
     const minimal::client::plugins::ClientPluginRegistrationContext&);
