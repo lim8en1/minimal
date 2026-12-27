@@ -1407,6 +1407,23 @@ TEST_CASE("a trailing backslash does not swallow the state trailer", "[tools_bas
     CHECK(f.Cwd() == std::filesystem::canonical(f.dir.path()) / "sub");
 }
 
+TEST_CASE("a command cut off mid-list is not reported as success", "[tools_bash][state]") {
+    // `false &&` is a syntax error on its own, but the trailer completed it:
+    // the status assignment never ran and a bare `exit` returned the
+    // trailer's own 0, so a typo read as success.
+    Fixture f;
+    for (const char* cut : {"false &&", "true ||"}) {
+        CAPTURE(cut);
+        const auto out = f.Run({{"command", cut}});
+        CHECK(out.result.is_error);
+        CHECK(out.result.content_text.find("exit status: 2") != std::string::npos);
+    }
+    // A command that runs to its end keeps its own status.
+    CHECK_FALSE(f.Run({{"command", "true"}}).result.is_error);
+    CHECK(f.Run({{"command", "exit 5"}}).result.content_text.find("exit status: 5") !=
+          std::string::npos);
+}
+
 TEST_CASE("a directory named with a slash offers no grant", "[tools_bash][disclosure]") {
     // The slash branch of ResolveOnPath omitted is_regular_file, so
     // access(dir, X_OK) -- which succeeds for directories on POSIX -- offered
