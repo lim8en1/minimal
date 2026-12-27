@@ -330,3 +330,58 @@ TEST_CASE("ParseSettingsConfig: provider_retry overridable, ceiling not below ba
     CHECK_THROWS(ParseSettingsConfig({{"provider_retry", {{"max_retries", 101}}}}));
     CHECK_THROWS(ParseSettingsConfig({{"provider_retry", {{"retries", 3}}}}));
 }
+
+TEST_CASE("ParseSettingsConfig: retention classes ship, merge, and refuse redefining keep",
+          "[settings_config][retention]") {
+    const auto defaults = ParseSettingsConfig(nlohmann::json::object()).sessions.retention;
+    CHECK(defaults.Seconds("default") == std::optional<std::int64_t>(30 * 24 * 3600));
+    CHECK(defaults.Seconds("runs") == std::optional<std::int64_t>(7 * 24 * 3600));
+    CHECK(defaults.Seconds("scratch") == std::optional<std::int64_t>(0));
+    CHECK(defaults.Defines("keep"));
+    CHECK_FALSE(defaults.Seconds("keep"));
+    CHECK(defaults.interactive_default == "keep");
+    CHECK(defaults.headless_default == "default");
+    CHECK(defaults.launched_default == "runs");
+
+    const auto config = ParseSettingsConfig(nlohmann::json::parse(R"({
+        "sessions": {
+            "retention_classes": {"runs": "2d", "ci": "90m"},
+            "retention_defaults": {"launched": "ci", "headless": "keep"}
+        }})"));
+    const auto& retention = config.sessions.retention;
+    CHECK(retention.Seconds("runs") == std::optional<std::int64_t>(2 * 24 * 3600));
+    CHECK(retention.Seconds("ci") == std::optional<std::int64_t>(90 * 60));
+    CHECK(retention.Seconds("default"));  // the shipped ones stay
+    CHECK(retention.launched_default == "ci");
+    CHECK(retention.headless_default == "keep");
+    CHECK(retention.interactive_default == "keep");
+
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"keep": "1d"}}})")),
+                      Catch::Matchers::ContainsSubstring("cannot be redefined"));
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"x": "soon"}}})")),
+                      Catch::Matchers::ContainsSubstring("whole number"));
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"Bad Name": "1d"}}})")),
+                      Catch::Matchers::ContainsSubstring("class name"));
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_defaults": {"launched": "nightly"}}})")),
+                      Catch::Matchers::ContainsSubstring("names no retention class"));
+}
+
+TEST_CASE("retention durations parse and format round-trip", "[settings_config][retention]") {
+    CHECK(ParseRetentionDuration("0") == std::optional<std::int64_t>(0));
+    CHECK(ParseRetentionDuration("90m") == std::optional<std::int64_t>(5400));
+    CHECK(ParseRetentionDuration("12h") == std::optional<std::int64_t>(43200));
+    CHECK(ParseRetentionDuration("2w") == std::optional<std::int64_t>(14 * 86400));
+    CHECK_FALSE(ParseRetentionDuration(""));
+    CHECK_FALSE(ParseRetentionDuration("7"));
+    CHECK_FALSE(ParseRetentionDuration("d"));
+    CHECK_FALSE(ParseRetentionDuration("-1d"));
+    CHECK_FALSE(ParseRetentionDuration("1.5d"));
+    CHECK(FormatRetentionDuration(14 * 86400) == "2w");
+    CHECK(FormatRetentionDuration(86400 * 30) == "30d");
+    CHECK(FormatRetentionDuration(5400) == "90m");
+    CHECK(FormatRetentionDuration(0) == "0");
+}

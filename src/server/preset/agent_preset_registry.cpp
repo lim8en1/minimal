@@ -491,6 +491,15 @@ bool AgentPresetRegistry::PresetDeclaresModel(const std::string& preset_name,
     return true;
 }
 
+AgentPresetRegistry::DeclaredRetention AgentPresetRegistry::PresetRetention(
+    const std::string& preset_name, const std::filesystem::path& requested_root) const {
+    DeclaredRetention declared;
+    const std::filesystem::path preset_path =
+        FindPresetPath(preset_name, EffectiveRoot(requested_root), declared.from_project);
+    declared.retention_class = LoadAgentPresetFrontmatter(preset_path).retention;
+    return declared;
+}
+
 AgentPreset AgentPresetRegistry::ResolveUncached(
     const std::string& preset_name, const std::filesystem::path& project_root,
     const AgentPreset* parent,

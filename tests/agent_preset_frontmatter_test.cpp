@@ -435,3 +435,11 @@ TEST_CASE("ParseAgentPresetFrontmatter: tool_choice is auto, required or final",
     CHECK_THROWS_AS(Parse("---\nname: a\ntool_choice: submit_result\n---\nb\n"), std::runtime_error);
     CHECK_THROWS_AS(Parse("---\nname: a\ntool_choice: [required]\n---\nb\n"), std::runtime_error);
 }
+
+TEST_CASE("ParseAgentPresetFrontmatter: retention names a class, never a duration",
+          "[agent_preset_frontmatter][retention]") {
+    CHECK(Parse("---\nname: node\nretention: runs\n---\nbody\n").retention == "runs");
+    CHECK(Parse("---\nname: build\n---\nbody\n").retention.empty());
+    CHECK_THROWS_AS(Parse("---\nname: node\nretention: 7 days\n---\nbody\n"),
+                    std::runtime_error);
+}

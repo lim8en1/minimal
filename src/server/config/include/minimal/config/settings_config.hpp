@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 #include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/config/project_local_mode.hpp"
+#include "minimal/config/retention.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/config/policy.hpp"
@@ -142,6 +143,8 @@ struct SessionSettings {
     // after this grace period. Purely a safety net against a non-conforming
     // client; surfacing it here replaced a hardcoded constructor default.
     std::int64_t initial_attach_guard_seconds = kDefaultInitialAttachGuard.count();
+    // retention_classes + retention_defaults (retention.hpp).
+    RetentionSettings retention;
 };
 
 // Server process lifetime. With detach, the server legitimately outlives its

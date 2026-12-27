@@ -1,5 +1,7 @@
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 
+#include "minimal/config/retention.hpp"
+
 #include "minimal/config/providers_config.hpp"
 
 #include <algorithm>
@@ -77,6 +79,7 @@ bool IsKnownKey(const std::string& key) {
         {"compression_prompt", 0}, {"compaction_strategy", 0},
         {"mode", 0},          {"disable", 0},       {"hidden", 0},
         {"color", 0},         {"steps", 0},         {"tool_config", 0},
+        {"retention", 0},
         {"parameters", 0},    {"tool_choice", 0},
         {"context_contributors", 0},
     };
@@ -396,6 +399,11 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
             throw std::runtime_error("agent preset: steps must be a non-negative integer");
         }
         result.steps = steps.as<int>();
+    }
+    result.retention = OptionalString(node, "retention");
+    if (!result.retention.empty() && !config::IsRetentionClassName(result.retention)) {
+        throw std::runtime_error("agent preset: retention must name a retention class (e.g. "
+                                 "keep, runs), got '" + result.retention + "'");
     }
     result.extra_parameters = DecodeExtraParameters(node);
     result.tool_config = DecodeToolConfig(node);
