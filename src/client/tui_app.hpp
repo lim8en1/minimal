@@ -275,6 +275,14 @@ private:
     // submission on the still-empty app would open a fresh tab instead of
     // landing in the session being opened, so it is held back meanwhile.
     std::atomic<bool> startup_resume_pending_{false};
+    // The last trust answer's record call, queued on the RPC worker; whoever
+    // flips `claimed` first -- the job, or Shutdown after the queue stopped --
+    // runs it (AnswerTrust).
+    struct PendingTrustDecide {
+        std::shared_ptr<std::atomic<bool>> claimed;
+        std::function<void()> run;
+    };
+    std::optional<PendingTrustDecide> pending_trust_decide_;
     std::thread pump_;
     std::thread heartbeat_;
     bool bracketed_paste_ = false;
