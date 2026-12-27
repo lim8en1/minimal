@@ -8,7 +8,8 @@
 // SecretImporterServiceName(Type()) -- "core.secret_import.<type>", "core"
 // naming whose contract it is. /secret (commands-core) lists the importers
 // with NamesWithPrefix(kSecretImporterServicePrefix), asks each to Detect the
-// parsed file, and stores what Import returns under the same rules as
+// parsed file -- JSON as is, a dotenv file (KEY=VALUE lines) as a flat object
+// of strings -- and stores what Import returns under the same rules as
 // `/secret set`. Two plugins claiming one type collide like any other service
 // name: fatal at startup, both named.
 

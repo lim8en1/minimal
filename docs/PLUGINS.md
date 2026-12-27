@@ -601,6 +601,8 @@ stored secret. Core owns the contract, `minimal/config/secret_importer.hpp`
 - `Type()`: the format's name, what `--type` takes (`"brave"`): lowercase,
   no spaces. `/secret` reads it back from the service name, so Provide under
   exactly this name.
+- The file arrives parsed: a JSON file as its JSON, a dotenv file
+  (`KEY=VALUE` lines) as a flat object of strings, `{"KEY": "VALUE", ...}`.
 - `Detect(json)`: whether the parsed file is this format. Make it strict:
   when two formats claim one file, the user has to pick with `--type`.
   Must not throw.

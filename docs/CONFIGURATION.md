@@ -615,6 +615,24 @@ To search with it, select the brave backend in tools-web:
 - **The path.** `~/` is your home directory. A relative path is under the
   session's project directory; on a tab with no session, give an absolute or
   `~/` path. Files over 64 KiB are refused.
+- **JSON or dotenv.** A file that opens with `{` or `[` is read as JSON.
+  Anything else is read as dotenv, `KEY=VALUE` lines, into an object of
+  strings that the formats read the same way:
+  - `KEY` is `[A-Za-z_][A-Za-z0-9_]*`, optionally after `export `. Blank
+    lines and `#` comments are skipped.
+  - A value in single quotes is literal. In double quotes, `\"`, `\\` and
+    `\n` are unescaped, and other backslashes are kept. Only whitespace or a
+    `#` comment may follow the closing quote.
+  - An unquoted value ends at a ` #` comment, and surrounding whitespace is
+    trimmed (`a#b` keeps its `#`).
+  - When a key repeats, the last one wins.
+
+  Any other line refuses the whole file. The error names the line number and
+  the key, never a value:
+
+  ```
+  /home/me/searxng.env is neither JSON nor dotenv (line 3 (SEARXNG_PASSWORD): the double quote is not closed)
+  ```
 - **Detection.** Every loaded format is asked whether the file is its own.
   Exactly one must say yes. When none does, or several do, nothing is
   stored, and the message lists the candidates (or every known format):

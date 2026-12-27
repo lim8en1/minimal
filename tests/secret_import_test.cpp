@@ -330,6 +330,63 @@ TEST_CASE("/secret import refuses a missing, invalid or oversized file without s
     f.CheckKeyNeverShown();
 }
 
+// --- dotenv ------------------------------------------------------------------
+
+TEST_CASE("/secret import reads a dotenv file as the flat object the importers see",
+          "[secret_import][dotenv]") {
+    ImportFixture f;
+    const auto path = f.Write("searx.env", std::string("# exported by hand\n"
+                                                       "export key=\"") +
+                                               kFakeKey + "\"\nheader=X-Test # the header\n");
+    const auto result = f.Run({"import", path.string()});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message == "imported " + path.string() +
+                                " as hostbound: stored secret 'hostbound' -- reference it as "
+                                "secret:hostbound\n"
+                                "bound to hosts: api.example.com\n"
+                                "hostbound next step");
+    CHECK(f.Stored().at("hostbound").at("value") == kFakeKey);
+
+    // Detected like JSON: no format claims it, so the known ones are listed.
+    const auto unclaimed = f.Write("other.env", std::string("token=") + kFakeKey + "\n");
+    CHECK(f.Run({"import", unclaimed.string()}).message ==
+          "Could not automatically detect the format of the file.\n"
+          "Known formats: hostbound.\n"
+          "Please use /secret import --type <selected-format> " + unclaimed.string() +
+              " to import this configuration");
+    f.CheckKeyNeverShown();
+}
+
+TEST_CASE("/secret import refuses a file that is neither JSON nor dotenv, naming the line "
+          "and key only",
+          "[secret_import][dotenv]") {
+    ImportFixture f;
+    // A bare key pasted into a file: the line is not quoted.
+    const auto bare = f.Write("bare.txt", std::string("\n") + kFakeKey + "\n");
+    const auto refused = f.Run({"import", bare.string()});
+    CHECK(refused.status == Status::kError);
+    CHECK(refused.message == bare.string() + " is neither JSON nor dotenv (line 2 is not KEY=VALUE)");
+
+    const auto unclosed = f.Write("unclosed.env", std::string("header=X-Test\nkey=\"") + kFakeKey);
+    CHECK(f.Run({"import", unclosed.string()}).message ==
+          unclosed.string() + " is neither JSON nor dotenv (line 2 (key): the double quote is "
+                              "not closed)");
+    // A JSON value that is not an object or array (a bare string) is not
+    // JSON-shaped enough to be read as one.
+    const auto scalar = f.Write("scalar.json", std::string("\"") + kFakeKey + "\"");
+    CHECK(f.Run({"import", scalar.string()}).message ==
+          scalar.string() + " is neither JSON nor dotenv (line 1 is not KEY=VALUE)");
+    // Opening like JSON, it is read as JSON (and told where it broke), even
+    // after whitespace and a BOM.
+    const auto broken = f.Write("broken.json", std::string("\xEF\xBB\xBF  \n{\"key\": \"") +
+                                                   kFakeKey + "\",}");
+    CHECK_THAT(f.Run({"import", broken.string()}).message,
+               ContainsSubstring(" is not valid JSON (at byte "));
+
+    CHECK_FALSE(std::filesystem::exists(f.secrets_path));
+    f.CheckKeyNeverShown();
+}
+
 TEST_CASE("/secret import resolves ~/, a session-relative path and a path with spaces",
           "[secret_import]") {
     ImportFixture f;
