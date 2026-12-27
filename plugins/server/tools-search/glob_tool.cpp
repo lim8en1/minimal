@@ -85,7 +85,7 @@ public:
     // searches. glob is ReadOnly (usually pre-allowed), but an out-of-workdir
     // `path` or a stricter fallback.read_only still raises this prompt, and
     // it should say what it's about to read.
-    PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext&) const override {
+    PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
         if (!input.contains("pattern") || !input.at("pattern").is_string()) {
             disclosure.summary = "glob: <invalid input>";
@@ -97,7 +97,8 @@ public:
         if (input.contains("path") && input.at("path").is_string()) {
             path = input.at("path").get<std::string>();
         }
-        disclosure.summary = "glob: " + pattern + " in " + path;
+        disclosure.summary =
+            "glob: " + pattern + " in " + DisclosedSearchRoot(ctx.project_root, path);
         return disclosure;
     }
 
@@ -164,22 +165,24 @@ public:
         // Through the walker a literal sees exactly what a wildcard would --
         // ignore rules, the .git/.hg skip, no symlink followed, the per-path
         // permission rules -- and nothing outside the search root.
+        // Rejected outright rather than walked to "No files found": a
+        // pattern can only name something UNDER the search root, and the
+        // model should learn that instead of concluding the file is absent.
+        // Wildcard forms too -- `/etc/*` or `../*.cpp` can never match a
+        // walk-relative path, so they would come back as a confident
+        // negative. The rejected pattern is deliberately not echoed.
+        const std::filesystem::path pattern_path(pattern);
+        if (pattern_path.is_absolute()) {
+            return Error("pattern must be relative to the search root");
+        }
+        for (const auto& component : pattern_path) {
+            if (component == "..") {
+                return Error("pattern must not traverse out of the search root");
+            }
+        }
         std::string glob = pattern;
         std::string literal;
         if (IsLiteralGlob(pattern)) {
-            // Rejected outright rather than walked to "No files found": a
-            // pattern can only name something UNDER the search root, and the
-            // model should learn that instead of concluding the file is
-            // absent. The rejected pattern is deliberately not echoed.
-            const std::filesystem::path pattern_path(pattern);
-            if (pattern_path.is_absolute()) {
-                return Error("pattern must be relative to the search root");
-            }
-            for (const auto& component : pattern_path) {
-                if (component == "..") {
-                    return Error("pattern must not traverse out of the search root");
-                }
-            }
             // `./src/x` and `src/x/` name the same path the walker spells
             // `src/x`.
             literal = pattern_path.lexically_normal().generic_string();

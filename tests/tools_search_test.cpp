@@ -1444,3 +1444,135 @@ TEST_CASE("executor: an approved ask-mode call covers files the rules treat alik
         "t2", "grep", {{"pattern", "needle"}, {"path", "confidential/plan.txt"}}, ctx));
     CHECK(named.find("confidential/plan.txt") != std::string::npos);
 }
+
+// --- 2026-12-27 review fixes ---------------------------------------------------
+
+TEST_CASE("grep: a file it cannot open is disclosed, not read as no matches",
+          "[tools_search][grep_tool]") {
+    // Regression: ScanFile returned on open() failure without counting, so a
+    // chmod-000 file holding the only match came back as "No matches found".
+    if (::geteuid() == 0) SKIP("root bypasses file permissions");
+    Fixture f;
+    const auto locked = f.Write("locked.txt", "needle\n");
+    std::filesystem::permissions(locked, std::filesystem::perms::none);
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto result = tool->execute({{"pattern", "needle"}}, ctx);
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+    CHECK(result.content_text.rfind("No matches found\n", 0) == 0);
+    CHECK(result.content_text.find("1 file(s)/director(ies) could not be read") !=
+          std::string::npos);
+}
+
+TEST_CASE("grep: CRLF line endings do not defeat `$` or leak a CR",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    f.Write("dos.txt", "first\r\nTODO\r\nlast\r\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    // files mode goes through the whole-buffer pre-filter too.
+    CHECK(tool->execute({{"pattern", "TODO$"}}, ctx).content_text == "dos.txt\n");
+    const auto content =
+        tool->execute({{"pattern", "TODO$"}, {"output_mode", "content"}}, ctx);
+    CHECK(content.content_text == "dos.txt:2:TODO\n");
+}
+
+TEST_CASE("grep: a long line is cut on a UTF-8 boundary", "[tools_search][grep_tool]") {
+    Fixture f;
+    f.settings.grep_max_line_length = 4;
+    f.Write("u.txt", "abc\xC3\xA9xyz\n");  // "abcé..." -- é straddles byte 4
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto result =
+        tool->execute({{"pattern", "abc"}, {"output_mode", "content"}}, ctx);
+    CHECK(result.content_text == "u.txt:1:abc [...truncated]\n");
+}
+
+TEST_CASE("grep: a configured default over the ceiling is not reported as a clip",
+          "[tools_search][grep_tool]") {
+    // The model asked for no head_limit, so "head_limit clipped" was false.
+    Fixture f;
+    f.settings.grep_default_head_limit = 50;
+    f.settings.grep_max_results = 10;
+    f.Write("a.txt", "hit\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+
+    CHECK(tool->execute({{"pattern", "hit"}}, ctx).content_text == "a.txt\n");
+    // A head_limit the model asked past the ceiling still says so.
+    CHECK(tool->execute({{"pattern", "hit"}, {"head_limit", 20}}, ctx).content_text.find(
+              "(head_limit clipped to the maximum of 10 results)") != std::string::npos);
+}
+
+TEST_CASE("grep: the withheld-files footer does not promise a prompt for a deny",
+          "[tools_search][grep_tool][permissions]") {
+    Fixture f;
+    f.Write(".env", "SECRET=alpha\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    ctx.path_permitted = [](const std::filesystem::path&) { return false; };
+
+    const auto result = tool->execute({{"pattern", "SECRET"}}, ctx);
+    CHECK(result.content_text.find("to be asked") == std::string::npos);
+    CHECK(result.content_text.find("unless a rule refuses it outright") != std::string::npos);
+}
+
+TEST_CASE("glob: wildcard patterns that leave the search root are refused too",
+          "[tools_search][glob_tool]") {
+    // Regression: only the literal fast path checked, so `/etc/*` and
+    // `../*.cpp` walked to a confident "No files found".
+    Fixture f;
+    f.Write("src/main.cpp", "x");
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto absolute = tool->execute({{"pattern", "/etc/*"}}, ctx);
+    CHECK(absolute.is_error);
+    CHECK(absolute.content_text == "pattern must be relative to the search root");
+    const auto up = tool->execute({{"pattern", "../*.cpp"}, {"path", "src"}}, ctx);
+    CHECK(up.is_error);
+    CHECK(up.content_text == "pattern must not traverse out of the search root");
+    CHECK(tool->execute({{"pattern", "src/**/../*.cpp"}}, ctx).is_error);
+    CHECK_FALSE(tool->execute({{"pattern", "**/*.cpp"}}, ctx).is_error);
+}
+
+TEST_CASE("walker: a symlinked .gitignore is not read", "[tools_search][walker][gitignore]") {
+    Fixture f;
+    f.Write("elsewhere/rules", "*.txt\n");
+    f.Write("a.txt", "x");
+    std::filesystem::create_symlink(f.dir.path() / "elsewhere" / "rules",
+                                    f.dir.path() / ".gitignore");
+
+    std::vector<std::string> rels;
+    tools_search::WalkOptions options;
+    tools_search::WalkTree(f.dir.path(), options, [&](const tools_search::WalkEntry& e) {
+        rels.push_back(e.rel_path);
+        return true;
+    });
+    CHECK(std::find(rels.begin(), rels.end(), "a.txt") != rels.end());
+}
+
+TEST_CASE("grep and glob disclose where a search root really resolves",
+          "[tools_search][disclosure]") {
+    // An outside-workdir approval must name the directory actually walked:
+    // the typed `link` alone hides that it is a symlink out of the project.
+    Fixture f;
+    TempDir outside;
+    std::filesystem::create_directory_symlink(outside.path(), f.dir.path() / "link");
+    const auto target = std::filesystem::weakly_canonical(outside.path()).string();
+    auto grep = tools_search::MakeGrepTool(f.settings);
+    auto glob = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto g = grep->Disclose({{"pattern", "x"}, {"path", "link"}}, ctx).summary;
+    CHECK(g == "grep: x in link (resolves to " + target + ")");
+    const auto l = glob->Disclose({{"pattern", "*"}, {"path", "link"}}, ctx).summary;
+    CHECK(l == "glob: * in link (resolves to " + target + ")");
+    // A plain path inside the project is named as typed.
+    f.Write("src/a.txt", "x");
+    CHECK(grep->Disclose({{"pattern", "x"}, {"path", "src"}}, ctx).summary == "grep: x in src");
+    CHECK(glob->Disclose({{"pattern", "*"}}, ctx).summary == "glob: * in .");
+}
