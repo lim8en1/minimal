@@ -14,6 +14,13 @@
 // naming what is loaded, and an error when the entry is used (the provider
 // factory, the model catalog). Its options cannot be checked without it, so
 // they are left to that error too.
+//
+// Two more warnings, each once per entry, say what an entry gets silently:
+// "discover": true with no dialect and no context_window_tokens (the plain
+// listing carries no window, so compaction may never fire), and a
+// "parameters" key the openrouter dialect consumes (cache_control, cache_ttl,
+// a boolean session_id) on an entry whose dialect does not -- it goes on the
+// wire as-is.
 
 #include <string>
 #include <utility>
@@ -31,8 +38,8 @@ namespace minimal::provider_openai {
 // Throws std::runtime_error naming `where` ("provider 'x'") when an openai
 // entry's options carry a key neither the plugin nor the selected dialect
 // owns, or a value of the wrong shape. Entries of other backends, and shapes
-// core itself rejects (a non-string dialect, non-object options), pass
-// untouched: core's parse names those. `services` is where the dialects are
+// core itself rejects (a non-string or empty dialect, non-object options),
+// pass untouched: core's parse names those. `services` is where the dialects are
 // looked up (null: none are loaded).
 void ValidateOpenAiEntry(const nlohmann::json& entry, const std::string& where,
                          const plugins::ServiceRegistry* services);

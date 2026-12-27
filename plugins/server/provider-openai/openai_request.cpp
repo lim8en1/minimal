@@ -145,19 +145,23 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
     // response parser reads only choices[0] -- choices[1..n-1] would be
     // generated AND BILLED, then silently dropped. That silent data loss is
     // worse than a hard failure, so n > 1 is rejected up front; n absent or
-    // n == 1 behaves exactly as before (it passes through unstripped).
-    if (request.parameters.is_object()) {
-        const auto n = request.parameters.find("n");
-        if (n != request.parameters.end() && n->is_number() && n->get<double>() > 1.0) {
+    // n == 1 behaves exactly as before (it passes through unstripped). The
+    // dialect's own fields are held to it too: a dialect is a plugin.
+    const auto refuse_parallel = [](const nlohmann::json& fields) {
+        if (!fields.is_object()) return;
+        const auto n = fields.find("n");
+        if (n != fields.end() && n->is_number() && n->get<double>() > 1.0) {
             throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                                 "parallel sampling (n > 1) is not supported: only the first "
                                 "choice would be read");
         }
-    }
+    };
+    refuse_parallel(request.parameters);
 
     // What the dialect writes itself, after the cap: a `parameters` key of
     // the same name is dropped below, so no key is ever sent twice.
     const nlohmann::json extra_fields = dialect.ExtraBodyFields(request);
+    refuse_parallel(extra_fields);
 
     out += '{';
     bool first_key = true;
@@ -351,7 +355,10 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                     if (!joined.empty()) joined += "\n\n";
                     joined += thinking->text;
                 }
-                const bool field_free = AssistantMessageKeys().count(replay.field) == 0;
+                // An empty name is no member: a "" key is refused by strict
+                // servers on every later turn.
+                const bool field_free =
+                    !replay.field.empty() && AssistantMessageKeys().count(replay.field) == 0;
                 if (!joined.empty() && field_free) {
                     assistant.tail += ',';
                     AppendStringValue(assistant.tail, replay.field);
@@ -363,7 +370,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                         // Never twice: not the text's member, nor one the
                         // message is built from -- a dialect is a plugin.
                         if (key == replay.field && !joined.empty() && field_free) continue;
-                        if (AssistantMessageKeys().count(key) != 0) continue;
+                        if (key.empty() || AssistantMessageKeys().count(key) != 0) continue;
                         assistant.tail += ',';
                         AppendStringValue(assistant.tail, key);
                         assistant.tail += ':';

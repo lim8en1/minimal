@@ -294,6 +294,36 @@ TEST_CASE("openrouter: reasoning sent only as encrypted details still becomes a 
     CHECK(std::get<llm::ThinkingBlock>(parsed.content[0]).provider_data.has_value());
 }
 
+TEST_CASE("openrouter: encrypted details after streamed text land after it, not ahead",
+          "[openai_reasoning][openai_openrouter]") {
+    // The sink saw the text as block 0; the details' own block must not take
+    // that place in the response.
+    const openai_openrouter::OpenRouterDialect dialect;
+    OpenAiStreamReassembler reassembler(dialect, kModel);
+    std::vector<llm::StreamEvent> events;
+    const llm::StreamEventSink sink = [&](const llm::StreamEvent& event) {
+        events.push_back(event);
+        return true;
+    };
+    REQUIRE(reassembler.FeedFrame(R"({"id":"c","model":"m","choices":[{"delta":{"content":"ok"}}]})",
+                                  sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"reasoning_details":)"
+        R"([{"type":"reasoning.encrypted","data":"blob","index":0}]},"finish_reason":"stop"}]})",
+        sink));
+    const llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 2);
+    REQUIRE(std::holds_alternative<llm::TextBlock>(response.content[0]));
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "ok");
+    REQUIRE(std::holds_alternative<llm::ThinkingBlock>(response.content[1]));
+    const auto& thinking = std::get<llm::ThinkingBlock>(response.content[1]);
+    REQUIRE(thinking.provider_data.has_value());
+    CHECK(nlohmann::json::parse(*thinking.provider_data)[0].at("data") == "blob");
+    for (const auto& event : events) {
+        if (const auto* text = std::get_if<llm::TextDeltaEvent>(&event)) CHECK(text->block_index == 0);
+    }
+}
+
 TEST_CASE("openrouter: MergeReasoningDetails joins a detail's parts, keeps distinct ones",
           "[openai_reasoning][openai_openrouter]") {
     CHECK_FALSE(openai_openrouter::MergeReasoningDetails({}).has_value());
@@ -339,4 +369,36 @@ TEST_CASE("a dialect's replay never names a member the message is built from",
     CHECK(message.at("role") == "assistant");
     CHECK(message.at("content") == "reading");
     CHECK(message.at("kept") == true);
+
+    // An empty member name is no member, for the text or an extra.
+    class Nameless final : public Dialect {
+    public:
+        ext::provider_openai::ReasoningReplay ReasoningOut(
+            const std::vector<const llm::ThinkingBlock*>&) const override {
+            ext::provider_openai::ReasoningReplay replay;
+            replay.field = "";
+            replay.extra = {{"", "x"}, {"kept", true}};
+            return replay;
+        }
+    };
+    const std::string nameless =
+        BuildRequestBody(conversation.request, false, "max_tokens", Nameless(), true);
+    CHECK(nameless.find(R"("":)") == std::string::npos);
+    CHECK(Assistant(conversation.request, Nameless()).at("kept") == true);
+
+    // An extra repeating the text's own (free) member: the text wins, once.
+    class Repeating final : public Dialect {
+    public:
+        ext::provider_openai::ReasoningReplay ReasoningOut(
+            const std::vector<const llm::ThinkingBlock*>&) const override {
+            ext::provider_openai::ReasoningReplay replay;
+            replay.field = "reasoning";
+            replay.extra = {{"reasoning", "dup"}, {"kept", true}};
+            return replay;
+        }
+    };
+    const std::string repeated =
+        BuildRequestBody(conversation.request, false, "max_tokens", Repeating(), true);
+    CHECK(repeated.find(R"("reasoning":)") == repeated.rfind(R"("reasoning":)"));
+    CHECK(Assistant(conversation.request, Repeating()).at("reasoning") == "t");
 }

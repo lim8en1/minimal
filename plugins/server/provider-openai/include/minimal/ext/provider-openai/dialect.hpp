@@ -87,7 +87,10 @@ struct ReasoningReplay {
 };
 
 // One GET on <entry url>/<endpoint> with the entry's auth and headers,
-// returning the 2xx body. Throws a classified llm::LlmError otherwise.
+// returning the 2xx body. A non-2xx status throws a classified
+// llm::LlmError; a failure below HTTP (no connection, a timeout, a body past
+// the cap) throws the transport's std::runtime_error, so a dialect that
+// degrades on any failure catches std::exception.
 using CatalogFetch = std::function<std::string(std::string_view endpoint)>;
 
 class Dialect {
@@ -183,8 +186,10 @@ public:
 
     // Completes `facts` from the error object: the body's `error` object, or
     // the body itself for a flat {"message", ...} or {"error": "text"} shape.
-    // Called for every classified error: HTTP failures, `event: error`
-    // frames and in-band errors alike. What it writes is capped by the host.
+    // Called for every error whose body is a JSON object: HTTP failures,
+    // `event: error` frames and in-band errors alike -- not for a body that
+    // is not JSON, nor a bare finish_reason "error" with no error object.
+    // What it writes is capped by the host.
     virtual void EnrichError(const nlohmann::json& error, ErrorFacts& facts) const {
         (void)error;
         (void)facts;

@@ -98,6 +98,9 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body, const 
         // this a second full DOM of the catalog per discovery fetch.
         json metadata = std::move(entry);
         metadata.erase("id");
+        // The member is the host's stamp (List), never a row's: one sent by
+        // the backend would pick the dialect the variant params read through.
+        metadata.erase(std::string(kDialectMetadataKey));
         model.metadata = std::move(metadata);
         out.push_back(std::move(model));
     }
@@ -111,8 +114,8 @@ std::vector<llm::DiscoveredModel> OpenAiModelCatalog::List(const llm::ProviderCo
     dialect.EnrichCatalog(config, models, [&](std::string_view endpoint) {
         return Get(http_, config, dialect, endpoint);
     });
-    // The member is ours, never the backend's: a row that sent one must not
-    // pick the dialect the variant params read through.
+    // The member is ours, never the backend's (ParseModelList dropped a
+    // row's own; a dialect's enrichment must not add one either).
     for (auto& model : models) {
         if (config.dialect.empty()) {
             model.metadata.erase(std::string(kDialectMetadataKey));

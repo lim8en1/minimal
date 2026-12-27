@@ -484,6 +484,13 @@ TEST_CASE("BuildRequestBody: a dialect's own fields never repeat the request's m
     CHECK(body["model"] != "other");
     CHECK(body["max_completion_tokens"] == 64);
     CHECK(body["route"] == "r");
+
+    // Nor do they sample in parallel: only choices[0] is read, whoever asks.
+    class Parallel final : public Dialect {
+    public:
+        nlohmann::json ExtraBodyFields(const llm::ChatRequest&) const override { return {{"n", 5}}; }
+    };
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false, "max_tokens", Parallel()), llm::LlmError);
 }
 
 TEST_CASE("BuildRequestBody: cache markers on the system block and the conversation tail",

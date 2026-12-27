@@ -136,7 +136,8 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                     throw OpenAiParseError("stream opened an implausible number of content blocks");
                 }
                 blocks_.push_back(Block{Block::Kind::Thinking, {}, {}, {}, {}, {}, false, false});
-                // Data that came ahead of any text belongs to this stretch.
+                // Data that came while no stretch was open (ahead of it, or
+                // after text or a call) belongs to this one.
                 blocks_.back().reasoning_data = std::move(pending_reasoning_data_);
                 pending_reasoning_data_.clear();
             }
@@ -152,6 +153,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
             if (!blocks_.empty() && blocks_.back().kind == Block::Kind::Thinking) {
                 blocks_.back().reasoning_data.push_back(std::move(piece.data));
             } else {
+                if (pending_reasoning_data_.empty()) pending_reasoning_at_ = blocks_.size();
                 pending_reasoning_data_.push_back(std::move(piece.data));
             }
         }
@@ -354,9 +356,9 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
 
     // Reasoning data no thinking stretch followed joins the last one, or --
     // when no stretch came at all (encrypted reasoning: data, never text) --
-    // a block of its own ahead of the reply, where reasoning goes, even when
-    // the data arrived after text or a call: it streamed no delta, so no
-    // block index the sink saw moves, and the replay reads it per message.
+    // is a block of its own where it arrived: after every block already
+    // streamed then, so a block the sink saw at index N is never pushed back
+    // behind it. Data ahead of everything is first, where reasoning goes.
     std::optional<std::size_t> last_thinking;
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
         if (blocks_[i].kind == Block::Kind::Thinking) last_thinking = i;
@@ -367,12 +369,17 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
         if (!pieces.empty()) thinking.provider_data = dialect_.FoldReasoningData(pieces);
         return thinking;
     };
+    std::optional<llm::ThinkingBlock> orphan;
     if (!last_thinking && !pending_reasoning_data_.empty()) {
-        auto orphan = thinking_block("", pending_reasoning_data_);
-        if (orphan.provider_data) response.content.push_back(std::move(orphan));
+        orphan = thinking_block("", pending_reasoning_data_);
+        if (!orphan->provider_data) orphan.reset();
     }
 
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
+        if (orphan && i == pending_reasoning_at_) {
+            response.content.push_back(std::move(*orphan));
+            orphan.reset();
+        }
         const Block& block = blocks_[i];
         if (block.kind == Block::Kind::Text) {
             // Same guard anthropic's Finalize has: no phantom empty TextBlock
@@ -418,6 +425,7 @@ llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool
             response.content.push_back(std::move(tool_use));
         }
     }
+    if (orphan) response.content.push_back(std::move(*orphan));
     return response;
 }
 

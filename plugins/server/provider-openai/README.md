@@ -57,12 +57,12 @@ in providers.json (see `bundled/providers.example.json`):
 | --- | --- |
 | `url` | The endpoint, WITH its `/v1` suffix (this backend's convention — provider-anthropic's differs). |
 | `api_key` | A key reference: `"secret:NAME"` (stored with `/secret set`, read per request — no restart), `"env:NAME"` (read once at startup; unset is a startup warning, and each request fails naming the variable), or a literal. See docs/CONFIGURATION.md § Secrets. |
-| `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. The window and output cap come from the dialect: OpenAI's own listing has neither, so a vLLM or llama.cpp entry that discovers its models names its dialect (`"vllm"`, `"llamacpp"`) to get a window — without one, compaction never fires on them. |
+| `discover` | `true` = list the backend's own models (`GET <url>/models`); no `models` object needed. Static entries beside it still work, and a model's own window wins over the provider default. The window and output cap come from the dialect: OpenAI's own listing has neither, so a vLLM or llama.cpp entry that discovers its models names its dialect (`"vllm"`, `"llamacpp"`) to get a window. Without one, a discovered model has a window only when metadata enrichment knows the model (or from a provider-level `context_window_tokens`), and compaction never fires on the rest; such an entry is a startup warning suggesting a `dialect`. |
 | `dialect` | The platform behind the endpoint (the table above); leave it out for the plain protocol. A name no loaded plugin provides is a startup warning listing the loaded ones, and an error when the entry is used. |
-| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry (and naming the dialect that owns it, if one is loaded). The backend's own: `max_tokens_field`, the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models); `reasoning_replay`, `false` to stop sending earlier reasoning back (below; default `true`). A dialect's options are in its README. |
+| `options` | This backend's own settings, checked at startup: a key that neither the backend nor the selected `dialect` owns is an error naming the entry (and naming the dialect that owns it, if one is loaded). While the selected dialect's plugin is not loaded only the backend's own keys are checked; the entry fails when used anyway. The backend's own: `max_tokens_field`, the body key the output cap is sent under, `"max_tokens"` (default; llama.cpp, vLLM, older OpenAI models) or `"max_completion_tokens"` (newer OpenAI models); `reasoning_replay`, `false` to stop sending earlier reasoning back (below; default `true`). A dialect's options are in its README. |
 | `max_tokens` | The output cap, sent under `options.max_tokens_field`. |
 | `context_window_tokens` | The model's window, for compaction. Discovery fills it when the dialect reads one. |
-| `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped, and so are keys the dialect consumes or writes itself. `n` above 1 is refused: only the first choice would be read. |
+| `parameters` | Body fields passed through verbatim (`temperature`, `reasoning_effort`, ...); keys the request owns (`model`, `messages`, `tools`, the cap) are dropped, and so are keys the dialect consumes or writes itself (the `openrouter` dialect consumes `cache_control`, `cache_ttl` and a boolean `session_id`, and writes `session_id`; see its README). On an entry whose dialect does not consume them, those three go on the wire as-is, and a startup warning names the entry and the keys. `n` above 1 is refused: only the first choice would be read. |
 | `models.<key>` | The KEY is sent on the wire verbatim as the request's `model` field. |
 
 Provider-level values (`max_tokens`, `parameters`, `context_window_tokens`)
@@ -103,14 +103,16 @@ names gateways forward, llama.cpp's `exceed_context_size_error` and vLLM's
 (`insufficient_quota`) is not retried though sent as a 429, a
 `rate_limit_exceeded` is a rate limit wherever it arrives, and a context
 overflow (`context_length_exceeded`, `exceed_context_size_error`) is a
-request error the loop's compaction recovery acts on. With no `message`, a
+request error, not retried; the loop's compaction recovery acts on it when
+the message says so (OpenAI's and llama-server's do). With no `message`, a
 FastAPI `{"detail": ...}` is the message (a validation list on one line). A
 backend that reports a failure after the response started — an `event:
 error` frame, a stream chunk or 200 body carrying an `error` object, or
 `finish_reason: "error"` — fails the turn with its message; with no status on
 the wire it retries, unless a numeric `error.code` names the HTTP error
-status it would have had (llama.cpp, vLLM and OpenRouter send one): then 429
-and 5xx retry and a 4xx does not. None of this needs a dialect: an entry
+status it would have had (llama.cpp, vLLM and OpenRouter send one): then
+that status decides as it would over HTTP — 408, 429 and 5xx other than 501
+retry, any other 4xx and 501 do not. None of this needs a dialect: an entry
 written before dialects existed classifies its server's errors as before. A
 dialect may add detail to the message, such as the upstream a gateway routed
 to; it is kept to one line and capped.
