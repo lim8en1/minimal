@@ -218,11 +218,12 @@ private:
         const std::string http = "HTTP " + std::to_string(status);
         if (status == common::kHttpUnauthorized) return {SearchErrorKind::kAuth, http};
         // SearXNG's own 403 is its JSON format being off -- every query
-        // fails until settings.yml allows it -- so the message says both.
+        // fails until settings.yml allows it -- so the hint says both. A
+        // hint, not the message: SearXNG's config is the operator's.
         if (status == common::kHttpForbidden) {
-            return {SearchErrorKind::kAuth,
-                    http + "; a proxy refusing the key, or SearXNG itself while search.formats "
-                           "in its settings.yml lacks json"};
+            return {SearchErrorKind::kAuth, http,
+                    "a proxy refusing the key, or SearXNG itself while search.formats in its "
+                    "settings.yml lacks json"};
         }
         if (status == kHttpPaymentRequired) return {SearchErrorKind::kBilling, http};
         if (status == common::kHttpTooManyRequests) return {SearchErrorKind::kRate, http};

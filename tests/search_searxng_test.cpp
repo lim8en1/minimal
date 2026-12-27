@@ -190,9 +190,10 @@ TEST_CASE("searxng: an error status is classified, and the body never echoed",
     };
     CHECK(error(401).kind == SearchErrorKind::kAuth);
     // A proxy's refused key -- or SearXNG's own 403, its JSON format off,
-    // which the message names.
+    // which the operator's hint names and the model's message does not.
     CHECK(error(403).kind == SearchErrorKind::kAuth);
-    CHECK_THAT(error(403).message, ContainsSubstring("search.formats"));
+    CHECK(error(403).message == "HTTP 403");
+    CHECK_THAT(error(403).hint, ContainsSubstring("search.formats"));
     CHECK(error(402).kind == SearchErrorKind::kBilling);
     CHECK(error(429).kind == SearchErrorKind::kRate);
     CHECK(error(502).kind == SearchErrorKind::kServer);
@@ -258,8 +259,8 @@ TEST_CASE("web_search over searxng: an unexpected shape is a clear tool error",
     const auto result = SearchAgainst(R"({"unexpected": true})");
     CHECK(result.is_error);
     CHECK(result.content_text ==
-          "web_search: the search API's answer was not understood (searxng: HTTP 200 response has "
-          "no \"results\" array -- expected {\"results\": [{\"title\",\"url\",\"snippet\"}, ...]})");
+          "web_search: the search API's answer was not understood (HTTP 200 response has no "
+          "\"results\" array -- expected {\"results\": [{\"title\",\"url\",\"snippet\"}, ...]})");
 }
 
 TEST_CASE("web_search over searxng: unresponsive engines are named alongside the results",
@@ -360,8 +361,17 @@ TEST_CASE("web_search over searxng: basic auth reaches the API; a key with no ':
 
     const auto bad = Search(settings("nocolon"));
     CHECK(bad.is_error);
-    CHECK_THAT(bad.content_text, ContainsSubstring("user:password"));
-    CHECK(bad.content_text.find("nocolon") == std::string::npos);   // the secret is never echoed
+    // The form the key needs is the operator's to read; the model learns
+    // only that search is unavailable.
+    CHECK_THAT(bad.content_text, ContainsSubstring("not available in this setup"));
+    CHECK(bad.content_text.find("api_key") == std::string::npos);
+    const auto prepared =
+        PrepareSearch(Backend(), settings("nocolon"), SearchQuery{"q", 1});
+    REQUIRE(std::holds_alternative<SearchFailure>(prepared));
+    CHECK_THAT(std::get<SearchFailure>(prepared).message, ContainsSubstring("user:password"));
+    for (const auto& text : {bad.content_text, std::get<SearchFailure>(prepared).message}) {
+        CHECK(text.find("nocolon") == std::string::npos);   // the secret is never echoed
+    }
     CHECK(server.requests().size() == 1);
 }
 

@@ -41,7 +41,8 @@ No key is needed for a plain SearXNG.
   `no results`. At most 5 engines are named, each name and reason cut at 80
   bytes ([policy.hpp](policy.hpp)).
 - **Errors**: 401 and 403 are a refused key (a 403 from SearXNG itself is
-  its JSON format being off, below, and the message says so); 402 is the
+  its JSON format being off, below, and the server log and the config check
+  say so -- the model is told only that the key was refused); 402 is the
   account (a paid proxy in front); 429 a rate limit (SearXNG's limiter); 5xx
   a failure; anything else a refused request. A response that is not JSON,
   or has no `results` array, is reported as such. The body is never quoted.

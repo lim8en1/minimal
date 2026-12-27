@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -69,6 +70,32 @@ const char* FieldOf(SearchErrorKind kind) {
                                                                                 : "search.api_url";
 }
 
+// What the model makes of a transport failure. Not the transport's own words:
+// curl's name the API's host and port, which are the operator's setting.
+const char* TransportLead(net::HttpErrorKind kind) {
+    switch (kind) {
+        case net::HttpErrorKind::Timeout:
+            return "the search API did not answer in time -- retry later";
+        case net::HttpErrorKind::TlsHandshakeFailed:
+        case net::HttpErrorKind::TlsCertificateError:
+            return "the search API's TLS connection failed -- tell the user";
+        case net::HttpErrorKind::LocalFailure:
+            return "the search API's answer could not be read";
+        case net::HttpErrorKind::ConnectFailed:
+        case net::HttpErrorKind::TransferFailed:
+        case net::HttpErrorKind::Cancelled:
+            break;
+    }
+    return "the search API could not be reached -- retry later, or tell the user if it keeps "
+           "failing";
+}
+
+// A failure the search could not get past before sending anything: the
+// operator's config, so the model only learns that search is unavailable.
+SearchFailure Unavailable(std::string field, std::string message) {
+    return SearchFailure{std::move(field), std::move(message), kSearchUnavailable};
+}
+
 class WebSearchTool : public tools::Tool {
 public:
     WebSearchTool(std::shared_ptr<const common::LiveValue<WebSettings>> live, net::HttpClient http,
@@ -101,9 +128,7 @@ public:
         // restart-only field), so this is a guard, not a path the model should
         // meet -- and if it does, the operator's config is none of its business.
         if (settings->search_api_url.empty()) {
-            return Error(
-                "web_search is not available in this setup; use web_fetch on a known URL or "
-                "tell the user.");
+            return Error("web_search: " + ctx.ResolveToolReferences(kSearchUnavailable));
         }
         if (!input.contains("query") || !input.at("query").is_string()) {
             return Error("web_search: 'query' is required");
@@ -144,18 +169,18 @@ public:
         const auto cancelled = [&ctx] { return ctx.is_cancelled && ctx.is_cancelled(); };
         if (cancelled()) return Error("web_search: cancelled");
 
-        // Unlike a bad option, a missing backend is a plugin left disabled
-        // or never installed: the user's to fix, so the model is told to say so.
+        // A missing backend is a plugin left disabled or never installed:
+        // the operator's to fix. Which ones are loaded is theirs to read.
         std::string problem;
         const SearchBackend* backend = FindSearchBackend(services_, settings->search_backend, problem);
-        if (backend == nullptr) return Error("web_search: " + problem + " -- tell the user");
+        if (backend == nullptr) return Fail(ctx, Unavailable("search.backend", problem));
 
         const auto outcome =
             RunSearch(*backend, *settings, SearchQuery{query, max_results},
                       std::chrono::milliseconds(settings->search_timeout_ms), cancelled, http_);
         if (const auto* failure = std::get_if<SearchFailure>(&outcome)) {
             if (cancelled()) return Error("web_search: cancelled");
-            return Error("web_search: " + failure->message);
+            return Fail(ctx, *failure);
         }
         const auto& results = std::get<SearchResults>(outcome);
 
@@ -188,10 +213,28 @@ public:
     }
 
 private:
+    // The model gets the failure's own text; the operator gets the detail
+    // in the server log -- once per distinct failure, not per call: a
+    // config problem fails every search the same way until it is fixed.
+    ToolResult Fail(const ToolContext& ctx, const SearchFailure& failure) {
+        const std::string detail =
+            (failure.field.empty() ? std::string("search") : failure.field) + ": " + failure.message;
+        {
+            std::lock_guard<std::mutex> lock(logged_mu_);
+            if (detail != last_logged_) {
+                last_logged_ = detail;
+                ctx.logger.warn("tools-web: web_search failed: {}", detail);
+            }
+        }
+        return Error("web_search: " + ctx.ResolveToolReferences(failure.model));
+    }
+
     ToolSpec spec_;
     std::shared_ptr<const common::LiveValue<WebSettings>> live_;
     net::HttpClient http_;  // stateless -- see HttpClient's own contract
     const plugins::ServiceRegistry* services_;
+    std::mutex logged_mu_;     // execute runs on several sessions' threads
+    std::string last_logged_;  // the last failure logged, to log each once
 };
 
 }  // namespace
@@ -223,7 +266,7 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
                                "search.options");
         backend.ValidateOptions(options);
     } catch (const std::exception& error) {
-        return SearchFailure{"search.options", Bounded(error.what())};
+        return Unavailable("search.options", Bounded(error.what()));
     }
 
     std::string key;
@@ -231,7 +274,7 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
         try {
             key = settings.search_api_key.Get().value;
         } catch (const std::exception& error) {
-            return SearchFailure{"search.api_key", std::string("api key: ") + error.what()};
+            return Unavailable("search.api_key", std::string("api key: ") + error.what());
         }
     }
 
@@ -246,7 +289,7 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
         const char* field = message.starts_with("search.options")   ? "search.options"
                             : message.starts_with("search.api_url") ? "search.api_url"
                                                                     : "search.api_key";
-        return SearchFailure{field, Bounded(std::string(message))};
+        return Unavailable(field, Bounded(std::string(message)));
     }
 
     // allow_private_hosts=true: the search API is the operator's own
@@ -254,16 +297,16 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
     // model chose -- unlike web_fetch, there is nothing to guard the
     // operator's choice against. The scheme check still applies.
     const UrlCheck check = CheckUrl(request.url, /*allow_private_hosts=*/true);
-    if (!check.ok) return SearchFailure{"search.api_url", "refused (" + check.reason + ")"};
+    if (!check.ok) return Unavailable("search.api_url", "refused (" + check.reason + ")");
     // The permission model ruled on search.api_url's host, and the key is
     // bound to it: a request for another host -- or the same host over
     // another scheme or port, cleartext where the operator set https --
     // would go where nobody vouched for.
     if (OriginOf(request.url) != OriginOf(settings.search_api_url)) {
-        return SearchFailure{"search.backend",
-                             "backend '" + settings.search_backend +
-                                 "' built a request for another scheme, host or port than "
-                                 "search.api_url's"};
+        return Unavailable("search.backend",
+                           "backend '" + settings.search_backend +
+                               "' built a request for another scheme, host or port than "
+                               "search.api_url's");
     }
     return request;
 }
@@ -292,8 +335,10 @@ std::variant<SearchResults, SearchFailure> RunSearch(const SearchBackend& backen
             response = http.Get(request);
         }
     } catch (const net::HttpError& error) {
-        if (error.kind() == net::HttpErrorKind::Cancelled) return SearchFailure{"", "cancelled"};
-        return SearchFailure{"search.api_url", Bounded(error.what())};
+        if (error.kind() == net::HttpErrorKind::Cancelled) {
+            return SearchFailure{"", "cancelled", "cancelled"};
+        }
+        return SearchFailure{"search.api_url", Bounded(error.what()), TransportLead(error.kind())};
     }
 
     SearchOutcome outcome;
@@ -307,9 +352,14 @@ std::variant<SearchResults, SearchFailure> RunSearch(const SearchBackend& backen
                                   "; the backend failed reading the response"};
     }
     if (auto* error = std::get_if<SearchError>(&outcome)) {
-        return SearchFailure{FieldOf(error->kind), std::string(Lead(error->kind)) + " (" +
-                                                       settings.search_backend + ": " +
-                                                       Bounded(error->message) + ")"};
+        // The API's own terms reach the model (a status, a code, Retry-After);
+        // which backend spoke, and its advice about the setup, do not.
+        const std::string lead = Lead(error->kind);
+        const std::string said = Bounded(error->message);
+        const std::string hint = error->hint.empty() ? "" : "; " + Bounded(error->hint);
+        return SearchFailure{FieldOf(error->kind),
+                             lead + " (" + settings.search_backend + ": " + said + hint + ")",
+                             lead + " (" + said + ")"};
     }
     auto results = std::get<SearchResults>(std::move(outcome));
     results.degraded = Bounded(std::move(results.degraded));

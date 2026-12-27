@@ -6,14 +6,18 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <spdlog/sinks/base_sink.h>
+
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "minimal/config/secrets.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
@@ -650,6 +654,10 @@ public:
                 return SearchError{kind, "HTTP " + std::to_string(status) + "\n" +
                                              std::string(4096, 'x')};
             }
+            if (body.find("\"hint\"") != std::string_view::npos) {
+                return SearchError{kind, "HTTP " + std::to_string(status),
+                                   "search.options.method may be wrong for this API"};
+            }
             return SearchError{kind, "HTTP " + std::to_string(status)};
         }
         const auto parsed = nlohmann::json::parse(body, nullptr, false);
@@ -701,6 +709,71 @@ tools::ToolResult SearchAgainst(const std::string& body) {
     return Search(RowsSettings(server.url()));
 }
 
+const SearchBackend& Rows() {
+    return *static_cast<const SearchBackend*>(Backends()->Find("tools-web.search.rows"));
+}
+
+// The operator's text for a search that fails before anything is sent.
+SearchFailure PrepareFailure(const WebSettings& settings) {
+    auto prepared = PrepareSearch(Rows(), settings, SearchQuery{"q", 1});
+    REQUIRE(std::holds_alternative<SearchFailure>(prepared));
+    return std::get<SearchFailure>(std::move(prepared));
+}
+
+// What a model is told when search cannot run in this setup (no executor
+// behind the test context: the tool reference reads as its plain name).
+const std::string kUnavailableText =
+    "web_search: web search is not available in this setup -- use web_fetch on a known URL, or "
+    "tell the user";
+
+// Config detail the model must never read (docs/PLUGINS.md, "What a tool
+// tells the model"): config files, setting names, backend names, secret
+// references. The stand-in backends are "rows" and "other".
+void CheckNoConfigDetail(const std::string& text) {
+    CAPTURE(text);
+    for (const char* leak : {"plugins.d", ".json", "search.", "api_key", "api_url", "options",
+                             "backend", "secret:", "env:", "rows", "other", "available:",
+                             "127.0.0.1"}) {
+        CAPTURE(leak);
+        CHECK(text.find(leak) == std::string::npos);
+    }
+}
+
+// The warn-level lines the DefaultLogger writes while one is alive.
+class CapturingSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::vector<std::string> Lines() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lines_;
+    }
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        lines_.emplace_back(msg.payload.data(), msg.payload.size());
+    }
+    void flush_() override {}
+
+private:
+    std::vector<std::string> lines_;
+};
+
+struct LogCapture {
+    std::shared_ptr<CapturingSink> sink = std::make_shared<CapturingSink>();
+    std::shared_ptr<spdlog::logger> previous = spdlog::default_logger();
+
+    LogCapture() {
+        spdlog::set_default_logger(std::make_shared<spdlog::logger>(
+            "capture", std::static_pointer_cast<spdlog::sinks::sink>(sink)));
+    }
+    ~LogCapture() { spdlog::set_default_logger(previous); }
+
+    std::size_t Count(const std::string& fragment) {
+        std::size_t count = 0;
+        for (const auto& line : sink->Lines()) count += line.find(fragment) != std::string::npos;
+        return count;
+    }
+};
+
 }  // namespace
 
 TEST_CASE("web_search: unconfigured, it points the model elsewhere, not at the config",
@@ -711,9 +784,9 @@ TEST_CASE("web_search: unconfigured, it points the model elsewhere, not at the c
     auto ctx = Context();
     const auto result = tool->execute({{"query", "test"}}, ctx);
     CHECK(result.is_error);
-    CHECK(result.content_text.find("not available") != std::string::npos);
-    CHECK(result.content_text.find("api_url") == std::string::npos);
-    CHECK(tool->spec().definition.description.find("api_url") == std::string::npos);
+    CHECK(result.content_text == kUnavailableText);
+    CheckNoConfigDetail(result.content_text);
+    CheckNoConfigDetail(tool->spec().definition.description);
 }
 
 TEST_CASE("web_search: a configured backend's results are formatted", "[tools_web][search]") {
@@ -873,23 +946,47 @@ TEST_CASE("web_search: a degraded backend's note is shown, and replaces a bare '
     CHECK(SearchAgainst(R"({"results":[]})").content_text == "no results");
 }
 
-TEST_CASE("web_search: a backend no plugin provides is named, with the ones that are loaded",
+TEST_CASE("web_search: a backend no plugin provides is the operator's to read, not the model's",
           "[tools_web][search]") {
     LoopbackServer server({HttpResponseOf(200, "OK", "application/json", R"({"results":[]})")});
     WebSettings settings = RowsSettings(server.url());
     settings.search_backend = "brave";
+    LogCapture log;
     const auto result = Search(settings);
     CHECK(result.is_error);
-    CHECK(result.content_text ==
-          "web_search: search backend 'brave' is not provided by any loaded plugin (available: "
-          "other, rows; a backend is the search-<name> plugin) -- tell the user");
+    CHECK(result.content_text == kUnavailableText);
+    CheckNoConfigDetail(result.content_text);
+    CHECK(result.content_text.find("brave") == std::string::npos);
     CHECK(server.requests().empty());
+    // The operator's text names it, and the backends that are loaded.
+    const std::string problem =
+        "search backend 'brave' is not provided by any loaded plugin (available: other, rows; a "
+        "backend is the search-<name> plugin)";
+    CHECK(log.Count(problem) == 1);
+    std::string found;
+    CHECK(FindSearchBackend(Backends(), "brave", found) == nullptr);
+    CHECK(found == problem);
 
     // No registry at all (the backend's plugin cannot have loaded).
+    CHECK(FindSearchBackend(nullptr, "brave", found) == nullptr);
+    CHECK_THAT(found, Catch::Matchers::ContainsSubstring("(available: none;"));
     auto tool = MakeWebSearchTool(settings, net::HttpClient{});
     auto ctx = Context();
-    CHECK_THAT(tool->execute({{"query", "q"}}, ctx).content_text,
-               Catch::Matchers::ContainsSubstring("(available: none;"));
+    CHECK(tool->execute({{"query", "q"}}, ctx).content_text == kUnavailableText);
+}
+
+TEST_CASE("web_search: a config problem is logged once, not on every call",
+          "[tools_web][search]") {
+    WebSettings settings = RowsSettings("http://127.0.0.1:1/");
+    settings.search_backend = "brave";
+    auto tool = MakeWebSearchTool(settings, net::HttpClient{}, Backends());
+    auto ctx = Context();
+    LogCapture log;
+    for (int call = 0; call < 3; ++call) {
+        CHECK(tool->execute({{"query", "q"}}, ctx).content_text == kUnavailableText);
+    }
+    CHECK(log.Count("search backend 'brave'") == 1);
+    CHECK(log.Count("search.backend: ") == 1);
 }
 
 TEST_CASE("web_search: the backend's options are validated before each search",
@@ -897,9 +994,13 @@ TEST_CASE("web_search: the backend's options are validated before each search",
     LoopbackServer server({HttpResponseOf(200, "OK", "application/json", R"({"results":[]})")});
     const auto result = Search(RowsSettings(server.url(), {{"methd", "post"}}));
     CHECK(result.is_error);
-    CHECK_THAT(result.content_text,
-               Catch::Matchers::ContainsSubstring(
-                   "plugins.d/tools-web.json: search.options.methd: unknown field"));
+    // The model is not shown the operator's file or its fields.
+    CHECK(result.content_text == kUnavailableText);
+    const auto failure = PrepareFailure(RowsSettings(server.url(), {{"methd", "post"}}));
+    CHECK(failure.field == "search.options");
+    CHECK_THAT(failure.message, Catch::Matchers::ContainsSubstring(
+                                    "plugins.d/tools-web.json: search.options.methd: unknown field"));
+    CHECK(failure.model == kSearchUnavailable);
     CHECK(server.requests().empty());
 }
 
@@ -917,8 +1018,13 @@ TEST_CASE("web_search: the key is read per search and handed to the backend",
         ParseWebSettings({{"search", {{"api_key", "env:MINIMAL_TEST_UNSET_VAR_XYZ"}}}}).search_api_key;
     const auto unset = Search(settings);
     CHECK(unset.is_error);
-    CHECK_THAT(unset.content_text, ContainsSubstring("web_search: api key:"));
-    CHECK_THAT(unset.content_text, ContainsSubstring("MINIMAL_TEST_UNSET_VAR_XYZ"));
+    CHECK(unset.content_text == kUnavailableText);
+    CHECK(unset.content_text.find("MINIMAL_TEST_UNSET_VAR_XYZ") == std::string::npos);
+    // The variable is the operator's to read.
+    const auto unset_failure = PrepareFailure(settings);
+    CHECK(unset_failure.field == "search.api_key");
+    CHECK_THAT(unset_failure.message, ContainsSubstring("api key:"));
+    CHECK_THAT(unset_failure.message, ContainsSubstring("MINIMAL_TEST_UNSET_VAR_XYZ"));
 
     // A stored secret is read per search: replaced between two calls, the
     // second sends the new value -- and neither result shows either.
@@ -959,14 +1065,20 @@ TEST_CASE("web_search: the key is read per search and handed to the backend",
         for (const auto* result : {&refused, &failed, &transport}) {
             CHECK(result->is_error);
             CHECK(result->content_text.find("k3y") == std::string::npos);
+            CheckNoConfigDetail(result->content_text);
         }
+        CHECK(transport.content_text ==
+              "web_search: the search API could not be reached -- retry later, or tell the user "
+              "if it keeps failing");
         CHECK_THAT(failing.requests().at(0), ContainsSubstring("X-Key: fail-k3y"));
     }
 
     // A backend that cannot build a request says why, and nothing is sent.
     const auto keyless = Search(RowsSettings(server.url(), {{"need_key", true}}));
     CHECK(keyless.is_error);
-    CHECK(keyless.content_text == "web_search: search.api_key: rows needs a key");
+    CHECK(keyless.content_text == kUnavailableText);
+    CHECK(PrepareFailure(RowsSettings(server.url(), {{"need_key", true}})).message ==
+          "search.api_key: rows needs a key");
     CHECK(server.requests().size() == 1);
 }
 
@@ -987,14 +1099,14 @@ TEST_CASE("web_search: a POST request goes out with its body and headers",
                                           std::to_string(std::string(R"({"query":"zebra"})").size())));
 }
 
-TEST_CASE("web_search: a classified failure tells the model what to do, in the backend's words",
+TEST_CASE("web_search: a classified failure tells the model what to do, in the API's words",
           "[tools_web][search]") {
     const std::pair<int, const char*> cases[] = {
-        {401, "the search API refused the key -- tell the user (rows: HTTP 401)"},
-        {402, "the search API account cannot pay for searches -- tell the user (rows: HTTP 402)"},
-        {429, "the search API is rate limiting -- retry later (rows: HTTP 429)"},
-        {400, "the search API refused the request (rows: HTTP 400)"},
-        {503, "the search API failed -- retry later (rows: HTTP 503)"},
+        {401, "the search API refused the key -- tell the user (HTTP 401)"},
+        {402, "the search API account cannot pay for searches -- tell the user (HTTP 402)"},
+        {429, "the search API is rate limiting -- retry later (HTTP 429)"},
+        {400, "the search API refused the request (HTTP 400)"},
+        {503, "the search API failed -- retry later (HTTP 503)"},
     };
     for (const auto& [status, message] : cases) {
         CAPTURE(status);
@@ -1003,11 +1115,24 @@ TEST_CASE("web_search: a classified failure tells the model what to do, in the b
         const auto result = Search(RowsSettings(server.url()));
         CHECK(result.is_error);
         CHECK(result.content_text == std::string("web_search: ") + message);
+        CheckNoConfigDetail(result.content_text);
     }
     const auto shape = SearchAgainst(R"({"unexpected": true})");
     CHECK(shape.is_error);
     CHECK(shape.content_text ==
-          "web_search: the search API's answer was not understood (rows: no results array)");
+          "web_search: the search API's answer was not understood (no results array)");
+
+    // Which backend spoke, and its hint about the setup, are the operator's.
+    {
+        LoopbackServer server({HttpResponseOf(403, "X", "application/json", R"({"hint":1})")});
+        LogCapture log;
+        const auto hinted = Search(RowsSettings(server.url()));
+        CHECK(hinted.content_text ==
+              "web_search: the search API refused the request (HTTP 403)");
+        CheckNoConfigDetail(hinted.content_text);
+        CHECK(log.Count("search.api_url: the search API refused the request (rows: HTTP 403; "
+                        "search.options.method may be wrong for this API)") == 1);
+    }
 
     // The backend's message is its own text: one line, and bounded.
     LoopbackServer server({HttpResponseOf(503, "X", "application/json", R"({"long":1})")});
@@ -1020,8 +1145,8 @@ TEST_CASE("web_search: a classified failure tells the model what to do, in the b
     const auto thrown = SearchAgainst(R"({"throw": true})");
     CHECK(thrown.is_error);
     CHECK(thrown.content_text ==
-          "web_search: the search API's answer was not understood (rows: HTTP 200; the backend "
-          "failed reading the response)");
+          "web_search: the search API's answer was not understood (HTTP 200; the backend failed "
+          "reading the response)");
 }
 
 TEST_CASE("web_search: a backend's degraded note is one line and bounded",
@@ -1036,30 +1161,31 @@ TEST_CASE("web_search: a backend's degraded note is one line and bounded",
     CHECK(result.content_text.size() - note < 1024);
 }
 
-TEST_CASE("web_search: a BuildRequest refusal names the setting it is about, never the key",
+TEST_CASE("web_search: a BuildRequest refusal names the setting to the operator, never the key",
           "[tools_web][search]") {
-    using Catch::Matchers::ContainsSubstring;
     LoopbackServer server({HttpResponseOf(200, "OK", "application/json", R"({"results":[]})")});
     WebSettings settings = RowsSettings(server.url());
     settings.search_api_key = common::SecretHandle::Literal("bad\nkey");
+    LogCapture log;
     const auto bad_key = Search(settings);
     CHECK(bad_key.is_error);
-    CHECK(bad_key.content_text == "web_search: search.api_key: the key has the wrong form");
-    CHECK(bad_key.content_text.find("bad\nkey") == std::string::npos);
+    CHECK(bad_key.content_text == kUnavailableText);
+    const auto bad_key_failure = PrepareFailure(settings);
+    CHECK(bad_key_failure.field == "search.api_key");
+    CHECK(bad_key_failure.message == "search.api_key: the key has the wrong form");
+    CHECK(log.Count("search.api_key: search.api_key: the key has the wrong form") == 1);
+    CHECK(log.Count("bad\nkey") == 0);
 
-    const auto by_option = PrepareSearch(*static_cast<const SearchBackend*>(
-                                             Backends()->Find("tools-web.search.rows")),
-                                         RowsSettings(server.url(), {{"no_key_option", true}}),
-                                         SearchQuery{"q", 1});
-    REQUIRE(std::holds_alternative<SearchFailure>(by_option));
-    CHECK(std::get<SearchFailure>(by_option).field == "search.options");
+    CHECK(PrepareFailure(RowsSettings(server.url(), {{"no_key_option", true}})).field ==
+          "search.options");
     // A refusal about the URL is the URL's, not the key's.
-    const auto by_url = PrepareSearch(*static_cast<const SearchBackend*>(
-                                          Backends()->Find("tools-web.search.rows")),
-                                      RowsSettings(server.url(), {{"refuse_url", true}}),
-                                      SearchQuery{"q", 1});
-    REQUIRE(std::holds_alternative<SearchFailure>(by_url));
-    CHECK(std::get<SearchFailure>(by_url).field == "search.api_url");
+    CHECK(PrepareFailure(RowsSettings(server.url(), {{"refuse_url", true}})).field ==
+          "search.api_url");
+    for (const auto* options : {R"({"no_key_option": true})", R"({"refuse_url": true})"}) {
+        CAPTURE(options);
+        CHECK(Search(RowsSettings(server.url(), nlohmann::json::parse(options))).content_text ==
+              kUnavailableText);
+    }
     CHECK(server.requests().empty());
 }
 
@@ -1074,10 +1200,11 @@ TEST_CASE("web_search: a slow API fails at search.timeout_ms, against search.api
     CHECK(result.is_error);
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(2500));
 
-    const auto outcome =
-        RunSearch(*static_cast<const SearchBackend*>(Backends()->Find("tools-web.search.rows")),
-                  settings, SearchQuery{"q", 1}, std::chrono::milliseconds(200), [] { return false; },
-                  net::HttpClient{});
+    CHECK(result.content_text == "web_search: the search API did not answer in time -- retry later");
+
+    const auto outcome = RunSearch(Rows(), settings, SearchQuery{"q", 1},
+                                   std::chrono::milliseconds(200), [] { return false; },
+                                   net::HttpClient{});
     REQUIRE(std::holds_alternative<SearchFailure>(outcome));
     CHECK(std::get<SearchFailure>(outcome).field == "search.api_url");
 }
@@ -1088,8 +1215,9 @@ TEST_CASE("web_search: a request for another host than api_url's is refused, uns
     LoopbackServer server({HttpResponseOf(200, "OK", "application/json", R"({"results":[]})")});
     const auto result = Search(RowsSettings(server.url(), {{"elsewhere", true}}));
     CHECK(result.is_error);
-    CHECK(result.content_text ==
-          "web_search: backend 'rows' built a request for another scheme, host or port than "
+    CHECK(result.content_text == kUnavailableText);
+    CHECK(PrepareFailure(RowsSettings(server.url(), {{"elsewhere", true}})).message ==
+          "backend 'rows' built a request for another scheme, host or port than "
           "search.api_url's");
     CHECK(server.requests().empty());
 
@@ -1099,9 +1227,8 @@ TEST_CASE("web_search: a request for another host than api_url's is refused, uns
         CAPTURE(swap);
         WebSettings settings = RowsSettings("https://127.0.0.1:8443/search", {{"swap", swap}});
         settings.search_api_key = common::SecretHandle::Literal("k3y");
-        const auto swapped = Search(settings);
-        CHECK(swapped.is_error);
-        CHECK_THAT(swapped.content_text,
+        CHECK(Search(settings).content_text == kUnavailableText);
+        CHECK_THAT(PrepareFailure(settings).message,
                    Catch::Matchers::ContainsSubstring("another scheme, host or port"));
     }
     CHECK(OriginOf("https://Example.com/x") == OriginOf("https://example.com:443/y?z"));
@@ -1110,7 +1237,9 @@ TEST_CASE("web_search: a request for another host than api_url's is refused, uns
 
     const auto scheme = Search(RowsSettings("ftp://127.0.0.1/"));
     CHECK(scheme.is_error);
-    CHECK_THAT(scheme.content_text, Catch::Matchers::StartsWith("web_search: refused ("));
+    CHECK(scheme.content_text == kUnavailableText);
+    CHECK_THAT(PrepareFailure(RowsSettings("ftp://127.0.0.1/")).message,
+               Catch::Matchers::StartsWith("refused ("));
 }
 
 TEST_CASE("web_search: a cancelled turn stops the search", "[tools_web][search]") {

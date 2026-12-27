@@ -494,6 +494,21 @@ tool *declares*, and core renders it as the name the model calls
   tool. MCP tool descriptions are the remote server's text and are sent as
   written.
 
+**What a tool tells the model** — the model reads a tool's description, its
+results and its errors, and none of them carries configuration detail: no
+config file path (`plugins.d/<name>.json`, `providers.json`,
+`settings.json`), no setting name (`search.api_url`), no list of the loaded
+plugins, backends or dialects, no secret name or `secret:`/`env:` reference.
+The model cannot change any of it, and naming it invites the model to try
+(or to recite the operator's setup back). Say what the model can act on
+instead: retry later, call another tool, or tell the user --
+web_search's `web search is not available in this setup -- use web_fetch on
+a known URL, or tell the user`. The operator gets the detail where they
+look: the server log (`ctx.logger`; for a config problem that fails every
+call the same way, once rather than per call) and the plugin's
+`minimal_plugin_check_config`, which names the field. `/`-command output
+and config-check messages are the operator's and may name anything.
+
 **Client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`),
 every one optional for a plugin to define. Additive: views, start views,
 client-side /-commands (run in the TUI, no server round trip; the client's

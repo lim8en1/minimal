@@ -255,5 +255,5 @@ TEST_CASE("web_search over ateve: the POST goes out, the rows come back", "[sear
     CHECK(unpaid.is_error);
     CHECK(unpaid.content_text ==
           "web_search: the search API account cannot pay for searches -- tell the user "
-          "(ateve: HTTP 402 insufficient_credit, X-Request-Id: req_3)");
+          "(HTTP 402 insufficient_credit, X-Request-Id: req_3)");
 }

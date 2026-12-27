@@ -59,5 +59,5 @@ Per Ateve's API reference (`api-reference/search.md`):
 | 500, 502, 504 | `server_error`, `service_unavailable`, `timeout` | the API failed, retry later |
 
 For example: `web_search: the search API is rate limiting -- retry later
-(ateve: HTTP 429 rate_limit_exceeded, Retry-After: 3, X-Ateve-Limit-Scope:
+(HTTP 429 rate_limit_exceeded, Retry-After: 3, X-Ateve-Limit-Scope:
 qpm, X-Request-Id: req_...)`.
