@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
 
 #include <unistd.h>
 
@@ -1420,6 +1421,34 @@ TEST_CASE("the plugins endpoint refuses to save a settings-free plugin's file wi
               "plugins.d/fixture-minimal.json: permisions: unknown field") != std::string::npos);
     CHECK(common::ReadFileOrEmpty(config_dir.path() / "plugins.d" / "fixture-minimal.json")
               .find("\"permissions\"") == std::string::npos);  // nothing written
+}
+
+TEST_CASE("a malformed plugin schema or a throwing describe never terminates the server",
+          "[plugin_loader][config_endpoint][permissions]") {
+    // "fields" that is not an array threw json type_error out of the
+    // constructor; and any throw from its body met a check thread already
+    // started -- a joinable std::thread destroyed, std::terminate.
+    TempDir config_dir;
+    Harness h;
+    const std::vector<PluginCandidate> candidates = {Enabled("fixture-minimal")};
+    auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    records[0].config.schema = [](nlohmann::json& out) {
+        out = {{"file", "plugins.d/fixture-minimal.json"}, {"fields", nlohmann::json::object()}};
+    };
+    plugins::PermissionsField permissions;
+    permissions.describe = [](const std::string&) {
+        return nlohmann::json{{"path", "permissions"}, {"type", "json"}, {"apply", "restart"}};
+    };
+    CHECK_NOTHROW(plugins::PluginConfigEndpoint(config_dir.path(), records, candidates, {},
+                                                nullptr, {}, permissions));
+
+    permissions.describe = [](const std::string&) -> nlohmann::json {
+        throw std::runtime_error("describe failed");
+    };
+    CHECK_THROWS_WITH(plugins::PluginConfigEndpoint(config_dir.path(), records, candidates, {},
+                                                    nullptr, {}, permissions),
+                      "describe failed");
 }
 
 TEST_CASE("the plugins endpoint saves and clears a settings-free plugin's permissions",

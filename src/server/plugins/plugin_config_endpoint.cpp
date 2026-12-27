@@ -48,8 +48,7 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
                                            PermissionsField permissions)
     : config_dir_(std::move(config_dir)),
       backends_in_use_(std::move(backends_in_use)),
-      services_(services),
-      check_thread_([this] { CheckLoop(); }) {
+      services_(services) {
     for (auto& core : core_files) {
         Entry entry;
         entry.name = core.name;
@@ -108,6 +107,11 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
         }
         entries_.emplace(entry.name, std::move(entry));   // a core file's name stays the core file
     }
+    // Started LAST: a throw from the body above (a plugin's describe, a
+    // malformed schema) unwinds a constructor whose members are destroyed
+    // without ~PluginConfigEndpoint -- a thread already running then is a
+    // joinable std::thread destroyed, which is std::terminate.
+    check_thread_ = std::thread([this] { CheckLoop(); });
 }
 
 PluginConfigEndpoint::~PluginConfigEndpoint() { Stop(); }
@@ -153,7 +157,9 @@ void PluginConfigEndpoint::AdoptSymbols(Entry& entry) {
     // Once: a disabled plugin is adopted twice (at startup with no symbols,
     // then when Inspect opens it), and a settings-free one keeps the schema
     // the first pass built.
-    if (entry.schema.contains("fields") &&
+    // A plugin's "fields" that is not an array is its schema's problem (the
+    // form renders none of it); appending to it would throw out of here.
+    if (entry.schema.contains("fields") && entry.schema.at("fields").is_array() &&
         common::SchemaField(entry.schema, kPluginPermissionsMember) == nullptr) {
         entry.schema["fields"].push_back(entry.permissions_field);
     }

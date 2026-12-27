@@ -211,7 +211,7 @@ private:
     std::deque<std::function<void()>> check_queue_;
     std::map<std::string, CheckState> checks_;
     bool stopping_ = false;
-    std::thread check_thread_;  // last: starts once everything above exists
+    std::thread check_thread_;  // started at the end of the constructor body
 };
 
 }  // namespace minimal::plugins
