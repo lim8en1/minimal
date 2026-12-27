@@ -1751,6 +1751,7 @@ TEST_CASE("TruncateAfter never erases from an unmapped or out-of-range index",
 
     agent::WorkingHistory mapped(store, {UserText("a"), UserText("b")}, 5, false);
     CHECK(mapped.TruncateAfter(100) == Result::kNothingToTruncate);
+    CHECK(mapped.TruncateAfter(7) == Result::kNothingToTruncate);  // one past the last row
     CHECK(mapped.messages().size() == 2);
     CHECK(mapped.TruncateAfter(6) == Result::kTruncated);  // drops b (seq 6)
     CHECK(mapped.messages().size() == 1);

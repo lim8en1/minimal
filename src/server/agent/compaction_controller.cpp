@@ -503,6 +503,11 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     } catch (const std::exception& error) {
         session_.logger.warn("session {}: compaction summarizer threw: {}", session_.session_id,
                              error.what());
+    } catch (...) {
+        // A plugin summarizer is plugin code: any throw fails the compaction,
+        // never the turn.
+        session_.logger.warn("session {}: compaction summarizer threw a non-standard exception",
+                             session_.session_id);
     }
     if (!result) {
         // No compaction this cycle; do not retry on every tool cycle of this turn.

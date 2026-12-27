@@ -101,8 +101,8 @@ public:
     // Memory half of a rewind ABOVE the compaction boundary: drops every message
     // from `target_seq` on. kUnmapped means the set has no mapping to seq space
     // -- no persisted portion, a summary head alone included (defensive;
-    // callers validate against the store first). A target past the set's end
-    // is kNothingToTruncate.
+    // callers validate against the store first). A target at or past the set's
+    // end removes nothing: kNothingToTruncate.
     TruncateResult TruncateAfter(std::int64_t target_seq);
 
     // Memory half of a rewind AT or below the boundary: the set is rebuilt from
