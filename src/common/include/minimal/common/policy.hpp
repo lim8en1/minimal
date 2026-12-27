@@ -101,4 +101,11 @@ inline constexpr std::size_t kConfigErrorValuePreviewChars = 80;
 // inherits the limit, and programs that close() up to it on start get slow.
 inline constexpr std::uint64_t kOpenFileLimitTarget = 10240;
 
+// The longest display title a user may give a run group, in code points --
+// checked by the CLI before it connects and by the server. A title fills one
+// picker row in place of the group's name (a slug of at most 64), so it gets
+// twice that room: a phrase, not a paragraph. A generated one is cut shorter
+// still, to a session name's length, by the plugin that makes it.
+inline constexpr std::size_t kGroupTitleMaxChars = 128;
+
 }  // namespace minimal::common

@@ -2258,7 +2258,8 @@ TEST_CASE("`minimal group create|rename` print exactly '<ulid> <name>' or one JS
     REQUIRE(run.exit_code == 0);
     REQUIRE(std::count(run.out.begin(), run.out.end(), '\n') == 1);
     const auto renamed = nlohmann::json::parse(run.out);
-    CHECK(renamed.size() == 3);
+    CHECK(renamed.size() == 4);
+    CHECK(renamed["title"] == "");
     CHECK(renamed["id"] == id);
     CHECK(renamed["name"] == "review-feature");
     CHECK(renamed["project"] == work);
@@ -2334,6 +2335,91 @@ TEST_CASE("`minimal group title` sets what lists show; the name stays", "[headle
     CHECK(run.out.find("review-2 · 0 sessions") != std::string::npos);
     run = RunClient(fixture, {"review-2"}, 30s, {}, {}, {}, {"group", "title"});
     CHECK(run.exit_code == 64);  // usage: no title given
+}
+
+TEST_CASE("`minimal group create --title` titles the group as the user's, from the start",
+          "[headless][groups][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+
+    // The plain line stays exactly "<ulid> <name>": the title is not in it.
+    auto run = RunClient(fixture, {"--name", "review-main", "--title", "  Review of main  ",
+                                   "--key", "k1"},
+                         30s, {}, {}, {}, {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    REQUIRE(std::count(run.out.begin(), run.out.end(), '\n') == 1);
+    const std::string id = run.out.substr(0, run.out.find(' '));
+    CHECK(run.out == id + " review-main\n");
+    auto stored = fixture.db->GetGroup(id);
+    REQUIRE(stored);
+    CHECK(stored->title == "Review of main");
+    CHECK(stored->title_source == "explicit");
+    // A generated title never replaces it.
+    CHECK_FALSE(fixture.db->SetGroupTitleIfUntitled(id, "Generated"));
+
+    // The same key: the group as it was, its title kept, and said so.
+    run = RunClient(fixture, {"--title", "Something else", "--key", "k1", "--json"}, 30s, {}, {},
+                    {}, {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    const auto again = nlohmann::json::parse(run.out);
+    CHECK(again["id"] == id);
+    CHECK(again["title"] == "Review of main");
+    CHECK(run.err.find("keeps its title 'Review of main'") != std::string::npos);
+    CHECK(fixture.db->GetGroup(id)->title == "Review of main");
+    // The same title, or none asked for: nothing to say about it.
+    run = RunClient(fixture, {"--title", "Review of main", "--key", "k1"}, 30s, {}, {}, {},
+                    {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.err.find("title") == std::string::npos);
+    run = RunClient(fixture, {"--key", "k1"}, 30s, {}, {}, {}, {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.err.find("title") == std::string::npos);
+
+    // No --title: untitled, and --json says so.
+    run = RunClient(fixture, {"--name", "plain", "--json"}, 30s, {}, {}, {}, {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    const auto plain = nlohmann::json::parse(run.out);
+    CHECK(plain["title"] == "");
+    CHECK(fixture.db->GetGroup(plain["id"].get<std::string>())->title_source.empty());
+}
+
+TEST_CASE("auto-naming leaves a title given at create alone", "[headless][auto_naming][groups]") {
+    HeadlessFixture fixture;
+    fixture.title = true;
+    fixture.Script(testing::TextResponse("the answer is 42"),
+                   TextStream("the answer is 42", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("The Answer Question"),
+                   TextStream("The Answer Question", llm::StopReason::EndTurn));
+    fixture.Start();
+    session::NewGroup request;
+    request.name = "answers";
+    request.project_root = (fixture.dir / "work").string();
+    request.title = "Mine";
+    const auto group = fixture.db->CreateGroup(request);
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    options.group = group.group_id;
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    REQUIRE(fixture.client
+                ->RunTurn(created.session_id, "what is the answer?",
+                          [](const v1::ServerEvent&) { return true; })
+                .ok());
+
+    // The session's own title lands: the pass ran.
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline &&
+           fixture.db->GetSession(created.session_id)->name != "The Answer Question") {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    REQUIRE(fixture.db->GetSession(created.session_id)->name == "The Answer Question");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const auto stored = fixture.db->GetGroup(group.group_id);
+    CHECK(stored->title == "Mine");
+    CHECK(stored->title_source == "explicit");
 }
 
 TEST_CASE("`minimal group add` joins sessions all or nothing", "[headless][groups][e2e]") {
@@ -2452,6 +2538,10 @@ TEST_CASE("a malformed `minimal sessions|group` exits 64 without dialling a serv
         {"group", "add", "g"},
         {"group", "show", "g@"},
         {"group", "create", "--name="},
+        // A title the server would refuse: one line, bounded.
+        {"group", "create", "--title", "two\nlines"},
+        {"group", "create", "--title", std::string(200, 'x')},
+        {"group", "title", "g", "a\tb"},
     };
     for (const auto& words : malformed) {
         std::vector<std::string> leading(words.begin(), words.begin() + 2);

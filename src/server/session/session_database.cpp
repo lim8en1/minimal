@@ -1500,8 +1500,9 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         const std::int64_t now = NextTimestamp();
         Stmt insert(db_,
                     "INSERT INTO groups (id, name, project_root, tool, idempotency_key,"
-                    " launched_by_session_id, retention_class, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                    " launched_by_session_id, retention_class, created_at, updated_at,"
+                    " title, title_source)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
                     "failed to create group");
         sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
@@ -1512,6 +1513,9 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         BindOptionalText(insert.stmt, 7, group.retention_class);
         sqlite3_bind_int64(insert.stmt, 8, now);
         sqlite3_bind_int64(insert.stmt, 9, now);
+        sqlite3_bind_text(insert.stmt, 10, group.title.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(insert.stmt, 11, group.title.empty() ? "" : "explicit", -1,
+                          SQLITE_STATIC);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to create group");
         }

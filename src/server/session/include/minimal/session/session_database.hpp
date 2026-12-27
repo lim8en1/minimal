@@ -229,6 +229,9 @@ struct NewGroup {
     std::string idempotency_key;
     std::optional<std::string> launched_by_session_id;
     std::optional<std::string> retention_class;
+    // The user's display title ("" = none yet): stored 'explicit', so a
+    // generated one never replaces it. Already normalized.
+    std::string title;
 };
 
 // A top-level row the retention sweeper may expire: unpruned, with a class.
@@ -491,8 +494,9 @@ public:
     std::vector<PurgeTarget> UnfinishedPurges() const;
 
     // Groups. CreateGroup is idempotent by key: an existing group with the
-    // same idempotency_key is returned with `created` false. A name taken in
-    // the project gets "-" + the ULID's last kGroupNameSuffixChars characters.
+    // same idempotency_key is returned with `created` false, its title as it
+    // was. A name taken in the project gets "-" + the ULID's last
+    // kGroupNameSuffixChars characters.
     GroupRecord CreateGroup(const NewGroup& group, bool* created = nullptr);
     std::optional<GroupRecord> GetGroup(const std::string& group_id) const;
     std::optional<GroupRecord> FindGroup(const std::string& project_root,
