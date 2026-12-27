@@ -388,7 +388,7 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
     const auto provider_entries = root.Entries("providers");
     root.Finish();
     if (provider_entries.empty()) return config;  // {} is a valid empty config
-    const SecretResolver secrets(SecretStorePath(), extensions);
+    const SecretResolver secrets(SecretStorePath());
 
     for (const auto& [provider_name, provider_node] : provider_entries) {
         const std::string segment = "providers." + provider_name;

@@ -3,7 +3,7 @@
 // A credential a connection sends, read when the request is built rather than
 // copied out of config at startup: a secret stored with /secret set reaches
 // the very next request, with no restart. Bound from a config reference
-// ("env:NAME", "secret:NAME", "secret:<plugin>:NAME", or a literal) by
+// ("env:NAME", "secret:NAME", or a literal) by
 // config::SecretResolver; this type only carries the result.
 //
 // Copyable and cheap (the getter is shared). Get() is safe to call from any

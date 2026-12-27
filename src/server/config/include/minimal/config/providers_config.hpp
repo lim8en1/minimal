@@ -202,7 +202,7 @@ std::string DescribeDiscovery(const ProvidersConfig& providers, const std::strin
 // compiling.
 //
 // `extensions` (nullable): plugin translators applied to each entry before it
-// is parsed, and the plugin secret sources "secret:<plugin>:NAME" reaches.
+// is parsed.
 ProvidersConfig ParseProvidersConfig(const nlohmann::json& doc,
                                      const VariantParamsHook& variant_params_hook = {},
                                      const ProviderConfigExtensions* extensions = nullptr);

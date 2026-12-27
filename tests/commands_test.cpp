@@ -748,8 +748,8 @@ TEST_CASE("/secret set, list and delete manage secrets.json and refuse junk",
     CHECK(stored.contains("local"));
     CHECK(fixture.Run("secret", {"delete", "remote"}).status == Status::kError);
 
-    // Usage and validation: no silent junk in the secrets file. ':' would
-    // read as a plugin namespace ("secret:<plugin>:NAME"), so it is refused.
+    // Usage and validation: no silent junk in the secrets file. A name with
+    // ':' could never be referenced (secret:a:b is refused), so it is refused.
     CHECK(fixture.Run("secret", {}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "local"}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "a:b", "key"}).status == Status::kError);

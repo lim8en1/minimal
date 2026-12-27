@@ -47,7 +47,7 @@ struct WebSettings {
     // check.
     nlohmann::json search_options = nlohmann::json::object();
     // A key reference, the same syntax providers.json's api_key takes
-    // ("env:NAME", "secret:NAME", "secret:<plugin>:NAME", or a literal --
+    // ("env:NAME", "secret:NAME", or a literal --
     // config/secrets.hpp). Read per search and handed to the backend, which
     // decides how it is sent.
     std::string search_api_key_ref;
@@ -66,7 +66,7 @@ struct WebSettings {
 // Throws if search.api_key is malformed -- a silently empty key fails later
 // as a cryptic 401 instead of a clear startup error. Never throws for search being simply
 // unconfigured (search_api_url empty). `secrets` null = the default resolver
-// (the operator's store, no plugin namespaces).
+// (the operator's store).
 WebSettings ParseWebSettings(const nlohmann::json& config,
                              const config::SecretResolver* secrets = nullptr);
 

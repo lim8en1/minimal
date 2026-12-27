@@ -10,7 +10,6 @@
 #include <memory>
 #include <string>
 
-#include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/secrets.hpp"
 #include "temp_dir.hpp"
 
@@ -137,38 +136,18 @@ TEST_CASE("Bind: a stored secret is read per Get, and its binding is enforced", 
     CHECK_THROWS_WITH(handle.Get(), ContainsSubstring("invalid JSON"));
 }
 
-namespace {
-
-struct OneSecret final : SecretSource {
-    std::string Describe() const override { return "one"; }
-    std::optional<SecretEntry> Lookup(const std::string& name) const override {
-        if (name != "k") return std::nullopt;
-        return SecretEntry{"plugin-value", {"bound.example"}};
-    }
-};
-
-}  // namespace
-
-TEST_CASE("Bind: a plugin namespace reaches only that plugin's source", "[secrets]") {
-    ProviderConfigExtensions extensions;
-    const SecretResolver resolver(std::filesystem::path("/nonexistent/secrets.json"), &extensions);
-
-    // Bound BEFORE the source registers -- the resolver exists before plugin
-    // load in production -- and still answers once it does.
-    const auto handle = resolver.Bind("secret:plug:k", "https://bound.example/x");
-    CHECK_THROWS_WITH(handle.Get(), ContainsSubstring("no loaded plugin 'plug'"));
-
-    extensions.SetAttribution("plug");
-    extensions.AddSecretSource(std::make_shared<OneSecret>());
-    extensions.AddSecretSource(std::make_shared<OneSecret>());  // second: ignored
-    extensions.ClearAttribution();
-    CHECK(extensions.OwnedBy("plug") == std::vector<std::string>{"secrets: one"});
-
-    CHECK(handle.Get().value == "plugin-value");
-    CHECK(handle.Get().source == "plug: one");
-    // The source's own host binding applies too.
-    CHECK_THROWS(resolver.Bind("secret:plug:k", "https://elsewhere.example/").Get());
-    // The bare namespace is the operator's store, never a plugin's.
+TEST_CASE("Bind: secret:<plugin>:NAME is refused, naming secret:NAME", "[secrets]") {
+    // The form once named a plugin's secret source. With none, a reference
+    // in that shape could only ever fail at use; it fails at bind, saying
+    // what to write instead. Nothing but the reference itself is quoted.
+    const SecretResolver resolver(std::filesystem::path("/nonexistent/secrets.json"));
+    CHECK_THROWS_WITH(resolver.Bind("secret:plug:k", "https://bound.example/x"),
+                      ContainsSubstring("expected secret:NAME"));
+    CHECK_THROWS_WITH(resolver.Bind("secret::k", "https://bound.example/x"),
+                      ContainsSubstring("expected secret:NAME"));
+    CHECK_THROWS_WITH(resolver.Bind("secret:", "https://bound.example/x"),
+                      ContainsSubstring("names no secret"));
+    // The bare namespace is the operator's store.
     CHECK_THROWS_WITH(resolver.Bind("secret:k", "https://bound.example/").Get(),
                       ContainsSubstring("/secret set k"));
 }
