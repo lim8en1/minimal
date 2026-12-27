@@ -56,6 +56,14 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
                ContainsSubstring("cannot connect to 127.0.0.1:1"));
     CHECK_THAT(plugins::ProbeHttp("ftp://x", "", 2s, kNever).problem,
                ContainsSubstring("not an http(s) URL"));
+    // A spent budget's 0 ms share: HttpClient reads 0 as uncapped, so the
+    // probe must not run at all.
+    {
+        test::LoopbackHttpServer server({Response(200, R"({"data": []})")});
+        const auto probe = plugins::ProbeHttp(server.url("/"), "", 0ms, kNever);
+        CHECK_FALSE(probe.ok);
+        CHECK_THAT(probe.problem, ContainsSubstring("no time left"));
+    }
 }
 
 TEST_CASE("an OpenAI-shaped model list, and a model it does not serve", "[config_check]") {

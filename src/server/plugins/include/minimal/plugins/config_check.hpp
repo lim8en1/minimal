@@ -83,7 +83,8 @@ struct ProbeResult {
 // as the whole Authorization header value ("Bearer <key>", "Basic ...") when
 // not empty -- the scheme is the caller's, as backends differ. `expect_json`:
 // a 2xx whose body is not JSON is a problem ("answered, but not as an API --
-// the wrong URL?").
+// the wrong URL?"). A `timeout` of zero or less sends nothing: the budget it
+// is a share of is spent.
 ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
                       std::chrono::milliseconds timeout, const std::function<bool()>& cancelled,
                       bool expect_json = true, const std::optional<std::string>& post_body = {});
