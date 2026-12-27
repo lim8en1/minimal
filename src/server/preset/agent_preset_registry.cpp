@@ -461,9 +461,10 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.system_prompt = raw.body;
     preset.model_declared = parent != nullptr && !raw.model.empty();
     ApplyModel(preset, *resolved_model);
-    // Preset extras (temperature, top_p, reasoningEffort, ...) override the
-    // model config's defaults: an agent declaring `temperature: 0.1` means it,
-    // whatever providers.json says about the model.
+    // Preset parameters (temperature, top_p, reasoning_effort, ...) override
+    // the model config's defaults: an agent declaring `parameters:
+    // {temperature: 0.1}` means it, whatever providers.json says about the
+    // model.
     for (auto& [key, value] : raw.extra_parameters.items()) {
         preset.parameters[key] = value;
     }

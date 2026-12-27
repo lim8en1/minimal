@@ -26,7 +26,7 @@ once copied.
 | `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `allowed_subagents`, `steps`, `compaction_strategy`, `tool_config`, `parameters:`. Start here |
 | `research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
 | `data-analyst.md` | `tool_config.python` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
-| `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; a top-level `temperature:` (opencode's spelling) is a provider request parameter |
+| `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; `parameters: {temperature: ...}` is a provider request parameter |
 | `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each a `tools:` entry carrying `allow` (tools-fs's dotenv deny still stands), per-plugin `tool_config` |
 | `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, read-only by listing only read tools |
 | `orchestrator.md` | `allowed_subagents` named allow-list (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
@@ -41,8 +41,7 @@ Notes:
   plugin's slice keys and defaults are in its README's "Permissions" section.
 - An unknown frontmatter key is a load error (the preset is skipped with a
   warning naming the field). Provider request parameters go under
-  `parameters:`; opencode's top-level `temperature`, `top_p` and
-  `reasoningEffort` are accepted too. MCP servers are
+  `parameters:`. MCP servers are
   `tool_sources: {mcp: [...]}` and skills are `plugins: - skills: [...]`
   (see `reference.md`). The recognized keys are in `docs/CONFIGURATION.md`
   under "agents/ and prompts/".

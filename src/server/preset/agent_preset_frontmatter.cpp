@@ -81,14 +81,6 @@ bool IsKnownKey(const std::string& key) {
     return kKnown.count(key) != 0;
 }
 
-// Provider parameters an opencode agent file writes at the top level. Kept so
-// those files load unchanged; every other provider parameter goes under
-// `parameters:`, and any other key is an error -- a typo'd structural key
-// (`allowed-tools`) must not ride to the provider as a request field.
-bool IsTopLevelParameter(const std::string& key) {
-    return key == "temperature" || key == "top_p" || key == "reasoningEffort";
-}
-
 // Lowering for passthrough parameter values: typed scalars where the YAML type
 // survives the trip (bool / int / double), everything else as string. A
 // QUOTED scalar always stays a string (`user: "007"` is not 7). A map or
@@ -144,20 +136,27 @@ const char* ReplacementFor(const std::string& key) {
         {"mcp_permissions", "use plugins: [{mcp: {servers: {<server>: <mode>}}}]"},
         {"allowed_skills", "use plugins: [{skills: [...] or {<skill>: <mode>}}]"},
         {"skills", "use plugins: [{skills: [...] or {<skill>: <mode>}}]"},
+        {"temperature",
+         "use parameters: {temperature: ...} (run `minimal-server --migrate-config`)"},
+        {"top_p", "use parameters: {top_p: ...} (run `minimal-server --migrate-config`)"},
+        {"reasoningEffort",
+         "use parameters: {reasoningEffort: ...}, or the backend's own name for it "
+         "(reasoning_effort on OpenAI-compatible ones) (run `minimal-server --migrate-config`)"},
     };
     const auto it = kReplaced.find(key);
     return it == kReplaced.end() ? nullptr : it->second;
 }
 
-// Every frontmatter key is known, an allowlisted top-level parameter, or an
-// error naming the fix. All unknown keys are reported at once.
+// Every frontmatter key is known, or an error naming the fix -- a typo'd
+// structural key (`allowed-tools`) must not ride to the provider as a request
+// field. All unknown keys are reported at once.
 void RejectUnknownKeys(const YAML::Node& node) {
     if (!node || !node.IsMap()) return;
     std::string problems;
     bool any_plain = false;
     for (const auto& entry : node) {
         const std::string key = entry.first.as<std::string>();
-        if (IsKnownKey(key) || IsTopLevelParameter(key) || key.rfind("//", 0) == 0) continue;
+        if (IsKnownKey(key) || key.rfind("//", 0) == 0) continue;
         problems += problems.empty() ? "" : "; ";
         if (const char* replacement = ReplacementFor(key)) {
             problems += "'" + key + "' was removed -- " + replacement;
@@ -171,15 +170,10 @@ void RejectUnknownKeys(const YAML::Node& node) {
     throw std::runtime_error("agent preset: " + problems);
 }
 
-// The provider parameters this preset sets: the allowlisted top-level keys,
-// then the `parameters:` map over them.
+// The provider parameters this preset sets: its `parameters:` map.
 nlohmann::json DecodeExtraParameters(const YAML::Node& node) {
     nlohmann::json extras = nlohmann::json::object();
     if (!node || !node.IsMap()) return extras;
-    for (const auto& entry : node) {
-        const std::string key = entry.first.as<std::string>();
-        if (IsTopLevelParameter(key)) extras[key] = YamlToJson(entry.second);
-    }
     if (const YAML::Node parameters = node["parameters"]) {
         if (!parameters.IsMap()) {
             throw std::runtime_error("agent preset: parameters must be a map of request fields");
@@ -377,7 +371,7 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     result.compression_prompt = OptionalString(node, "compression_prompt");
     result.compaction_strategy = OptionalString(node, "compaction_strategy");
 
-    // --- opencode-compat surface ----------------------------------------------
+    // --- visibility, step ceiling, turn ending, parameters, tool config ---------
     result.mode = DecodeMode(node);
     if (const auto disable = OptionalBool(node, "disable")) result.disable = *disable;
     if (const auto hidden = OptionalBool(node, "hidden")) result.hidden = *hidden;

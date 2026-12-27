@@ -1114,10 +1114,10 @@ TEST_CASE("AgentPresetRegistry: an invisible project preset still shadows a glob
     CHECK(registry.ListAvailable().size() == 1);
 }
 
-// --- opencode-compat preset surface -----------------------------------------------
+// --- visibility, parameters, color --------------------------------------------------
 
 TEST_CASE("AgentPresetRegistry: a disabled preset refuses to resolve and is not listed",
-          "[agent_preset_registry][compat]") {
+          "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/gone.md",
@@ -1140,7 +1140,7 @@ TEST_CASE("AgentPresetRegistry: a disabled preset refuses to resolve and is not 
 
 TEST_CASE("AgentPresetRegistry: hidden and subagent-mode presets stay resolvable but are "
           "not listed",
-          "[agent_preset_registry][compat]") {
+          "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/scout.md",
@@ -1162,23 +1162,23 @@ TEST_CASE("AgentPresetRegistry: hidden and subagent-mode presets stay resolvable
 }
 
 TEST_CASE("AgentPresetRegistry: frontmatter parameter passthrough overrides the model config",
-          "[agent_preset_registry][compat]") {
+          "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();  // provider-level parameters: {"temperature": 0.5}
     config.Write("agents/build.md",
-                 "---\nname: build\nmodel: openai-main/gpt-4o-mini\ntemperature: 0.1\n"
-                 "reasoningEffort: high\n---\nbody\n");
+                 "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
+                 "parameters: {temperature: 0.1, reasoning_effort: high}\n---\nbody\n");
 
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
 
     const auto& parameters = registry.Resolve("build").parameters;
     CHECK(parameters["temperature"] == 0.1);  // the preset's extra beats the model's 0.5
-    CHECK(parameters["reasoningEffort"] == "high");
+    CHECK(parameters["reasoning_effort"] == "high");
 }
 
 TEST_CASE("AgentPresetRegistry: the listing carries the preset color",
-          "[agent_preset_registry][compat]") {
+          "[agent_preset_registry]") {
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/build.md",
