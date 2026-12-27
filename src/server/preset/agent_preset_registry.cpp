@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -138,6 +139,28 @@ AgentPreset AgentPresetRegistry::Resolve(
 
 std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
     const std::filesystem::path& project_root, const bool picker_visibility) const {
+    // Memoized per (canonical root, visibility), on the same no-hot-reload
+    // assumption as the preset cache: every agent-list RPC (and the default
+    // preset fallback beside it) re-read and re-parsed every agents/*.md.
+    // Computed outside the lock like EnvFor; a race keeps the first insert.
+    std::filesystem::path canonical = project_root;
+    if (!canonical.empty()) {
+        std::error_code ec;
+        auto resolved = std::filesystem::weakly_canonical(canonical, ec);
+        if (!ec) canonical = std::move(resolved);
+    }
+    auto key = std::make_pair(std::move(canonical), picker_visibility);
+    {
+        std::lock_guard<std::mutex> lock(cache_mu_);
+        if (auto it = listing_cache_.find(key); it != listing_cache_.end()) return it->second;
+    }
+    auto listed = ScanPresets(project_root, picker_visibility);
+    std::lock_guard<std::mutex> lock(cache_mu_);
+    return listing_cache_.emplace(std::move(key), std::move(listed)).first->second;
+}
+
+std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
+    const std::filesystem::path& project_root, const bool picker_visibility) const {
     // name -> summary, first (nearest) declaration wins: project presets are
     // inserted before the global scan and shadow a global preset of the same
     // name, matching Resolve()'s lookup order.
@@ -166,19 +189,36 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
     // the rule Resolve() itself applies. The stem is what both picker
     // selection and /agent <name> actually resolve against, so keying on it
     // is what makes every listed entry selectable.
+    //
+    // Only error_code overloads: an entry that cannot be stat'ed is skipped
+    // with a warning, a directory that fails mid-read ends its scan. A throw
+    // here failed the whole agent-list RPC and session creation for one bad
+    // directory entry.
     auto scan_dir = [&](const std::filesystem::path& agents_dir,
                         std::set<std::string>* record, const std::set<std::string>* skip) {
         std::error_code ec;
-        if (!std::filesystem::exists(agents_dir, ec)) return;
+        if (!std::filesystem::exists(agents_dir, ec) || ec) return;
 
-        for (const auto& entry : std::filesystem::directory_iterator(agents_dir, ec)) {
-            if (ec) break;
-            if (!entry.is_regular_file() || entry.path().extension() != ".md") continue;
+        std::filesystem::directory_iterator it(agents_dir, ec);
+        for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
+            const auto& entry = *it;
+            if (entry.path().extension() != ".md") continue;
+            std::error_code stat_ec;
+            const bool regular = entry.is_regular_file(stat_ec);
+            if (stat_ec) {
+                common::DefaultLogger().warn("agent preset '{}' skipped in listing: {}",
+                                             entry.path().string(), stat_ec.message());
+                continue;
+            }
+            if (!regular) continue;
             const std::string id = entry.path().stem().string();
+            // Reserved BEFORE parsing: a project file that fails to parse is
+            // still the one Resolve() finds for its name, so the global
+            // preset it shadows must not be listed either.
+            if (record != nullptr) record->insert(id);
             try {
                 const AgentPresetFrontmatter raw =
                     LoadAgentPresetFrontmatter(entry.path());
-                if (record != nullptr) record->insert(id);
                 // Visibility rules. Picker: disabled presets cannot run at all;
                 // `hidden` and `mode: subagent` presets are spawnable but not
                 // switchable from the picker (spawn accepts them regardless).
@@ -193,6 +233,10 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
                 common::DefaultLogger().warn("agent preset '{}' skipped in listing: {}",
                                              entry.path().string(), error.what());
             }
+        }
+        if (ec) {
+            common::DefaultLogger().warn("agent presets in {} not fully listed: {}",
+                                         agents_dir.string(), ec.message());
         }
     };
 
@@ -341,7 +385,10 @@ std::filesystem::path AgentPresetRegistry::FindPresetPath(
         }
     }
     if (preset_path.empty()) preset_path = global_path;
-    if (!std::filesystem::exists(preset_path)) {
+    // The error_code overload: an unreadable agents/ is still "unknown agent
+    // preset" naming the preset, never a bare filesystem_error.
+    std::error_code ec;
+    if (!std::filesystem::exists(preset_path, ec) || ec) {
         throw std::runtime_error("unknown agent preset: '" + preset_name + "'");
     }
     return preset_path;
@@ -379,13 +426,26 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     bool from_project = false;
     const std::filesystem::path preset_path = FindPresetPath(preset_name, project_root, from_project);
     const std::filesystem::path global_path = config_dir_ / "agents" / (preset_name + ".md");
-    if (from_project && std::filesystem::exists(global_path)) {
+    std::error_code global_ec;
+    if (from_project && std::filesystem::exists(global_path, global_ec)) {
         common::DefaultLogger().warn(
             "project agent preset '{}' ({}) shadows the global one", preset_name,
             preset_path.string());
     }
-    const AgentPresetFrontmatter raw =
-        LoadAgentPresetFrontmatter(preset_path);
+    AgentPresetFrontmatter raw;
+    try {
+        raw = LoadAgentPresetFrontmatter(preset_path);
+    } catch (const std::exception& error) {
+        // Attributed to the preset: a bare parser message reached the client
+        // naming neither. The path goes to the log only -- this error can
+        // reach the model through a failed spawn.
+        common::DefaultLogger().warn("agent preset '{}' ({}) failed to load: {}", preset_name,
+                                     preset_path.string(), error.what());
+        std::string reason = error.what();
+        constexpr std::string_view kPrefix = "agent preset: ";
+        if (reason.rfind(kPrefix, 0) == 0) reason.erase(0, kPrefix.size());
+        throw std::runtime_error("agent preset '" + preset_name + "': " + reason);
+    }
     if (raw.disable) {
         // Refuse rather than resolve: a disabled preset must not run through
         // /agent, spawn, or a default_model reference.

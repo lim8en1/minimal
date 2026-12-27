@@ -1114,6 +1114,45 @@ TEST_CASE("AgentPresetRegistry: an invisible project preset still shadows a glob
     CHECK(registry.ListAvailable().size() == 1);
 }
 
+TEST_CASE("AgentPresetRegistry: a malformed project preset still shadows the global one in "
+          "the listing",
+          "[agent_preset_registry][project][list]") {
+    // Regression: only a project file that PARSED reserved its name, so the
+    // picker listed the global preset Resolve() can never reach.
+    TempConfigDir config;
+    config.WriteDefaults();  // global "build"
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/agents/build.md", "---\nname: [unterminated\n---\nbody\n");
+
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto project_root = config.dir / "proj";
+    CHECK(registry.ListAvailable(project_root).empty());
+
+    // The resolve failure names the preset (its path goes to the log only).
+    try {
+        registry.Resolve("build", project_root);
+        FAIL("a malformed preset resolved");
+    } catch (const std::exception& e) {
+        CHECK_THAT(e.what(), Catch::Matchers::StartsWith("agent preset 'build': "));
+        CHECK_THAT(e.what(), !Catch::Matchers::ContainsSubstring("proj/.minimal"));
+    }
+}
+
+TEST_CASE("AgentPresetRegistry: an entry that cannot be stat'ed is skipped in the listing",
+          "[agent_preset_registry][list]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    std::filesystem::create_symlink("loop.md", config.dir / "agents/loop.md");
+
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    std::vector<AgentPresetSummary> listed;
+    REQUIRE_NOTHROW(listed = registry.ListAvailable());
+    REQUIRE(listed.size() == 1);
+    CHECK(listed.front().name == "build");
+}
+
 // --- visibility, parameters, color --------------------------------------------------
 
 TEST_CASE("AgentPresetRegistry: a disabled preset refuses to resolve and is not listed",
