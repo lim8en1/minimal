@@ -61,7 +61,9 @@ public:
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
                      " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked."}}}}}};
+                     "says when older ones went unchecked. Stored runs that another session "
+                     "started, and the members of a run group, are not listed: the session that "
+                     "started them is."}}}}}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -135,11 +137,17 @@ public:
             lines.push_back(std::move(line));
         }
 
+        // Said with every stored answer: an empty or short list must not
+        // read as "no such run" when the run was folded under its launcher.
+        const std::string fold_note =
+            *active ? std::string()
+                    : "(stored runs another session started, and run-group members, are not "
+                      "listed; search for the session that started them)\n";
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
                                                 "sessions match" +
-                                                (*project ? " in this project" : "") +
-                                                (scan_capped ? "\n" + scan_note : "")};
+                                                (*project ? " in this project" : "") + "\n" +
+                                                scan_note + fold_note};
         }
         std::string out;
         for (const auto& line : lines) out += line + "\n";
@@ -147,7 +155,7 @@ public:
             out += "(" + std::to_string(matched - lines.size()) +
                    " more matched but not shown; narrow with a pattern)\n";
         }
-        out += scan_note;
+        out += scan_note + fold_note;
         return tools::ToolResult{false, out};
     }
 

@@ -372,8 +372,13 @@ TEST_CASE("search_sessions: the stored scan asks for root sessions only",
     // nodes must not fill the scan window (the store side of this is
     // session_support_test's roots-only case).
     DirectoryFixture f;
-    (void)f.Search({{"active", false}});
+    const auto stored = f.Search({{"active", false}});
     CHECK(f.support.last_query.roots_only);
-    (void)f.Search(nlohmann::json::object());
+    // Said in the answer, so a missing run does not read as "none exist".
+    CHECK(HasLine(stored.content_text, "run-group members, are not listed"));
+    const auto none = f.Search({{"active", false}, {"pattern", "zzz-nothing"}});
+    CHECK(HasLine(none.content_text, "run-group members, are not listed"));
+    const auto live = f.Search(nlohmann::json::object());
     CHECK_FALSE(f.support.last_query.roots_only);
+    CHECK_FALSE(HasLine(live.content_text, "are not listed"));
 }
