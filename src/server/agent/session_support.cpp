@@ -38,20 +38,24 @@ std::optional<SessionLlm> SessionSupport::LlmForSession(const std::string& sessi
     // session ran, and the resolver hands back the same shared instance the
     // session held.
     if (db_ == nullptr || presets_ == nullptr) return std::nullopt;
-    const auto row = db_->GetSession(session_id);
-    if (!row) return std::nullopt;
+    // The store read is inside the try too: a plugin calling this degrades on
+    // a store error the way it does on an unknown session.
     try {
+        const auto row = db_->GetSession(session_id);
+        if (!row) return std::nullopt;
         ProviderResolver& resolver = sessions_->resolver();
         const auto model = row->model ? common::SplitModelRef(*row->model) : std::nullopt;
-        const AgentPreset preset =
-            resolver.ResolveModel(presets_->Resolve(row->agent_preset, {}, nullptr, model), model);
+        // The session's own project root: a project-local preset resolves
+        // only against it, and a global one of the same name must not stand in.
+        const AgentPreset preset = resolver.ResolveModel(
+            presets_->Resolve(row->agent_preset, row->project_root, nullptr, model), model);
         auto provider = resolver.Acquire(preset);
         logger_.info("session {}: titling through the preset '{}' (session already ended)",
                      session_id, row->agent_preset);
         return SessionLlm{std::move(provider), preset.provider.model_name};
     } catch (const std::exception& error) {
-        logger_.warn("session {}: session-support rename could not re-resolve preset '{}': {}", session_id,
-                     row->agent_preset, error.what());
+        logger_.warn("session {}: session-support could not re-resolve the stored session: {}",
+                     session_id, error.what());
         return std::nullopt;
     }
 }
@@ -85,7 +89,14 @@ std::shared_ptr<const session::SessionReader> SessionSupport::HistoryFor(
     // session object. A session that never existed stays null (the unknown-id
     // contract), which is what separates "gone" from "never was": db_ ==
     // nullptr means unwired, not degraded.
-    if (db_ == nullptr || !db_->SessionExists(session_id)) return nullptr;
+    if (db_ == nullptr) return nullptr;
+    try {
+        if (!db_->SessionExists(session_id)) return nullptr;
+    } catch (const std::exception& error) {
+        logger_.warn("session {}: session-support could not look the session up: {}",
+                     session_id, error.what());
+        return nullptr;
+    }
     return db_reader_;
 }
 
@@ -102,9 +113,14 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
     // IsExplicitlyNamed check beforehand: a check-then-act pair here raced a
     // concurrent user /rename landing in between, letting this titler seam
     // clobber a rename that arrived after the check but before the write.
-    if (!db_->UpdateSessionNameUnlessExplicit(session_id, name)) {
-        logger_.info("session {}: not renamed (explicitly named, or unknown session)",
-                     session_id);
+    try {
+        if (!db_->UpdateSessionNameUnlessExplicit(session_id, name)) {
+            logger_.info("session {}: not renamed (explicitly named, or unknown session)",
+                         session_id);
+            return false;
+        }
+    } catch (const std::exception& error) {
+        logger_.warn("session {}: rename failed in the store: {}", session_id, error.what());
         return false;
     }
     // Best effort -- a terminated session has no live object to update and no
@@ -116,8 +132,17 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
 }
 
 std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery& query) {
+    if (db_ == nullptr || sessions_ == nullptr) return {};
+    try {
+        return ListSessionsUnguarded(query);
+    } catch (const std::exception& error) {
+        logger_.warn("session-support could not list sessions: {}", error.what());
+        return {};
+    }
+}
+
+std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const SessionListQuery& query) {
     std::vector<SessionListing> out;
-    if (db_ == nullptr || sessions_ == nullptr) return out;
     const auto to_listing = [this](const session::SessionSummary& row) {
         return SessionListing{row.session_id,          row.parent_session_id.value_or(""),
                               row.name,                row.project_root,

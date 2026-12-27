@@ -71,6 +71,8 @@ struct SessionListQuery {
     bool roots_only = false;
 };
 
+// None of these calls throws for a store error: the host logs it and answers
+// as for an unknown session (nullopt, null, false, an empty list).
 class SessionSupportService {
 public:
     virtual ~SessionSupportService() = default;
@@ -97,7 +99,8 @@ public:
 
     // The session's transcript read side -- the same path GetMessages answers
     // from. Null when the session is unknown. The shared_ptr keeps the reader
-    // (and the session that owns it) alive for as long as the caller holds it.
+    // alive for as long as the caller holds it -- not the session: a session
+    // already gone from the registry is read straight from the store.
     virtual std::shared_ptr<const session::SessionReader> HistoryFor(
         const std::string& session_id) = 0;
 

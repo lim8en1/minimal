@@ -45,6 +45,9 @@ public:
     std::vector<SessionListing> ListSessions(const SessionListQuery& query) override;
 
 private:
+    // ListSessions' body; the public call turns a store error into an empty list.
+    std::vector<SessionListing> ListSessionsUnguarded(const SessionListQuery& query);
+
     common::Logger& logger_;
     SessionRegistry* sessions_ = nullptr;
     session::SessionDatabase* db_ = nullptr;
