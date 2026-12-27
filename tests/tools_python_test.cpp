@@ -2410,3 +2410,23 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
     CHECK(run.result.content_text.find("died") != std::string::npos);
     CHECK(run.result.content_text.find("survive") == std::string::npos);
 }
+
+TEST_CASE("a failed start after clean=true does not claim nothing was lost",
+          "[tools_python][tool][env]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    const auto first = f.Exec(nlohmann::json{{"code", "kept = 1"}, {"timeout", 15}});
+    REQUIRE_FALSE(first.result.is_error);
+
+    // Venv creation now fails: no uv on PATH, no usable fallback python.
+    TempDir empty_path;
+    ScopedEnv path("PATH", empty_path.path().c_str());
+    f.settings.python = (empty_path.path() / "no-python").string();
+    const nlohmann::json slice{{"packages", nlohmann::json{"impacket"}}};
+    const auto run =
+        f.Exec(nlohmann::json{{"code", "kept"}, {"clean", true}, {"timeout", 15}}, &slice);
+    REQUIRE(run.result.is_error);
+    CHECK(run.result.content_text.find("could not prepare") != std::string::npos);
+    CHECK(run.result.content_text.find("nothing was lost") == std::string::npos);
+    CHECK(run.result.content_text.find("clean=true") != std::string::npos);
+}
