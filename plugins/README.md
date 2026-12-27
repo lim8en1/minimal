@@ -25,7 +25,7 @@ its file but `"permissions"`. The one member core reads is `"permissions"`: the
 operator's permission rules for that plugin's tools, lifted out before the
 plugin sees the file. Every plugin that registers tools declares their
 defaults in its `permission.hpp` and lists the keys in its README's
-"Permissions" section (docs/CONFIGURATION.md "Permissions"). `session-titler` and
+"Permissions" section (docs/CONFIGURATION.md "Permissions"). `auto-naming` and
 `decision-advisor` ship disabled; everything else is load-bearing for the
 default harness.
 
@@ -70,7 +70,7 @@ names. Configured in providers.json, not plugins.json
 | tasks-view | `{tasks}` status segment + `tasks.panel` view (focused tab's tasks / per-tab summary, `alt+r`) | [README](client/tasks-view/README.md) |
 | config-view | `/config [plugin]`: every plugin's `plugins.d` settings as an editable form (live/restart, pending changes), over core's `plugins` endpoint | [README](client/config-view/README.md) |
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
-| session-titler | LLM-generated session titles after turn 1. **Ships disabled** — enable in plugins.json | [README](server/session-titler/README.md) |
+| auto-naming | LLM-generated session titles after turn 1, and run-group display titles. **Ships disabled** — enable in plugins.json | [README](server/auto-naming/README.md) |
 | peek | watch a live session from a shell, read-only (`minimal plugin subscribe peek watch ...`) | [README](server/peek/README.md) |
 | sdk-tools | tools served by a connected SDK client: toolsets as tool source `sdk` (`tool_sources: {sdk: [...]}`) | [README](server/sdk-tools/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |

@@ -1,4 +1,4 @@
-#include "titler.hpp"
+#include "auto_naming.hpp"
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -15,7 +15,7 @@
 #include "policy.hpp"
 #include "minimal/agent/policy.hpp"
 
-namespace minimal::session_titler {
+namespace minimal::auto_naming {
 namespace {
 
 // Mirrors the free default's cap (session_database.cpp kDefaultNameMaxChars):
@@ -107,9 +107,9 @@ bool StripDecoration(std::string& s) {
 
 std::string_view DefaultPrompt() { return kDefaultPrompt; }
 
-TitlerConfig ParseTitlerConfig(const nlohmann::json& config) {
-    TitlerConfig out;
-    config::Reader reader(config, common::PluginConfigLabel(common::kPluginConfigDirName, "session-titler"));
+AutoNamingConfig ParseAutoNamingConfig(const nlohmann::json& config) {
+    AutoNamingConfig out;
+    config::Reader reader(config, common::PluginConfigLabel(common::kPluginConfigDirName, "auto-naming"));
     // All live: each title request reads the current values.
     reader.Describe("model", {.doc = "<provider>/<model> for titles; empty = the session's own model.",
                               .apply = config::ApplyPolicy::kLive,
@@ -178,12 +178,12 @@ std::string CleanTitle(std::string_view text) {
     return common::TruncateCodePoints(out, agent::kDefaultSessionNameMaxChars);
 }
 
-TitlerObserver::TitlerObserver(TitlerConfig config, plugins::ServiceRegistry* services,
+AutoNamingObserver::AutoNamingObserver(AutoNamingConfig config, plugins::ServiceRegistry* services,
                                common::Logger& logger)
-    : TitlerObserver(std::make_shared<common::LiveValue<TitlerConfig>>(std::move(config)),
+    : AutoNamingObserver(std::make_shared<common::LiveValue<AutoNamingConfig>>(std::move(config)),
                      services, logger) {}
 
-TitlerObserver::TitlerObserver(std::shared_ptr<const common::LiveValue<TitlerConfig>> config,
+AutoNamingObserver::AutoNamingObserver(std::shared_ptr<const common::LiveValue<AutoNamingConfig>> config,
                                plugins::ServiceRegistry* services, common::Logger& logger)
     : config_(std::move(config)),
       services_(services),
@@ -191,7 +191,7 @@ TitlerObserver::TitlerObserver(std::shared_ptr<const common::LiveValue<TitlerCon
       jobs_(kJobQueueSize),
       worker_([this] { RunWorker(); }) {}
 
-TitlerObserver::~TitlerObserver() {
+AutoNamingObserver::~AutoNamingObserver() {
     // Queued titles are dropped, not drained: N provider calls must not stand
     // between the host and exit. Only the in-flight call, if any, is waited on.
     stopping_.store(true, std::memory_order_release);
@@ -200,14 +200,14 @@ TitlerObserver::~TitlerObserver() {
     if (worker_.joinable()) worker_.join();
 }
 
-void TitlerObserver::RunWorker() {
+void AutoNamingObserver::RunWorker() {
     while (auto session_id = jobs_.Pop()) {
         if (stopping_.load(std::memory_order_acquire)) return;
         ProcessJob(*session_id);
     }
 }
 
-void TitlerObserver::OnTurnCompleted(const agent::SessionInfo& info,
+void AutoNamingObserver::OnTurnCompleted(const agent::SessionInfo& info,
                                      const agent::TurnSummary& summary) {
     // Subagents are named by their task; the parent's model already wrote that
     // text, and a second call to rephrase it buys nothing.
@@ -225,11 +225,11 @@ void TitlerObserver::OnTurnCompleted(const agent::SessionInfo& info,
     }
 }
 
-void TitlerObserver::OnSessionEnded(const agent::SessionInfo& info) {
+void AutoNamingObserver::OnSessionEnded(const agent::SessionInfo& info) {
     titled_.erase(info.session_id);
 }
 
-void TitlerObserver::ProcessJob(const std::string& session_id) const {
+void AutoNamingObserver::ProcessJob(const std::string& session_id) {
     try {
         const auto config = config_->Get();
         if (services_ == nullptr) return;
@@ -237,41 +237,82 @@ void TitlerObserver::ProcessJob(const std::string& session_id) const {
             services_->Find(agent::kSessionSupportServiceName));
         if (support == nullptr) return;
 
-        std::string first_text;
-        if (const auto reader = support->HistoryFor(session_id); reader != nullptr) {
-            first_text = FirstUserText(session_id, *reader, config->input_char_budget);
+        std::string title;
+        try {
+            title = TitleFor(*config, logger_, *support, session_id);
+            if (!title.empty()) support->RenameSession(session_id, title);
+        } catch (const std::exception& error) {
+            // A failed title degrades to the free default name -- never an
+            // error event, never a surfaced failure. This whole plugin is
+            // cosmetic. The group still gets its own try.
+            logger_.warn("session {}: titling failed: {}", session_id, error.what());
+        } catch (...) {
+            logger_.warn("session {}: titling failed with an unrecognized exception", session_id);
         }
-        if (first_text.empty()) {
-            // Nothing to title from (the default rule found none either, so the
-            // session keeps its empty name).
-            logger_.debug("session {}: no first-turn text to title from", session_id);
-            return;
-        }
-
-        // The session's own model unless the config overrode it. nullopt on an
-        // unknown session or an unresolvable override: no title.
-        const std::optional<agent::SessionLlm> llm =
-            config->model.empty() ? support->LlmForSession(session_id)
-                                  : support->ResolveModelRef(config->model);
-        if (!llm || llm->provider == nullptr) {
-            logger_.debug("session {}: no provider available for titling", session_id);
-            return;
-        }
-        GenerateTitle(*config, logger_, *llm->provider, llm->model, session_id, first_text,
-                      *support);
+        NameGroup(*config, *support, session_id, title);
     } catch (const std::exception& error) {
-        // A failed title degrades to the free default name -- never an error
-        // event, never a surfaced failure. This whole plugin is cosmetic.
-        logger_.warn("session {}: titling failed: {}", session_id, error.what());
+        logger_.warn("session {}: naming failed: {}", session_id, error.what());
     } catch (...) {
-        logger_.warn("session {}: titling failed with an unrecognized exception", session_id);
+        logger_.warn("session {}: naming failed with an unrecognized exception", session_id);
     }
 }
 
-void TitlerObserver::GenerateTitle(const TitlerConfig& config, common::Logger& logger,
-                                   llm::LlmProvider& provider, const std::string& model,
-                                   const std::string& session_id, const std::string& first_text,
-                                   agent::SessionSupportService& support) {
+void AutoNamingObserver::NameGroup(const AutoNamingConfig& config,
+                                   agent::SessionSupportService& support,
+                                   const std::string& session_id,
+                                   const std::string& session_title) {
+    const auto group = support.GroupOfSession(session_id);
+    // Titled already -- by an earlier member's run, or by the user, whose
+    // title (or cleared title) stands -- or nothing to title from.
+    if (!group || group->titled || group->first_member_session_id.empty()) return;
+    if (tried_groups_.size() >= kGroupMemory) tried_groups_.clear();
+    if (!tried_groups_.insert(group->group_id).second) return;
+
+    const std::string& first = group->first_member_session_id;
+    std::string title;
+    try {
+        title = first == session_id ? session_title : TitleFor(config, logger_, support, first);
+    } catch (const std::exception& error) {
+        logger_.warn("group {}: titling failed: {}", group->name, error.what());
+        return;
+    } catch (...) {
+        logger_.warn("group {}: titling failed with an unrecognized exception", group->name);
+        return;
+    }
+    if (title.empty()) return;  // the list keeps showing the group's name
+    support.SetGroupTitle(group->group_id, title);
+}
+
+std::string AutoNamingObserver::TitleFor(const AutoNamingConfig& config, common::Logger& logger,
+                                         agent::SessionSupportService& support,
+                                         const std::string& session_id) {
+    std::string first_text;
+    if (const auto reader = support.HistoryFor(session_id); reader != nullptr) {
+        first_text = FirstUserText(session_id, *reader, config.input_char_budget);
+    }
+    if (first_text.empty()) {
+        // Nothing to title from (the default rule found none either, so the
+        // session keeps its empty name).
+        logger.debug("session {}: no first-turn text to title from", session_id);
+        return {};
+    }
+    // The session's own model unless the config overrode it. nullopt on an
+    // unknown session or an unresolvable override: no title.
+    const std::optional<agent::SessionLlm> llm = config.model.empty()
+                                                     ? support.LlmForSession(session_id)
+                                                     : support.ResolveModelRef(config.model);
+    if (!llm || llm->provider == nullptr) {
+        logger.debug("session {}: no provider available for titling", session_id);
+        return {};
+    }
+    return GenerateTitle(config, logger, *llm->provider, llm->model, "session " + session_id,
+                         first_text);
+}
+
+std::string AutoNamingObserver::GenerateTitle(const AutoNamingConfig& config,
+                                              common::Logger& logger, llm::LlmProvider& provider,
+                                              const std::string& model, const std::string& subject,
+                                              const std::string& first_text) {
     llm::ChatRequest request;
     request.model = model;
     request.system = config.prompt.empty() ? std::string{kDefaultPrompt} : config.prompt;
@@ -282,21 +323,20 @@ void TitlerObserver::GenerateTitle(const TitlerConfig& config, common::Logger& l
     request.messages = messages;  // span; `messages` outlives the Complete call
 
     const llm::ChatResponse response = provider.Complete(request);
-    const std::string title = CleanTitle(ResponseText(response));
+    std::string title = CleanTitle(ResponseText(response));
     if (title.empty()) {
         if (response.stop_reason == llm::StopReason::MaxTokens) {
             // The reasoning-model case: hidden reasoning spent the whole cap
             // before any visible text. Silent at debug, this looked like the
             // plugin doing nothing.
-            logger.warn("session {}: titling hit max_tokens ({}) with no visible text; "
-                        "raise session-titler's max_tokens or configure a non-reasoning model",
-                        session_id, config.max_tokens);
+            logger.warn("{}: titling hit max_tokens ({}) with no visible text; "
+                        "raise auto-naming's max_tokens or configure a non-reasoning model",
+                        subject, config.max_tokens);
         } else {
-            logger.debug("session {}: titler produced no usable text", session_id);
+            logger.debug("{}: auto-naming produced no usable text", subject);
         }
-        return;
     }
-    support.RenameSession(session_id, title);
+    return title;
 }
 
-}  // namespace minimal::session_titler
+}  // namespace minimal::auto_naming

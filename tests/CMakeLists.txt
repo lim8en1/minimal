@@ -315,8 +315,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-bash/restart_shell.cpp"
     # Same pattern for the titler: plugin logic over core headers, linked
     # directly so the SessionSupportService seam is tested against a fake.
-    "${CMAKE_SOURCE_DIR}/plugins/server/session-titler/titler.cpp"
-    titler_test.cpp
+    "${CMAKE_SOURCE_DIR}/plugins/server/auto-naming/auto_naming.cpp"
+    auto_naming_test.cpp
     bash_background_test.cpp
     # Same pattern for checklist: store, tool, hub, rpc service and endpoint
     # are pure plugin logic over core headers; plugin.cpp (the extern "C"
@@ -569,7 +569,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/peek"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search"
     "${CMAKE_SOURCE_DIR}/plugins/server/tool-ask"
-    "${CMAKE_SOURCE_DIR}/plugins/server/session-titler"
+    "${CMAKE_SOURCE_DIR}/plugins/server/auto-naming"
     "${CMAKE_SOURCE_DIR}/plugins/server/repetition-guard"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker"
     "${CMAKE_SOURCE_DIR}/plugins/server/memory"

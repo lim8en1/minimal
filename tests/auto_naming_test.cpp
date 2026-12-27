@@ -1,15 +1,16 @@
-// session-titler, compiled into the test binary directly (the same pattern as
+// auto-naming, compiled into the test binary directly (the same pattern as
 // the other bundled plugins: pure plugin logic over core headers, no dlopen).
 //
 // The plugin's dependency on core is ONE seam -- SessionSupportService, found
 // through a ServiceRegistry -- so every test drives it through a fake of that
-// interface, which is exactly what a third-party titler would be tested
+// interface, which is exactly what a third-party namer would be tested
 // against.
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -29,7 +30,7 @@
 
 #include "fakes.hpp"
 #include "temp_dir.hpp"
-#include "titler.hpp"
+#include "auto_naming.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -55,8 +56,18 @@ public:
     // race here is a test bug, not a plugin finding.
     std::vector<std::pair<std::string, std::string>> renames;  // (session_id, name)
     std::vector<std::string> resolved_refs;
+    // Every session's group (session_id -> group), as GroupOfSession reports
+    // it; SetGroupTitle records into group_titles and marks the group titled,
+    // the store's once-only rule.
+    std::map<std::string, agent::SessionGroupInfo> groups;
+    std::vector<std::pair<std::string, std::string>> group_titles;  // (group_id, title)
+    std::vector<std::string> llm_sessions;  // LlmForSession's arguments
 
-    std::optional<agent::SessionLlm> LlmForSession(const std::string&) override {
+    std::optional<agent::SessionLlm> LlmForSession(const std::string& session_id) override {
+        {
+            std::lock_guard<std::mutex> lock(records_mu);
+            llm_sessions.push_back(session_id);
+        }
         if (!serve_llm) return std::nullopt;
         return Served();
     }
@@ -80,7 +91,48 @@ public:
         return true;
     }
 
+    std::optional<agent::SessionGroupInfo> GroupOfSession(const std::string& session_id) override {
+        std::lock_guard<std::mutex> lock(records_mu);
+        const auto found = groups.find(session_id);
+        if (found == groups.end()) return std::nullopt;
+        return found->second;
+    }
+    bool SetGroupTitle(const std::string& group_id, const std::string& title) override {
+        std::lock_guard<std::mutex> lock(records_mu);
+        for (auto& [session, group] : groups) {
+            if (group.group_id != group_id) continue;
+            if (group.titled) return false;
+        }
+        for (auto& [session, group] : groups) {
+            if (group.group_id != group_id) continue;
+            group.title = title;
+            group.titled = true;
+        }
+        group_titles.push_back({group_id, title});
+        return true;
+    }
+    // Puts `members` (the first one first) in one group.
+    void Group(const std::string& group_id, const std::vector<std::string>& members,
+               bool titled = false) {
+        std::lock_guard<std::mutex> lock(records_mu);
+        for (const auto& member : members) {
+            groups[member] = agent::SessionGroupInfo{.group_id = group_id,
+                                                     .name = "review-main",
+                                                     .title = titled ? "Theirs" : "",
+                                                     .titled = titled,
+                                                     .first_member_session_id = members.front()};
+        }
+    }
+
     // Locked read views: the main thread must not touch the raw vectors.
+    std::vector<std::pair<std::string, std::string>> GroupTitles() const {
+        std::lock_guard<std::mutex> lock(records_mu);
+        return group_titles;
+    }
+    std::vector<std::string> LlmSessions() const {
+        std::lock_guard<std::mutex> lock(records_mu);
+        return llm_sessions;
+    }
     std::vector<std::pair<std::string, std::string>> Renames() const {
         std::lock_guard<std::mutex> lock(records_mu);
         return renames;
@@ -110,7 +162,7 @@ agent::TurnSummary Summary(std::int64_t first_seq) {
     return summary;
 }
 
-session_titler::TitlerConfig DefaultConfig() { return {}; }
+auto_naming::AutoNamingConfig DefaultConfig() { return {}; }
 
 // A real database holding one fresh session whose first user message is
 // `first_text` -- what ProcessJob reads through HistoryFor.
@@ -175,11 +227,11 @@ void WaitForRenames(const FakeSupportService& support, std::size_t n) {
 }  // namespace
 
 TEST_CASE("the titler's model field is a model ref, empty meaning the session's own",
-          "[titler][config_schema]") {
+          "[auto_naming][config_schema]") {
     // What lets /config offer the server's models instead of free text.
     const auto schema = minimal::config::DescribeConfig(
-        "plugins.d/session-titler.json",
-        [](const nlohmann::json& config) { (void)session_titler::ParseTitlerConfig(config); });
+        "plugins.d/auto-naming.json",
+        [](const nlohmann::json& config) { (void)auto_naming::ParseAutoNamingConfig(config); });
     const nlohmann::json* model = nullptr;
     for (const auto& field : schema.at("fields")) {
         if (field.at("path") == "model") model = &field;
@@ -192,15 +244,15 @@ TEST_CASE("the titler's model field is a model ref, empty meaning the session's 
     }
 }
 
-TEST_CASE("ParseTitlerConfig honors overrides and refuses junk by name", "[titler]") {
+TEST_CASE("ParseAutoNamingConfig honors overrides and refuses junk by name", "[auto_naming]") {
     // Missing config: every default stands.
-    const auto defaults = session_titler::ParseTitlerConfig(nlohmann::json::object());
+    const auto defaults = auto_naming::ParseAutoNamingConfig(nlohmann::json::object());
     CHECK(defaults.model.empty());
     CHECK(defaults.max_tokens == 64);
     CHECK(defaults.input_char_budget == 2000);
     CHECK(defaults.prompt.empty());
 
-    const auto configured = session_titler::ParseTitlerConfig(nlohmann::json{
+    const auto configured = auto_naming::ParseAutoNamingConfig(nlohmann::json{
         {"model", "cheap/main"},
         {"max_tokens", 32},
         {"input_char_budget", 500},
@@ -212,16 +264,16 @@ TEST_CASE("ParseTitlerConfig honors overrides and refuses junk by name", "[title
     CHECK(configured.prompt == "Title it.");
 
     using Catch::Matchers::ContainsSubstring;
-    CHECK_THROWS_WITH(session_titler::ParseTitlerConfig({{"max_tokens", -5}}),
-                      ContainsSubstring("plugins.d/session-titler.json: max_tokens: must be at least 1"));
-    CHECK_THROWS_WITH(session_titler::ParseTitlerConfig({{"input_char_budget", "lots"}}),
+    CHECK_THROWS_WITH(auto_naming::ParseAutoNamingConfig({{"max_tokens", -5}}),
+                      ContainsSubstring("plugins.d/auto-naming.json: max_tokens: must be at least 1"));
+    CHECK_THROWS_WITH(auto_naming::ParseAutoNamingConfig({{"input_char_budget", "lots"}}),
                       ContainsSubstring("input_char_budget: must be an integer"));
-    CHECK_THROWS_WITH(session_titler::ParseTitlerConfig({{"model", "cheap"}}),
+    CHECK_THROWS_WITH(auto_naming::ParseAutoNamingConfig({{"model", "cheap"}}),
                       ContainsSubstring("model: must be <provider>/<model>"));
 }
 
-TEST_CASE("CleanTitle produces a tab-label-shaped title", "[titler]") {
-    using session_titler::CleanTitle;
+TEST_CASE("CleanTitle produces a tab-label-shaped title", "[auto_naming]") {
+    using auto_naming::CleanTitle;
     CHECK(CleanTitle("  Fix the login bug  ") == "Fix the login bug");
     // One wrapping pair of quotes comes off; inner ones stay.
     CHECK(CleanTitle("\"Fix the 'login' bug\"") == "Fix the 'login' bug");
@@ -239,8 +291,8 @@ TEST_CASE("CleanTitle produces a tab-label-shaped title", "[titler]") {
     CHECK(CleanTitle(std::string(70, 'a')).size() == 60);
 }
 
-TEST_CASE("CleanTitle drops control bytes instead of rendering them", "[titler][invariant]") {
-    using session_titler::CleanTitle;
+TEST_CASE("CleanTitle drops control bytes instead of rendering them", "[auto_naming][invariant]") {
+    using auto_naming::CleanTitle;
     // An ESC (ANSI escape) and other C0 controls in a model reply used to
     // reach the tab bar verbatim.
     CHECK(CleanTitle("\x1B" "[31mred bug") == "[31mred bug");
@@ -249,8 +301,8 @@ TEST_CASE("CleanTitle drops control bytes instead of rendering them", "[titler][
     CHECK(CleanTitle("fix\tthe\r\nbug") == "fix the bug");
 }
 
-TEST_CASE("CleanTitle strips the decoration models add anyway", "[titler]") {
-    using session_titler::CleanTitle;
+TEST_CASE("CleanTitle strips the decoration models add anyway", "[auto_naming]") {
+    using auto_naming::CleanTitle;
     CHECK(CleanTitle("Fix the login bug.") == "Fix the login bug");
     CHECK(CleanTitle("Wait for it...") == "Wait for it...");  // an ellipsis stays
     CHECK(CleanTitle("Title: Fix the login bug") == "Fix the login bug");
@@ -265,7 +317,7 @@ TEST_CASE("CleanTitle strips the decoration models add anyway", "[titler]") {
     CHECK(CleanTitle("**").empty());
 }
 
-TEST_CASE("ProcessJob titles from the session's own model by default", "[titler]") {
+TEST_CASE("ProcessJob titles from the session's own model by default", "[auto_naming]") {
     Transcript transcript;
     const auto id = transcript.AddSession("please fix the login bug");
     plugins::ServiceRegistry services;
@@ -274,7 +326,7 @@ TEST_CASE("ProcessJob titles from the session's own model by default", "[titler]
     services.Provide(agent::kSessionSupportServiceName, &support);
     support.provider->PushResponse(testing::TextResponse("  \"Fix the login bug\"  "));
 
-    session_titler::TitlerObserver observer(DefaultConfig(), &services,
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                             common::DefaultLogger());
     observer.ProcessJob(id);
 
@@ -289,14 +341,14 @@ TEST_CASE("ProcessJob titles from the session's own model by default", "[titler]
     CHECK(request.model == "test-model");
     CHECK(request.max_tokens == 64);
     CHECK(request.system.has_value());
-    CHECK(*request.system == session_titler::DefaultPrompt());
+    CHECK(*request.system == auto_naming::DefaultPrompt());
     REQUIRE(request.messages.size() == 1);
     // Fenced, so the titling model names the message instead of answering it.
     CHECK(std::get<llm::TextBlock>(request.messages[0].content[0]).text ==
           "<message>\nplease fix the login bug\n</message>");
 }
 
-TEST_CASE("ProcessJob truncates the first user text to the input budget", "[titler]") {
+TEST_CASE("ProcessJob truncates the first user text to the input budget", "[auto_naming]") {
     Transcript transcript;
     std::string long_text;
     for (int i = 0; i < 20; ++i) long_text += "\xC3\xA9";  // é × 20
@@ -307,9 +359,9 @@ TEST_CASE("ProcessJob truncates the first user text to the input budget", "[titl
     services.Provide(agent::kSessionSupportServiceName, &support);
     support.provider->PushResponse(testing::TextResponse("t"));
 
-    session_titler::TitlerConfig config;
+    auto_naming::AutoNamingConfig config;
     config.input_char_budget = 5;
-    session_titler::TitlerObserver observer(config, &services, common::DefaultLogger());
+    auto_naming::AutoNamingObserver observer(config, &services, common::DefaultLogger());
     observer.ProcessJob(id);
 
     REQUIRE(support.provider->requests().size() == 1);
@@ -319,7 +371,7 @@ TEST_CASE("ProcessJob truncates the first user text to the input budget", "[titl
 }
 
 TEST_CASE("ProcessJob routes a configured model override through ResolveModelRef",
-          "[titler]") {
+          "[auto_naming]") {
     Transcript transcript;
     const auto id = transcript.AddSession("text");
     plugins::ServiceRegistry services;
@@ -328,9 +380,9 @@ TEST_CASE("ProcessJob routes a configured model override through ResolveModelRef
     services.Provide(agent::kSessionSupportServiceName, &support);
     support.provider->PushResponse(testing::TextResponse("tiny title"));
 
-    session_titler::TitlerConfig config;
+    auto_naming::AutoNamingConfig config;
     config.model = "cheap/main";
-    session_titler::TitlerObserver observer(config, &services, common::DefaultLogger());
+    auto_naming::AutoNamingObserver observer(config, &services, common::DefaultLogger());
     observer.ProcessJob(id);
 
     const auto refs = support.ResolvedRefs();
@@ -342,7 +394,7 @@ TEST_CASE("ProcessJob routes a configured model override through ResolveModelRef
     CHECK(renames[0].second == "tiny title");
 }
 
-TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
+TEST_CASE("ProcessJob degrades on every failure path", "[auto_naming]") {
     Transcript transcript;
     const auto id = transcript.AddSession("text");
     plugins::ServiceRegistry services;
@@ -351,19 +403,19 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
 
     SECTION("no service from the registry") {
         services.Seal();  // sealed-empty: Find answers null
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);  // must not crash or rename
     }
     SECTION("no service pointer at all (host offers no seam)") {
-        session_titler::TitlerObserver observer(DefaultConfig(), nullptr,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), nullptr,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);
     }
     SECTION("no transcript") {
         support.reader = nullptr;
         services.Provide(agent::kSessionSupportServiceName, &support);
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);
         CHECK(support.provider->call_count() == 0);  // nothing spent
@@ -372,7 +424,7 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
     SECTION("no provider resolvable") {
         support.serve_llm = false;
         services.Provide(agent::kSessionSupportServiceName, &support);
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);
         CHECK(support.Renames().empty());
@@ -381,7 +433,7 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
         support.provider->PushError(
             llm::LlmError(llm::LlmErrorCategory::Transport, "connection refused"));
         services.Provide(agent::kSessionSupportServiceName, &support);
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);  // caught: never escapes the worker
         CHECK(support.Renames().empty());
@@ -389,7 +441,7 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
     SECTION("empty model output") {
         support.provider->PushResponse(testing::TextResponse(""));
         services.Provide(agent::kSessionSupportServiceName, &support);
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);
         CHECK(support.Renames().empty());
@@ -398,7 +450,7 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
         support.provider->PushResponse(
             testing::TextResponse("", llm::StopReason::MaxTokens));
         services.Provide(agent::kSessionSupportServiceName, &support);
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         observer.ProcessJob(id);  // warns; keeps the default name
         CHECK(support.Renames().empty());
@@ -406,12 +458,12 @@ TEST_CASE("ProcessJob degrades on every failure path", "[titler]") {
 }
 
 TEST_CASE("OnTurnCompleted skips everything that is not a fresh session's first turn",
-          "[titler]") {
+          "[auto_naming]") {
     plugins::ServiceRegistry services;
     FakeSupportService support;
     services.Provide(agent::kSessionSupportServiceName, &support);
     {
-        session_titler::TitlerObserver observer(DefaultConfig(), &services,
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                                 common::DefaultLogger());
         // Subagents are named by their task.
         observer.OnTurnCompleted(Info("child", "parent"), Summary(0));
@@ -423,7 +475,7 @@ TEST_CASE("OnTurnCompleted skips everything that is not a fresh session's first 
 }
 
 TEST_CASE("OnTurnCompleted reads the first user text and titles asynchronously",
-          "[titler][async]") {
+          "[auto_naming][async]") {
     testing::TempDir dir;
     session::SessionDatabase db(dir.path() / "sessions.db");
     const auto id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
@@ -436,7 +488,7 @@ TEST_CASE("OnTurnCompleted reads the first user text and titles asynchronously",
     support.provider->PushResponse(testing::TextResponse("\"Fix the login bug\""));
     services.Provide(agent::kSessionSupportServiceName, &support);
 
-    session_titler::TitlerObserver observer(DefaultConfig(), &services,
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
                                             common::DefaultLogger());
     observer.OnTurnCompleted(Info(id), Summary(0));
     WaitForRenames(support, 1);
@@ -455,7 +507,7 @@ TEST_CASE("OnTurnCompleted reads the first user text and titles asynchronously",
 }
 
 TEST_CASE("The destructor waits for the in-flight title and drops queued ones",
-          "[titler][async]") {
+          "[auto_naming][async]") {
     // Shutdown contract: the host releases observers while the support service
     // is still alive, so the one in-flight provider call is waited on (its
     // rename must not outlive the observer), but queued titles are dropped --
@@ -470,7 +522,7 @@ TEST_CASE("The destructor waits for the in-flight title and drops queued ones",
     support.provider_override = gated;
     services.Provide(agent::kSessionSupportServiceName, &support);
 
-    auto observer = std::make_unique<session_titler::TitlerObserver>(
+    auto observer = std::make_unique<auto_naming::AutoNamingObserver>(
         DefaultConfig(), &services, common::DefaultLogger());
     observer->OnTurnCompleted(Info(first), Summary(0));
     gated->WaitForCall();  // `first` is in flight
@@ -492,4 +544,138 @@ TEST_CASE("The destructor waits for the in-flight title and drops queued ones",
     REQUIRE(renames.size() == 1);
     CHECK(renames[0].first == first);
     CHECK(renames[0].second == "Gated title");
+}
+
+TEST_CASE("a group's first member titles the group with its own title: one call",
+          "[auto_naming][groups]") {
+    Transcript transcript;
+    const auto first = transcript.AddSession("review main..HEAD for races");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    support.Group("G1", {first});
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    support.provider->PushResponse(testing::TextResponse("Review main for races"));
+
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+    observer.ProcessJob(first);
+
+    CHECK(support.provider->call_count() == 1);  // the session's title, reused
+    REQUIRE(support.Renames().size() == 1);
+    CHECK(support.Renames()[0].second == "Review main for races");
+    const auto titles = support.GroupTitles();
+    REQUIRE(titles.size() == 1);
+    CHECK(titles[0] == std::pair<std::string, std::string>{"G1", "Review main for races"});
+}
+
+TEST_CASE("a later member titles an untitled group from the first member's message",
+          "[auto_naming][groups]") {
+    Transcript transcript;
+    const auto first = transcript.AddSession("plan the review of main..HEAD");
+    const auto node = transcript.AddSession("check src/a.cpp for leaks");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    support.Group("G1", {first, node});
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    support.provider->PushResponse(testing::TextResponse("Check a.cpp for leaks"));
+    support.provider->PushResponse(testing::TextResponse("Plan the main review"));
+
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+    observer.ProcessJob(node);
+
+    REQUIRE(support.provider->requests().size() == 2);
+    // The group's call reads the FIRST member's message, through its model.
+    CHECK(std::get<llm::TextBlock>(support.provider->requests()[1].messages[0].content[0]).text ==
+          "<message>\nplan the review of main..HEAD\n</message>");
+    CHECK(support.LlmSessions() == std::vector<std::string>{node, first});
+    REQUIRE(support.Renames().size() == 1);
+    CHECK(support.Renames()[0] == std::pair<std::string, std::string>{node, "Check a.cpp for leaks"});
+    const auto titles = support.GroupTitles();
+    REQUIRE(titles.size() == 1);
+    CHECK(titles[0] == std::pair<std::string, std::string>{"G1", "Plan the main review"});
+}
+
+TEST_CASE("a titled group is left alone, and a group is tried once",
+          "[auto_naming][groups]") {
+    Transcript transcript;
+    const auto first = transcript.AddSession("plan the review");
+    const auto second = transcript.AddSession("node two");
+    const auto third = transcript.AddSession("node three");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+
+    SECTION("titled already (by the user, or an earlier run): no call for it") {
+        support.Group("G1", {first, second}, /*titled=*/true);
+        support.provider->PushResponse(testing::TextResponse("Node two"));
+        observer.ProcessJob(second);
+        CHECK(support.provider->call_count() == 1);  // the session's own title only
+        CHECK(support.GroupTitles().empty());
+    }
+    SECTION("a failed try is not repeated for every member") {
+        support.Group("G1", {first, second, third});
+        support.provider->PushResponse(testing::TextResponse("Node two"));
+        support.provider->PushResponse(testing::TextResponse(""));  // the group's: nothing
+        observer.ProcessJob(second);
+        CHECK(support.provider->call_count() == 2);
+        CHECK(support.GroupTitles().empty());
+        support.provider->PushResponse(testing::TextResponse("Node three"));
+        observer.ProcessJob(third);
+        CHECK(support.provider->call_count() == 3);  // its own title, no group retry
+        CHECK(support.GroupTitles().empty());
+    }
+    SECTION("a session in no group titles only itself") {
+        support.provider->PushResponse(testing::TextResponse("Plan the review"));
+        observer.ProcessJob(first);
+        CHECK(support.provider->call_count() == 1);
+        CHECK(support.GroupTitles().empty());
+    }
+}
+
+TEST_CASE("a group gets no title without a model or a first message",
+          "[auto_naming][groups]") {
+    Transcript transcript;
+    const auto first = transcript.AddSession("plan the review");
+    const auto node = transcript.AddSession("node");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    support.Group("G1", {first, node});
+    services.Provide(agent::kSessionSupportServiceName, &support);
+
+    SECTION("no model resolves") {
+        support.serve_llm = false;
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                                 common::DefaultLogger());
+        observer.ProcessJob(node);
+        CHECK(support.provider->call_count() == 0);
+        CHECK(support.GroupTitles().empty());
+    }
+    SECTION("the first member has no message to title from") {
+        const auto silent = transcript.db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        support.Group("G2", {silent, node});
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                                 common::DefaultLogger());
+        support.provider->PushResponse(testing::TextResponse("Node"));
+        observer.ProcessJob(node);
+        CHECK(support.provider->call_count() == 1);  // the node's own title only
+        CHECK(support.GroupTitles().empty());
+    }
+    SECTION("the session's own title fails: the group still gets its try") {
+        support.provider->PushError(
+            llm::LlmError(llm::LlmErrorCategory::Transport, "connection refused"));
+        support.provider->PushResponse(testing::TextResponse("Plan the review"));
+        auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                                 common::DefaultLogger());
+        observer.ProcessJob(node);
+        CHECK(support.Renames().empty());
+        REQUIRE(support.GroupTitles().size() == 1);
+        CHECK(support.GroupTitles()[0].second == "Plan the review");
+    }
 }

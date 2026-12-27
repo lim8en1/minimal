@@ -22,7 +22,7 @@ not confident about falls through to you in the usual permission modal.
 
 ## Ships disabled
 
-`decision-advisor` is built `DISABLED_BY_DEFAULT`, like `session-titler`: it
+`decision-advisor` is built `DISABLED_BY_DEFAULT`, like `auto-naming`: it
 sends tool input to an external endpoint and auto-answers
 permission prompts. Enabling it is three deliberate edits. In `/config`: turn
 `decision-advisor` on (space) and set its `api_key`, restart the server, then

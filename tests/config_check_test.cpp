@@ -176,10 +176,10 @@ TEST_CASE("bundled checks: each rate source fetched, its finding on its own entr
 
 TEST_CASE("bundled checks: a model ref is not checked without the running host",
           "[config_check]") {
-    const auto row = At(Run("session-titler", {{"model", "local/x"}}), "model");
+    const auto row = At(Run("auto-naming", {{"model", "local/x"}}), "model");
     CHECK(row.at("level") == "warning");
     CHECK(row.at("message") == "not checked: the plugin is not running");
-    CHECK(At(Run("session-titler", nlohmann::json::object()), "model").at("level") == "ok");
+    CHECK(At(Run("auto-naming", nlohmann::json::object()), "model").at("level") == "ok");
 }
 
 TEST_CASE("bundled checks: the advisor puts a refused key on api_key", "[config_check]") {
