@@ -23,8 +23,9 @@ inline constexpr std::string_view kRedirectRule = "bash_redirect";
 // default, not the answer a bash allow pattern gave the command -- so a
 // config that never names it is unchanged there; outside the project it
 // asks (or is denied, where bash is) even when bash itself is allowed. A
-// target the shell computes (`> ~/x`, `> $OUT`, one after a `cd`) is judged
-// as outside, with no path to match.
+// target the shell computes (`> ~/x`, `> $OUT`, one after a `cd`, any in a
+// command the scan could not fully read) is judged as outside, with no path
+// to match.
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;

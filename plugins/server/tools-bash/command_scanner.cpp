@@ -134,24 +134,34 @@ std::optional<std::string> LiteralTarget(TSNode node, std::string_view src) {
 }
 
 std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view src) {
+    // A redirect the grammar could not read is a write to an unknown place.
+    // `1<>file` opens file for writing, but parses as `1<` with the `>` in
+    // an ERROR: read by its operator, it looked like an input.
+    if (ts_node_has_error(redirect)) return RedirectWrite{};
     const std::uint32_t all = ts_node_child_count(redirect);
-    // First pass over ALL children (the operator is anonymous): find the
-    // operator and, for output ops, the destination word next to it.
+    // The operator is the redirect's one anonymous child, so it is found
+    // over ALL children.
     std::optional<std::string_view> output_op;
     for (std::uint32_t i = 0; i < all; ++i) {
         const TSNode child = ts_node_child(redirect, i);
         if (ts_node_is_named(child)) continue;
-        const std::string_view op = NodeText(child, src);
-        if (op == "<") {
-            return std::nullopt;  // input redirect: opens for reading, writes nothing
-        }
-        if (op == ">&-") continue;  // fd-close: inert, no destination to inspect
-        if (op == ">" || op == ">>" || op == "&>" || op == "&>>" || op == ">|" || op == ">&") {
-            output_op = op;
-            break;
-        }
+        output_op = NodeText(child, src);
+        break;
     }
-    if (!output_op) return std::nullopt;  // no redirect operator at all (or fd-only)
+    // No operator at all is a tree this scan does not understand: a write.
+    if (!output_op) return RedirectWrite{};
+    // Input (`<`, `<&`; RedirectReadsFile judges those) and fd-close (`>&-`,
+    // `<&-`) write nothing.
+    if (*output_op == "<" || *output_op == "<&" || *output_op == ">&-" || *output_op == "<&-") {
+        return std::nullopt;
+    }
+    // Any operator not known to write a named file is a write to a place
+    // this scan cannot name: failing closed is the only answer that stays
+    // right as the grammar grows.
+    if (*output_op != ">" && *output_op != ">>" && *output_op != "&>" && *output_op != "&>>" &&
+        *output_op != ">|" && *output_op != ">&") {
+        return RedirectWrite{};
+    }
     // Output operator: inert when the destination is /dev/null, OR the
     // operator is the ambiguous `>&` AND the destination is pure digits --
     // bash reads `>&1` as a duplication (the same target `2>&1` names), never
@@ -252,8 +262,9 @@ bool CollectLiteral(TSNode node, std::string_view src, std::string& out_text, in
         const std::string_view text = NodeText(node, src);
         if (type == "string" || type == "raw_string") {
             // Single/double quotes: bash does not tilde-expand or glob a
-            // quoted spelling, and a single-quoted backslash is literal --
-            // only the unquoted "word" case below needs the escape check.
+            // quoted spelling, and a single-quoted backslash is literal. A
+            // double-quoted one may still escape (string_content, below).
+            if (type == "string" && text.find('\\') != std::string_view::npos) return false;
             if (text.size() >= 2) out_text.append(text.substr(1, text.size() - 2));
         } else if (type == "ansi_c_string") {
             // $'...': backslash IS a live escape here. An undecoded sequence
@@ -266,6 +277,12 @@ bool CollectLiteral(TSNode node, std::string_view src, std::string& out_text, in
             out_text.append(inner);
         } else if (type == "word") {
             if (!IsPlainWord(text)) return false;
+            out_text.append(text);
+        } else if (type == "string_content") {
+            // Inside double quotes a backslash still escapes `$`, `` ` ``,
+            // `"`, `\` and a newline (`"r\<newline>m"` runs rm), so the text
+            // as written is not what exec sees. Refused, like $'...' above.
+            if (text.find('\\') != std::string_view::npos) return false;
             out_text.append(text);
         } else {
             out_text.append(text);
@@ -569,7 +586,14 @@ private:
             out_.complete = false;
             return;
         }
-        if (IsReservedWord(text) || IsProgramWrapper(text)) {
+        // Reserved words only count unquoted, as RecordStage decides too:
+        // `'time' -o f git status` runs the time BINARY, which must be named
+        // like any other program. `command`/`builtin` are builtins, which
+        // the shell finds whether quoted or not.
+        const std::string_view raw = Trim(NodeText(node, src_));
+        const bool reserved =
+            raw.find_first_of("'\"") == std::string_view::npos && IsReservedWord(text);
+        if (reserved || IsProgramWrapper(text)) {
             // time/coproc sit in the command slot without being commands
             // because this grammar does not structure them; `command` and
             // `builtin` ARE ordinary literal command names to the grammar,
@@ -679,6 +703,9 @@ ScanResult ScanCommand(std::string_view command) {
     for (const auto& word : result.command_words) {
         if (word == "cd" || word == "pushd" || word == "popd") result.write_targets_known = false;
     }
+    // An incomplete parse may hide a program -- a cd among them (`\cd /tmp
+    // && echo x > f`) -- so no target is known relative to anything.
+    if (!result.complete) result.write_targets_known = false;
     if (!result.writes_files) result.write_targets_known = true;
     return result;
 }

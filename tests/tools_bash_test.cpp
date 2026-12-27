@@ -588,6 +588,41 @@ TEST_CASE("scanner does not let command/builtin hide their real program",
     CHECK_FALSE(ScanCommand("command -p rm -rf x").complete);
 }
 
+TEST_CASE("a quoted reserved word is the program it spells", "[tools_bash][scanner]") {
+    // Regression: the dequoted 'time' was taken for the reserved word, so
+    // the next word stood in as the program -- while the shell, which only
+    // honours the keyword unquoted, ran the time BINARY: `-o f` made it
+    // write f under a disclosure that named git and reported complete.
+    for (const char* quoted : {"'time' -o f git status", "\"time\" -o f git status",
+                               "ti'me' -o f git status"}) {
+        CAPTURE(quoted);
+        const auto scan = ScanCommand(quoted);
+        CHECK(Names(scan, "time"));
+        CHECK(scan.command_words.front() == "time");
+    }
+    // Unquoted it is still the keyword, and git the program.
+    const auto keyword = ScanCommand("time git status");
+    CHECK(keyword.complete);
+    CHECK_FALSE(Names(keyword, "time"));
+    CHECK(Names(keyword, "git"));
+    // command/builtin are builtins either way: still unwrapped.
+    CHECK(Names(ScanCommand("'command' rm -rf x"), "rm"));
+}
+
+TEST_CASE("a backslash in a double-quoted program fails closed", "[tools_bash][scanner]") {
+    // Regression: "r\<newline>m" runs rm -- backslash-newline is a line
+    // continuation inside double quotes -- but the scan recorded the text as
+    // written, a name nothing resolves, so Disclose dropped it and a grant on
+    // ls covered the line.
+    CHECK_FALSE(ScanCommand("ls && \"r\\\nm\" -rf x").complete);
+    CHECK_FALSE(ScanCommand("\"\\rm\" -rf x").complete);
+    CHECK_FALSE(ScanCommand("x\"r\\\nm\" -rf x").complete);
+    // A plain double-quoted program is unaffected.
+    const auto plain = ScanCommand("\"rm\" -rf x");
+    CHECK(plain.complete);
+    CHECK((plain.command_words == std::vector<std::string>{"rm"}));
+}
+
 TEST_CASE("scanner rejects escaped/expanded literals as unnamed programs",
           "[tools_bash][scanner]") {
     // Regression: a backslash-escaped, tilde-led, or glob/brace-bearing word
@@ -753,6 +788,34 @@ TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scann
         const auto scan = ScanCommand(unknown);
         CHECK(scan.writes_files);
         CHECK_FALSE(scan.write_targets_known);
+    }
+}
+
+TEST_CASE("an incomplete scan knows no write target", "[tools_bash][scanner][redirect]") {
+    // Regression: only a literal cd/pushd/popd word cleared
+    // write_targets_known, so `\cd /tmp && echo x > f` -- \cd is not a
+    // plain word, the scan is incomplete and names no cd -- resolved f in
+    // the project, and the write rule judged a path the shell never opened.
+    for (const char* hidden : {"\\cd /tmp && echo x > f", "$CD /tmp && echo x > f"}) {
+        CAPTURE(hidden);
+        const auto scan = ScanCommand(hidden);
+        REQUIRE_FALSE(scan.complete);
+        CHECK(scan.writes_files);
+        CHECK_FALSE(scan.write_targets_known);
+    }
+}
+
+TEST_CASE("a redirect operator the scan does not know is a write",
+          "[tools_bash][scanner][redirect]") {
+    // Regression: `1<>file` opens the file for writing, but only the listed
+    // output operators counted as writes and only `<`/`<&` as reads, so it
+    // was neither -- a write nothing judged.
+    for (const char* rw : {"echo x 1<>file", "echo x <>file", "ls && cat 3<> f"}) {
+        CAPTURE(rw);
+        const auto scan = ScanCommand(rw);
+        CHECK(scan.writes_files);
+        CHECK_FALSE(scan.write_targets_known);
+        CHECK_FALSE(scan.allow_eligible);
     }
 }
 
