@@ -502,6 +502,24 @@ TEST_CASE("BuildPolicy layers operator and preset slices per plugin", "[permissi
     }
 }
 
+TEST_CASE("BuildPolicy gives a contested name's bare key the rule of the plugin holding it",
+          "[permission_spec]") {
+    // Two plugins register `foo`; a's copy was aliased away, so name
+    // resolution keys it "a.foo" and b's keeps the bare "foo". The bare rule
+    // used to go to whichever owner came first (a), so b's tool was judged
+    // by a's spec.
+    PermissionModelRegistry models;
+    RegisterAs(models, "a", {.tools = {{"foo", PermissionMode::AlwaysAllow}}});
+    RegisterAs(models, "b", {.tools = {{"foo", PermissionMode::AlwaysDeny}}});
+    const std::map<std::string, std::vector<std::string>> keys = {{"a", {"a.foo"}},
+                                                                   {"b", {"foo"}}};
+
+    const PermissionPolicy policy = models.BuildPolicy(nullptr, nullptr, true, keys);
+    CHECK(policy.mode_for("foo", {}, true) == PermissionMode::AlwaysDeny);
+    CHECK(policy.mode_for("b.foo", {}, true) == PermissionMode::AlwaysDeny);
+    CHECK(policy.mode_for("a.foo", {}, true) == PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("BuildPolicy names the plugin whose slice is malformed", "[permission_spec]") {
     PermissionModelRegistry models;
     RegisterAs(models, "tools-fs", minimal::tools_fs::MakePermissionSpec());
