@@ -1367,6 +1367,28 @@ TEST_CASE("an outside ask pattern is never satisfied by a held grant",
     CHECK(checker.seen.size() == 2);  // ...never the pattern's
 }
 
+TEST_CASE("outside patterns alone still get a walk its per-file check",
+          "[tool_executor][patterns][out_of_workdir]") {
+    // Only pattern rules tell one file from another, and the per-file check
+    // is skipped when a tool has none. Out_of_workdir patterns count: with
+    // only those, an outside walk would otherwise read every file.
+    Fixture f;
+    auto& grep = f.AddTool("grep");
+    grep.set_path_key("path");
+    AlwaysAllowPermissionChecker checker;
+    tools::PermissionPolicy policy =
+        Rules({{"grep", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysAllow);
+    tools::ToolExecutor plain(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    CHECK_FALSE(plain.Prepare("t1", "grep", {{"path", "/tmp"}}, ctx).path_permitted);
+
+    policy.tools["grep"].outside->patterns.push_back({"/etc/**", PermissionMode::AlwaysDeny});
+    tools::ToolExecutor patterned(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    const auto prepared = patterned.Prepare("t2", "grep", {{"path", "/tmp"}}, ctx);
+    REQUIRE(prepared.path_permitted);
+    CHECK_FALSE(prepared.path_permitted("/etc/passwd"));
+}
+
 TEST_CASE("an unresolved outside path is judged by the outside rule's patterns too",
           "[tool_executor][patterns][out_of_workdir]") {
     // A path that cannot be resolved could be any path: with `default: allow`

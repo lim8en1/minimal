@@ -1418,6 +1418,41 @@ TEST_CASE("executor: an approved outside walk still withholds what the outside r
     CHECK(text.find("1 file(s) withheld") != std::string::npos);
 }
 
+TEST_CASE("executor: a root approved under one ask pattern does not cover another's files",
+          "[tools_search][permissions][integration]") {
+    // The root asked as `<dir>/*`; a file under it falls to `**/*.key`. The
+    // approval was for the root's pattern, not for the file the other
+    // pattern demands a prompt about by name.
+    RulesFixture f;
+    testing::TempDir elsewhere;
+    const auto outside = std::filesystem::canonical(elsewhere.path());
+    std::filesystem::create_directories(outside / "sub");
+    std::ofstream(outside / "sub" / "plain.txt") << "needle\n";
+    std::ofstream(outside / "sub" / "id.key") << "needle\n";
+
+    const auto spec = tools_search::MakePermissionSpec();
+    const nlohmann::json slice = {
+        {"grep",
+         {{"default", "allow"},
+          {"out_of_workdir",
+           {{"default", "allow"}, {"ask", {(outside / "*").string(), "**/*.key"}}}}}}};
+    const auto operator_slice =
+        tools::ParseStandardSlice(spec, slice, "plugins.d/tools-search.json");
+    tools::PermissionPolicy policy;
+    policy.tools = tools::ResolveSpec(spec, "tools-search", &operator_slice, nullptr);
+
+    testing::AlwaysAllowPermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, policy, tools::PermissionModels{},
+                                 tools::PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto text = TextOf(executor.Run(
+        "t1", "grep", {{"pattern", "needle"}, {"path", (outside / "sub").string()}}, ctx));
+    CHECK(checker.seen.size() == 1);  // the root's own ask pattern prompted
+    CHECK(text.find("plain.txt") != std::string::npos);
+    CHECK(text.find("id.key") == std::string::npos);
+    CHECK(text.find("1 file(s) withheld") != std::string::npos);
+}
+
 TEST_CASE("executor: an approved ask-mode call covers files the rules treat alike",
           "[tools_search][permissions][integration]") {
     // The call's own mode is ask (grep's default: ask) and the user approved it:
