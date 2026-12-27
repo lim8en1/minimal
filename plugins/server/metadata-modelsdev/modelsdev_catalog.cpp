@@ -1,0 +1,213 @@
+#include "modelsdev_catalog.hpp"
+
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+
+#include "minimal/common/http_status.hpp"
+#include "minimal/common/logger.hpp"
+#include "minimal/llm/json_depth.hpp"
+#include "minimal/net/http_client.hpp"
+#include "policy.hpp"
+
+namespace minimal::metadata_modelsdev {
+
+using nlohmann::json;
+
+Fetcher HttpFetcher(std::chrono::milliseconds timeout) {
+    return [timeout](const std::function<bool()>& stop) {
+        net::HttpRequest request;
+        request.url = kCatalogUrl;
+        request.request_timeout = timeout;
+        request.max_response_bytes = kMaxCatalogBytes;
+        request.should_abort = stop;
+        net::HttpResponse response = net::HttpClient{}.Get(request);
+        if (!common::IsSuccessStatus(response.status)) {
+            throw std::runtime_error("HTTP " + std::to_string(response.status));
+        }
+        return std::move(response.body);
+    };
+}
+
+std::int64_t SystemNow() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+ModelsDevCatalog::ModelsDevCatalog(Settings settings, plugins::PluginStorage* storage,
+                                   Fetcher fetch, Clock now)
+    : settings_(settings), storage_(storage), fetch_(std::move(fetch)), now_(std::move(now)) {}
+
+ModelsDevCatalog::~ModelsDevCatalog() { Shutdown(); }
+
+void ModelsDevCatalog::Shutdown() {
+    stopping_ = true;
+    // Taken out under the lock, joined outside it: the refresh publishes its
+    // result under the same lock.
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        worker = std::move(refresher_);
+    }
+    if (worker.joinable()) worker.join();
+    // A first-use download runs on a lookup's own thread, not the
+    // refresher's: every download holds fetch_mutex_, so taking it waits
+    // that one out (stopping_ has already abandoned it), and any later one
+    // sees stopping_ before it starts. Nothing touches storage after this.
+    const std::lock_guard<std::mutex> fetch_lock(fetch_mutex_);
+}
+
+std::optional<llm::MetadataAnswer> ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
+                                                            llm::MetadataMatch match) const {
+    const std::shared_ptr<const ModelsDevIndex> index = Current();
+    if (!index) return std::nullopt;
+    LookupResult result = index->Lookup(query, match);
+    if (!result.note.empty()) NoteOnce(result.note);
+    return std::move(result.answer);
+}
+
+std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!loaded_) {
+            loaded_ = true;
+            LoadStoredLocked();
+        }
+        const std::int64_t now = now_();
+        const bool backing_off =
+            failed_at_.has_value() && now - *failed_at_ < kRetryAfterFailure.count();
+        if (index_) {
+            const std::int64_t age = now - fetched_at_;
+            const std::int64_t interval =
+                std::chrono::duration_cast<std::chrono::seconds>(settings_.refresh_interval).count();
+            if (age >= interval && !backing_off && !stopping_ && !refreshing_) {
+                StartBackgroundRefreshLocked();
+            }
+            return index_;
+        }
+        if (backing_off || stopping_) return nullptr;
+    }
+    // Nothing held: this lookup downloads, and concurrent ones wait for it.
+    (void)Refresh(/*only_if_missing=*/true);
+    std::lock_guard<std::mutex> lock(mutex_);
+    return index_;
+}
+
+void ModelsDevCatalog::LoadStoredLocked() const {
+    if (storage_ == nullptr) return;
+    try {
+        const auto raw = storage_->Get(kPluginName, kStorageKey);
+        if (!raw) return;
+        if (!llm::JsonDepthWithinLimit(*raw)) throw std::runtime_error("nested too deeply");
+        const json stored = json::parse(*raw);
+        auto index = std::make_shared<const ModelsDevIndex>(ModelsDevIndex::FromStored(stored));
+        if (index->ModelCount() == 0) throw std::runtime_error("it lists no models");
+        const auto at = stored.find("fetched_at");
+        // No timestamp reads as ancient: the copy is used and refreshed.
+        fetched_at_ = at != stored.end() && at->is_number_integer() ? at->get<std::int64_t>() : 0;
+        index_ = std::move(index);
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn(
+            "{}: the stored models.dev catalog is unreadable ({}); downloading it again",
+            kPluginName, error.what());
+    }
+}
+
+void ModelsDevCatalog::StartBackgroundRefreshLocked() const {
+    // A previous refresh cleared refreshing_ as its last act: joining it
+    // waits only for its thread to exit.
+    if (refresher_.joinable()) refresher_.join();
+    refreshing_ = true;
+    try {
+        refresher_ = std::thread([this] {
+            // Nothing may escape a thread body (std::terminate takes the
+            // server down); Refresh logs its own failures.
+            try {
+                (void)Refresh(/*only_if_missing=*/false);
+            } catch (...) {
+            }
+            refreshing_ = false;
+        });
+    } catch (const std::system_error& error) {
+        // Out of threads: the stored copy stays in force, and the next
+        // lookup tries again.
+        refreshing_ = false;
+        common::DefaultLogger().warn("{}: catalog refresh not started: {}", kPluginName,
+                                     error.what());
+    }
+}
+
+bool ModelsDevCatalog::Refresh(bool only_if_missing) const {
+    std::lock_guard<std::mutex> fetch_lock(fetch_mutex_);
+    if (stopping_) return false;
+    if (only_if_missing) {
+        // Another lookup's download finished (or failed) while this one
+        // waited for the lock: its outcome stands.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (index_) return true;
+        if (failed_at_.has_value() && now_() - *failed_at_ < kRetryAfterFailure.count()) {
+            return false;
+        }
+    }
+
+    std::shared_ptr<const ModelsDevIndex> fresh;
+    std::string error;
+    try {
+        const std::string body = fetch_([this] { return stopping_.load(); });
+        if (!llm::JsonDepthWithinLimit(body)) throw std::runtime_error("nested too deeply");
+        auto index = ModelsDevIndex::FromModelsDev(json::parse(body));
+        if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
+        fresh = std::make_shared<const ModelsDevIndex>(std::move(index));
+    } catch (const std::exception& failure) {
+        error = failure.what();
+    }
+    const std::int64_t now = now_();
+
+    // Shut down while downloading: neither stored nor published.
+    if (stopping_) return false;
+    if (!fresh) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        failed_at_ = now;
+        if (failure_logged_) return false;
+        failure_logged_ = true;
+        common::DefaultLogger().warn(
+            "{}: downloading the models.dev catalog failed ({}); {}", kPluginName, error,
+            index_ ? "answering from the stored copy"
+                   : "no model metadata from it until a download succeeds");
+        return false;
+    }
+
+    // Stored before it is published, serialized by fetch_mutex_: a store
+    // failure costs only the next server run its copy.
+    if (storage_ != nullptr) {
+        try {
+            json stored = fresh->ToStored();
+            stored["fetched_at"] = now;
+            storage_->Set(kPluginName, kStorageKey, stored.dump());
+        } catch (const std::exception& failure) {
+            common::DefaultLogger().warn("{}: storing the models.dev catalog failed: {}",
+                                         kPluginName, failure.what());
+        }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    index_ = fresh;
+    fetched_at_ = now;
+    failed_at_.reset();
+    failure_logged_ = false;
+    common::DefaultLogger().info("{}: models.dev catalog downloaded: {} models of {} providers",
+                                 kPluginName, fresh->ModelCount(), fresh->TableCount());
+    return true;
+}
+
+void ModelsDevCatalog::NoteOnce(const std::string& note) const {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!noted_.insert(note).second) return;
+    }
+    common::DefaultLogger().warn("{}: {}", kPluginName, note);
+}
+
+}  // namespace minimal::metadata_modelsdev

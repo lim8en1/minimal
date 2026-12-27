@@ -357,6 +357,13 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/totals_hub.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/endpoint.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/cost-tracker/budget_gate.cpp"
+    # Same pattern for metadata-modelsdev: translation, lookup and the
+    # download/refresh logic, against a canned fixture (tests/data/), never
+    # the network.
+    "${CMAKE_SOURCE_DIR}/plugins/server/metadata-modelsdev/modelsdev_settings.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/metadata-modelsdev/modelsdev_index.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/metadata-modelsdev/modelsdev_catalog.cpp"
+    metadata_modelsdev_test.cpp
     # Same pattern for tools-search. The walker forks nothing and needs the
     # real filesystem only, so the whole plugin compiles in directly.
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-search/search_settings.cpp"

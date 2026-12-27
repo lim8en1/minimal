@@ -52,6 +52,7 @@ names. Configured in providers.json, not plugins.json
 | --- | --- | --- |
 | provider-openai | `openai` (any OpenAI-compatible endpoint, incl. llama.cpp / vLLM; model discovery) | [README](server/provider-openai/README.md) |
 | provider-anthropic | `anthropic` (Messages API, prompt caching) | [README](server/provider-anthropic/README.md) |
+| metadata-modelsdev | (any) a metadata catalog: context windows, output caps and effort ladders from models.dev for models the config already addresses | [README](server/metadata-modelsdev/README.md) |
 
 ## Commands
 

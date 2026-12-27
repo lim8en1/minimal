@@ -17,6 +17,8 @@ add_subdirectory(openai-vllm)
 add_subdirectory(openai-llamacpp)
 add_subdirectory(openai-deepseek)
 add_subdirectory(provider-anthropic)
+# Model metadata (windows, caps, effort ladders) for any backend.
+add_subdirectory(metadata-modelsdev)
 add_subdirectory(commands-core)
 add_subdirectory(commands-md)
 add_subdirectory(checklist)

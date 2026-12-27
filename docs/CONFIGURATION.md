@@ -511,7 +511,7 @@ is a commented starting point.
 | `whitelist` / `blacklist` | no | string list | — | picker filters on base model ids (see Filtering below) |
 | `metadata` | no | bool | `true` | fill what the entry's models leave unset — context window, output cap, effort ladder — from a metadata catalog plugin; see [Metadata enrichment](#metadata-enrichment). `false` declines it for the entry |
 | `metadata_match` | no | string | `"full"` | how the catalog matches a model id: `"full"` (the same id) or `"substring"` (either id contains the other, for a dated or vendor-prefixed id; an exact id still wins). Several different matches answer nothing |
-| `metadata_provider` | no | string | — | the catalog's table to read, in the catalog's own naming. Unset, the catalog chooses from the entry's `url` |
+| `metadata_provider` | no | string | — | the catalog's table to read, in the catalog's own naming (for `metadata-modelsdev`, a models.dev provider id such as `"openrouter"` or `"anthropic"`). Unset, the catalog chooses from the entry's `url` |
 
 Earlier versions read three platform keys on a provider entry; they are now
 an unknown-field error. `minimal-server --migrate-config` (see [Upgrading from
@@ -532,7 +532,8 @@ spellings, is reported and the file is left unchanged.
 The run does not add `"dialect": "vllm"` or `"llamacpp"`: a URL does not say
 which server answers it, and the run does not ask it. An entry for a local
 server that discovers its models used to get each model's window from the
-listing; it now gets it only from its dialect. So an `openai` entry with
+listing; it now gets it from its dialect, or else only from a metadata
+catalog that knows the model ([Metadata enrichment](#metadata-enrichment)). So an `openai` entry with
 `"discover": true`, no `dialect`, no provider-level `context_window_tokens` and
 a `url` on this machine (`localhost` or a name under it, `127.x.x.x`, `[::1]`,
 `0.0.0.0`) is a
@@ -570,13 +571,35 @@ first of these that says something:
    entry-level `variants` outranks a listed ladder too: it is the
    discovery recipe);
 4. **a metadata catalog** — a plugin that knows models it was not told
-   about.
+   about. The bundled one is `metadata-modelsdev`
+   ([models.dev](https://models.dev)).
 
 A catalog only fills fields of a model the config already addresses (a static
 model, or one the listing named); it never adds a model. It is asked once per
 static model and once per listing fetch, and a catalog with no answer (it
 does not know the model, the id is ambiguous, it is offline) changes nothing.
-`"metadata": false` on an entry turns this off for it.
+`"metadata": false` on an entry turns this off for it; with the
+`metadata-modelsdev` plugin disabled nothing is asked.
+
+**`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
+startup, the whole catalog at the first lookup, kept in the plugin's storage
+and refreshed in the background once it is older than `refresh_hours` (the
+stored copy answers meanwhile). Offline or on a failed download, the stored
+copy stays in force; with none, lookups answer nothing (one warning in the
+server log) and the download is tried again ten minutes later. Which models.dev
+table answers: the entry's `metadata_provider`; else the one whose API URL is
+the entry's `url` (`https://openrouter.ai/api/v1` reads models.dev's
+`openrouter` table: that platform's own limits); else every table, where
+copies of one model listed by several platforms count once, with the
+original's numbers, and different models under one id answer nothing unless
+their numbers agree (a warning names them, once). An effort ladder is the model's
+`reasoning_options` effort values; a reasoning toggle or token budget is no
+ladder. `plugins.d/metadata-modelsdev.json`, read at startup:
+
+| Key | Type | Default |
+|---|---|---|
+| `refresh_hours` | int | `24` — age at which the stored catalog is downloaded again (at least 1) |
+| `fetch_timeout_ms` | int | `30000` — bound on one download (the first lookup with nothing stored waits for it) |
 
 ### Per model (`models.<name>`)
 
