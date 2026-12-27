@@ -71,6 +71,16 @@ inline constexpr std::chrono::seconds kDefaultDetachedIdleTtl = std::chrono::min
 // against a non-conforming client, far past a real client's create-then-attach.
 inline constexpr std::chrono::seconds kDefaultInitialAttachGuard{10};
 
+// The shipped retention classes (settings sessions.retention_classes; the
+// operator overrides or adds to them). `default`: an unlinked headless run is
+// worth a month of "what did that run do?" and no longer. `runs`: a run
+// another session launched (a review's nodes) is checked within days -- its
+// transcript is evidence for a finding -- and is clutter after a week.
+// `scratch`: purged as soon as the session ends, keeping the run record.
+inline constexpr std::chrono::seconds kDefaultRetentionClassDefault = std::chrono::hours(24 * 30);
+inline constexpr std::chrono::seconds kDefaultRetentionClassRuns = std::chrono::hours(24 * 7);
+inline constexpr std::chrono::seconds kDefaultRetentionClassScratch{0};
+
 // The server exits this long after its last client and session are gone: long
 // enough for a client restart to reconnect instead of respawning a server.
 inline constexpr std::chrono::seconds kDefaultIdleShutdown{5};

@@ -102,6 +102,14 @@ struct AgentPresetFrontmatter {
     // Ceiling on the subagent's tool rounds when THIS preset is spawned as a
     // child (a spawn request may lower it, never raise it). nullopt = unbounded.
     std::optional<int> steps;
+    // `retention: <class>`: the retention class a session started on this
+    // preset is stored under (settings sessions.retention_classes; "keep" is
+    // built in). A class NAME only -- durations live in settings. Shape-checked
+    // here; whether the class exists is checked when a session starts on it
+    // (an unknown class refuses the start). Ignored, with a notice, for a
+    // project-local preset: a repository must not decide how long the user's
+    // transcripts live. "" = not set.
+    std::string retention;
     // `tool_choice: auto | required | final` (PresetToolChoice).
     PresetToolChoice tool_choice = PresetToolChoice::Auto;
     // The preset's provider parameters (`parameters:`), merged OVER the

@@ -129,6 +129,17 @@ public:
     bool PresetDeclaresModel(const std::string& preset_name,
                              const std::filesystem::path& project_root = {}) const;
 
+    // The same cheap peek for the preset's `retention:` class, and whether
+    // the file that declares it is project-local (whose retention is ignored
+    // -- the caller says so). retention_class is "" when the preset names
+    // none. Throws like Resolve() for an unknown preset.
+    struct DeclaredRetention {
+        std::string retention_class;
+        bool from_project = false;
+    };
+    DeclaredRetention PresetRetention(const std::string& preset_name,
+                                      const std::filesystem::path& project_root = {}) const;
+
     // Lists every agents/*.md file's name + description WITHOUT resolving its
     // model/provider -- for a picker to show, not for the loop to run. A picker
     // listing one bad preset must not fail to show the rest, so a file that

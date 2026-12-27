@@ -145,6 +145,55 @@ SessionSettings ParseSessions(Reader& root) {
         "unattended_prompt_timeout_seconds", result.unattended_prompt_timeout_seconds, 0);
     result.initial_attach_guard_seconds =
         sessions.Int("initial_attach_guard_seconds", result.initial_attach_guard_seconds, 1);
+
+    // Named durations: the shipped classes, overridden or added to. `keep`
+    // is the one class with no duration, so redefining it is refused rather
+    // than silently ignored.
+    sessions.Describe("retention_classes",
+                      {.doc = "Named retention classes: a class name -> how long a stored "
+                              "session in it is kept after its last activity (\"0\" = purged "
+                              "when it ends; 90m, 12h, 30d, 2w). The transcript is purged and a "
+                              "run record kept. \"keep\" is built in (forever)."});
+    if (auto classes = sessions.MaybeObject("retention_classes")) {
+        const nlohmann::json& node = classes->node();
+        for (auto it = node.begin(); it != node.end(); ++it) {
+            const std::string& name = it.key();
+            if (IsCommentKey(name)) continue;
+            if (name == kRetentionKeep) {
+                classes->Fail(name, "\"keep\" is built in (kept forever) and cannot be redefined");
+            }
+            if (!IsRetentionClassName(name)) {
+                classes->Fail(name, "a class name is lowercase letters, digits, '.', '_' and '-', "
+                                    "starting with a letter or digit");
+            }
+            const std::string text = classes->RequireString(name);
+            const auto seconds = ParseRetentionDuration(text);
+            if (!seconds) {
+                classes->Fail(name, "must be \"0\" or a whole number with m, h, d or w (e.g. "
+                                    "\"7d\"), got \"" + text + "\"");
+            }
+            result.retention.classes[name] = *seconds;
+        }
+        classes->Finish();
+    }
+    sessions.Describe("retention_defaults",
+                      {.doc = "The retention class a new session gets when no flag, preset or "
+                              "group named one: interactive (the TUI), headless (minimal -p), "
+                              "launched (a run another session's process started)."});
+    {
+        Reader defaults = sessions.Object("retention_defaults");
+        const auto read = [&](std::string_view key, std::string& slot) {
+            slot = defaults.String(key, slot, /*allow_empty=*/false);
+            if (!result.retention.Defines(slot)) {
+                defaults.Fail(key, "names no retention class \"" + slot + "\"; defined are " +
+                                       result.retention.Describe());
+            }
+        };
+        read("interactive", result.retention.interactive_default);
+        read("headless", result.retention.headless_default);
+        read("launched", result.retention.launched_default);
+        defaults.Finish();
+    }
     sessions.Finish();
     return result;
 }
