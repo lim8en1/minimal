@@ -131,6 +131,34 @@ TEST_CASE("message_session: the permission prompt names the recipient and the co
     CHECK(forged.summary.find('\n') == std::string::npos);
     CHECK(forged.summary.size() <
           std::string("message : hi").size() + agent::kPermissionPreviewChars + 10);
+
+    // Every control character folds, in both fields; the cap counts code
+    // points, so a multi-byte character is never split.
+    const auto controls = tool->Disclose(
+        {{"target_session", "a\rb\tc\x1b[2Jd"}, {"content", "x\x1b]0;title\x07y\x7fz"}},
+        f.Context());
+    CHECK(controls.summary == "message a b c [2Jd: x ]0;title y z");
+    std::string wide;
+    for (std::size_t i = 0; i < agent::kPermissionPreviewChars + 5; ++i) wide += "\xC3\xA9";
+    const auto multibyte =
+        tool->Disclose({{"target_session", "abc"}, {"content", wide}}, f.Context());
+    CHECK(multibyte.summary ==
+          "message abc: " + wide.substr(0, 2 * agent::kPermissionPreviewChars) + "...");
+}
+
+TEST_CASE("message_session: a refused delivery names both causes", "[signals][message_session]") {
+    // The recipient's queue refuses a message when it is terminating and
+    // also when it is full: "is terminating" alone was wrong for the second.
+    Fixture f;
+    f.service.next = agent::SignalDelivery::kDropped;
+    auto tool = f.Tool();
+    auto ctx = f.Context();
+    const auto result =
+        tool->execute({{"target_session", "abc-123"}, {"content", "hello"}}, ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text ==
+          "session abc-123 did not accept the message: it is terminating or has too many "
+          "messages waiting; it was not delivered");
 }
 
 TEST_CASE("message_session: self-address is refused with the reason", "[signals][message_session]") {
