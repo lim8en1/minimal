@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
 #include <stdexcept>
+#include <fstream>
 #include <string>
 
 #include <ftxui/component/component.hpp>
@@ -411,6 +412,20 @@ TEST_CASE("prompt history persists across instances, newest last", "[prompt_edit
     CHECK(second.Entries()[0] == "one");
     CHECK(second.Entries()[1] == "two\nlines");
     CHECK(second.Entries()[2] == "typed before load");
+}
+
+TEST_CASE("prompt history: a file it cannot read is left alone, not overwritten",
+          "[prompt_editor][history]") {
+    // Over the read cap (or unreadable): the next submit used to rewrite the
+    // file with this run's lines only.
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "prompt_history.json";
+    const std::string big(minimal::client::kMaxPromptHistoryReadBytes + 1, ' ');
+    { std::ofstream(path) << big; }
+    minimal::client::PromptHistory hist;
+    hist.PersistTo(path);
+    hist.Record("not saved over it");
+    CHECK(std::filesystem::file_size(path) == big.size());
 }
 
 TEST_CASE("prompt history: a front trim moves FirstSeq, never renumbers",

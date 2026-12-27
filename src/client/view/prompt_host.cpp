@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
+#include <system_error>
 
 #include <ftxui/dom/elements.hpp>
 #include <nlohmann/json.hpp>
@@ -70,9 +72,19 @@ void PromptHistory::Record(const std::string& submitted) {
 }
 
 void PromptHistory::PersistTo(std::filesystem::path path) {
-    persist_path_ = std::move(path);
     std::string text;
-    if (!TryReadConfigFile(persist_path_, &text, kMaxPromptHistoryReadBytes)) return;
+    std::error_code exists_ec;
+    const bool exists = std::filesystem::exists(path, exists_ec);
+    if (exists && !TryReadConfigFile(path, &text, kMaxPromptHistoryReadBytes)) {
+        // There but unreadable (or over the cap): recall stays per-run, and
+        // the file is left alone -- the next submit would otherwise
+        // overwrite it with this run's lines only.
+        common::DefaultLogger().warn("prompt history {} could not be read; not persisting this run",
+                                     path.string());
+        return;
+    }
+    persist_path_ = std::move(path);
+    if (!exists) return;
     const auto doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (!doc.is_array()) return;
     std::vector<std::string> loaded;

@@ -47,8 +47,10 @@ public:
     // Keeps the timeline across launches: loads `path` (a JSON array of
     // lines) now, and every Record() rewrites it atomically -- the newest
     // entries up to kMaxPromptHistoryFileBytes. Never set (the default):
-    // memory only. A missing or unreadable file starts empty; a failed write
-    // is logged, not fatal.
+    // memory only. A missing file starts empty; an unreadable (or over-cap)
+    // one also starts empty and turns persistence off for the run, so it is
+    // never overwritten with this run's lines alone. A failed write is
+    // logged, not fatal.
     void PersistTo(std::filesystem::path path);
 
 private:
