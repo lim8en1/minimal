@@ -75,16 +75,27 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
     // documented never to throw, and the throwing overloads turn an unreadable
     // parent directory into a filesystem_error straight out of the loader.
     // The Load() below already had the right shape.
+    // A stat that FAILED (ELOOP, EACCES) is reported as itself: folding it
+    // into the shape errors sent the operator to fix a layout that was fine.
     std::error_code ec;
-    if (!std::filesystem::is_directory(candidate, ec) || ec) {
+    const bool is_dir = std::filesystem::is_directory(candidate, ec);
+    if (ec) {
+        meta.load_error = "cannot stat the skill directory: " + ec.message();
+        return meta;
+    }
+    if (!is_dir) {
         meta.load_error = "expected a skill directory containing SKILL.md, found a file";
         return meta;
     }
 
     const std::filesystem::path skill_md = candidate / "SKILL.md";
     meta.body_path = skill_md;
-    ec.clear();
-    if (!std::filesystem::is_regular_file(skill_md, ec) || ec) {
+    const bool is_file = std::filesystem::is_regular_file(skill_md, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) {
+        meta.load_error = "cannot stat SKILL.md: " + ec.message();
+        return meta;
+    }
+    if (!is_file) {
         meta.load_error = "no SKILL.md in directory";
         return meta;
     }
@@ -157,21 +168,41 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
 // throws; a directory that cannot be read reports false with the reason -- the
 // caller decides whether that is a startup scan_error_ (global) or a logged
 // warning (project overlay).
-std::optional<std::filesystem::file_time_type> MTime(const std::filesystem::path& path) {
+// What a stamp records of `path`: its mtime (an added, removed or edited
+// entry) and its permissions -- a chmod changes no mtime, and a skill first
+// scanned unreadable must be rescanned once it is fixed. nullopt = absent or
+// not stat-able.
+SkillRegistry::Stamp StampOf(const std::filesystem::path& path) {
+    SkillRegistry::Stamp stamp{path, std::nullopt, std::nullopt};
     std::error_code ec;
+    const auto status = std::filesystem::status(path, ec);
+    if (ec || !std::filesystem::exists(status)) return stamp;
+    stamp.perms = status.permissions();
     const auto time = std::filesystem::last_write_time(path, ec);
-    if (ec) return std::nullopt;
-    return time;
+    if (!ec) stamp.mtime = time;
+    return stamp;
 }
 
 void AddStamp(const std::filesystem::path& path, std::vector<SkillRegistry::Stamp>& stamps) {
-    stamps.push_back({path, MTime(path)});
+    stamps.push_back(StampOf(path));
 }
 
 bool Fresh(const std::vector<SkillRegistry::Stamp>& stamps) {
     return std::all_of(stamps.begin(), stamps.end(), [](const SkillRegistry::Stamp& stamp) {
-        return MTime(stamp.path) == stamp.mtime;
+        const auto now = StampOf(stamp.path);
+        return now.mtime == stamp.mtime && now.perms == stamp.perms;
     });
+}
+
+// A scan's diagnostics, logged once per scan -- the registration-time one and
+// every rescan a change triggers -- so a skills directory that breaks while
+// the server runs is not silent to the operator.
+void LogDiagnostics(const std::vector<SkillMeta>& skills, const std::string& scan_error) {
+    auto& log = common::DefaultLogger();
+    if (!scan_error.empty()) log.warn("skills: {}", scan_error);
+    for (const auto& meta : skills) {
+        if (!meta.loaded) log.warn("skill '{}' not loaded: {}", meta.name, meta.load_error);
+    }
 }
 
 // The caller has already stamped `skills_dir` itself; this stamps each
@@ -310,6 +341,7 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
         }
     }
     std::sort(overlay.begin(), overlay.end(), ByName);
+    LogDiagnostics(overlay, "");
     return overlay;
 }
 
@@ -369,6 +401,8 @@ SkillRegistry SkillRegistry::Load(std::filesystem::path config_dir) {
     registry.config_dir_ = std::move(config_dir);
     View& global = registry.cache_->global;
     ScanGlobal(registry.config_dir_, global.skills, global.stamps, global.scan_error);
+    LogDiagnostics(global.skills, global.scan_error);
+    common::DefaultLogger().info("skills: {} found", global.skills.size());
     return registry;
 }
 
@@ -377,6 +411,7 @@ const SkillRegistry::View& SkillRegistry::GlobalLocked() const {
     if (!Fresh(global.stamps)) {
         global = View{};
         ScanGlobal(config_dir_, global.skills, global.stamps, global.scan_error);
+        LogDiagnostics(global.skills, global.scan_error);
     }
     return global;
 }
