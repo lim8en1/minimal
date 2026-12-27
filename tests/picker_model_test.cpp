@@ -259,3 +259,10 @@ TEST_CASE("picker rows: badge boundaries", "[session_view][retention]") {
     row.set_pruned_at_unix_ms(kNow);
     CHECK(RetentionBadge(row, kNow) == "rec");
 }
+
+TEST_CASE("picker rows: a fresh 7-day class reads 7d, not 6d", "[session_view][retention]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    auto row = Session("s", "x", "/p", kNow - 1000);
+    row.set_expires_at_unix_ms(kNow - 1000 + 7 * 86'400'000LL);
+    CHECK(minimal::session_view::RetentionBadge(row, kNow) == "7d");
+}

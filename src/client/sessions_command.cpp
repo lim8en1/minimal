@@ -216,7 +216,8 @@ std::string Remaining(std::int64_t unix_ms) {
     if (minutes < kMinutesPerHour) return std::to_string(minutes) + "m";
     const std::int64_t hours = minutes / kMinutesPerHour;
     if (hours < kHoursPerDay) return std::to_string(hours) + "h";
-    return std::to_string(hours / kHoursPerDay) + "d";
+    // Nearest whole day: a fresh 7-day session reads "7d", not "6d".
+    return std::to_string((hours + kHoursPerDay / 2) / kHoursPerDay) + "d";
 }
 
 // The retention column: blank for keep, "?" for an unknown class, "rec" for

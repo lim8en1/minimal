@@ -140,7 +140,9 @@ std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_u
     if (left < std::chrono::days(1)) {
         return std::to_string(duration_cast<std::chrono::hours>(left).count()) + "h";
     }
-    return std::to_string(duration_cast<std::chrono::days>(left).count()) + "d";
+    // Nearest whole day: a fresh 7-day session reads "7d", not "6d".
+    return std::to_string(duration_cast<std::chrono::days>(left + std::chrono::hours(12)).count()) +
+           "d";
 }
 
 std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& sessions,
