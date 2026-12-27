@@ -179,7 +179,8 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
                                  "a name without ':' stored with /secret set");
     }
 
-    auto get = [store_path = store_path_, name, ref, destination_url]() -> common::SecretValue {
+    auto get = [store_path = store_path_ ? *store_path_ : SecretStorePath(), name, ref,
+                destination_url]() -> common::SecretValue {
         std::optional<SecretEntry> entry = ReadStoreEntry(store_path, name);
         if (!entry) {
             throw std::runtime_error("secret '" + name + "' is not set (/secret set " + name +

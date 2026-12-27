@@ -46,9 +46,8 @@ public:
     // hands the word to core's generic reasoning_effort mapping, which folds
     // "xhigh"/"max" to "high" and "none" to "minimal".
     // May throw std::runtime_error for a known-but-unusable effort name
-    // (Anthropic's "minimal" has no budget reading) -- the caller does not
-    // catch it, so the error surfaces exactly as it did when this lived in
-    // core.
+    // (Anthropic's "minimal" has no budget reading). The text is the reason
+    // only: the caller labels it with the file, model and variant.
     //
     // `metadata` is the model's DiscoveredModel::metadata when the model came
     // from (or was enriched by) discovery, an empty object otherwise -- what

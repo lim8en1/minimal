@@ -42,8 +42,9 @@ struct SecretEntry {
 // <data dir>/secrets.json -- the file /secret writes and the resolver reads.
 std::filesystem::path SecretStorePath();
 
-// The store's document parsed into entries. Malformed entries are skipped; a
-// malformed document throws std::runtime_error.
+// The store's document parsed into entries. Strict: a malformed document or
+// any malformed entry throws std::runtime_error naming it -- the file is
+// written by /secret set, so a bad entry is damage, not a typo to skip.
 std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::string& contents);
 
 // Whether `url`'s host (and port, when the entry names one) matches one of
@@ -54,7 +55,10 @@ bool HostAllowed(const std::vector<std::string>& hosts, const std::string& url);
 // kSecretsServiceName; providers.json gets it directly.
 class SecretResolver {
 public:
-    explicit SecretResolver(std::filesystem::path store_path = SecretStorePath());
+    // The operator's store (SecretStorePath), resolved at the first secret:
+    // Bind -- an env: or literal key, or no key at all, never needs a data dir.
+    SecretResolver() = default;
+    explicit SecretResolver(std::filesystem::path store_path);
 
     // `ref` as configured; `destination_url` is where the value will be sent
     // ("" when the consumer has no URL to check). Throws std::runtime_error
@@ -65,10 +69,8 @@ public:
     // empty `ref` binds the unconfigured handle.
     common::SecretHandle Bind(const std::string& ref, const std::string& destination_url) const;
 
-    const std::filesystem::path& store_path() const { return store_path_; }
-
 private:
-    std::filesystem::path store_path_;
+    std::optional<std::filesystem::path> store_path_;  // nullopt: SecretStorePath() at Bind
 };
 
 }  // namespace minimal::config

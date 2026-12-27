@@ -535,7 +535,7 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
                     model_id, effort);
                 continue;
             }
-            ladder.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt});
+            ladder.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt, true});
         }
     }
     runtime_.metadata_variants_.emplace(ref_key, std::move(ladder));
@@ -681,7 +681,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
                         id, effort);
                     continue;
                 }
-                declared.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt});
+                declared.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt, true});
             }
         }
         if (declared.empty()) continue;
