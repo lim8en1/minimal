@@ -205,7 +205,9 @@ std::optional<BackgroundTaskRegistry::StartedTask> BackgroundTaskRegistry::Start
             WrapCommand(command), state, settings, timeout_ms,
             handles.logger ? *handles.logger : common::DefaultLogger()));
     if (!launched.ok) {
-        *error = "failed to start shell: " + launched.spawn_error;
+        (handles.logger ? *handles.logger : common::DefaultLogger())
+            .warn("bash[{}]: failed to start the shell: {}", session_id, launched.spawn_error);
+        *error = kShellNotStarted;
         return std::nullopt;
     }
     // Degraded backstops (host caps RLIMIT_* below the request) still start:

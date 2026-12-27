@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "minimal/config/hooks_config.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/message.hpp"
@@ -1187,15 +1188,28 @@ TEST_CASE("away from the project root, results that adopt no state say where the
 
     const auto shell = f.settings.shell;
     f.settings.shell = "minimal-no-such-shell";
+    minimal::testing::LogCapture log;
     const auto spawn_failed = f.Run({{"command", "true"}});
     // Where the failure shows depends on how the child starts: a direct
-    // spawn refuses the missing shell up front ("failed to start shell");
+    // spawn refuses the missing shell up front ("could not be started");
     // the Linux sidecar starts the child first, so exec fails inside it and
     // the result is an ordinary non-zero exit. Either way no state was
     // adopted, and the note is what this case pins.
     const auto& spawn_text = spawn_failed.result.content_text;
-    CHECK((spawn_text.find("failed to start shell") != std::string::npos ||
+    CHECK((spawn_text.find("the shell could not be started") != std::string::npos ||
            spawn_text.find("exit") != std::string::npos));
+    // Refused up front, the configured shell is the operator's: the log's,
+    // not the model's (docs/PLUGINS.md "What a tool tells the model"). (An
+    // exec failing inside the child reports through its own output.)
+    if (spawn_text.find("the shell could not be started") != std::string::npos) {
+        CHECK(spawn_text.find("minimal-no-such-shell") == std::string::npos);
+        // The background path refuses the same way, and both log the shell.
+        const auto detach_failed = f.Run({{"command", "true"}, {"detach", true}});
+        const auto& detach_text = detach_failed.result.content_text;
+        CHECK(detach_text.find("the shell could not be started") != std::string::npos);
+        CHECK(detach_text.find("minimal-no-such-shell") == std::string::npos);
+        CHECK(log.Count("minimal-no-such-shell") >= 2);
+    }
     CHECK(has_note(spawn_failed));
     f.settings.shell = shell;
 

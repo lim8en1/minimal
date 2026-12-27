@@ -81,6 +81,13 @@ std::string ComposeResult(const std::string& output, const std::string& footer,
 // command that exits before the trailer runs produces (an empty payload).
 ShellState ParseStatePayload(const std::string& payload);
 
+// What the model reads when the shell itself will not start (sync or
+// background): why names the operator's `shell` setting, so it goes to the
+// log only (docs/PLUGINS.md "What a tool tells the model").
+inline constexpr const char* kShellNotStarted =
+    "the shell could not be started, so the command did not run -- tell the user (the server "
+    "log has the reason)";
+
 // The launch shape shared by BOTH the synchronous path (this file's
 // LaunchProcess) and the background task runner (background_registry.cpp's
 // BackgroundTaskRegistry::Start): merged stdout+stderr on parent_fds[0], the
