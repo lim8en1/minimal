@@ -829,14 +829,16 @@ Interpreter::InterruptOutcome Interpreter::WaitForInterrupt(
     std::unique_lock<std::mutex> lock(mu_);
     const auto deadline = std::chrono::steady_clock::now() + grace;
     while (true) {
+        // Death first: MarkDead bumps progress_ too, and a dead interpreter
+        // read as kResponse told the model its state survived.
+        if (dead_.load(std::memory_order_acquire)) return InterruptOutcome::kDied;
         if (progress_ != baseline.progress) {
             return idle_interrupts_ != baseline.idle_interrupts ? InterruptOutcome::kIdleInterrupt
                                                                  : InterruptOutcome::kResponse;
         }
-        if (dead_.load(std::memory_order_acquire)) return InterruptOutcome::kNoReaction;
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) return InterruptOutcome::kNoReaction;
-        if (cancel && cancel->IsCancelled()) return InterruptOutcome::kNoReaction;
+        if (cancel && cancel->IsCancelled()) return InterruptOutcome::kCancelled;
         cv_.wait_until(lock, std::min(deadline, now + common::kCancelPollSlice));
     }
 }

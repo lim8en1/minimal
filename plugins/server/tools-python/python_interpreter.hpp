@@ -204,10 +204,13 @@ public:
     // things happened: the running request failed and replied (kResponse --
     // the demonstrable interrupt), the signal landed with NOTHING running
     // (kIdleInterrupt -- the driver spends it and says so), or nothing was
-    // heard (kNoReaction -- likely a non-interruptible C extension).
+    // heard within `grace` (kNoReaction -- likely a non-interruptible C
+    // extension). Two more end the wait without any of those: the
+    // interpreter died (kDied -- its state is gone, whatever the signal did)
+    // and the caller was cancelled (kCancelled -- nothing was learned).
     // `baseline` must be captured via Progress() BEFORE calling
     // SoftInterrupt(), not after -- see ProgressSnapshot's comment.
-    enum class InterruptOutcome { kResponse, kIdleInterrupt, kNoReaction };
+    enum class InterruptOutcome { kResponse, kIdleInterrupt, kNoReaction, kDied, kCancelled };
     InterruptOutcome WaitForInterrupt(const ProgressSnapshot& baseline,
                                       std::chrono::milliseconds grace,
                                       const tools::CancelTokenPtr& cancel);
