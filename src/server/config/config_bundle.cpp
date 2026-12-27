@@ -12,20 +12,23 @@ CheckResult Fatal(const std::string& check, const std::string& message) {
 
 }  // namespace
 
-ConfigBundle LoadConfigBundle(const std::filesystem::path& dir,
-                              const VariantParamsHook& variant_params,
-                              const ProviderConfigExtensions* provider_extensions) {
+ConfigBundle LoadSettingsBundle(const std::filesystem::path& dir) {
     ConfigBundle bundle;
-    auto& results = bundle.problems;
-
     try {
         bundle.settings = LoadSettingsConfig(dir / "settings.json");
         bundle.settings_loaded = true;
     } catch (const std::exception& e) {
         // Serving requires this file: the preset registry and the session
         // service both consume it, so absence is fatal, not degraded.
-        results.push_back(Fatal("config_parse", e.what()));
+        bundle.problems.push_back(Fatal("config_parse", e.what()));
     }
+    return bundle;
+}
+
+void LoadRestOfConfigBundle(ConfigBundle& bundle, const std::filesystem::path& dir,
+                            const VariantParamsHook& variant_params,
+                            const ProviderConfigExtensions* provider_extensions) {
+    auto& results = bundle.problems;
 
     try {
         bundle.providers =
@@ -44,7 +47,13 @@ ConfigBundle LoadConfigBundle(const std::filesystem::path& dir,
         // Fatal names the problem; the user fixes or deletes the file.
         results.push_back(Fatal("config_parse", e.what()));
     }
+}
 
+ConfigBundle LoadConfigBundle(const std::filesystem::path& dir,
+                              const VariantParamsHook& variant_params,
+                              const ProviderConfigExtensions* provider_extensions) {
+    ConfigBundle bundle = LoadSettingsBundle(dir);
+    LoadRestOfConfigBundle(bundle, dir, variant_params, provider_extensions);
     return bundle;
 }
 

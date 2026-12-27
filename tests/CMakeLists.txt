@@ -167,6 +167,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     headless_e2e_test.cpp
     server_spawn_test.cpp
     rpc_server_socket_test.cpp
+    server_check_test.cpp
     plugin_storage_test.cpp
     plugin_rpc_test.cpp
     checklist_test.cpp

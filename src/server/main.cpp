@@ -112,10 +112,11 @@ bool WriteConfigIfChanged(const std::filesystem::path& path, const std::string& 
 int shutdown_pipe_fds[2] = {-1, -1};
 volatile sig_atomic_t shutdown_signal_fd = -1;
 
-// Set once the watcher thread that drains the pipe is about to run. Before
-// that, nothing reads the byte: plugin load, MCP spawns and the sanity check
-// can take seconds (or hang), and a swallowed Ctrl+C leaves the operator with
-// no way out. Until then the signal keeps its default action.
+// Set while the watcher thread that drains the pipe runs. Outside that,
+// nothing reads the byte: plugin load, MCP spawns and the sanity check can
+// take seconds (or hang) before it, teardown can after it, and a swallowed
+// Ctrl+C leaves the operator with no way out. There the signal keeps its
+// default action.
 volatile sig_atomic_t shutdown_watcher_ready = 0;
 
 void OnShutdownSignal(int signal_number) {
@@ -180,6 +181,8 @@ static int RunServer(int argc, char** argv) {
     std::filesystem::path socket_path = minimal::common::DefaultSocketPath();
     // --check: start up through config, plugin load, the sanity check and the
     // preset registry, then exit -- 0 when the server would serve, 1 when not.
+    // Read-only: it writes no file and takes no lock a running server holds
+    // (plugins.db, the session database), so it answers beside a live server.
     bool check_only = false;
     // --migrate-config [--dry-run]: rewrite the config dir from the category
     // permission model to the per-plugin one, and from the shapes earlier
@@ -272,29 +275,23 @@ static int RunServer(int argc, char** argv) {
                                       "rewritten and no plugin was loaded");
     }
 
-    // Read settings.json ONCE, tolerantly, ahead of the sanity check's own
-    // authoritative parse two stages later -- both the logging setup below
-    // and the tools-slice extraction in stage 2 need pieces of it before then.
-    // A malformed file (or one with a schema violation anywhere in it) leaves
-    // this nullopt, and both sites fall back to their pre-Phase-3 defaults
-    // exactly as if settings.json were absent: the sanity check is what
-    // reports the real problem, at stage 3, with a proper message. A process
-    // that reaches stage 3 with a bad settings.json aborts there regardless
-    // (see the any_fatal check below) -- the narrow window where plugin load
-    // (stage 2) sees an empty tools-slice instead of a slice from a
-    // file that fails validation elsewhere never reaches serving traffic.
-    std::optional<minimal::config::SettingsConfig> settings_preload;
-    try {
-        settings_preload = minimal::config::LoadSettingsConfig(config_dir / "settings.json");
-    } catch (const std::exception&) {
-    }
+    // settings.json, read ONCE, here: the logging setup and project trust
+    // below need it before plugin load, and stage 3's bundle carries this
+    // same parse on (LoadRestOfConfigBundle). A file that fails to load
+    // leaves defaults here -- logging and trust fall back exactly as if it
+    // were absent -- and its config_parse Fatal aborts startup at stage 3,
+    // before anything serves on those defaults.
+    minimal::config::ConfigBundle bundle = minimal::config::LoadSettingsBundle(config_dir);
+    const minimal::config::SettingsConfig* settings_preload =
+        bundle.settings_loaded ? &bundle.settings : nullptr;
 
     // LOGGING FIRST: ahead of plugin load (the first thing with anything to
-    // say) and while the process is still single-threaded, per
-    // ConfigureLogging's contract.
+    // say) and while no other thread logs, per ConfigureLogging's contract --
+    // the startup deadline's thread is already up, but it writes its one
+    // line with write(2), never through the logger.
     {
         minimal::common::LoggingOptions logging;
-        if (settings_preload) {
+        if (settings_preload != nullptr) {
             logging.level = settings_preload->logging.level;
             logging.path = settings_preload->logging.path;
             logging.max_size_mb = settings_preload->logging.max_size_mb;
@@ -321,7 +318,7 @@ static int RunServer(int argc, char** argv) {
     // anything consults a project root, and handed to every consumer below.
     minimal::config::ProjectTrust project_trust(
         config_dir / "trusted_projects.json",
-        settings_preload ? settings_preload->project_local.mode
+        settings_preload != nullptr ? settings_preload->project_local.mode
                          : minimal::config::ProjectLocalMode::kTrusted);
 
     // --- Stage 2: plugins ----------------------------------------------------
@@ -342,8 +339,8 @@ static int RunServer(int argc, char** argv) {
 
     // Persist anything newly discovered, so its enablement is user-editable.
     // Skipped on any problem: writing a degraded default back would erase the
-    // user's actual config.
-    if (plugin_config_problems.empty()) {
+    // user's actual config. And under --check, which only reads.
+    if (plugin_config_problems.empty() && !check_only) {
         const bool written = WriteConfigIfChanged(
             plugins_json, minimal::plugins::SerializePluginConfig(plugin_config),
             plugins_json_before);
@@ -477,11 +474,12 @@ static int RunServer(int argc, char** argv) {
     // rebuilt over -- and there is no degraded harness to serve anyway, since
     // bundled plugins may depend on the seam.
     const auto plugin_data_root = minimal::common::DataDir() / "plugins";
-    // --migrate-config rewrites config files and never touches plugin data:
-    // no store, so a server already running (it holds the store's lock) does
-    // not block an upgrade.
+    // --migrate-config rewrites config files and never touches plugin data,
+    // and --check only reads: no store for either, so a server already
+    // running (it holds the store's lock) blocks neither. Plugins degrade
+    // without one, as they do on any host without the seam.
     try {
-        if (!migrate_config) {
+        if (!migrate_config && !check_only) {
             plugin_storage = std::make_unique<minimal::plugins::PluginStorage>(
                 minimal::common::DataDir() / "plugins.db");
         }
@@ -564,6 +562,19 @@ static int RunServer(int argc, char** argv) {
     minimal::plugins::PluginLoader loader(registries, plugin_storage.get(),
                                           plugin_data_root);
     const auto records = loader.LoadAll(candidates);
+    // From here every exit -- the early ones (--check, a Fatal, a failed
+    // bind) included -- stops the plugins' threads and drains the observers
+    // while the host objects declared above them (storage, services, the
+    // registries) still stand. The normal exit below does this explicitly,
+    // earlier and in its own order; both calls are idempotent.
+    struct PluginTeardown {
+        minimal::plugins::PluginLoader& loader;
+        minimal::agent::SessionObserverRegistry& observers;
+        ~PluginTeardown() {
+            loader.ShutdownAll();
+            observers.Shutdown();
+        }
+    } plugin_teardown{loader, observers};
     if (migrate_config) {
         // The working directory's project is reported on, never rewritten.
         std::error_code cwd_error;
@@ -713,14 +724,13 @@ static int RunServer(int argc, char** argv) {
     // Every config file, loaded once; what failed to load is already a
     // problem. Then the linter: every problem surfaces at once, a single Fatal
     // aborts startup, warnings degrade and continue.
-    minimal::config::ConfigBundle bundle = minimal::config::LoadConfigBundle(
-        config_dir, minimal::config::MakeVariantParamsHook(&variant_params),
+    minimal::config::LoadRestOfConfigBundle(
+        bundle, config_dir, minimal::config::MakeVariantParamsHook(&variant_params),
         &provider_config_extensions);
     std::vector<minimal::config::CheckResult> check_results = bundle.problems;
     for (const auto& problem : plugin_config_problems) {
         check_results.push_back({minimal::config::CheckSeverity::Fatal, "config_parse", problem});
     }
-    auto session_db = minimal::startup::OpenSessionDatabase(bundle, check_results);
     {
         minimal::startup::StartupSanityCheck sanity(
             bundle, minimal::startup::SanityCheckInputs{config_dir, records, plugin_config,
@@ -741,6 +751,20 @@ static int RunServer(int argc, char** argv) {
                 result.severity == minimal::config::CheckSeverity::Fatal ? "FATAL  " : "warning";
             std::printf("  %s [%s] %s\n", tag, result.check_name.c_str(), result.message.c_str());
             if (result.severity == minimal::config::CheckSeverity::Fatal) any_fatal = true;
+        }
+    }
+    // The session database last, and only for a server about to serve:
+    // opening it creates, migrates and sweeps the file under its exclusive
+    // lock, which neither a config that cannot start nor --check (read-only)
+    // may do. Its own failure is one more Fatal, printed the same way.
+    std::unique_ptr<minimal::session::SessionDatabase> session_db;
+    if (!any_fatal && !check_only) {
+        std::vector<minimal::config::CheckResult> db_problems;
+        session_db = minimal::startup::OpenSessionDatabase(bundle, db_problems);
+        for (const auto& result : db_problems) {
+            std::printf("\nsession database:\n  FATAL   [%s] %s\n", result.check_name.c_str(),
+                        result.message.c_str());
+            any_fatal = true;
         }
     }
     if (any_fatal) {
@@ -1002,6 +1026,40 @@ static int RunServer(int argc, char** argv) {
     }
     startup_deadline.Disarm();
 
+    // The signal watcher turns the self-pipe byte (written by the signal
+    // handler, which must stay async-signal-safe) into the same graceful
+    // RequestShutdown the idle exit drives. Started the moment the deadline
+    // is disarmed -- until now its _exit was the way out of a hang, and from
+    // now on the default action would kill the server without its teardown
+    // -- and joined right after Wait() returns, so it cannot touch `server`
+    // during teardown. Its one blocking read happens outside any lock; a
+    // RequestShutdown landing before Wait() makes Wait() return at once.
+    shutdown_watcher_ready = 1;
+    std::thread signal_watcher([&server] {
+        char byte = 0;
+        while (::read(shutdown_pipe_fds[0], &byte, 1) < 0 && errno == EINTR) {
+        }
+        std::fprintf(stderr, "\nshutting down (signal received)\n");
+        server.RequestShutdown();
+    });
+    // Ends the watcher on every way out of this frame (a throw included): a
+    // normal idle exit produces no signal byte, and the pipe's write end stays
+    // open for the process's whole life. The RequestShutdown the watcher then
+    // issues is idempotent. Past the join nothing reads the pipe, so a second
+    // signal takes its default action again -- the way to cut a slow
+    // teardown short -- instead of vanishing into it.
+    struct WatcherJoin {
+        std::thread& watcher;
+        void operator()() {
+            if (!watcher.joinable()) return;
+            const char wake = 1;
+            (void)!::write(shutdown_pipe_fds[1], &wake, 1);
+            watcher.join();
+            shutdown_watcher_ready = 0;
+        }
+        ~WatcherJoin() { (*this)(); }
+    } join_signal_watcher{signal_watcher};
+
     // Every long-lived descriptor this process will ever own is open by NOW
     // (logging, the session database, plugin storage, the signal pipe, and --
     // since the line above -- gRPC's listen socket): mark them all
@@ -1111,28 +1169,8 @@ static int RunServer(int argc, char** argv) {
             });
     }
 
-    // The signal watcher turns the self-pipe byte (written by the signal
-    // handler, which must stay async-signal-safe) into the same graceful
-    // RequestShutdown the idle exit drives. Joined right after Wait()
-    // returns, so it cannot touch `server` during teardown; its one blocking
-    // read happens outside any lock, and its RequestShutdown call happens
-    // before Wait() can return -- `server` is alive throughout.
-    shutdown_watcher_ready = 1;
-    std::thread signal_watcher([&server] {
-        char byte = 0;
-        while (::read(shutdown_pipe_fds[0], &byte, 1) < 0 && errno == EINTR) {
-        }
-        std::fprintf(stderr, "\nshutting down (signal received)\n");
-        server.RequestShutdown();
-    });
-
     server.Wait();
-    // Wake the watcher: a normal idle exit produces no signal byte, and the
-    // pipe's write end stays open for the process's whole life. The
-    // RequestShutdown the watcher then issues is idempotent.
-    const char wake = 1;
-    (void)!::write(shutdown_pipe_fds[1], &wake, 1);
-    signal_watcher.join();
+    join_signal_watcher();
     // Bounded by the warm-up budget (or a no-op when disabled), so a catalog
     // that wedged past its transport timeout cannot stall process exit.
     if (discovery_warmup.joinable()) discovery_warmup.join();
