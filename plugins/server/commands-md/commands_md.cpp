@@ -198,19 +198,6 @@ RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesyste
     return outcome;
 }
 
-// One line saying what a source runs, for its live row: the shell script
-// itself for `sh:` (argv is {"/bin/sh", "-c", script}), the argv joined for
-// `run:`.
-std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
-    if (shell && argv.size() == 3) return "sh -c \"" + argv[2] + "\"";
-    std::string out;
-    for (const auto& piece : argv) {
-        if (!out.empty()) out += ' ';
-        out += piece;
-    }
-    return out;
-}
-
 // --- template rendering --------------------------------------------------------
 
 // Single pass, values inserted verbatim, never re-scanned. KNOWN-NAMES ONLY:
@@ -314,28 +301,47 @@ std::string RenderTemplate(const std::string& body,
 // Where a placeholder sits in a `sh:` script, as far as quoting goes.
 enum class ShellQuoting { kNone, kSingle, kDouble };
 
-// Renders `value` as literal text for the quoting context it lands in, so the
-// author's own quotes keep working and the value can never end them:
-//   - bare: POSIX single-quote wrapping, every `'` as `'\''`;
-//   - inside '...': the same, minus the outer quotes the author already wrote;
-//   - inside "...": backslash-escape the four characters special there
-//     (\ " $ `).
-// Context-blind wrapping turned the idiomatic `echo "{1}"` into
-// `echo "'foo'"`, which prints the quotes.
-std::string ShellEscape(const std::string& value, ShellQuoting context) {
-    std::string out;
-    if (context == ShellQuoting::kNone) out += '\'';
+// Quotes `value` as one literal shell word, for display: every `'` as `'\''`.
+std::string ShellQuote(const std::string& value) {
+    std::string out = "'";
     for (const char c : value) {
-        if (context == ShellQuoting::kDouble) {
-            if (c == '\\' || c == '"' || c == '$' || c == '`') out += '\\';
-            out += c;
-        } else if (c == '\'') {
+        if (c == '\'') {
             out += "'\\''";
         } else {
             out += c;
         }
     }
-    if (context == ShellQuoting::kNone) out += '\'';
+    return out + "'";
+}
+
+// A `sh:` script's reference to positional parameter `n`, written for the
+// quoting context the placeholder sits in so the author's own quotes keep
+// working: "${n}" bare, ${n} inside "...", and inside '...' a close, the
+// double-quoted reference, a reopen.
+std::string ShellParamRef(std::size_t n, ShellQuoting context) {
+    const std::string ref = "${" + std::to_string(n) + "}";
+    switch (context) {
+        case ShellQuoting::kNone: return "\"" + ref + "\"";
+        case ShellQuoting::kDouble: return ref;
+        case ShellQuoting::kSingle: return "'\"" + ref + "\"'";
+    }
+    return ref;
+}
+
+// One line saying what a source runs, for its live row: the shell script
+// itself for `sh:` (argv is {"/bin/sh", "-c", script, "sh", values...}) with
+// the values it is handed, the argv joined for `run:`.
+std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
+    if (shell && argv.size() >= 3) {
+        std::string out = "sh -c \"" + argv[2] + "\"";
+        for (std::size_t i = 4; i < argv.size(); ++i) out += " " + ShellQuote(argv[i]);
+        return out;
+    }
+    std::string out;
+    for (const auto& piece : argv) {
+        if (!out.empty()) out += ' ';
+        out += piece;
+    }
     return out;
 }
 
@@ -347,21 +353,26 @@ std::string ShellEscape(const std::string& value, ShellQuoting context) {
 // the caller omits the whole entry, which is what "optional" means on a
 // command line.
 //
-// `shell`: true for a `sh:` script, false for a `run:` argv entry. A `run:`
-// entry reaches execve() directly -- no shell ever parses it, so the
-// substituted text cannot be reinterpreted regardless of its content. A `sh:`
-// script IS parsed by /bin/sh, so an unescaped substitution lets the VALUE
-// supply shell syntax (quotes, `;`, `|`, command substitution) that escapes
-// wherever the author placed the placeholder -- true of a source's own STDOUT
-// as much as a user-typed argument, which is why the caller additionally
-// restricts which values a `sh:` script may see at all (only user-supplied
-// arguments, never another source's output -- see the `use_shell` branch in
-// Execute()). Values are escaped for the quoting context the scan is in (see
-// ShellEscape); the scan tracks '...', "..." and backslash escapes, which is
-// all of POSIX quoting a placeholder can sit inside.
+// `shell_args`: null for a `run:` argv entry, the script's positional
+// parameters for a `sh:` script. A `run:` entry reaches execve() directly --
+// no shell ever parses it, so the substituted text cannot be reinterpreted
+// regardless of its content. A `sh:` script IS parsed by /bin/sh, so a value
+// written into it could supply shell syntax wherever the author placed the
+// placeholder -- true of a source's own STDOUT as much as a user-typed
+// argument, which is why the caller additionally restricts which values a
+// `sh:` script may see at all (only user-supplied arguments, never another
+// source's output -- see the `use_shell` branch in Execute()). So the value
+// never enters the script: the placeholder becomes a reference to a
+// positional parameter (ShellParamRef) and the value goes to `shell_args`,
+// handed to sh as an argument. Quoting the value into the text instead was
+// escaping for a context this scan cannot always see: inside a heredoc body
+// or after `#`, '...' is not parsed, so a newline in the value ran as
+// script. An expanded parameter is never re-parsed, whatever the context.
 bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::string>& values,
                      const std::set<std::string>& omittable, std::string& out,
-                     bool shell = false) {
+                     std::vector<std::string>* shell_args = nullptr) {
+    const bool shell = shell_args != nullptr;
+    std::map<std::string, std::size_t> param_of;  // token -> its positional number
     ShellQuoting quoting = ShellQuoting::kNone;
     std::size_t i = 0;
     while (i < entry.size()) {
@@ -408,7 +419,13 @@ bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::
         if (omittable.count(token) != 0 && it->second.empty()) {
             return false;  // unfilled optional: the whole entry is omitted
         }
-        out += shell ? ShellEscape(it->second, quoting) : it->second;
+        if (shell) {
+            auto [param, added] = param_of.emplace(token, shell_args->size() + 1);
+            if (added) shell_args->push_back(it->second);
+            out += ShellParamRef(param->second, quoting);
+        } else {
+            out += it->second;
+        }
         i = close + 1;
     }
     return true;
@@ -572,22 +589,23 @@ public:
                 std::vector<std::string> argv;
                 if (source.use_shell) {
                     std::string script;
+                    std::vector<std::string> params;
                     // A shell string cannot omit pieces; an unfilled optional in
                     // a script is an error rather than a silent gap. arg_values
                     // (not values): see the comment above the source loop --
                     // only user-supplied arguments may reach a `sh:` script, and
-                    // shell=true escapes even those for their quoting context,
-                    // so they cannot supply shell syntax that escapes the
-                    // position the author placed them in.
+                    // even those only as positional parameters, never as
+                    // script text.
                     const bool substituted =
-                        SubstituteEntry(source.script, arg_values, unfilled, script,
-                                        /*shell=*/true);
+                        SubstituteEntry(source.script, arg_values, unfilled, script, &params);
                     if (!substituted) {
                         return CommandResult::Error(
                             "source '" + source.name +
                             "': an optional argument it references was not provided");
                     }
-                    argv = {"/bin/sh", "-c", std::move(script)};
+                    // `sh -c script name args...`: name is $0, the values $1...
+                    argv = {"/bin/sh", "-c", std::move(script), "sh"};
+                    for (auto& param : params) argv.push_back(std::move(param));
                 } else {
                     for (const auto& entry : source.argv) {
                         std::string piece;

@@ -870,6 +870,35 @@ TEST_CASE("commands-md: a sh: substitution is escaped for its quoting context",
                                                    " mid=<" + value + ">\n");
 }
 
+TEST_CASE("commands-md: a sh: value cannot run as script from a heredoc body or a comment",
+          "[commands_md]") {
+    // Inside a heredoc body or after `#`, sh parses no quotes: a value quoted
+    // into the script text there broke out on a newline. Values reach the
+    // script as positional parameters instead, which sh never re-parses.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(
+        files.path(), "inject.md",
+        "---\nsources:\n"
+        "  doc: {sh: \"cat <<EOF\\n{1}\\nEOF\\n\"}\n"
+        "  note: {sh: \"echo ok # {1}\"}\n"
+        "---\ndoc={doc} note={note}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    const auto marker = files.path() / "PWNED";
+    const std::string value = "x\nEOF\ntouch " + marker.string() + " #";
+    const auto result = DispatchOne(registry, fixture, "inject", {value});
+    CAPTURE(result.message);
+    CHECK_FALSE(std::filesystem::exists(marker));
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    // The heredoc printed the value as text; the comment stayed a comment.
+    CHECK(fixture.submitted_turns().front().find("touch " + marker.string()) !=
+          std::string::npos);
+    CHECK(fixture.submitted_turns().front().find("note=ok") != std::string::npos);
+}
+
 TEST_CASE("ParseCommandFile: reserved names and duplicates are load errors",
           "[commands_md]") {
     testing::TempDir dir;
