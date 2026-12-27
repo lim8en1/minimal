@@ -225,17 +225,21 @@ void Interpreter::AttributeDiagLocked(std::string_view bytes) {
     } else {
         p->process_dropped += bytes.size();
     }
-    p->ring.Append(bytes);
-    p->diag_marks.emplace_back(p->streamed, bytes.size());
-    if (p->diag_marks.size() > kMaxDiagMarks) {
-        p->diag_marks_floor = p->diag_marks.front().first;
-        p->diag_marks.pop_front();
-    }
+    AppendDiagLocked(*p, bytes);
     if (p->handles.emit_output) {
         try {
             p->handles.emit_output(bytes);
         } catch (...) {
         }
+    }
+}
+
+void Interpreter::AppendDiagLocked(Pending& p, std::string_view bytes) {
+    p.ring.Append(bytes);
+    p.diag_marks.emplace_back(p.streamed, bytes.size());
+    if (p.diag_marks.size() > kMaxDiagMarks) {
+        p.diag_marks_floor = p.diag_marks.front().first;
+        p.diag_marks.pop_front();
     }
 }
 
@@ -626,13 +630,15 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
         finished_.push_back(FinishedEntry{p->id, p->outcome.ok, p->outcome.stdout_text, seconds});
         if (finished_.size() > kFinishedRing) finished_.pop_front();
         // Stream bytes are counted for the next request; process output is
-        // already in this one's capture, so it only rejoins the live ring.
+        // already in this one's capture, so it only rejoins the live ring --
+        // marked as process output there too, or a later reconciliation of
+        // the next request would count it as that request's stream bytes.
         for (const auto& [is_stream, bytes] : overshoot) {
             if (bytes.empty()) continue;
             if (is_stream) {
                 AttributeStreamLocked(bytes);
             } else if (const auto next = RunningPendingLocked()) {
-                next->ring.Append(bytes);
+                AppendDiagLocked(*next, bytes);
             }
         }
     }

@@ -743,6 +743,11 @@ TEST_CASE("the stream ring bounds retention: gap markers, tail reads, paging",
     CHECK(final_read.finished);
     CHECK(final_read.slice.lost == 0);
     CHECK(final_read.slice.text.find("0123456789") != std::string::npos);
+    // A huge length on the finished capture is clamped before the add, so
+    // it neither wraps past `offset` nor sends `next` backwards.
+    const auto huge = interp->ReadTaskOutput(*id, 4, std::numeric_limits<std::size_t>::max());
+    CHECK(huge.slice.text.substr(0, 6) == "456789");
+    CHECK(huge.slice.next == huge.slice.total);
     CHECK(interp->alive());
 }
 
@@ -2460,12 +2465,17 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
     // the interpreter and its state survived.
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
+    // The code says when its handler is in: a fixed sleep let SIGINT land
+    // before it (or while the driver was idle) on a loaded machine.
+    const auto ready = f.dir.path() / "handler-ready";
     const auto started = f.Exec(nlohmann::json{
         {"code",
          "import os, signal, time\nsignal.signal(signal.SIGINT, lambda *a: os._exit(3))\n"
+         "open(" + nlohmann::json(ready.string()).dump() + ", 'w').close()\n"
          "while True: time.sleep(0.05)"}});
     REQUIRE_FALSE(started.result.is_error);
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));  // let the loop start
+    WaitFor([&] { return std::filesystem::exists(ready); }, std::chrono::seconds(60));
+    REQUIRE(std::filesystem::exists(ready));
 
     const auto run = f.Interrupt(nlohmann::json{{"kill", false}});
     CHECK(run.result.is_error);
