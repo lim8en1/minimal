@@ -203,10 +203,40 @@ TEST_CASE("a buffered response past the size cap aborts with an error", "[http_c
         // The server states the Content-Length, so Get's EARLY abort
         // (CURLOPT_MAXFILESIZE_LARGE at its own 8 MiB threshold, per mode
         // since the wrong-threshold fix) fires before any body byte arrives
-        // -- the WriteCallback's "response body exceeds limit" is the
+        // -- the WriteCallback's "...; refusing to buffer it" is the
         // chunked-response path, which no Content-Length reaches.
         CHECK(std::string(error.what()).find("response body exceeded 8 MiB") !=
               std::string::npos);
+    }
+}
+
+TEST_CASE("a GET names its own body cap, above or below the default", "[http_client]") {
+    HttpClient http;
+    HttpRequest request;
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(30000);
+    {
+        // Below: the request's bound is the one enforced, and named.
+        LoopbackServer server({SimpleResponse(std::string(2000, 'x'))});
+        request.url = server.url();
+        request.max_response_bytes = 1000;
+        try {
+            (void)http.Get(request);
+            FAIL("expected the request's cap to abort the transfer");
+        } catch (const HttpError& error) {
+            CHECK(error.kind() == HttpErrorKind::LocalFailure);
+            CHECK(std::string(error.what()).find("1000 bytes") != std::string::npos);
+        }
+    }
+    {
+        // Above: a document past the default cap arrives whole.
+        const std::string body(kMaxResponseBodyBytes + 1, 'x');
+        LoopbackServer server({SimpleResponse(body)});
+        request.url = server.url();
+        request.max_response_bytes = 2 * kMaxResponseBodyBytes;
+        const HttpResponse response = http.Get(request);
+        CHECK(response.status == 200);
+        CHECK(response.body.size() == body.size());
     }
 }
 

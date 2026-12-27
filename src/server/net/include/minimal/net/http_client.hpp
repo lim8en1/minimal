@@ -47,6 +47,11 @@ struct HttpRequest {
     // true aborts the transfer with HttpError{Cancelled}. Every mode: a
     // buffered download a shutdown is waiting on stops too.
     std::function<bool()> should_abort;
+    // Get() only: the buffered body's cap, in bytes; 0 = kMaxResponseBodyBytes
+    // (net/policy.hpp). For a caller whose document is known to be larger
+    // than a model catalog -- a third-party dataset of every model -- and
+    // that names its own bound rather than buffering without one.
+    std::size_t max_response_bytes = 0;
 };
 
 struct HttpResponse {
@@ -119,8 +124,9 @@ public:
 
     // GET with a buffered response body. Same timeout semantics as Post():
     // request_timeout > 0 caps the whole transfer, 0 is uncapped. The body is
-    // buffered (bounded by an internal 8 MiB cap -- larger responses throw
-    // HttpError{LocalFailure}). Used by model catalogs (track N).
+    // buffered (bounded by request.max_response_bytes, else an internal 8 MiB
+    // cap -- larger responses throw HttpError{LocalFailure}). Used by model
+    // catalogs (track N).
     HttpResponse Get(const HttpRequest& request) const;
 
     // DELETE, carrying request.body when it is non-empty (dbgd's session

@@ -91,6 +91,9 @@ struct TransferState {
     const std::function<bool()>* should_abort = nullptr;
     bool cancelled_by_abort = false;
     bool body_exceeded_cap = false;
+    // The buffered body's cap: Get's (the request's own, else
+    // kMaxResponseBodyBytes) or Post/DELETE's kMaxPostBodyBytes.
+    std::size_t body_cap = kMaxPostBodyBytes;
 
     // Idle-timeout bookkeeping -- StreamPost() only. BOTH directions count as
     // progress: the callback used to look at downloads only, so the entire
@@ -174,9 +177,9 @@ std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* 
         // to a sink. (Mode::Get originally fell into the streaming branch here,
         // silently dropping every GET response body -- the bug the loopback
         // transport test exists to catch.) The cap is per mode: completions
-        // (Post) may legitimately be large, catalogs (Get) are small JSON.
-        const std::size_t cap = state.mode == Mode::Get ? kMaxResponseBodyBytes : kMaxPostBodyBytes;
-        if (state.response.body.size() + total > cap) {
+        // (Post) may legitimately be large, catalogs (Get) are small JSON
+        // unless the request names its own bound.
+        if (state.response.body.size() + total > state.body_cap) {
             state.body_exceeded_cap = true;
             return 0;  // short count -> CURLE_WRITE_ERROR, classified below
         }
@@ -260,6 +263,13 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
     return 0;
 }
 
+// A body cap as the reader would write it: whole MiB when it is one, else
+// bytes.
+std::string CapText(std::size_t cap) {
+    if (cap % common::kMiB == 0) return std::to_string(cap / common::kMiB) + " MiB";
+    return std::to_string(cap) + " bytes";
+}
+
 [[noreturn]] void ThrowForCurlCode(CURLcode code, const TransferState& state) {
     // Every cap below is deterministic: the same server sends the same
     // oversized answer again, so they are LocalFailure, not worth a retry.
@@ -270,11 +280,9 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
     if (code == CURLE_WRITE_ERROR && state.body_exceeded_cap) {
         // Name the cap: "failed sending data" would send the reader debugging
         // their own request body instead of a server that never stopped.
-        if (state.mode == Mode::Get) {
-            throw HttpError(HttpErrorKind::LocalFailure, "response body exceeds limit");
-        }
-        throw HttpError(HttpErrorKind::LocalFailure,
-                        "response body exceeded 64 MiB; refusing to buffer it");
+        throw HttpError(HttpErrorKind::LocalFailure, "response body exceeded " +
+                                                         CapText(state.body_cap) +
+                                                         "; refusing to buffer it");
     }
     if (code == CURLE_WRITE_ERROR && state.cancelled_by_sink) {
         throw HttpError(HttpErrorKind::Cancelled, "aborted by sink");
@@ -292,9 +300,8 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
             // (the option below was once set to the Post cap for every mode,
             // so Get's early abort reported the wrong threshold).
             throw HttpError(HttpErrorKind::LocalFailure,
-                            state.mode == Mode::Get
-                                ? "response body exceeded 8 MiB (MAXFILESIZE abort)"
-                                : "response body exceeded 64 MiB (MAXFILESIZE abort)");
+                            "response body exceeded " + CapText(state.body_cap) +
+                                " (MAXFILESIZE abort)");
         default:
             // Bounded even if curl ever filled the buffer without its NUL.
             throw HttpErrorForCurlCode(
@@ -515,6 +522,10 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
                                  const HttpBodyChunkSink* on_chunk) {
     TransferState state;
     state.mode = mode;
+    if (mode == Mode::Get) {
+        state.body_cap = request.max_response_bytes > 0 ? request.max_response_bytes
+                                                        : kMaxResponseBodyBytes;
+    }
     state.handle = handle;
     state.on_headers = on_headers;
     state.on_chunk = on_chunk;
@@ -550,9 +561,7 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     // threshold is per mode: Get buffers at 8 MiB, Post/DELETE at 64 MiB --
     // setting the Post cap here unconditionally made Get's early abort fire
     // at the wrong threshold (its WriteCallback still caught the real cap).
-    curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE,
-                     static_cast<curl_off_t>(state.mode == Mode::Get ? kMaxResponseBodyBytes
-                                                                     : kMaxPostBodyBytes));
+    curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(state.body_cap));
 
     // The cap is total, not per-phase, in EVERY mode: a streaming server that
     // accepts the connection and then goes silent must degrade to a bounded
