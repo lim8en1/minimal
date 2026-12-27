@@ -35,8 +35,8 @@
 //
 //   - FILTERS MATCH DECLARED FIELDS EXACTLY. A point declares which payload
 //     fields are filterable; a filter referencing anything else is a
-//     startup warning. Never substring matching, never model-controlled
-//     input contents.
+//     startup warning, and that action never matches. Never substring
+//     matching, never model-controlled input contents.
 //
 //   - HOOKS ONLY NARROW. Emission sites sit below the substrate's
 //     AlwaysDeny/run-mode short-circuits, so a hook can deny what policy
