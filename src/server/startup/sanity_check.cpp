@@ -517,8 +517,14 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
     // vanishes.
     if (inputs_.registries.tools != nullptr) {
         const auto& tools = *inputs_.registries.tools;
+        const auto names_tool = [&tools](const std::string& key) {
+            return std::any_of(tools.attributions().begin(), tools.attributions().end(),
+                               [&key](const tools::ToolRegistry::Attribution& attr) {
+                                   return attr.plugin_name + "." + attr.tool_name == key;
+                               });
+        };
         for (const auto& [key, alias] : inputs_.plugin_config.aliases) {
-            if (tools.OriginalNameFor(alias) == alias) continue;  // not a tool's surface
+            if (!names_tool(key)) continue;  // a command's alias, or dangling
             if (const auto owner = tools.ReservedOwnerOf(alias)) {
                 results.push_back(Fatal(
                     "name_collisions",
