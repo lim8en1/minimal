@@ -15,4 +15,10 @@ namespace minimal::commands_core {
 // on the RPC thread.
 inline constexpr std::size_t kMaxSecretImportBytes = 64 * common::kKiB;
 
+// The shortest imported secret value /secret import looks for in the
+// importer's next steps. Shorter values turn up in ordinary command words by
+// chance ("json", "basic", "searxng") and would refuse a valid key; a key
+// this long that a next step contains whole was quoted, not matched by luck.
+inline constexpr std::size_t kMinQuotedSecretCheckBytes = 8;
+
 }  // namespace minimal::commands_core

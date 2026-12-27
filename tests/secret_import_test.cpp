@@ -3,6 +3,7 @@
 // under /secret set's rules. Driven with fake importers; search-brave's real
 // one is brave_importer_test.cpp's.
 
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +31,7 @@ namespace {
 
 constexpr const char* kFakeKey = "fake-key-0123456789-DO-NOT-SHOW";
 
+// `value` null: unset for the scope.
 class ScopedEnv {
 public:
     ScopedEnv(const char* name, const char* value) : name_(name) {
@@ -37,7 +39,8 @@ public:
             had_old_ = true;
             old_ = old;
         }
-        ::setenv(name, value, 1);
+        if (value != nullptr) ::setenv(name, value, 1);
+        else ::unsetenv(name);
     }
     ~ScopedEnv() {
         if (had_old_) ::setenv(name_.c_str(), old_.c_str(), 1);
@@ -128,18 +131,21 @@ struct ImportFixture {
         return nlohmann::json::parse(in);
     }
 
-    // No output of the whole run ever carried the key.
+    // No output of the whole run ever carried the key. Which output is
+    // captured, not the output: a failure would print it, key and all.
     void CheckKeyNeverShown() const {
-        for (const auto& output : outputs) {
-            CAPTURE(output);
-            CHECK(output.find(kFakeKey) == std::string::npos);
-            CHECK(output.find("fake-key") == std::string::npos);
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            CAPTURE(i);
+            CHECK(outputs[i].find(kFakeKey) == std::string::npos);
+            CHECK(outputs[i].find("fake-key") == std::string::npos);
         }
     }
 
     CommandFixture fixture;
     TempDir data;
     TempDir files;
+    // DataDir() prefers MINIMAL_DATA_DIR: unset, the store is under XDG_DATA_HOME.
+    ScopedEnv data_override{"MINIMAL_DATA_DIR", nullptr};
     ScopedEnv data_env{"XDG_DATA_HOME", data.path().string().c_str()};
     std::filesystem::path secrets_path = data.path() / "minimal" / "secrets.json";
     FakeImporter hostbound{"hostbound", true, {"api.example.com"}};
@@ -250,6 +256,10 @@ TEST_CASE("/secret import --type: an unknown format lists the known ones; a file
     CHECK(f.Run({"import"}).status == Status::kError);
     CHECK(f.Run({"import", "--type"}).status == Status::kError);
     CHECK(f.Run({"import", "--type", "keyfile"}).status == Status::kError);
+    // A trailing --type with no format is a usage error, not part of the path.
+    const auto trailing = f.Run({"import", path.string(), "--type"});
+    CHECK(trailing.status == Status::kError);
+    CHECK_THAT(trailing.message, ContainsSubstring("usage: "));
     CHECK_FALSE(std::filesystem::exists(f.secrets_path));
 }
 
@@ -271,6 +281,7 @@ TEST_CASE("/secret import holds an importer to /secret set's rules", "[secret_im
                                config::ImportedSecret{"ok", kFakeKey, {"https://x.example"}, {}}}) {
         CommandFixture fixture;
         TempDir data;
+        ScopedEnv data_override("MINIMAL_DATA_DIR", nullptr);
         ScopedEnv data_env("XDG_DATA_HOME", data.path().string().c_str());
         Bad bad(secret);
         fixture.services.Provide(config::SecretImporterServiceName("bad"),
@@ -294,6 +305,10 @@ TEST_CASE("/secret import with no importer loaded says so", "[secret_import]") {
     CHECK(result.status == Status::kError);
     CHECK_THAT(result.message, ContainsSubstring("no loaded plugin imports secret files"));
     CHECK(result.message.find(kFakeKey) == std::string::npos);
+    // Said before the file is looked for: no format could read it anyway.
+    const auto absent = fixture.Run("secret", {"import", (files.path() / "absent.json").string()});
+    CHECK(absent.status == Status::kError);
+    CHECK_THAT(absent.message, ContainsSubstring("no loaded plugin imports secret files"));
 }
 
 // --- the file ----------------------------------------------------------------
@@ -312,9 +327,10 @@ TEST_CASE("/secret import refuses a missing, invalid or oversized file without s
                                                    R"(", "header": })");
     const auto invalid = f.Run({"import", broken.string()});
     CHECK(invalid.status == Status::kError);
-    // Matched in parts, not as a whole: on the very regression this guards,
-    // Catch would print the message -- key and all -- in its failure report.
-    CHECK_THAT(invalid.message, ContainsSubstring(" is not valid JSON (at byte 54)"));
+    // Compared through find(), not a matcher: on the very regression this
+    // guards, Catch would print a matcher's string -- key and all -- in its
+    // failure report; find() reports only positions.
+    CHECK(invalid.message.find(" is not valid JSON (at byte 54)") != std::string::npos);
     CHECK(invalid.message.find(kFakeKey) == std::string::npos);
 
     const auto deep = f.Write("deep.json", std::string(4096, '['));
@@ -488,6 +504,7 @@ TEST_CASE("/secret import: a Detect that throws is no match, and detection goes 
         // Alone: no match, and the known formats are listed.
         CommandFixture alone;
         TempDir data;
+        ScopedEnv data_override("MINIMAL_DATA_DIR", nullptr);
         ScopedEnv data_env("XDG_DATA_HOME", data.path().string().c_str());
         alone.services.Provide(config::SecretImporterServiceName("rogue"),
                                static_cast<config::SecretImporter*>(&rogue));
@@ -512,4 +529,16 @@ TEST_CASE("/secret import withholds what a contract-breaking importer would show
         CHECK_FALSE(std::filesystem::exists(f.secrets_path));
         f.CheckKeyNeverShown();
     }
+}
+
+TEST_CASE("/secret import stores a short key that a next step happens to contain",
+          "[secret_import][regression]") {
+    // The bug: a bearer token like "json" or "basic" matched the words the
+    // next steps are made of, and the import was refused as quoting it.
+    ImportFixture f;
+    const auto path = f.Write("key.json", nlohmann::json{{"key", "next"}, {"header", "X-Test"}}.dump());
+    const auto result = f.Run({"import", path.string()});
+    REQUIRE(result.status == Status::kOk);
+    CHECK_THAT(result.message, ContainsSubstring("hostbound next step"));
+    CHECK(f.Stored().at("hostbound").at("value") == "next");
 }

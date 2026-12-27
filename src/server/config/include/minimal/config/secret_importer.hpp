@@ -48,9 +48,10 @@ public:
 class SecretImporter {
 public:
     virtual ~SecretImporter() = default;
-    // The format's name: what --type takes and what detection reports
-    // ("brave"). Lowercase, no spaces. /secret reads it back as the service
-    // name's suffix, so Provide under SecretImporterServiceName(Type()).
+    // The format's name ("brave"). Lowercase, no spaces. /secret never
+    // calls this: what --type takes and what detection reports is the
+    // service name's suffix, so Provide under SecretImporterServiceName(Type())
+    // to keep the two the same.
     virtual std::string_view Type() const = 0;
     // Whether `document` is this importer's format. Strict enough that a file
     // of another format does not also match: two matches make the user pick.
