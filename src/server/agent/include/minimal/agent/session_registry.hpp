@@ -228,7 +228,15 @@ public:
     // until the reaper or the idle exit got to it. Returns true when the id is
     // free (it was not open, or has been closed); false when the session is
     // attached or busy and stays open.
+    //
+    // A closed session's id STAYS RESERVED, handed over to the resume's
+    // Create: released here, the retention sweeper could purge the session in
+    // the gap before the resume re-reserves it. The caller either creates the
+    // session (which claims the handoff) or calls CancelResumeHandoff.
     bool ReleaseForResume(const std::string& session_id);
+    // Releases a ReleaseForResume handoff the resume did not use (it failed
+    // before creating the session). A no-op when there is none.
+    void CancelResumeHandoff(const std::string& session_id);
 
     // Terminates every live session and CLOSES the registry: a creation
     // already in flight is refused at its publish, a later one at its
@@ -237,7 +245,8 @@ public:
     // just-cleared map, alive past the exit cascade's plugin teardown.
     void TerminateAll();
 
-    // Stops the reaper thread, exactly as the destructor does. Idempotent --
+    // Stops the reaper thread and the retention sweeper, exactly as the
+    // destructor does; neither starts again. Idempotent --
     // safe to call twice, and the destructor stays safe after an explicit
     // stop. Lets an exit cascade stop reaping (and so session termination
     // from the reaper) before it starts tearing down what sessions use.
@@ -258,6 +267,11 @@ public:
     // race between a delete's liveness check and a concurrent resume.
     bool TryReserveForRemoval(const std::vector<std::string>& ids);
     void ReleaseRemoval(const std::vector<std::string>& ids);
+
+    // Re-announces `root_id`'s retention class (SessionMetadataEvent) on the
+    // root and every live session of its subagent subtree -- they all show
+    // the root's class.
+    void AnnounceRetention(const std::string& root_id);
 
     // The retention sweeper, or null when Options.retention was unset.
     RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
@@ -370,6 +384,9 @@ private:
     // The subset of reserved_ claimed by TryReserveForRemoval: a resume of one
     // is told it is being removed, not that it is "already open".
     std::unordered_set<std::string> removing_;
+    // The subset of reserved_ that ReleaseForResume handed to a resume's
+    // CreateResolved (see there).
+    std::unordered_set<std::string> resume_handoff_;
     // Set by TerminateAll, never cleared: the registry admits no new session.
     bool closed_ = false;
     // Signalled whenever reserved_ shrinks; TerminateAll waits on it.

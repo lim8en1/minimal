@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <set>
 #include <system_error>
@@ -21,21 +22,27 @@ bool Contains(const std::vector<std::string>& list, const std::string& value) {
     return std::find(list.begin(), list.end(), value) != list.end();
 }
 
-// The spill directory of each purged session. Best-effort: a directory that
-// cannot be removed (permissions, a vanished project) is logged, and the
-// purge stands -- the transcript is what the record no longer has.
+// The spill directory of each purged session (ToolOutputDir is already
+// under the project root). Best-effort: a directory that cannot be removed
+// (permissions, a vanished project) is logged, and the purge stands -- the
+// transcript is what the record no longer has.
 void RemoveSpills(const std::vector<session::PurgeTarget>& targets, common::Logger& logger) {
     for (const auto& target : targets) {
         if (target.project_root.empty()) continue;
         const auto dir = tools::ToolOutputDir(target.project_root, target.session_id);
         std::error_code ec;
-        std::filesystem::remove_all(std::filesystem::path(target.project_root) / dir, ec);
-        if (ec) {
-            logger.warn("retention: could not remove {}: {}",
-                        (std::filesystem::path(target.project_root) / dir).string(),
-                        ec.message());
-        }
+        std::filesystem::remove_all(dir, ec);
+        if (ec) logger.warn("retention: could not remove {}: {}", dir.string(), ec.message());
     }
+}
+
+// seconds -> ms, saturating: an override of "older than forever" must not
+// wrap negative and match everything.
+std::int64_t SecondsToMillis(std::int64_t seconds) {
+    if (seconds > std::numeric_limits<std::int64_t>::max() / kMillisPerSecond) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return seconds * kMillisPerSecond;
 }
 
 std::vector<std::string> IdsOf(const std::vector<session::PurgeTarget>& targets) {
@@ -79,6 +86,7 @@ void RetentionSweeper::Stop() {
         stopping_ = true;
     }
     cv_.notify_one();
+    std::lock_guard join_lock(join_mu_);
     if (thread_.joinable()) thread_.join();
 }
 
@@ -103,6 +111,7 @@ void RetentionSweeper::ThreadMain() {
             // next pass retries, and purges are idempotent.
             logger_.warn("retention sweep failed: {}", e.what());
         }
+        passes_.fetch_add(1, std::memory_order_release);
         lock.lock();
     }
 }
@@ -123,15 +132,20 @@ bool RetentionSweeper::SubtreeLive(const std::string& root) const {
     return false;
 }
 
-bool RetentionSweeper::PurgeRoot(const std::string& root) {
-    const auto ids = db_.SubtreeIds(root, /*include_launched=*/false);
-    if (ids.empty()) return true;  // deleted meanwhile: nothing to purge
-    if (!registry_.try_reserve(ids)) return false;
+RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& roots) {
+    std::vector<std::string> ids;
+    for (const auto& root : roots) {
+        const auto subtree = db_.SubtreeIds(root, /*include_launched=*/false);
+        ids.insert(ids.end(), subtree.begin(), subtree.end());
+    }
+    if (ids.empty()) return PurgeOutcome::kGone;
+    if (!registry_.try_reserve(ids)) return PurgeOutcome::kLive;
     try {
-        // Mark first: from here every reader sees a run record, so a crash
-        // before the deletes below is finished by the next start
-        // (FinishUnfinishedPurges), never half-visible.
-        const auto marked = db_.MarkPruned({root});
+        // Mark first, the whole unit in one transaction: from here every
+        // reader sees run records, and a crash before the deletes below is
+        // finished by the next pass (FinishUnfinishedPurges), never
+        // half-visible -- and a group is never left half purged.
+        const auto marked = db_.MarkPruned(roots);
         RemoveSpills(marked, logger_);
         db_.PurgeTranscripts(IdsOf(marked));
     } catch (...) {
@@ -139,7 +153,7 @@ bool RetentionSweeper::PurgeRoot(const std::string& root) {
         throw;
     }
     registry_.release(ids);
-    return true;
+    return PurgeOutcome::kPurged;
 }
 
 void RetentionSweeper::FinishUnfinishedPurges() {
@@ -195,7 +209,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         for (const auto& row : db_.ListSessions(filter)) {
             if (!row.pruned_at_unix_ms) continue;
             if (request.older_than_seconds &&
-                now - row.updated_at_unix_ms < *request.older_than_seconds * kMillisPerSecond) {
+                now - row.updated_at_unix_ms < SecondsToMillis(*request.older_than_seconds)) {
                 continue;
             }
             if (!request.agent_presets.empty() && !Contains(request.agent_presets, row.agent_preset)) {
@@ -238,7 +252,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         if (!request.classes.empty() && !Contains(request.classes, cls)) return false;
         if (cls == config::kRetentionKeep && !keep_allowed) return false;
         if (request.older_than_seconds) {
-            return now - c.updated_at_unix_ms >= *request.older_than_seconds * kMillisPerSecond;
+            return now - c.updated_at_unix_ms >= SecondsToMillis(*request.older_than_seconds);
         }
         // Class 0 expires the moment nothing in it is live, whatever the
         // clock says: the store's timestamps run up to a few ms AHEAD of the
@@ -258,13 +272,17 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
         return at && now >= *at;
     };
 
-    std::vector<std::string> due;  // roots, in candidate order
+    // Units: a root alone, or every member of a group -- purged together or
+    // not at all, never split by the batch cap or a live member.
+    std::vector<std::vector<std::string>> units;
+    std::vector<std::string> due;  // every root in a unit, for the mass-expiry log
     std::map<std::string, std::vector<const session::RetentionCandidate*>> groups;
     const auto candidates = db_.ListRetentionCandidates(keep_allowed);
     for (const auto& candidate : candidates) {
         if (candidate.group_id) {
             groups[*candidate.group_id].push_back(&candidate);
         } else if (expired(candidate)) {
+            units.push_back({candidate.session_id});
             due.push_back(candidate.session_id);
         }
     }
@@ -276,7 +294,10 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                          [&](const auto* member) { return expired(*member); })) {
             continue;
         }
-        for (const auto* member : members) due.push_back(member->session_id);
+        std::vector<std::string> unit;
+        for (const auto* member : members) unit.push_back(member->session_id);
+        due.insert(due.end(), unit.begin(), unit.end());
+        units.push_back(std::move(unit));
     }
 
     // The guard against a class edit expiring a backlog at once: say so.
@@ -298,20 +319,26 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                      due.size(), detail);
     }
 
-    for (const auto& root : due) {
+    for (const auto& unit : units) {
         if (!request.unbounded && report.purged.size() >= kPurgeSessionsPerPass) break;
-        if (SubtreeLive(root)) {
-            report.skipped_live.push_back(root);
+        if (std::any_of(unit.begin(), unit.end(),
+                        [this](const std::string& root) { return SubtreeLive(root); })) {
+            report.skipped_live.insert(report.skipped_live.end(), unit.begin(), unit.end());
             continue;
         }
         if (request.dry_run) {
-            report.purged.push_back(root);
+            report.purged.insert(report.purged.end(), unit.begin(), unit.end());
             continue;
         }
-        if (PurgeRoot(root)) {
-            report.purged.push_back(root);
-        } else {
-            report.skipped_live.push_back(root);
+        switch (PurgeUnit(unit)) {
+            case PurgeOutcome::kPurged:
+                report.purged.insert(report.purged.end(), unit.begin(), unit.end());
+                break;
+            case PurgeOutcome::kLive:
+                report.skipped_live.insert(report.skipped_live.end(), unit.begin(), unit.end());
+                break;
+            case PurgeOutcome::kGone:
+                break;  // deleted meanwhile: nothing was purged, nothing to report
         }
     }
     if (!request.dry_run && !report.purged.empty()) {

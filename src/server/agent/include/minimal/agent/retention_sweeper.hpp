@@ -22,6 +22,7 @@
 // kRetentionSweepInterval. `minimal sessions prune` runs the same pass on
 // demand through Run(), with overrides.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -93,6 +94,10 @@ public:
 
     const config::RetentionSettings& retention() const { return retention_; }
 
+    // Passes the thread has finished (the startup sweep is the first): what
+    // a caller waits on to know the background state has settled.
+    std::uint64_t passes_completed() const { return passes_.load(std::memory_order_acquire); }
+
     // When `row` expires under its class, as a Unix ms timestamp; nullopt for
     // keep, an unknown class and a subagent (which follows its root).
     static std::optional<std::int64_t> ExpiresAt(const config::RetentionSettings& retention,
@@ -105,9 +110,12 @@ private:
     void FinishUnfinishedPurges();
     std::vector<std::string> CloseAbandonedGroups(bool dry_run);
     bool SubtreeLive(const std::string& root) const;
-    // Reserve, mark, remove spills, delete transcripts, release. False when
-    // the reservation was refused (something went live meanwhile).
-    bool PurgeRoot(const std::string& root);
+    // One unit -- a root, or a group's every member -- purged together:
+    // reserve every subtree, mark, remove spills, delete transcripts,
+    // release. kLive when something in it is (or went) live; kGone when it
+    // was deleted meanwhile and there was nothing to purge.
+    enum class PurgeOutcome { kPurged, kLive, kGone };
+    PurgeOutcome PurgeUnit(const std::vector<std::string>& roots);
 
     session::SessionDatabase& db_;
     const config::RetentionSettings retention_;
@@ -122,6 +130,8 @@ private:
     bool wake_ = false;
     bool stopping_ = false;
     std::thread thread_;
+    std::mutex join_mu_;  // one Stop() joins; a concurrent one waits for it
+    std::atomic<std::uint64_t> passes_{0};
 };
 
 }  // namespace minimal::agent

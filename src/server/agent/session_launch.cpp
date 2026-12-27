@@ -430,7 +430,15 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // a session in no group joins (as `minimal group add` would). The class
     // is never changed by a resume -- a joining session adopts the group's
     // only when its own came from the origin default (AddToGroup's rule).
+    // Creation-only fields are refused on a resume, like name/project_root:
+    // a resumed session keeps the link and class it was created with.
+    if (!request.launched_by_session_id.empty() || !request.retention_class.empty()) {
+        throw LaunchError(Code::kInvalidArgument,
+                          "resume cannot change a session's launch link or retention class; "
+                          "change the class with UpdateSession");
+    }
     std::string group_id = stored->group_id.value_or("");
+    bool join_group = false;
     if (!request.group.empty()) {
         if (IsNewGroupSpec(request.group)) {
             throw LaunchError(Code::kInvalidArgument,
@@ -445,6 +453,10 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
             throw LaunchError(Code::kInternal, e.what());
         }
         if (!group) throw LaunchError(Code::kInvalidArgument, error);
+        if (group->deleted_at_unix_ms) {
+            throw LaunchError(Code::kFailedPrecondition,
+                              "group '" + group->name + "' was deleted");
+        }
         if (stored->group_id && *stored->group_id != group->group_id) {
             throw LaunchError(Code::kInvalidArgument,
                               "session " + request.session_id + " is in another group (" +
@@ -452,20 +464,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
                                                               : stored->group_name) +
                                   "); a session belongs to one group");
         }
-        if (!stored->group_id) {
-            std::vector<std::string> refusals;
-            try {
-                if (!context.db.AddToGroup(group->group_id, {stored->session_id}, refusals)) {
-                    throw LaunchError(Code::kInvalidArgument,
-                                      refusals.empty() ? std::string("cannot join the group")
-                                                       : refusals.front());
-                }
-            } catch (const LaunchError&) {
-                throw;
-            } catch (const std::exception& e) {
-                throw LaunchError(Code::kInternal, e.what());
-            }
-        }
+        // Joined only once the resume has succeeded: a refusal below (a bad
+        // model, the session already open) must leave the row as it was.
+        join_group = !stored->group_id.has_value();
         group_id = group->group_id;
     }
 
@@ -519,15 +520,35 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     } catch (const SessionAlreadyOpen& e) {
         // The loser of a race between two resumes: the same condition the
         // pre-check above reports, so the same status.
+        context.sessions.CancelResumeHandoff(stored->session_id);
         context.logger.warn("resume of session {} lost the open race", stored->session_id);
         throw LaunchError(Code::kAlreadyExists, e.what());
     } catch (const std::exception& e) {
+        context.sessions.CancelResumeHandoff(stored->session_id);
         // NO ROLLBACK: the row is the user's existing session. The failure
         // (the stored preset no longer resolves, its provider kind is gone) is
         // reported and the transcript survives; a resume naming another
         // preset (or model) is the way back in.
         context.logger.warn("resume of session {} failed: {}", stored->session_id, e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
+    }
+
+    if (join_group) {
+        std::vector<std::string> refusals;
+        std::string failure;
+        try {
+            if (!context.db.AddToGroup(group_id, {stored->session_id}, refusals)) {
+                failure = refusals.empty() ? std::string("cannot join the group") : refusals.front();
+            }
+        } catch (const std::exception& e) {
+            failure = e.what();
+        }
+        if (!failure.empty()) {
+            // The group went away (deleted) between the check and now: the
+            // session must not run as a member of nothing.
+            context.sessions.Terminate(stored->session_id);
+            throw LaunchError(Code::kFailedPrecondition, failure);
+        }
     }
 
     // The request's model and preset now govern; make the row say so, so the

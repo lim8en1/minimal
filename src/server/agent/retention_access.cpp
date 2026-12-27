@@ -41,9 +41,14 @@ bool RetentionAccess::Set(const std::string& session_id, const std::string& rete
         return false;
     }
     if (!db_.SetRetention(root->session_id, retention_class, "user")) {
-        if (error != nullptr) *error = "the session's row could not be updated";
+        if (error != nullptr) {
+            *error = root->pruned_at_unix_ms
+                         ? "the session is a run record already; its transcript is gone"
+                         : "the session's row could not be updated";
+        }
         return false;
     }
+    if (announce_) announce_(root->session_id);
     return true;
 }
 

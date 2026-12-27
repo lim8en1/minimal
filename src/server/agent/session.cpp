@@ -1221,15 +1221,17 @@ bool Session::SetRetention(const std::string& retention_class, std::string* erro
         return false;
     }
     try {
-        if (!params_.environment.retention->Set(params_.session_id, retention_class, error)) {
-            return false;
-        }
+        // Set() announces to the root and every live session under it.
+        return params_.environment.retention->Set(params_.session_id, retention_class, error);
     } catch (const std::exception& e) {
         logger_.warn("session {}: setting its retention failed: {}", params_.session_id, e.what());
         if (error != nullptr) *error = "the change could not be stored";
         return false;
     }
-    // Announced partial, like a rename: the status bar's {retention} reads it.
+}
+
+void Session::AnnounceRetention() {
+    // Partial, like a rename: the status bar's {retention} reads it.
     const auto info = Retention();
     SessionMetadataChanged metadata;
     {
@@ -1243,7 +1245,6 @@ bool Session::SetRetention(const std::string& retention_class, std::string* erro
                                                                info->seconds, info->unknown};
     }
     EmitOrWarn(SessionEvent{std::move(metadata)}, "retention metadata");
-    return true;
 }
 
 void Session::SetName(std::string name) {

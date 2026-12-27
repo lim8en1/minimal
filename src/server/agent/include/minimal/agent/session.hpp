@@ -581,6 +581,9 @@ public:
     bool RenameSession(const std::string& name) override;
     std::optional<RetentionInfo> Retention() const override;
     bool SetRetention(const std::string& retention_class, std::string* error) override;
+    // Emits the root's current class on this session's stream (a partial
+    // SessionMetadataEvent). Any thread.
+    void AnnounceRetention();
     // The cancel generation as of NOW, not the last popped turn's base: a
     // Cancel that ended an earlier turn must not read as cancelling this
     // command. `this` outlives the probe -- it is used only inside the

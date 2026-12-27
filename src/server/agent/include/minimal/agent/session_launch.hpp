@@ -79,7 +79,7 @@ struct LaunchRequest {
     // stream, like signals; validated against the round gates.
     std::map<std::string, std::string> plugin_options;
 
-    // --- creation only (a resume never changes them) ---
+    // --- creation only (a resume refuses the first two; see `group`) ---
     // How the client started it: "headless" for `minimal -p`, anything else
     // is interactive. Picks the retention default together with the link.
     std::string origin;
@@ -88,6 +88,8 @@ struct LaunchRequest {
     // An explicit retention class (--retention); must be defined.
     std::string retention_class;
     // A group reference (session_groups.hpp), `new:` included; "" = none.
+    // On a resume: the session's own group (a no-op), or one it joins when
+    // it is in none; `new:` and another group are refused.
     std::string group;
 };
 
