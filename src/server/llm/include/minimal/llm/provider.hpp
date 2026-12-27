@@ -23,8 +23,8 @@ struct ProviderConfig {
     // next request. Unconfigured for a keyless server.
     common::SecretHandle api_key;
     std::string model_name;
-    // Extra HTTP headers from providers.json ("headers": {"X-Thing": "value"},
-    // or the opencode-compat options.headers). The bundled chat providers
+    // Extra HTTP headers from providers.json ("headers": {"X-Thing": "value"}).
+    // The bundled chat providers
     // append these after their own required headers; a header duplicating one
     // the provider already sets (Content-Type, the auth header) is the
     // operator's to avoid.

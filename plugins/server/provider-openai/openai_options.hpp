@@ -45,10 +45,9 @@ void ValidateOpenAiEntry(const nlohmann::json& entry, const std::string& where,
                          const plugins::ServiceRegistry* services);
 
 // ValidateOpenAiEntry as a providers.json translator that rewrites nothing.
-// Translators run in plugin load order and each sees the one before's output;
-// opencode-compat's, which turns an opencode-shaped entry into core's shape,
-// loads first (bundled plugins load sorted by name). They run once every
-// plugin has loaded, so every dialect that will ever be there is.
+// Translators run in plugin load order and each sees the one before's
+// output. They run once every plugin has loaded, so every dialect that will
+// ever be there is.
 class OpenAiEntryValidator final : public config::ProviderEntryTranslator {
 public:
     explicit OpenAiEntryValidator(const plugins::ServiceRegistry* services) : services_(services) {}

@@ -80,7 +80,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     model_catalog_live_test.cpp
     permission_codec_test.cpp
     providers_config_test.cpp
-    opencode_compat_test.cpp
     secrets_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/skills/skill_registry.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/skills/skill_access.cpp"
@@ -97,7 +96,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context/project_context.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief/permissions_brief.cpp"
     skills_plugin_test.cpp
-    "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat/opencode_providers.cpp"
     mcps_config_test.cpp
     channels_config_test.cpp
     signals_message_test.cpp
@@ -584,7 +582,6 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/search-ateve"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-python"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor"
-    "${CMAKE_SOURCE_DIR}/plugins/server/opencode-compat"
     "${CMAKE_SOURCE_DIR}/plugins/server/skills"
     "${CMAKE_SOURCE_DIR}/plugins/server/compaction-structured"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context"

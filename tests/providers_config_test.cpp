@@ -1115,12 +1115,11 @@ TEST_CASE("a plugin secret source answers only its own namespace", "[providers][
     CHECK(unattributed.FindSecretSource("") == nullptr);
 }
 
-TEST_CASE("a model-level options is not core's: without opencode-compat it is an unknown field",
-          "[providers][compat]") {
+TEST_CASE("a model-level options is not core's: it is an unknown field", "[providers]") {
     // Core's "options" is the entry's, for its backend plugin. A model's
-    // "options" is opencode's spelling of request parameters, which only
-    // opencode-compat translates (opencode_compat_test.cpp); core alone names
-    // it, rather than dropping a setting the operator thought applied.
+    // request parameters are "parameters"; an "options" there is named,
+    // rather than dropping a setting the operator thought applied
+    // (--migrate-config moves opencode's spelling).
     testing::TempDir dir;
     std::ofstream(dir.path() / "providers.json") << R"json({
       "providers": {
