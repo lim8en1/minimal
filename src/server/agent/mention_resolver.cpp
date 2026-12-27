@@ -54,12 +54,14 @@ std::vector<std::string> PrefixMentionResolver::Suggest(std::string_view prefix,
     // directory_iterator order is unspecified -- collect, sort, then truncate,
     // so the result is deterministic and the limit cuts the head of a stable
     // ordering rather than a random one.
+    // Stepped with increment(ec): the range-for form calls the THROWING
+    // operator++, and a directory removed or unreadable mid-scan would throw
+    // out of a suggestion request.
     std::vector<std::string> names;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec) break;
-        const std::string name = entry.path().filename().string();
-        if (!name.starts_with(fragment)) continue;
-        names.push_back(name);
+    std::filesystem::directory_iterator it(dir, ec);
+    for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.starts_with(fragment)) names.push_back(name);
     }
     if (ec) return {};
 
