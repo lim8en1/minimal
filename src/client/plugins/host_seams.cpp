@@ -477,7 +477,12 @@ public:
         if (host_.state_dir_.empty() || !StateNameUsable()) return nullptr;
         std::string text;
         if (!TryReadConfigFile(StatePath(), &text)) return nullptr;
-        return nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        // A corrupt or empty file is "no state" (null, the documented
+        // answer), not the parser's `discarded` value: it compares unequal
+        // to null, and a consumer that only checks is_null() took it for
+        // state.
+        auto state = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
+        return state.is_discarded() ? nlohmann::json(nullptr) : state;
     }
     bool SaveState(const nlohmann::json& state) override {
         if (host_.state_dir_.empty()) return false;
