@@ -295,9 +295,11 @@ TEST_CASE("a wedged advisor does not outlive cancellation", "[permission_advisor
     // it before the checker returns" -- poll with a deadline instead of
     // asserting a race outcome.
     REQUIRE(minimal::testing::WaitForDeadline(10s, [&] { return saw_cancel->load(); }));
-    // The abstention fell through to the inner checker rather than losing the turn.
+    // The turn is cancelled: the call is denied, never handed to the human,
+    // whose prompt would outlive the turn it belongs to.
     CHECK(call.Ready());
-    CHECK(inner_ptr->seen.size() == 1);  // the advisor abstained; the fall-through answered
+    CHECK(inner_ptr->seen.empty());
+    CHECK(call.Get().decision == PermissionDecision::Deny);
 }
 
 TEST_CASE("a wedged advisor that ignores cancellation costs only its budget",
@@ -353,9 +355,25 @@ TEST_CASE("cancellation abandons the bounded wait before the budget is spent",
     std::this_thread::sleep_for(50ms);
     cancelled.store(true);
     // Promptly -- milliseconds, not the 10s budget -- because Terminate cannot
-    // afford to wait out an advisor that will never answer.
+    // afford to wait out an advisor that will never answer. And denied: the
+    // cancelled turn's call never reaches the human.
     CHECK(call.WaitFor(2s));
-    CHECK(inner_ptr->seen.size() == 1);
+    CHECK(inner_ptr->seen.empty());
+    CHECK(call.Get().decision == PermissionDecision::Deny);
+}
+
+TEST_CASE("an advisor abstaining because of a cancel does not prompt the human",
+          "[permission_advisor][cancel]") {
+    // Session::Cancel raises the flag before it retires the turn's pending
+    // requests: a prompt raised after the abstention would register past
+    // that and park the worker on a turn that is over.
+    auto advisor = std::make_shared<ScriptedAdvisor>();  // abstains
+    auto inner = std::make_unique<AlwaysAllowPermissionChecker>();
+    auto* inner_ptr = inner.get();
+    tools::AdvisedPermissionChecker checker(advisor, std::move(inner), [] { return true; },
+                                            std::chrono::milliseconds{0});
+    CHECK(checker.check(tools::PermissionRequest{}).decision == PermissionDecision::Deny);
+    CHECK(inner_ptr->seen.empty());
 }
 
 TEST_CASE("timeout 0 keeps Advise on the calling thread; a budget moves it off",
