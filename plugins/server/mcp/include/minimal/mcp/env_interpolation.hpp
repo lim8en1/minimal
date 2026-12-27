@@ -28,9 +28,10 @@ using BareVarWarning = std::function<void(std::string_view name)>;
 // bare `${}` or `${:-x}` is a typo, not an empty substitution), a `${` never
 // closes, or the variable is set-but-EMPTY -- common::LookupEnv treats
 // set-but-empty as unset, so `${VAR:-default}` is the way to spell "empty is
-// legitimate". When `failed_marker` is given it receives the offending
-// NAME, so a diagnostic can name the variable without ever printing a
-// resolved value. The caller treats failure as a connection error naming the
+// legitimate". When `failed_marker` is given it receives what is wrong, as
+// a predicate ("references an unset variable 'NAME'", or the malformed
+// marker's shape), so a diagnostic names the variable without ever printing
+// a resolved value or the config text inside a broken marker. The caller treats failure as a connection error naming the
 // entry -- silently sending an empty string (or the raw marker) to a server
 // would leak the mistake into a place the user cannot see it. Resolved
 // values are secrets in practice (API keys); the caller must never log them.

@@ -118,6 +118,27 @@ TEST_CASE("InterpolateEnv fails closed on unresolvable markers", "[mcp_naming]")
     CHECK(InterpolateEnv("Bearer ${TOKEN", lookup) == std::nullopt);
 }
 
+TEST_CASE("InterpolateEnv's failure names the variable, never config text", "[mcp_naming]") {
+    // The failure lands in a connect error, logged and shown. A malformed
+    // marker's text is the user's own config -- an inline secret, for
+    // `${:-sk-live}` or an unclosed `${sk-live` -- so it is described, never
+    // echoed.
+    const std::map<std::string, std::string> none;
+    const auto lookup = MapLookup(none);
+    const auto failure = [&](std::string_view raw) {
+        std::string what;
+        CHECK(InterpolateEnv(raw, lookup, &what) == std::nullopt);
+        return what;
+    };
+    CHECK(failure("Bearer ${MISSING}") == "references an unset variable 'MISSING'");
+    const std::string unclosed = failure("Bearer ${sk-live-123");
+    CHECK(unclosed.find("sk-live") == std::string::npos);
+    CHECK(unclosed.find("never closes") != std::string::npos);
+    const std::string unnamed = failure("${:-sk-live-123}");
+    CHECK(unnamed.find("sk-live") == std::string::npos);
+    CHECK(unnamed.find("no variable name") != std::string::npos);
+}
+
 TEST_CASE("InterpolateEnv supports ${NAME:-default}", "[mcp_naming]") {
     const std::map<std::string, std::string> vars = {{"SET", "value"}};
     const auto lookup = MapLookup(vars);
