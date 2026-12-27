@@ -168,8 +168,8 @@ private:
 // attribute; values are otherwise verbatim. `from` passes: it is provenance
 // the internal path supplies itself, so a caller wrapping an UNTRUSTED map
 // strips it first (the router does so for external meta). The body is escaped too
-// ('<' -> "&lt;"), so content cannot close the tag early and forge a nested
-// <signal> frame. Exposed for the router's tests and the service facade.
+// ('&' -> "&amp;", '<' -> "&lt;"), so content cannot close the tag early and
+// forge a nested <signal> frame, nor pass for an escaped one. Exposed for the router's tests and the service facade.
 std::string WrapSignal(const std::string& source, const std::string& signal,
                        const std::map<std::string, std::string>& attributes,
                        const std::string& content);

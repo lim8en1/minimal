@@ -87,8 +87,13 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         }
         if (!selection.Allows(entry.plugin)) continue;
         std::optional<ContextSection> section;
+        std::optional<std::int64_t> own_cap;
+        int priority = kDefaultContextPriority;
+        // Every call into the contributor is plugin code, the getters too.
         try {
             section = entry.contributor->Contribute(request);
+            own_cap = entry.contributor->max_bytes();
+            priority = entry.contributor->priority();
         } catch (const std::exception& error) {
             logger_.warn("session {}: context contributor from '{}' threw; skipped: {}",
                          request.session_id, entry.plugin, error.what());
@@ -100,10 +105,9 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         }
         if (!section || section->body.empty()) continue;
 
-        const std::int64_t cap =
-            entry.contributor->max_bytes().value_or(settings.max_bytes_per_section);
+        const std::int64_t cap = own_cap.value_or(settings.max_bytes_per_section);
         CapBody(*section, cap, request.session_id, entry.plugin);
-        out.push_back({entry.contributor->priority(), RenderContextSection(*section)});
+        out.push_back({priority, RenderContextSection(*section)});
     }
     return out;
 }

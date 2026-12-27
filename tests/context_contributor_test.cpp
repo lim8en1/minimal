@@ -37,6 +37,26 @@ public:
     }
 };
 
+// Contributes, but a getter throws: plugin code all the same.
+class ThrowingGetterContributor final : public agent::ContextContributor {
+public:
+    explicit ThrowingGetterContributor(bool cap_throws) : cap_throws_(cap_throws) {}
+    std::optional<agent::ContextSection> Contribute(const agent::ContextRequest&) override {
+        return agent::ContextSection{"Getter", "body", ""};
+    }
+    int priority() const override {
+        if (!cap_throws_) throw std::runtime_error("priority boom");
+        return 0;
+    }
+    std::optional<std::int64_t> max_bytes() const override {
+        if (cap_throws_) throw std::runtime_error("cap boom");
+        return std::nullopt;
+    }
+
+private:
+    bool cap_throws_;
+};
+
 class SilentContributor final : public agent::ContextContributor {
 public:
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest&) override {
@@ -91,6 +111,15 @@ TEST_CASE("context contributors: a throwing or silent contributor is skipped", "
     agent::ContextContributorRegistry registry(common::DefaultLogger());
     registry.Register(std::make_shared<ThrowingContributor>());
     registry.Register(std::make_shared<SilentContributor>());
+    registry.Register(std::make_shared<FixedContributor>("Kept", "body"));
+    CHECK(registry.Render(Request()) == Framed("Kept", "body"));
+}
+
+TEST_CASE("context contributors: a throwing priority or max_bytes is contained too",
+          "[context]") {
+    agent::ContextContributorRegistry registry(common::DefaultLogger());
+    registry.Register(std::make_shared<ThrowingGetterContributor>(/*cap_throws=*/true));
+    registry.Register(std::make_shared<ThrowingGetterContributor>(/*cap_throws=*/false));
     registry.Register(std::make_shared<FixedContributor>("Kept", "body"));
     CHECK(registry.Render(Request()) == Framed("Kept", "body"));
 }

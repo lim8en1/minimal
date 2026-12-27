@@ -19,11 +19,14 @@
 //   - Contribute() runs SYNCHRONOUSLY on the session-creation path (a gRPC
 //     handler or a subagent spawn). Keep it cheap: read local state, no
 //     network, no provider calls. It blocks the session from starting.
-//   - Throwing is contained: the registry logs and skips that contributor.
+//   - Throwing (from Contribute, priority or max_bytes) is contained: the
+//     registry logs and skips that contributor.
 //   - nullopt, or an empty body, contributes nothing (the normal state).
 //   - The body is capped by settings.json context_contributors
-//     .max_bytes_per_section; an over-budget body is cut at a UTF-8 boundary
-//     with a visible marker. Budget your own content; the cap is a backstop.
+//     .max_bytes_per_section, unless max_bytes() names the section's own cap
+//     (which replaces it; 0 = uncapped); an over-budget body is cut at a
+//     UTF-8 boundary with a visible marker. Budget your own content; the cap
+//     is a backstop.
 
 #include <cstddef>
 #include <cstdint>
