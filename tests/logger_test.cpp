@@ -129,6 +129,35 @@ TEST_CASE("console_stderr keeps log lines off stdout", "[logging]") {
     REQUIRE(minimal::common::ConfigureLogging({}).empty());   // back to the default
 }
 
+TEST_CASE("without stderr_fallback an unopenable log writes nowhere, and says so",
+          "[logging][regression]") {
+    // The TUI's alternate screen is the terminal: a fallback stderr sink
+    // painted log lines into it. The problem is returned for the caller to
+    // say before it takes the screen.
+    const RestoreDefaultLogger restore;
+    // A log path under a regular file: no directory can be made there.
+    const fs::path blocker = fs::temp_directory_path() /
+                             ("minimal-logger-blocker-" + std::to_string(::getpid()));
+    { std::ofstream(blocker) << "x"; }
+    std::string problem;
+    std::string out;
+    const std::string err = CaptureFd(STDERR_FILENO, [&] {
+        out = CaptureFd(STDOUT_FILENO, [&] {
+            problem = minimal::common::ConfigureLogging(
+                {.path = (blocker / "client.log").string(),
+                 .console = false,
+                 .stderr_fallback = false});
+            minimal::common::DefaultLogger().warn("tui-fallback-probe");
+            spdlog::default_logger()->flush();
+        });
+    });
+    CHECK(problem.find("cannot open logging.path") != std::string::npos);
+    CHECK(out.find("tui-fallback-probe") == std::string::npos);
+    CHECK(err.find("tui-fallback-probe") == std::string::npos);
+    std::error_code ec;
+    fs::remove(blocker, ec);
+}
+
 TEST_CASE("a huge max_size_mb is clamped, not wrapped to zero", "[logging][regression]") {
     // 2^44 MiB is 2^64 bytes: the multiply wrapped to 0 and spdlog refused
     // the sink, reported as "cannot open logging.path".

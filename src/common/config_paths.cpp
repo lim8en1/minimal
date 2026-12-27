@@ -1,8 +1,10 @@
 #include "minimal/common/config_paths.hpp"
 
 #include "minimal/common/env.hpp"
-#include "minimal/common/logger.hpp"
 
+#include <cstdio>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -26,8 +28,21 @@ std::optional<std::filesystem::path> AbsoluteOrWarn(const char* env_name, const 
     if (!value) return std::nullopt;
     std::filesystem::path dir(*value);
     if (dir.is_absolute()) return dir;
-    common::DefaultLogger().warn("{}='{}' is relative; {} -- ignored, using the default location",
-                                 env_name, *value, reason);
+    // Once per variable, straight to stderr -- not DefaultLogger: the first
+    // resolution runs before ConfigureLogging in both mains (the log path is
+    // under DataDir()), when spdlog's default logger writes to STDOUT, which
+    // carries `minimal -p --output-format jsonl` and `minimal status-bar`'s
+    // output. Once, so a later resolution -- under the TUI's alternate screen
+    // -- never writes to the terminal.
+    static std::mutex warned_mutex;
+    static std::set<std::string> warned;
+    const std::lock_guard<std::mutex> lock(warned_mutex);
+    if (warned.insert(env_name).second) {
+        std::fprintf(stderr,
+                     "minimal: warning: %s='%s' is relative; %s -- ignored, using the default "
+                     "location\n",
+                     env_name, value->c_str(), reason);
+    }
     return std::nullopt;
 }
 

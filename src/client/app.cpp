@@ -45,8 +45,14 @@ int main(int argc, char** argv) {
     if (plugin_command || status_bar_command) {
         try {
             minimal::common::LoggingOptions logging;
-            logging.path = (minimal::common::DataDir() / "log" / "client.log").string();
             logging.console_stderr = true;
+            // No data dir (no $HOME, a relative override) only costs the log
+            // file: the subcommand itself says what it needs, and its --help
+            // needs nothing -- failing here made help exit 70.
+            try {
+                logging.path = (minimal::common::DataDir() / "log" / "client.log").string();
+            } catch (const std::exception&) {   // stderr only, then
+            }
             const auto logging_error = minimal::common::ConfigureLogging(logging);
             if (!logging_error.empty()) {
                 minimal::common::DefaultLogger().warn("logging: {}", logging_error);
@@ -57,6 +63,9 @@ int main(int argc, char** argv) {
                                             : minimal::client::RunPluginCommand(args);
         } catch (const std::exception& error) {
             std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
+            return kInternalError;
+        } catch (...) {
+            std::fprintf(stderr, "minimal: internal error (non-standard exception)\n");
             return kInternalError;
         }
     }
@@ -111,11 +120,18 @@ int main(int argc, char** argv) {
         minimal::common::LoggingOptions logging;
         logging.path = (minimal::common::DataDir() / "log" / "client.log").string();
         // File-only: the client owns the terminal, and headless stdout carries
-        // JSONL. If the file cannot be opened, ConfigureLogging degrades back to
-        // the console sink rather than dropping every message.
+        // JSONL. If the file cannot be opened, ConfigureLogging degrades to
+        // stderr rather than dropping every message...
         logging.console = false;
+        // ...except under the TUI, whose alternate screen a stderr line would
+        // desync: there an unopenable log is said once, now, before the
+        // screen is taken, and the run logs nothing.
+        const bool tui = parsed.action == minimal::client::ParsedArgs::Action::Tui;
+        logging.stderr_fallback = !tui;
         const auto logging_error = minimal::common::ConfigureLogging(logging);
-        if (!logging_error.empty()) {
+        if (!logging_error.empty() && tui) {
+            std::fprintf(stderr, "minimal: logging: %s\n", logging_error.c_str());
+        } else if (!logging_error.empty()) {
             minimal::common::DefaultLogger().warn("logging: {}", logging_error);
         }
 
