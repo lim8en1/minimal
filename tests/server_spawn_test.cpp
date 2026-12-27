@@ -229,11 +229,16 @@ TEST_CASE("the socket and the directory made for it are owner-only from the bind
         db, agent::LoopConfig{}, common::DefaultLogger()};
     rpc::SessionServiceImpl service{registry, db, settings, common::DefaultLogger()};
 
-    const mode_t previous = ::umask(0);
+    // Restored however the test ends: a failed REQUIRE must not leave the
+    // process umask at 0 for whatever runs next.
+    struct ScopedUmask {
+        mode_t previous = ::umask(0);
+        ~ScopedUmask() { ::umask(previous); }
+    } permissive;
     {
         rpc::Server server{service, socket};
         REQUIRE(server.listening());
-        CHECK(::umask(0) == 0);  // the guard put the caller's umask back
+        CHECK(::umask(0) == 0);  // the server's guard put the caller's umask back
         namespace fs = std::filesystem;
         const auto group_other = fs::perms::group_all | fs::perms::others_all;
         CHECK((fs::status(socket.parent_path()).permissions() & group_other) ==
@@ -242,7 +247,6 @@ TEST_CASE("the socket and the directory made for it are owner-only from the bind
               fs::perms::none);
         CHECK((fs::symlink_status(socket).permissions() & group_other) == fs::perms::none);
     }
-    ::umask(previous);
 }
 
 TEST_CASE("a server of another build is refused, naming both and the pid to stop",

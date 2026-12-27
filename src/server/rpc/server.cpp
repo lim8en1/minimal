@@ -197,9 +197,11 @@ void Server::Wait() {
         lock.unlock();
         // Returns once every RPC has finished: early when they all drained,
         // at the deadline when grpc had to cancel the rest. That is the only
-        // signal -- Wait() below returns right after this, either way.
+        // signal -- Wait() below returns right after this, either way. Timed
+        // on the steady clock: a wall-clock step must not fake or hide it.
+        const auto started = std::chrono::steady_clock::now();
         server_->Shutdown(deadline);
-        if (std::chrono::system_clock::now() >= deadline) {
+        if (std::chrono::steady_clock::now() - started >= grace) {
             common::DefaultLogger().warn(
                 "shutdown grace ({} ms) expired with RPCs still in flight; they were cancelled",
                 grace.count());
