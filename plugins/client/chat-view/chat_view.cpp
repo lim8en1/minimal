@@ -158,7 +158,19 @@ bool ChatView::IsCollapsed(const RowKey& key, const ChatRow& row) const {
         const auto kind = row.tool_display.find("kind");
         if (kind != row.tool_display.end() && kind->is_string()) {
             if (const auto* renderer = display_renderers_.Find(kind->get<std::string>())) {
-                if (const auto opinion = renderer->collapsed_by_default()) return *opinion;
+                // Plugin code, like the row render it decides for: a throw
+                // falls through to core's default for this row, instead of
+                // taking down the whole pane's rebuild.
+                try {
+                    if (const auto opinion = renderer->collapsed_by_default()) return *opinion;
+                } catch (const std::exception& error) {
+                    common::DefaultLogger().warn("display renderer '{}' collapsed_by_default threw: {}",
+                                                 kind->get<std::string>(), error.what());
+                } catch (...) {
+                    common::DefaultLogger().warn(
+                        "display renderer '{}' collapsed_by_default threw a non-standard exception",
+                        kind->get<std::string>());
+                }
             }
         }
     }

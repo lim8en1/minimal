@@ -409,13 +409,11 @@ public:
             // renders its URL as the text already, and models emit bare URLs
             // constantly.
             if (block.link_text != block.link_href) {
-                PushStyledText(block, " <" + block.link_href + ">", InlineStyle{}, /*glue=*/false);
-                MuteLast(block);
+                PushMuted(block, " <" + block.link_href + ">");
             }
             block.link_href.clear();
         } else if (type == MD_SPAN_IMG && !block.img_src.empty()) {
-            PushStyledText(block, "[image: " + block.img_src + "]", InlineStyle{}, /*glue=*/false);
-            MuteLast(block);
+            PushMuted(block, "[image: " + block.img_src + "]");
             block.img_src.clear();
         }
         return 0;
@@ -458,8 +456,7 @@ public:
                 }
                 break;
             case MD_TEXT_HTML:
-                PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
-                MuteLast(top);
+                PushMuted(top, std::string(value));
                 break;
             case MD_TEXT_ENTITY:
                 // md4c hands the entity's SOURCE text through and expects the
@@ -469,8 +466,7 @@ public:
                 if (top.type == MD_BLOCK_CODE) {
                     top.code_text.append(value);
                 } else if (top.type == MD_BLOCK_HTML) {
-                    PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
-                    MuteLast(top);
+                    PushMuted(top, std::string(value));
                 } else {
                     PushStyledText(top, DecodeEntity(value), CurrentStyle());
                 }
@@ -498,8 +494,7 @@ public:
                     // Raw HTML renders dimmed (see MD_BLOCK_HTML) -- accumulating
                     // into code_text here was a dead write: HTML blocks render
                     // via RenderInlineBlock, which never reads code_text.
-                    PushStyledText(top, std::string(value), InlineStyle{}, /*glue=*/false);
-                    MuteLast(top);
+                    PushMuted(top, std::string(value));
                 } else {
                     PushStyledText(top, std::string(value), CurrentStyle());
                 }
@@ -514,8 +509,8 @@ private:
         return block.style_stack.empty() ? InlineStyle{} : block.style_stack.back();
     }
 
-    // `glue` false: the text is an annotation the caller mutes as ONE run
-    // (MuteLast) -- an HTML tag, a link target -- never part of a word.
+    // `glue` false: the text is an annotation the caller mutes (PushMuted)
+    // -- an HTML tag, a link target -- never part of a word.
     void PushStyledText(Block& block, std::string text, InlineStyle style, bool glue = true) {
         if (!block.link_href.empty()) block.link_text += text;
         if (block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD) block.cell_text += text;
@@ -549,7 +544,7 @@ private:
             start = end;
         }
         // Even an annotation can be followed by its sentence's "." -- which
-        // then glues onto it (after MuteLast styled it; the "." stays plain).
+        // then glues onto it (after PushMuted styled it; the "." stays plain).
         block.last_run_open = text.back() != ' ';
     }
 
@@ -596,9 +591,14 @@ private:
         return [](Element e) { return e; };
     }
 
-    void MuteLast(Block& block) {
-        if (!block.current_runs.empty()) {
-            block.current_runs.back() = block.current_runs.back() | Mute();
+    // Unstyled text in the muted role -- EVERY run of it: PushStyledText
+    // splits text into one run per word, and muting only the last left
+    // "[image: " and all but the last word of raw HTML in body colour.
+    void PushMuted(Block& block, std::string text) {
+        const std::size_t first = block.current_runs.size();
+        PushStyledText(block, std::move(text), InlineStyle{}, /*glue=*/false);
+        for (std::size_t i = first; i < block.current_runs.size(); ++i) {
+            block.current_runs[i] = block.current_runs[i] | Mute();
         }
     }
 

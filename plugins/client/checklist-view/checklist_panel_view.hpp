@@ -26,7 +26,10 @@ class ChecklistPanelView final : public plugins::View {
 public:
     // `unavailable_after`: how long a session may stay unfetched before the
     // panel says the server is not answering (kUnavailableAfter).
+    // `ui` may be null: "fetching…" then turns into "not answering" only on
+    // a frame something else causes.
     ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed, plugins::FocusProvider* focus,
+                       plugins::HostUi* ui,
                        std::chrono::milliseconds unavailable_after = kUnavailableAfter);
 
     const plugins::ViewSpec& spec() const override;
@@ -46,6 +49,7 @@ private:
 
     std::shared_ptr<ChecklistFeed> feed_;
     plugins::FocusProvider* focus_;
+    plugins::HostUi* ui_;
     plugins::ViewSpec spec_;
     ftxui::Component component_;
     Mode mode_ = Mode::Focused;

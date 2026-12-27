@@ -9,9 +9,9 @@ namespace minimal::checklist_view {
 using minimal::client::Theme;
 
 ChecklistPanelView::ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed,
-                                       plugins::FocusProvider* focus,
+                                       plugins::FocusProvider* focus, plugins::HostUi* ui,
                                        std::chrono::milliseconds unavailable_after)
-    : feed_(std::move(feed)), focus_(focus),
+    : feed_(std::move(feed)), focus_(focus), ui_(ui),
       spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Panel, "alt+l"},
       unavailable_after_(unavailable_after) {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
@@ -65,6 +65,13 @@ ftxui::Element ChecklistPanelView::Unfetched(const std::string& session_id) cons
         unfetched_since_ = now;
     }
     if (now - unfetched_since_ < unavailable_after_) {
+        // The switch to "not answering" is a change with no event behind
+        // it: ask for the frame that shows it, or an idle screen read
+        // "fetching…" until something else redrew.
+        if (ui_ != nullptr) {
+            ui_->RequestRedrawAfter(std::chrono::duration_cast<std::chrono::milliseconds>(
+                unavailable_after_ - (now - unfetched_since_)));
+        }
         return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
     }
     return ftxui::paragraph(" no answer from the server's checklist plugin (is it enabled?)") |

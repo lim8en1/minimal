@@ -61,6 +61,12 @@ ftxui::Element TasksPanelView::Unfetched(const std::string& session_id) const {
         unfetched_since_ = now;
     }
     if (now - unfetched_since_ < unavailable_after_) {
+        // The switch to "not answering" is a change with no event behind
+        // it: ask for the frame that shows it (checklist-view's rule).
+        if (ui_ != nullptr) {
+            ui_->RequestRedrawAfter(std::chrono::duration_cast<std::chrono::milliseconds>(
+                unavailable_after_ - (now - unfetched_since_)));
+        }
         return ftxui::text(" fetching…") | ftxui::color(ColorFor("system_message"));
     }
     return ftxui::paragraph(" no answer from the server's tasks plugin (is it enabled?)") |
