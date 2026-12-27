@@ -60,6 +60,11 @@ struct ModelVariant {
     nlohmann::json parameters = nlohmann::json::object();  // overlaid ONTO the base's
     std::optional<int> max_tokens;
     std::optional<std::int64_t> context_window_tokens;
+    // The list form (or an autodetected ladder rung): `name` is an effort and
+    // the wire parameters are derived from it. Recorded rather than inferred
+    // from an empty `parameters`: a map-form body named after an effort
+    // ("high": {"max_tokens": 16384}) is a full body and gets nothing injected.
+    bool derive_from_effort = false;
 };
 
 // Kind-keyed provider-metadata lookup (ARCHITECTURE.md, "Core vs. plugin

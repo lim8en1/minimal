@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -63,7 +65,7 @@ std::optional<std::vector<ModelVariant>> MaybeVariants(Reader& owner) {
             // the name at sibling-build time, where the base model's resolved
             // max_tokens is available for the anthropic budget clamp.
             out.push_back(ModelVariant{name, nlohmann::json::object(), std::nullopt,
-                                       std::nullopt});
+                                       std::nullopt, /*derive_from_effort=*/true});
         }
         return out;
     }
@@ -235,8 +237,8 @@ std::pair<std::string, std::string> SplitVariantSuffix(const std::string& model_
 // wins per key, the same rule preset-extras apply over model parameters),
 // variant-scoped cap/window when the variant carries them.
 //
-// A list-form variant (parameters empty, name a known effort) has its wire
-// parameters derived HERE, against the base's resolved output cap -- the one
+// A list-form variant (derive_from_effort, name a known effort) has its wire
+// parameters derived HERE, against the sibling's own output cap -- the one
 // place both the backend kind and the inherited max_tokens are known, whether
 // the base came from the static parse or discovery. MaybeVariants only
 // validates the name; this owns the derivation, so the clamp rule cannot drift
@@ -262,9 +264,12 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
     // verbatim; the @suffix is addressing only and must never reach the wire.
     sibling.provider.model_name = base.provider.model_name;
     nlohmann::json parameters = variant.parameters;
-    if (parameters.empty() && IsKnownEffortName(variant.name)) {
-        const auto [derived, clamped] = VariantParametersFor(
-            base.backend, variant.name, base.max_tokens, variant_params_hook, metadata);
+    // The cap the sibling is sent with: a variant's own wins over the base's,
+    // so a derived budget is clamped against the number the request carries.
+    const std::optional<int> cap = variant.max_tokens ? variant.max_tokens : base.max_tokens;
+    if (variant.derive_from_effort && IsKnownEffortName(variant.name)) {
+        const auto [derived, clamped] =
+            VariantParametersFor(base.backend, variant.name, cap, variant_params_hook, metadata);
         parameters = derived;
         // The cap is printed only when there is one: the hook contract lets
         // a backend report a clamp against an unknown (nullopt) cap.
@@ -272,8 +277,7 @@ ResolvedModel MakeVariantResolved(const ResolvedModel& base, const ModelVariant&
             common::DefaultLogger().warn(
                 "providers.json: variant '@{}' of model '{}' had a wire parameter clamped to fit "
                 "max_tokens {}",
-                variant.name, base.ref.model,
-                base.max_tokens ? std::to_string(*base.max_tokens) : std::string("(unknown)"));
+                variant.name, base.ref.model, cap ? std::to_string(*cap) : std::string("(unknown)"));
         }
     }
     for (const auto& [key, value] : parameters.items()) {
@@ -365,7 +369,14 @@ std::vector<DiscoveryRefreshOutcome> ProvidersConfig::RefreshDiscovery() const {
 
 std::string DescribeModels(const ProvidersConfig& providers) {
     const auto refs = providers.ModelRefs();
-    if (refs.empty()) return "no models at all (providers.json is empty)";
+    if (refs.empty()) {
+        // Discover-only entries list nothing until their catalog answers:
+        // "empty" would send the operator to a file that is not.
+        return providers.provider_entries().empty()
+                   ? "no models at all (providers.json is empty)"
+                   : "no models yet (its providers only discover theirs, and no catalog has "
+                     "listed any)";
+    }
     std::string out;
     for (const auto& ref : refs) {
         if (!out.empty()) out += ", ";
@@ -388,7 +399,9 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
     const auto provider_entries = root.Entries("providers");
     root.Finish();
     if (provider_entries.empty()) return config;  // {} is a valid empty config
-    const SecretResolver secrets(SecretStorePath());
+    // Default-constructed: the store's path (the data dir) is resolved only
+    // when a secret: reference is bound, so a keyless config never needs one.
+    const SecretResolver secrets;
 
     for (const auto& [provider_name, provider_node] : provider_entries) {
         const std::string segment = "providers." + provider_name;
@@ -492,6 +505,19 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         provider.Finish();
         config.AddProvider(entry);
 
+        // Every key this entry registers, with what claimed it: a literal
+        // model id may contain '@' ("we@ird"), so "m@high" and model m's
+        // @high variant would otherwise land on one key and one would vanish.
+        std::map<std::string, std::string> claimed;
+        const auto claim = [&](const std::string& model_segment, const std::string& key,
+                               const std::string& what) {
+            const auto [it, inserted] = claimed.try_emplace(key, what);
+            if (!inserted) {
+                provider.Fail(model_segment, "'" + key + "' is both " + it->second + " and " +
+                                                 what + "; rename one of them");
+            }
+        };
+
         for (const auto& [model_name, model_node] : models) {
             const std::string model_segment = "models." + model_name;
             // A model KEY may contain '/', split at the FIRST one: it is sent on
@@ -532,11 +558,24 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             const auto& variants = model_variants ? *model_variants
                                                   : provider_variants.value_or(
                                                         std::vector<ModelVariant>{});
+            claim(model_segment, model_name, "a model key");
             for (const auto& variant : variants) {
-                ResolvedModel sibling = MakeVariantResolved(resolved, variant, variant_params_hook,
-                                                            resolved.declared_metadata);
-                const ModelRef sibling_key = sibling.ref;
-                config.Add(sibling_key, std::move(sibling));
+                // A backend's parameter hook may refuse an effort (anthropic
+                // has no 'minimal'): its text is the reason only, so it is
+                // labeled here, where the file, model and variant are known.
+                std::optional<ResolvedModel> sibling;
+                try {
+                    sibling = MakeVariantResolved(resolved, variant, variant_params_hook,
+                                                  resolved.declared_metadata);
+                } catch (const ConfigError&) {
+                    throw;
+                } catch (const std::exception& error) {
+                    model.Fail("variants", "variant '@" + variant.name + "': " + error.what());
+                }
+                claim(model_segment, sibling->ref.model,
+                      "the '@" + variant.name + "' variant of model '" + model_name + "'");
+                const ModelRef sibling_key = sibling->ref;
+                config.Add(sibling_key, std::move(*sibling));
             }
             const ModelRef key = resolved.ref;
             config.Add(key, std::move(resolved));

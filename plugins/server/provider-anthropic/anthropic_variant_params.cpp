@@ -102,7 +102,7 @@ std::optional<std::pair<json, bool>> AnthropicVariantParams::DeriveParameters(
         // "minimal" has no Anthropic reading; refuse here rather than send a
         // thinking map the API must 400.
         throw std::runtime_error(
-            "providers.json: effort '" + effort_word +
+            "effort '" + effort_word +
             "' has no anthropic mapping (known: low, medium, high, xhigh, max, none)");
     }
 

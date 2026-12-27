@@ -15,7 +15,9 @@
 #include <thread>
 #include <vector>
 
+#include "minimal/common/config_reader.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/config/providers_internal.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "anthropic_variant_params.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
@@ -97,7 +99,7 @@ VariantParamsHook AnthropicVariantParamsHookFixture() {
         else if (effort_word == "max") budget = 65536;
         if (!budget) {
             throw std::runtime_error(
-                "providers.json: effort '" + effort_word +
+                "effort '" + effort_word +
                 "' has no anthropic mapping (known: low, medium, high, xhigh, max, none)");
         }
         bool clamped = false;
@@ -2495,4 +2497,103 @@ TEST_CASE("a throwing discovery hook leaves the catalog usable", "[providers][di
     CHECK_NOTHROW(config.ModelRefs());
     CHECK_NOTHROW(config.discovery_status("local"));
     CHECK_THROWS_AS(config.Resolve(ModelRef{"local", "anything"}), std::runtime_error);
+}
+
+TEST_CASE("a map-form body named after an effort is a full body: nothing is derived into it",
+          "[providers][variants]") {
+    // Regression: an empty `parameters` plus a known effort name read as the
+    // list form, so "high": {"max_tokens": ...} got a thinking map injected.
+    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                          "max_tokens": 32000,
+                          "models": {"m": {"variants": {"high": {"max_tokens": 16384},
+                                                        "low": {}}}}}}
+    })"), AnthropicVariantParamsHookFixture());
+    const auto& high = Require(config, "p/m@high");
+    CHECK_FALSE(high.parameters.contains("thinking"));
+    REQUIRE(high.max_tokens.has_value());
+    CHECK(*high.max_tokens == 16384);
+    CHECK_FALSE(Require(config, "p/m@low").parameters.contains("thinking"));
+}
+
+TEST_CASE("a derived budget is clamped against the variant's own cap, the one it is sent with",
+          "[providers][variants][invariant]") {
+    ResolvedModel base;
+    base.ref = ModelRef{"p", "m"};
+    base.backend = "anthropic";
+    base.max_tokens = 32000;
+    const ModelVariant variant{"xhigh", nlohmann::json::object(), 4096, std::nullopt,
+                               /*derive_from_effort=*/true};
+    const auto sibling = MakeVariantResolved(base, variant, AnthropicVariantParamsHookFixture());
+    REQUIRE(sibling.max_tokens.has_value());
+    CHECK(*sibling.max_tokens == 4096);
+    // 32768 wanted; 4096 - 1024 fits the request, 32000 - 1024 would 400.
+    CHECK(sibling.parameters.at("thinking").at("budget_tokens") == 3072);
+}
+
+TEST_CASE("a literal model key colliding with a variant sibling is refused, naming both",
+          "[providers][variants]") {
+    try {
+        (void)ParseProvidersConfig(nlohmann::json::parse(R"({
+          "providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                              "models": {"m": {"variants": ["high"]}, "m@high": {}}}}
+        })"));
+        FAIL("expected the collision to be refused");
+    } catch (const std::runtime_error& error) {
+        const std::string message = error.what();
+        CHECK(message.find("'m@high'") != std::string::npos);
+        CHECK(message.find("a model key") != std::string::npos);
+        CHECK(message.find("'@high' variant of model 'm'") != std::string::npos);
+    }
+}
+
+TEST_CASE("an effort a backend refuses names the model and variant, labeled once",
+          "[providers][variants]") {
+    testing::TempDir temp;
+    std::ofstream(temp.path() / "providers.json") << R"({
+      "providers": {"p": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                          "models": {"m": {"variants": ["minimal"]}}}}
+    })";
+    try {
+        (void)LoadProvidersConfig(temp.path() / "providers.json",
+                                  AnthropicVariantParamsHookFixture());
+        FAIL("expected the refused effort to fail the load");
+    } catch (const ConfigError& error) {
+        const std::string message = error.what();
+        CHECK(message.find("models.m") != std::string::npos);
+        CHECK(message.find("'@minimal'") != std::string::npos);
+        CHECK(message.find("no anthropic mapping") != std::string::npos);
+        // One file label, not "providers.json: providers.json: ...".
+        CHECK(message.find("providers.json") == message.rfind("providers.json"));
+    }
+}
+
+TEST_CASE("DescribeModels does not call a discover-only providers.json empty",
+          "[providers][discover]") {
+    const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"d": {"backend": "openai", "url": "http://x/v1", "discover": true}}
+    })"));
+    const auto described = DescribeModels(config);
+    CHECK(described.find("is empty") == std::string::npos);
+    CHECK(described.find("discover") != std::string::npos);
+    CHECK(DescribeModels(ParseProvidersConfig(nlohmann::json::parse("{}"))).find("is empty") !=
+          std::string::npos);
+}
+
+TEST_CASE("a config with no secret: reference parses without a data directory",
+          "[providers][secrets]") {
+    // The secret store's path is the data dir's; only a secret: key needs it.
+    ScopedEnv no_home("HOME", nullptr);
+    ScopedEnv no_data("MINIMAL_DATA_DIR", nullptr);
+    ScopedEnv no_xdg("XDG_DATA_HOME", nullptr);
+    CHECK_NOTHROW(ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1", "api_key": "env:NOPE_UNSET",
+                          "models": {"m": {}}},
+                    "q": {"backend": "openai", "url": "http://y/v1", "models": {"n": {}}}}
+    })")));
+    // A secret: reference still needs one, and says so where the key is.
+    CHECK_THROWS_WITH(ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1", "api_key": "secret:k",
+                          "models": {"m": {}}}}
+    })")), Catch::Matchers::ContainsSubstring("api_key"));
 }

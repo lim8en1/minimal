@@ -12,8 +12,9 @@ namespace minimal::config {
 ResolvedModel EnrichFromDiscovery(const ResolvedModel& static_model,
                                   const llm::DiscoveredModel& discovered);
 
-// The `<base>@<variant>` sibling of `base`, parameters derived against the
-// base's resolved output cap through the (optional) variant-params hook.
+// The `<base>@<variant>` sibling of `base`. A list-form variant's parameters
+// are derived through the (optional) variant-params hook against the cap the
+// sibling is sent with: the variant's own max_tokens, else the base's.
 // `metadata` is the base's discovery metadata when it has any -- passed here
 // rather than stored on ResolvedModel, so a 1000-model listing is not held
 // twice; only the bases a variant is actually built for read it.

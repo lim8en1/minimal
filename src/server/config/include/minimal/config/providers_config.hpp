@@ -190,10 +190,13 @@ std::string DescribeDiscovery(const ProvidersConfig& providers, const std::strin
 // top-level array (the pre-`models` schema -- refused by name rather than
 // silently misparsed), a provider missing `backend`/`url`, a provider with no
 // `models` UNLESS it sets "discover": true (a discover-entry is addressable
-// through its catalog), or an `api_key` reference that can never resolve
-// (malformed, an unset "env:" variable -- see secrets.hpp). No api_key is NOT
-// an error -- local servers routinely need none -- and neither is a
-// "secret:" reference not stored yet: it is read per request.
+// through its catalog), an `api_key` reference that can never resolve (a
+// malformed one -- see secrets.hpp), a key two models claim (a literal "m@high"
+// beside model m's @high variant), or an effort a backend's variant hook
+// refuses. No api_key is NOT an error -- local servers routinely need none --
+// and neither is an unset "env:" variable or a "secret:" reference not stored
+// yet: both load with a warning, and each request through them fails naming
+// the fix.
 //
 // `variant_params_hook` derives wire parameters for a static
 // `"variants": [<effort names>]` list-form entry -- see VariantParamsHook.
