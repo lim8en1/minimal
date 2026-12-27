@@ -1200,7 +1200,17 @@ void DeleteTranscriptsChunked(sqlite3* db, const std::vector<std::string>& ids) 
                         "failed to update session message_count for delete chunk: " + original);
                 }
             }
-            ExecChecked(db, "COMMIT;", "failed to commit delete chunk");
+            // A failed COMMIT leaves the transaction OPEN on the one shared
+            // connection: every later BEGIN IMMEDIATE -- every append of every
+            // session -- would then fail with "cannot start a transaction
+            // within a transaction" for the rest of the process. Roll back
+            // like the step failures above do.
+            try {
+                ExecChecked(db, "COMMIT;", "failed to commit delete chunk");
+            } catch (...) {
+                BestEffortRollback(db);
+                throw;
+            }
         } while (removed == static_cast<std::size_t>(kRowsPerLockedChunk));
     }
 }

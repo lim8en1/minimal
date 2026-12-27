@@ -498,3 +498,36 @@ TEST_CASE("groups: add joins root sessions after the fact, all or nothing",
         CHECK(joined->retention_source == "default");
     }
 }
+
+TEST_CASE("a failed COMMIT in a chunked delete or purge rolls back, leaving the store usable",
+          "[session][delete][purge][regression]") {
+    // A deferred foreign key that a trigger violates on every message delete:
+    // each chunk's statements succeed and its COMMIT fails. Before the fix
+    // the failed COMMIT left the transaction open on the shared connection,
+    // and every later BEGIN IMMEDIATE failed for the rest of the process.
+    TempDir dir;
+    const auto path = dir.path() / "s.db";
+    SessionDatabase db(path);
+    const auto doomed = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto bystander = db.CreateSession("", std::nullopt, "/p", "build");
+    db.AppendMessage(doomed.session_id, Text("one"));
+    RawExec(path,
+            "CREATE TABLE blocker (ref TEXT REFERENCES sessions(id)"
+            "  DEFERRABLE INITIALLY DEFERRED);"
+            "CREATE TRIGGER block_delete AFTER DELETE ON messages"
+            " BEGIN INSERT INTO blocker VALUES ('no-such-session'); END;");
+
+    SECTION("delete") {
+        CHECK_THROWS(db.DeleteSession(doomed.session_id));
+    }
+    SECTION("purge") {
+        db.MarkPruned({doomed.session_id});
+        CHECK_THROWS(db.PurgeTranscripts({doomed.session_id}));
+    }
+    // The raw connection can take the write lock only if the store released
+    // it; then the store's own transactions work again.
+    RawExec(path, "DROP TRIGGER block_delete; DROP TABLE blocker;");
+    CHECK_NOTHROW(db.AppendMessage(bystander.session_id, Text("still writable")));
+    CHECK(db.GetSession(doomed.session_id)->message_count == 1);
+    CHECK(db.DeleteSession(doomed.session_id));
+}
