@@ -72,7 +72,7 @@ void PromptHistory::Record(const std::string& submitted) {
 void PromptHistory::PersistTo(std::filesystem::path path) {
     persist_path_ = std::move(path);
     std::string text;
-    if (!TryReadConfigFile(persist_path_, &text)) return;
+    if (!TryReadConfigFile(persist_path_, &text, kMaxPromptHistoryReadBytes)) return;
     const auto doc = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (!doc.is_array()) return;
     std::vector<std::string> loaded;

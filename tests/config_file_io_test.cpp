@@ -61,6 +61,24 @@ TEST_CASE("TryReadConfigFile fails, not silently empties, on an unreadable file"
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("TryReadConfigFile fails on a directory and on a file over its cap") {
+    // A read that stops early must not come back as a short, "successful"
+    // read: callers rewrite the file from what they got.
+    const auto dir = TestDir("read-shapes");
+    std::string contents = "unchanged";
+    CHECK_FALSE(TryReadConfigFile(dir, &contents));
+    const auto path = dir / "big.json";
+    {
+        std::ofstream out(path);
+        out << std::string(64, 'x');
+    }
+    CHECK_FALSE(TryReadConfigFile(path, &contents, 16));
+    CHECK(contents == "unchanged");
+    CHECK(TryReadConfigFile(path, &contents, 64));
+    CHECK(contents.size() == 64);
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("WriteConfigFileAtomic creates a fresh file") {
     const auto dir = TestDir("write-fresh");
     const auto path = dir / "f.json";

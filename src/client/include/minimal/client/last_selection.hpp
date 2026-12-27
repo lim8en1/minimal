@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -42,6 +43,11 @@ public:
 
 private:
     std::filesystem::path file_;
+    // Record runs on the UI thread (a pick), Forget on the RPC worker (a
+    // refusal): each is a read-modify-write of the whole file, and unordered
+    // they dropped each other's change. In-process only -- two clients
+    // sharing a data dir still race, as with any of the client's own caches.
+    mutable std::mutex update_mutex_;
 };
 
 }  // namespace minimal::client

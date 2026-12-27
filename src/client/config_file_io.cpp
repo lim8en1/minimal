@@ -1,16 +1,19 @@
 #include "minimal/client/config_file_io.hpp"
 
-#include <fstream>
-#include <iterator>
+#include <utility>
 
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/read_file.hpp"
 
 namespace minimal::client {
 
-bool TryReadConfigFile(const std::filesystem::path& path, std::string* out) {
-    std::ifstream in(path);
-    if (!in) return false;
-    out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+bool TryReadConfigFile(const std::filesystem::path& path, std::string* out, std::size_t max_bytes) {
+    // Not an istreambuf_iterator read: a read error mid-file ends that read
+    // exactly like end of file, so a failed read came back "successful" and
+    // truncated -- the empty-file mistake this function exists to prevent.
+    auto read = common::ReadFile(path, max_bytes);
+    if (!read.ok()) return false;
+    *out = std::move(read.contents);
     return true;
 }
 

@@ -97,6 +97,7 @@ void LastSelectionStore::Record(const std::string& project_root,
                                 const std::optional<std::string>& agent,
                                 const std::optional<std::string>& model) const {
     if (!agent && !model) return;
+    const std::lock_guard<std::mutex> lock(update_mutex_);
     auto read = ReadDocForUpdate(file_);
     if (!read) return;
     auto& doc = *read;
@@ -113,6 +114,7 @@ void LastSelectionStore::Record(const std::string& project_root,
 
 void LastSelectionStore::Forget(const std::string& project_root, bool agent, bool model) const {
     if (!agent && !model) return;
+    const std::lock_guard<std::mutex> lock(update_mutex_);
     auto read = ReadDocForUpdate(file_);
     if (!read) return;
     auto& doc = *read;
