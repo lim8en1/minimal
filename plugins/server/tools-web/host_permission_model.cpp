@@ -1,5 +1,6 @@
 #include "host_permission_model.hpp"
 
+#include <cctype>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -59,6 +60,16 @@ void ParseSlice(const nlohmann::json& slice, const char* where, bool from_preset
             for (const auto& [glob, mode] : value.items()) {
                 if (config::IsCommentKey(glob)) continue;  // no host glob starts with "//"
                 if (glob.empty()) throw std::runtime_error(std::string(where) + ": empty host glob");
+                // Fetches of non-ASCII hosts are refused (url_policy.cpp) in
+                // favour of their ASCII `xn--` form, which is what a rule then
+                // has to match: a rule spelled in Unicode could never apply.
+                for (const char c : glob) {
+                    if (!isascii(static_cast<unsigned char>(c))) {
+                        throw std::runtime_error(std::string(where) + ".hosts[\"" + glob +
+                                                 "\"]: write a non-ASCII host in its ASCII "
+                                                 "(xn--) form");
+                    }
+                }
                 rules[Lower(glob)] = Rule{
                     ParseMode(mode, std::string(where) + ".hosts[\"" + glob + "\"]"), from_preset};
             }
