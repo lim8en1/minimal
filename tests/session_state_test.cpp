@@ -617,6 +617,11 @@ TEST_CASE("alt+b counts only running foreground calls whose tool is backgroundab
     state.OnToolStarted(bash);
     state.OnToolStarted(StartTool("t-2", "read"));   // not backgroundable
     CHECK(state.BackgroundableToolsRunning() == 1);
+    // The snapshot's rows carry it too: Copy dropped the field.
+    const auto rows = state.TakeSnapshot().tools;
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].backgroundable);
+    CHECK_FALSE(rows[1].backgroundable);
 
     // Moved: the BackgroundTaskEvent promotes the row, so a second press has
     // nothing left to move.
@@ -886,6 +891,23 @@ TEST_CASE("a submitted turn echoes optimistically until the persisted row lands"
         state.ApplyScrollbackPage(resp);
         CHECK(state.TakeSnapshot().pending_user_text.empty());
         CHECK(state.TakeSnapshot().scrollback_page->front().seq() == 11);
+    }
+
+    SECTION("a row the server wrote or a signal delivered does not retire the echo") {
+        // A task's result and a delivered signal are text-bearing USER rows
+        // too; counted, they retired the echo before its own row landed.
+        v1::GetMessagesResponse resp;
+        for (const auto& [seq, text] :
+             std::vector<std::pair<int64_t, std::string>>{
+                 {12, "<signal source=\"sessions\" from=\"s-2\">\nping\n</signal>"},
+                 {11, "<task-result tool_use_id=\"t\" status=\"ok\">\ndone\n</task-result>"}}) {
+            auto* row = resp.add_messages();
+            *row = MakeMessage(seq);
+            row->mutable_message()->set_role(v1::ROLE_USER);
+            row->mutable_message()->add_content()->mutable_text()->set_text(text);
+        }
+        state.ApplyScrollbackPage(resp);
+        CHECK(state.TakeSnapshot().pending_user_text == "hi @test.tar.gz");
     }
 
     SECTION("the previous turn's OUTPUT does not retire a queued echo") {
