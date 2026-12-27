@@ -242,9 +242,11 @@ public:
         grpc::Status status;
         const auto outcome = client_->PluginSubscribe(plugin_name, method, json_payload,
                                                       on_payload, &status);
-        if (!status.ok()) {
+        // kCancelled is the subscriber's own stop (its callback said false,
+        // or teardown's sweep): CANCELLED then is no error to report.
+        if (outcome == SubscribeOutcome::kError) {
             minimal::common::DefaultLogger().warn("plugin subscription {}/{} ended in error: {}",
-                                         plugin_name, method, status.error_message());
+                                                  plugin_name, method, status.error_message());
         }
         return outcome;
     }

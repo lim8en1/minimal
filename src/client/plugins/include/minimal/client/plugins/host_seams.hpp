@@ -30,11 +30,6 @@ namespace plugins {
 // The ABI names the capability; these own the wiring -- the same pattern as the
 // server's context pointing at the host's ServiceRegistry.
 
-// The AttentionSink handed to plugins, backed by the shared AttentionState
-// block AppState reads. Null state = the seam is not offered (a sink that
-// ignores its calls), which keeps a fixture plugin loadable without a TUI.
-// `ui` (optional): every raise/clear also requests a redraw, so the tab bar
-// shows the change now rather than at the next unrelated event.
 // One queued HostUi view operation (see HostUi): produced on any thread by
 // HostFocusProvider, applied on the UI thread (keybinding_dispatch.hpp
 // ApplyViewRequest).
@@ -54,6 +49,11 @@ struct ViewRequest {
     std::string plugin;
 };
 
+// The AttentionSink handed to plugins, backed by the shared AttentionState
+// block AppState reads. Null state = the seam is not offered (a sink that
+// ignores its calls), which keeps a fixture plugin loadable without a TUI.
+// `ui` (optional): every raise/clear also requests a redraw, so the tab bar
+// shows the change now rather than at the next unrelated event.
 std::unique_ptr<AttentionSink> MakeHostAttentionSink(AttentionState* state, HostUi* ui = nullptr);
 
 // The ClientApi handed to plugins: scrollback pages over the host's ONE

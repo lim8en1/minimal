@@ -36,6 +36,16 @@ constexpr const char* kRpcUsage =
     "                                                            newline ends one that does not),\n"
     "                                                            until the server ends it\n";
 
+// A failed call's exit code: the server out of reach (gone, or past the
+// deadline) is "unavailable", like any other command's; everything else is
+// the plugin's refusal.
+int FailureCode(const grpc::Status& status) {
+    return status.error_code() == grpc::StatusCode::UNAVAILABLE ||
+                   status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED
+               ? kUnavailable
+               : kRefused;
+}
+
 bool PrintLine(const std::string& payload) {
     const std::string line =
         payload.empty() || payload.back() != '\n' ? payload + "\n" : payload;
@@ -93,7 +103,7 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
         }
         std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
                      result.status.error_message().c_str());
-        return kRefused;
+        return FailureCode(result.status);
     }
 
     grpc::Status status;
@@ -107,7 +117,7 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
     if (outcome == SubscribeOutcome::kError) {
         std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
                      status.error_message().c_str());
-        return kRefused;
+        return FailureCode(status);
     }
     return kOk;
 }

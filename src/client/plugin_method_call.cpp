@@ -30,8 +30,19 @@ PluginMethodOutcome CallClientPluginMethod(SessionClient* client, const std::str
     plugins::ClientRegistries registries;
     plugins::ClientPluginLoader loader(registries, {.client_api = api.get()}, "methods");
     bool loaded = false;
+    std::string load_error;
     for (const auto& record : loader.LoadAll(candidates)) {
-        if (record.ok() && record.name == plugin) loaded = true;
+        if (record.name != plugin) continue;
+        if (record.ok()) {
+            loaded = true;
+        } else if (!record.error.empty()) {
+            load_error = record.error;
+        }
+    }
+    // A plugin that is there but failed to load says why: "no such plugin"
+    // sent the user looking for a typo.
+    if (!loaded && !load_error.empty()) {
+        return {Kind::kFault, "client plugin " + plugin + " failed to load: " + load_error};
     }
     if (!loaded) return {Kind::kNoPlugin, {}};
 
