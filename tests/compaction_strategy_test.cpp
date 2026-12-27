@@ -111,3 +111,19 @@ TEST_CASE("MakeSummarizeCompactionStrategy: the walk always keeps at least one m
     std::vector<llm::Message> history{UserText("hello there, this is not a tiny message")};
     CHECK(strategy.cut_selector(history, 1) == 0);
 }
+
+TEST_CASE("CompactionStrategyRegistry: request tools are claimed once per owner and name",
+         "[compaction_strategy]") {
+    CompactionStrategyRegistry registry;
+    auto with_tool = DummyStrategy();
+    with_tool.request_tools = {llm::ToolDefinition{.name = "record_summary"}};
+    registry.SetAttribution("compaction-structured");
+    REQUIRE(registry.Register("structured", with_tool));
+    REQUIRE(registry.Register("structured-terse", with_tool));  // same tool, same plugin
+    registry.ClearAttribution();
+    REQUIRE(registry.Register("summarize", MakeSummarizeCompactionStrategy()));  // no tools
+
+    using Claim = std::pair<std::string, std::string>;
+    CHECK(registry.RequestToolOwners() ==
+          std::vector<Claim>{{"compaction-structured", "record_summary"}});
+}

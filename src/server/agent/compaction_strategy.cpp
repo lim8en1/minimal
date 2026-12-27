@@ -23,6 +23,19 @@ std::vector<llm::ToolDefinition> CompactionStrategyRegistry::RequestTools() cons
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> CompactionStrategyRegistry::RequestToolOwners()
+    const {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& kind : kinds()) {
+        const std::string* owner = OwnerOf(kind);
+        for (const auto& tool : Find(kind)->request_tools) {
+            std::pair<std::string, std::string> claim{owner != nullptr ? *owner : "", tool.name};
+            if (std::find(out.begin(), out.end(), claim) == out.end()) out.push_back(claim);
+        }
+    }
+    return out;
+}
+
 std::map<std::string, std::string> CompactionStrategyRegistry::StrayCallReplies() const {
     std::map<std::string, std::string> out;
     for (const auto& kind : kinds()) {

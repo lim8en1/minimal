@@ -22,6 +22,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "minimal/agent/context_compactor.hpp"
@@ -57,6 +58,10 @@ public:
     // reply by tool name: what the loop puts on every request and answers.
     std::vector<llm::ToolDefinition> RequestTools() const;
     std::map<std::string, std::string> StrayCallReplies() const;
+    // Each request tool's name with the plugin that registered its strategy
+    // ("" for core), once per (plugin, name): what name resolution claims in
+    // the tool namespace, so a registered tool cannot share one.
+    std::vector<std::pair<std::string, std::string>> RequestToolOwners() const;
 };
 
 // The built-in "summarize" strategy: today's production behavior.

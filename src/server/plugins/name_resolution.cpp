@@ -41,7 +41,8 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
                                            const commands::CommandRegistry* commands,
                                            const std::vector<std::string>& core_tool_names,
                                            const ServiceRegistry* services,
-                                           const hooks::HookDispatcher* hook_points) {
+                                           const hooks::HookDispatcher* hook_points,
+                                           const std::vector<DeclaredToolName>& declared_tools) {
     using Policy = NameTable::Policy;
     NameTable tools(Policy::kName);
     NameTable command_names(Policy::kName);
@@ -54,6 +55,7 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
     // Reserved core names register at serve stage, after this pass; fed in as
     // the built-ins (empty plugin name) they are.
     for (const auto& name : core_tool_names) tools.Register("", name);
+    for (const auto& declared : declared_tools) tools.Register(declared.plugin, declared.name);
     if (commands != nullptr) {
         for (const auto& attribution : commands->attributions()) {
             command_names.Register(attribution.plugin_name, attribution.original_name);
