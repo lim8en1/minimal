@@ -1359,12 +1359,15 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a command submitted to a terminated session gets a CommandResult, not a permanent hang",
+    "a command submitted to a terminated session is refused, and SessionEnded is the last word",
     "[session][regression]") {
     // Same bug, the command side: SubmitCommand's terminated_ early return
     // used to skip RejectCommand entirely, unlike its own backlog-full
-    // sibling three lines below. A client waiting on this request_id's
-    // CommandResult must not hang.
+    // sibling three lines below, and a client waiting on this request_id
+    // hung. The rejection still runs, but SessionEnded is terminal on the
+    // wire: nothing is published after it, the CommandResult included. The
+    // client's wait ends on the SessionEnded it already holds (a client
+    // retires every command in flight on it).
     //
     // A real transport is built (so EmitEvent has somewhere to land, and this
     // test's DrainQueue can observe it) but its Close is overridden to a
@@ -1389,13 +1392,9 @@ TEST_CASE(
     command.name = "cost";
     CHECK_FALSE(fixture.session->SubmitCommand(command));
 
-    bool saw_result = false;
-    for (const auto& event : fixture.DrainQueue()) {
-        if (event.has_command_result() && event.command_result().request_id() == "req-1") {
-            saw_result = true;
-        }
-    }
-    CHECK(saw_result);
+    const auto events = fixture.DrainQueue();
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.back().has_session_ended());
 }
 
 TEST_CASE("a provider error surfaces as an ErrorEvent and the session survives",

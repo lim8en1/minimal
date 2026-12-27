@@ -117,10 +117,15 @@ public:
     void Unsubscribe(const Handle& handle);
 
     // Broadcasts to every subscriber, or to the backlog when none exist.
-    // Returns whether the event was accepted: false only when the broadcaster
-    // is closed (the stream-sink abort contract the old Push carried -- the
-    // loop treats a refusal as "stop the request"). Never blocks, never
+    // Returns whether the event was accepted: false when the broadcaster is
+    // closed (the stream-sink abort contract the old Push carried -- the
+    // loop treats a refusal as "stop the request"), or when a SessionEnded
+    // already went out: that event is terminal, so a late publisher (the
+    // worker still winding down, a background watcher) is refused rather
+    // than landing after it on the wire. Never blocks on a subscriber, never
     // refuses for capacity: a full destination drops its oldest and latches.
+    // Publishes are serialized whole, so no subscriber sees two producers'
+    // events in different orders around the terminal one.
     bool Publish(v1::ServerEvent event);
 
     // Targets ONE subscriber -- attach-time metadata, prompt replay. Same
@@ -172,6 +177,10 @@ private:
     // Takes the subscriber's mutex itself. The *Locked helpers require the
     // caller to already hold it -- never nest them.
     bool Deliver(SubscriberState& sub, v1::ServerEvent event);
+    // Deliver's body, for a caller that already holds the subscriber's mutex
+    // (PublishToIfAbsent's scan and enqueue are one critical section). The
+    // caller notifies the subscriber's cv after unlocking.
+    bool DeliverLocked(SubscriberState& sub, v1::ServerEvent event);
     void AcceptLocked(SubscriberState& sub, v1::ServerEvent event, std::size_t bytes);
     // Evicts the oldest item(s) from `items` until `incoming_bytes` fits under
     // max_events_ and `max_bytes` (0 = no byte bound), or the container
@@ -200,6 +209,13 @@ private:
     const std::size_t max_bytes_;
     const std::size_t max_backlog_bytes_;
 
+    // Held across a whole Publish (lock order: publish -> set -> sub). The
+    // multi-subscriber delivery runs outside set_mutex_, so without it a
+    // SessionEnded could overtake an event published just before it.
+    std::mutex publish_mutex_;
+    // A SessionEnded was published: every later publish is refused.
+    // Written under publish_mutex_; read by PublishTo without it.
+    std::atomic<bool> ended_{false};
     mutable std::mutex set_mutex_;
     std::vector<Handle> subscribers_;
     std::vector<Handle> observers_;   // SubscribeObserver: a copy of each event
