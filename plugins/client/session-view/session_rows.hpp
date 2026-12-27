@@ -69,7 +69,10 @@ std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_u
 //
 // Past the age a row may carry " · <retention badge>", " · +N" (children:
 // subagents and launched runs, opened with →) and, for a group member
-// homed elsewhere, " · part of <group> (<home dir>)".
+// homed elsewhere, " · part of <group> (<home dir>)" -- or, when
+// `groups.project_root` is set and the row is another project's (an
+// all-projects listing), " · <its dir>". A session an unfolded group lists
+// is not listed again below.
 std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& sessions,
                                        const std::string& filter, PickerSort sort,
                                        std::int64_t now_unix_ms = 0,
@@ -81,17 +84,17 @@ std::string RelativeAge(std::int64_t unix_ms, std::int64_t now_unix_ms);
 
 
 struct SubagentPickerRow {
-    std::string label;        // display text: "glyph name  ·  N msgs  ·  state  ·  age"
+    std::string label;        // "glyph [run ]name  ·  N msgs  ·  state  ·  age[  ·  badge]"
     std::string session_id;   // the child session the row opens
     bool is_live = false;     // a Session object still exists server-side
 };
 
-// The parent's children: LIVE rows first (the default view shows only these),
-// then ended ones (only when `include_ended` -- the picker's ctrl+a). The
-// server summary carries liveness only, so an ended row is labeled "ended"
-// rather than pretending to distinguish errored from finished; an OPEN tab's
-// own state is richer, but this model is deliberately tab-independent (the
-// picker must be correct with the tab closed).
+// A session's children -- its subagents and the runs its processes launched
+// (labelled "run ") -- LIVE rows first (the default view shows only these),
+// then ended ones (only when `include_ended` -- the picker's ctrl+a). An
+// ended child says how its last turn ended: "ended ✓" (a result), "ended ✗"
+// (a failure), "ended …" (cut off: tokens, a plugin, a cancel), plain "ended"
+// when it never finished a turn; a retention badge follows the age.
 std::vector<SubagentPickerRow> BuildSubagentPickerRows(
     const std::vector<v1::SessionSummary>& sessions, bool include_ended,
     const std::string& filter, std::int64_t now_unix_ms = 0);   // 0: the real clock

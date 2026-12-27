@@ -213,3 +213,49 @@ TEST_CASE("picker rows: groups come first and unfold to their members",
     REQUIRE(rows.size() == 4);
     CHECK(rows[1].session_id == "group:01GROUP");
 }
+
+TEST_CASE("picker rows: server strings are made safe, a listed member is not listed twice",
+          "[session_view][groups]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    minimal::v1::GroupSummary group;
+    group.set_group_id("01G");
+    group.set_name("review");
+    group.set_member_count(1);
+    group.set_status("ok\x1b[31m");
+    groups.groups.push_back(group);
+    groups.project_root = "/p";
+    groups.expanded.insert("01G");
+    auto member = Session("m1", "node", "/other\x1b/repo\n", kNow - 1000);
+    groups.members["01G"] = {member};
+
+    // m1 also came back on the top-level page (another project's member in an
+    // all-projects listing): shown once, under its group.
+    auto rows = BuildPickerRows({member, Session("s1", "mine", "/", kNow)}, "",
+                                PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[1].label.find('\x1b') == std::string::npos);
+    CHECK(rows[2].session_id == "m1");
+    CHECK(rows[2].label.find('\x1b') == std::string::npos);
+    CHECK(rows[2].label.find('\n') == std::string::npos);
+    CHECK(rows[3].session_id == "s1");
+    // Another project's session in an all-projects listing names its dir;
+    // "/" names itself rather than nothing.
+    CHECK(rows[3].label.find("· /") != std::string::npos);
+}
+
+TEST_CASE("picker rows: badge boundaries", "[session_view][retention]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    auto row = Session("s", "x", "/p", kNow - 1000);
+    using minimal::session_view::RetentionBadge;
+    row.set_expires_at_unix_ms(kNow + 30 * 60'000);
+    CHECK(RetentionBadge(row, kNow) == "30m");
+    row.set_expires_at_unix_ms(kNow + 10'000);
+    CHECK(RetentionBadge(row, kNow) == "1m");  // never "0m"
+    row.set_expires_at_unix_ms(kNow - 1);
+    CHECK(RetentionBadge(row, kNow) == "due");
+    row.set_expires_at_unix_ms(kNow + 26 * 3'600'000LL);
+    CHECK(RetentionBadge(row, kNow) == "1d");
+    row.set_pruned_at_unix_ms(kNow);
+    CHECK(RetentionBadge(row, kNow) == "rec");
+}

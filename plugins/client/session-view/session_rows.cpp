@@ -1,6 +1,7 @@
 #include "session_rows.hpp"
 
 #include <algorithm>
+#include <set>
 #include <chrono>
 #include <ctime>
 
@@ -22,9 +23,16 @@ std::string DisplayName(const v1::SessionSummary& session) {
     return name.empty() ? std::string("(unnamed)") : name;
 }
 
-std::string BaseName(const std::string& path) {
+// A project's last path component, made safe for a row (a directory name is
+// server data like any other). "/" and a trailing slash fall back to the
+// whole path rather than an empty label.
+std::string BaseName(std::string path) {
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
     const auto slash = path.find_last_of('/');
-    return slash == std::string::npos ? path : path.substr(slash + 1);
+    std::string base = slash == std::string::npos || slash + 1 == path.size()
+                           ? path
+                           : path.substr(slash + 1);
+    return StripControlChars(base);
 }
 
 // The tail a session row may carry past its age (see BuildPickerRows).
@@ -34,7 +42,8 @@ std::string Extras(const v1::SessionSummary& session, std::int64_t now_unix_ms,
     const std::string badge = RetentionBadge(session, now_unix_ms);
     if (!badge.empty()) out += "  · " + badge;
     if (session.child_count() > 0) out += "  · +" + std::to_string(session.child_count());
-    if (!session.group_name().empty() && session.group_project_root() != session.project_root()) {
+    if (!session.group_name().empty() && !session.group_project_root().empty() &&
+        session.group_project_root() != session.project_root()) {
         out += "  · part of " + StripControlChars(session.group_name()) + " (" +
                BaseName(session.group_project_root()) + ")";
     } else if (!project_root.empty() && session.project_root() != project_root) {
@@ -44,7 +53,7 @@ std::string Extras(const v1::SessionSummary& session, std::int64_t now_unix_ms,
 }
 
 std::string Label(const v1::SessionSummary& session, std::size_t name_width,
-                  std::int64_t now_unix_ms) {
+                  std::int64_t now_unix_ms, const std::string& project_root) {
     // S5.4: "live" marks a session with a Session object still running
     // server-side (attached or detached). Selecting the row ATTACHES to the
     // running instance (PickerController::OpenPickedSession); resume from the
@@ -60,7 +69,7 @@ std::string Label(const v1::SessionSummary& session, std::size_t name_width,
     }
     return std::string(LiveMarker(session.is_live())) + name + std::string(pad, ' ') + "  " +
            count + "  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
-           Extras(session, now_unix_ms, "");
+           Extras(session, now_unix_ms, project_root);
 }
 
 }  // namespace
@@ -108,7 +117,7 @@ std::string GroupSummaryLine(const v1::GroupSummary& group) {
                        (group.member_count() == 1 ? " session" : " sessions");
     if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
     if (group.live_count() > 0) line += " · " + std::to_string(group.live_count()) + " live";
-    line += " · " + group.status();
+    line += " · " + StripControlChars(group.status());
     if (!group.output_path().empty()) line += " · " + StripControlChars(group.output_path());
     return line;
 }
@@ -172,31 +181,51 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
     rows.push_back(PickerRow{"+ new session", ""});
     // The name column is as wide as the widest name SHOWN (so a filter
     // narrows it too), capped.
-    std::size_t name_width = 0;
-    for (const auto* session : matched) {
-        name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(*session)));
-    }
-    for (const auto& [group_id, members] : groups.members) {
-        if (groups.expanded.count(group_id) == 0) continue;
-        for (const auto& member : members) {
-            name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(member)));
-        }
-    }
-    name_width = std::min(name_width, kNameColumnCap);
-    // Groups first: a run's sessions fold into one row each, so the list
-    // starts with what happened, then the sessions people started.
+    // The groups shown, and which of them are unfolded with their members
+    // held: the name column is sized from what is shown, and a session that
+    // an unfolded group lists is not listed again at the top level.
+    const auto member_matches = [&](const v1::SessionSummary& member) {
+        return MatchesFilter(lowered_filter,
+                             {member.name(), member.session_id(), member.project_root()});
+    };
+    std::vector<const v1::GroupSummary*> shown_groups;
+    std::set<std::string> listed_members;
     for (const auto& group : groups.groups) {
         const bool open = groups.expanded.count(group.group_id()) != 0;
         const auto found = groups.members.find(group.group_id());
+        const bool has_members = open && found != groups.members.end();
         const bool any_member_matches =
-            open && found != groups.members.end() &&
-            std::any_of(found->second.begin(), found->second.end(), [&](const auto& member) {
-                return MatchesFilter(lowered_filter, {member.name(), member.session_id()});
-            });
+            has_members && std::any_of(found->second.begin(), found->second.end(), member_matches);
         if (!MatchesFilter(lowered_filter, {group.name(), group.group_id(), group.output_path()}) &&
             !any_member_matches) {
             continue;
         }
+        shown_groups.push_back(&group);
+        if (!has_members) continue;
+        for (const auto& member : found->second) listed_members.insert(member.session_id());
+    }
+    std::erase_if(matched, [&](const v1::SessionSummary* session) {
+        return listed_members.count(session->session_id()) != 0;
+    });
+    std::size_t name_width = 0;
+    for (const auto* session : matched) {
+        name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(*session)));
+    }
+    for (const auto* group : shown_groups) {
+        const auto found = groups.members.find(group->group_id());
+        if (groups.expanded.count(group->group_id()) == 0 || found == groups.members.end()) continue;
+        for (const auto& member : found->second) {
+            name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(member)));
+        }
+    }
+    name_width = std::min(name_width, kNameColumnCap);
+    // Groups first (after "+ new session"): a run's sessions fold into one row
+    // each, so the list starts with what happened, then the sessions people
+    // started.
+    for (const auto* group_ptr : shown_groups) {
+        const auto& group = *group_ptr;
+        const bool open = groups.expanded.count(group.group_id()) != 0;
+        const auto found = groups.members.find(group.group_id());
         rows.push_back(PickerRow{std::string(open ? "▾ " : "▸ ") + GroupSummaryLine(group),
                                  kGroupRowPrefix + group.group_id()});
         if (!open || found == groups.members.end()) continue;
@@ -214,7 +243,8 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         }
     }
     for (const auto* session : matched) {
-        rows.push_back(PickerRow{Label(*session, name_width, now_unix_ms), session->session_id()});
+        rows.push_back(PickerRow{Label(*session, name_width, now_unix_ms, groups.project_root),
+                                 session->session_id()});
     }
     return rows;
 }

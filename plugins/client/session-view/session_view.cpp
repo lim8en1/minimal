@@ -12,6 +12,7 @@
 #include <ftxui/component/component_base.hpp>
 #include <ftxui/component/event.hpp>
 
+#include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
@@ -99,10 +100,17 @@ struct SessionsState {
     std::vector<v1::GroupSummary> groups;
     std::set<std::string> expanded;
     std::map<std::string, std::vector<v1::SessionSummary>> members;
-    // ctrl+k: the row whose retention class is being chosen ("" = none),
-    // and the classes the server defines.
+    // Member fetches out: one per group (an unfold pressed twice asks once).
+    std::set<std::string> members_loading;
+    // ctrl+k: the row whose retention class is being chosen ("" = none), its
+    // label for the chooser's title, the classes the server defines, whether
+    // they are still coming, and which ctrl+k asked (an older answer is
+    // dropped).
     std::string retention_for;
+    std::string retention_label;
     std::vector<v1::RetentionClass> classes;
+    bool classes_loading = false;
+    std::uint64_t retention_generation = 0;
     std::shared_ptr<client::MenuMemory> memory = std::make_shared<client::MenuMemory>();
     std::shared_ptr<std::atomic<bool>> stale = std::make_shared<std::atomic<bool>>(true);
 };
@@ -166,6 +174,7 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
             state->groups.clear();
             state->members.clear();
             state->expanded.clear();
+            state->members_loading.clear();
             if (groups) state->groups.assign(groups->groups().begin(), groups->groups().end());
         }
         state->stale->store(true);
@@ -186,14 +195,23 @@ void ToggleGroup(const std::shared_ptr<SessionsState>& state, plugins::TaskWorke
         state->expanded.insert(group_id);
         state->stale->store(true);
         if (state->members.count(group_id) != 0) return;
+        if (!state->members_loading.insert(group_id).second) return;  // already asked
     }
-    worker.Post([state, api, group_id] {
+    const std::uint64_t generation = [&] {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        return state->generation;
+    }();
+    worker.Post([state, api, group_id, generation] {
         plugins::ClientApi::SessionQuery query;
         query.group_id = group_id;
         query.include_all_dirs = true;
         std::string error;
         auto answer = api->ListSessions(query, &error);
         std::lock_guard<std::mutex> lock(state->mtx);
+        // A reset (another page, all dirs) since: the group list it answers
+        // for is gone, so is the answer.
+        if (generation != state->generation) return;
+        state->members_loading.erase(group_id);
         if (answer) {
             state->members[group_id].assign(answer->sessions().begin(), answer->sessions().end());
         } else {
@@ -244,7 +262,9 @@ ftxui::Component SessionsView::component() {
         client::MenuStatus status;
         PickerGroups groups;
         std::string retention_for;
+        std::string retention_label;
         std::vector<v1::RetentionClass> classes;
+        bool classes_loading = false;
         {
             std::lock_guard<std::mutex> lock(state->mtx);
             id = state->confirm_delete;
@@ -255,7 +275,9 @@ ftxui::Component SessionsView::component() {
             groups.expanded = state->expanded;
             groups.members = state->members;
             retention_for = state->retention_for;
+            retention_label = state->retention_label;
             classes = state->classes;
+            classes_loading = state->classes_loading;
         }
         groups.project_root = seams.api->ProjectRoot();
         const auto close = [ui = seams.ui] { ui->CloseView(kSessionsViewId); };
@@ -267,14 +289,15 @@ ftxui::Component SessionsView::component() {
 
         if (!retention_for.empty()) {
             // ctrl+k: the classes, by name (durations live in the server's
-            // settings; shown here for orientation).
+            // settings; shown here for orientation). The list it was opened
+            // from is hidden behind it: the title says which row this is.
             client::FilterableMenuSpec chooser{
-                .window_title = IsGroupRow(retention_for) ? "keep this group's sessions"
-                                                          : "keep this session",
+                .window_title = (IsGroupRow(retention_for) ? "keep group: " : "keep session: ") +
+                                retention_label,
                 .hint_line = " enter: set  ·  esc: back",
                 .empty_message = " (no retention classes)",
             };
-            chooser.status = {classes.empty(), "", std::make_shared<client::MenuMemory>()};
+            chooser.status = {classes_loading, "", std::make_shared<client::MenuMemory>()};
             const auto back = [state] {
                 std::lock_guard<std::mutex> back_lock(state->mtx);
                 state->retention_for.clear();
@@ -283,10 +306,9 @@ ftxui::Component SessionsView::component() {
             return seams.widgets->FilterableMenuModal(
                 [classes](const std::string& filter) {
                     std::vector<client::MenuRow> rows;
+                    const std::string lowered = client::ToLower(filter);
                     for (const auto& entry : classes) {
-                        if (!filter.empty() && entry.name().find(filter) == std::string::npos) {
-                            continue;
-                        }
+                        if (!client::MatchesFilter(lowered, {entry.name()})) continue;
                         rows.push_back({entry.name(), entry.name(), false, {},
                                         RetentionClassDetail(entry.seconds())});
                     }
@@ -347,14 +369,17 @@ ftxui::Component SessionsView::component() {
         if (!id.empty()) {
             // Destructive and permanent: it asks.
             std::string label = id;
-            int children = 0;
+            int launched = 0;
             for (const auto& session : known) {
                 if (session.session_id() != id) continue;
                 if (!session.name().empty()) label = client::StripControlChars(session.name());
-                children = session.child_count();
+                launched = session.launched_count();
             }
-            // The cascade's reach, before the y: what else goes with it.
-            if (children > 0) label += "  (+" + std::to_string(children) + " more)";
+            // The cascade's reach, before the y: the runs it launched go too.
+            if (launched > 0) {
+                label += " and " + std::to_string(launched) +
+                         (launched == 1 ? " run it launched" : " runs it launched");
+            }
             return ftxui::Make<DeleteConfirm>(
                 seams.widgets, theme, std::move(label),
                 [state, worker, api = seams.api, id](bool confirmed) {
@@ -467,15 +492,37 @@ ftxui::Component SessionsView::component() {
                      }
                      if (event == Event::CtrlK) {  // the class this row is kept under
                          if (selected.empty()) return true;
+                         std::uint64_t asked = 0;
                          {
                              std::lock_guard<std::mutex> key_lock(state->mtx);
                              state->retention_for = selected;
+                             std::string label = selected;
+                             if (IsGroupRow(selected)) {
+                                 for (const auto& group : groups.groups) {
+                                     if (group.group_id() == GroupIdOf(selected)) {
+                                         label = client::StripControlChars(group.name());
+                                     }
+                                 }
+                             } else {
+                                 for (const auto& session : known) {
+                                     if (session.session_id() == selected &&
+                                         !session.name().empty()) {
+                                         label = client::StripControlChars(session.name());
+                                     }
+                                 }
+                             }
+                             state->retention_label = std::move(label);
+                             state->classes.clear();
+                             state->classes_loading = true;
+                             asked = ++state->retention_generation;
                              state->stale->store(true);
                          }
-                         worker->Post([state, api] {
+                         worker->Post([state, api, asked] {
                              std::string error;
                              auto classes = api->RetentionClasses(&error);
                              std::lock_guard<std::mutex> lock(state->mtx);
+                             if (asked != state->retention_generation) return;  // superseded
+                             state->classes_loading = false;
                              if (classes) {
                                  state->classes.assign(classes->classes().begin(),
                                                        classes->classes().end());
