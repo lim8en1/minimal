@@ -36,6 +36,7 @@
 #include "minimal/client/state.hpp"
 #include "minimal/client/view/prompt_host.hpp"
 #include "minimal/client/view/tab_activity.hpp"
+#include "minimal/client/view/tab_ui.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/server.hpp"
@@ -1255,6 +1256,47 @@ TEST_CASE("AnswerPermission unwedges the tab immediately, before the tool's own 
     CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
         return t.state != SessionStateKind::Waiting;
     }));
+}
+
+TEST_CASE("a permission reply with a mistyped decision denies instead of throwing",
+          "[app_state][permission]") {
+    // `value("decision", "")` threw type_error on a non-string field, inside
+    // the renderer's reply callback: no answer went out and the server
+    // worker stayed parked on the request. Anything but a well-formed choice
+    // must answer deny.
+    ClientFixture fixture;
+    auto tool = std::make_unique<testing::FakeTool>("bash", "ran it");
+    auto* bash = tool.get();
+    fixture.tools.Register(std::move(tool));
+    fixture.ScriptSteps({testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
+                         testing::TextResponse("done")});
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("mistyped"));
+    app.SubmitChatTurn(tab, "build it");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.pending_permission.has_value();
+    }));
+    const auto pending = app.GetDetails(tab).pending_permission;
+    REQUIRE(pending.has_value());
+
+    bool sent = false;
+    CHECK_NOTHROW(sent = minimal::client::AnswerPermissionFromReply(
+                      app, SessionIdOf(app, tab), *pending,
+                      client::plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED,
+                                                   {{"decision", 1}, {"granted_keys", "all"}}}));
+    CHECK(sent);
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return !s.turn_in_flight && s.turns_ended >= 1;
+    }));
+    CHECK(bash->calls.empty());   // denied, not run
+
+    // A confirmation's mistyped choice is "do not proceed" the same way.
+    CHECK(minimal::client::ConfirmationChoice(
+              {"yes", "no"},
+              client::plugins::PromptReply{v1::PROMPT_OUTCOME_ANSWERED, {{"chosen", true}}})
+              .empty());
 }
 
 // ---------------------------------------------------------------------------

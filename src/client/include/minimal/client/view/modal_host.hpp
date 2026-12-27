@@ -44,4 +44,11 @@ ftxui::Component MakeModalHost(const std::shared_ptr<ftxui::Component>& child,
 ftxui::Component MakePluginModalHost(const std::shared_ptr<ftxui::Component>& child,
                                      const bool& show, std::function<void()> close);
 
+// A prompt modal built by a plugin renderer (permission, confirmation, a
+// plugin prompt), wrapped for MakeModalHost: a throw from its render or event
+// handling is logged and answers the prompt through `on_fault` -- once, and
+// fail-closed by the caller's choice of answer -- instead of ending the TUI.
+// Only Make() used to be contained. Null in, null out.
+ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault);
+
 }  // namespace minimal::client

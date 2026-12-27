@@ -1,5 +1,6 @@
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/view/chat_frame.hpp"
+#include "minimal/client/view/modal_host.hpp"
 #include "minimal/client/view/tab_ui.hpp"
 
 #include <algorithm>
@@ -21,8 +22,6 @@ TabMaintenance::TabMaintenance(Dependencies deps) : deps_(std::move(deps)) {}
 // debounced view, and trigger the post-turn scrollback refresh. A turn in
 // flight is NOT fetched around -- the streaming block is the live content
 // until the turn ends and the refresh swaps it for the persisted rows.
-// (Skipped entirely when the chat surface owns the tab body: the surface
-// keeps its own buffers and fetches its own pages.)
 //
 // T2: the refresh itself is async (AppState::RequestScrollback enqueues it
 // and returns immediately), so this function cannot re-fetch and observe
@@ -121,6 +120,19 @@ nlohmann::json ConfirmationPayload(const std::string& kind, const std::string& t
     return {{"kind", kind}, {"title", title}, {"detail", detail}, {"options", options}};
 }
 
+namespace {
+
+// A string member of a reply's answer, or "" when it is absent or not a
+// string. The reply is a renderer's, and a mistyped field must read as "no
+// well-formed choice" -- deny -- not throw out of the reply callback, which
+// left the request unanswered and the server worker parked on it.
+std::string AnswerString(const nlohmann::json& answer, const char* key) {
+    const auto it = answer.find(key);
+    return it != answer.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+}  // namespace
+
 bool AnswerPermissionFromReply(AppState& app, const std::string& session_id,
                                const PendingPermission& request, const plugins::PromptReply& reply) {
     bool allow = false;
@@ -128,19 +140,22 @@ bool AnswerPermissionFromReply(AppState& app, const std::string& session_id,
     std::vector<std::string> granted;
     std::string message;
     if (reply.outcome == v1::PROMPT_OUTCOME_ANSWERED && reply.answer.is_object()) {
-        const std::string decision = reply.answer.value("decision", "");
+        const std::string decision = AnswerString(reply.answer, "decision");
         if (decision == "allow") {
             allow = true;
             // Only what this request OFFERED: an answer can never mint a
             // grant for a key no prompt displayed (the server filters too).
-            for (const auto& key : reply.answer.value("granted_keys", nlohmann::json::array())) {
-                if (!key.is_string()) continue;
-                for (const auto& offer : request.grants) {
-                    if (offer.key() == key.get<std::string>()) granted.push_back(offer.key());
+            const auto keys = reply.answer.find("granted_keys");
+            if (keys != reply.answer.end() && keys->is_array()) {
+                for (const auto& key : *keys) {
+                    if (!key.is_string()) continue;
+                    for (const auto& offer : request.grants) {
+                        if (offer.key() == key.get<std::string>()) granted.push_back(offer.key());
+                    }
                 }
             }
         } else if (decision == "deny_with_message") {
-            message = reply.answer.value("message", "");  // empty: a plain deny
+            message = AnswerString(reply.answer, "message");  // empty: a plain deny
         } else if (decision == "deny_and_stop") {
             stop = true;
         }
@@ -155,7 +170,7 @@ std::string ConfirmationChoice(const std::vector<std::string>& options,
                                const plugins::PromptReply& reply) {
     // One of the offered options, or "" -- the server's own "do not proceed".
     if (reply.outcome != v1::PROMPT_OUTCOME_ANSWERED || !reply.answer.is_object()) return {};
-    const std::string chosen = reply.answer.value("chosen", "");
+    const std::string chosen = AnswerString(reply.answer, "chosen");
     for (const auto& option : options) {
         if (option == chosen) return chosen;
     }
@@ -205,9 +220,11 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
     // Core's two questions, drawn by whichever plugin renders the
     // "permission" / "confirmation" prompt kinds (both required at startup).
     // Core builds the payload, keeps the layer topmost, checks the answer and
-    // fails closed: no modal, a throw, or anything but a well-formed choice
-    // answers deny / "do not proceed" at once -- the server worker is parked
-    // on the request and nothing else would answer it.
+    // fails closed: no modal, a throw (from Make, or later from the modal's
+    // render or event handling: MakeFailClosedModal), or anything but a
+    // well-formed choice answers deny / "do not proceed" at once -- the
+    // server worker is parked on the request and nothing else would answer
+    // it.
     //
     // Each modal is keyed on its request id ALONE, never on the component:
     // a renderer that throws builds none, and with the answer's send failing
@@ -225,9 +242,10 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             const auto answer = SendOnce([&app, session_id, request](const plugins::PromptReply& reply) {
                 return AnswerPermissionFromReply(app, session_id, request, reply);
             });
-            ui.permission_modal = MakeConsentModal(deps_.prompt_registry, "permission",
-                                                   PermissionPayload(request), snap.agent_preset,
-                                                   deps_.theme, answer);
+            ui.permission_modal = MakeFailClosedModal(
+                MakeConsentModal(deps_.prompt_registry, "permission", PermissionPayload(request),
+                                 snap.agent_preset, deps_.theme, answer),
+                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
             if (ui.permission_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
         *deps_.permission_child = ui.permission_modal;
@@ -251,11 +269,12 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
                 return app.AnswerConfirmation(session_id, request.request_id,
                                               ConfirmationChoice(request.options, reply));
             });
-            ui.confirmation_modal =
+            ui.confirmation_modal = MakeFailClosedModal(
                 MakeConsentModal(deps_.prompt_registry, "confirmation",
                                  ConfirmationPayload(request.kind, request.title, request.detail,
                                                      request.options),
-                                 snap.agent_preset, deps_.theme, answer);
+                                 snap.agent_preset, deps_.theme, answer),
+                [answer] { answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}); });
             if (ui.confirmation_modal == nullptr) answer({v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
         }
         *deps_.confirmation_child = ui.confirmation_modal;
@@ -319,7 +338,9 @@ void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
             if (modal == nullptr) {
                 reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
             }
-            ui.prompt_modal = std::move(modal);
+            ui.prompt_modal = MakeFailClosedModal(std::move(modal), [reply] {
+                reply(plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr});
+            });
         }
         *deps_.prompt_child = ui.prompt_modal;
         deps_.show_prompt = ui.prompt_modal != nullptr &&
