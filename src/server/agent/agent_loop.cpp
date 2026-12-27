@@ -718,10 +718,12 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         ++result.provider_calls;
         result.last_usage = response.usage;
         result.usage_estimated = config_.estimate_zero_usage && !llm::ReportedUsage(response.usage);
-        // Zero-usage turns record nothing here (RecordTurn of an all-zero
-        // Usage would only add zeros to the cumulative totals); the
+        // An estimated (zero-usage) round records nothing here; the
         // occupancy seed below replaces last_turn_ once the assistant
-        // message is actually in working_.messages() and the estimate can cover it.
+        // message is actually in working_.messages() and the estimate can
+        // cover it. With estimate_zero_usage off an all-zero round IS
+        // recorded: the operator opted out of estimates, so occupancy reads
+        // what the backend reported, zeros included.
         if (!result.usage_estimated) {
             working_.tokens().RecordTurn(response.usage);
             // Turn-cost accounting sums ACROSS rounds -- each round is a
@@ -963,7 +965,15 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         FlushInjectedMessages();
     }
 
-    FlushInjectedMessages();
+    // The turn is finished and its answer persisted: what arrived during its
+    // last round is spliced in for the next one. A store failure here must not
+    // turn that finished turn into a failed one with its answer dropped.
+    try {
+        FlushInjectedMessages();
+    } catch (const std::exception& error) {
+        session_.logger.warn("session {}: messages injected during the turn were not stored: {}",
+                             session_.session_id, error.what());
+    }
 }
 
 }  // namespace minimal::agent

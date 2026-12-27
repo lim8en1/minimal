@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -416,9 +417,15 @@ public:
                 const session::MessageAttribution& attribution) override {
         (void)output_tokens;
         std::lock_guard<std::mutex> lock(mu_);
+        if (fail_append_at && messages.size() == *fail_append_at) {
+            throw std::runtime_error("simulated store failure");
+        }
         messages.push_back(message);
         attributions.push_back(attribution);
     }
+    // When set, the append that would become row N throws, as a failed
+    // SQLite write does.
+    std::optional<std::size_t> fail_append_at;
     // The fake starts empty and never compacts, so position is seq.
     std::int64_t last_appended_seq() const override {
         std::lock_guard<std::mutex> lock(mu_);

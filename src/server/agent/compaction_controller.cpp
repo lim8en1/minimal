@@ -179,15 +179,12 @@ Compactor CompactionController::ResolveSummarizer() {
     if (!summarizer) {
         summarizer = config_.EffectiveCompactor(preset_, compaction_strategies_);
         if (summarizer && !preset_.compaction_strategy.empty() && compaction_strategies_ != nullptr) {
-            // The preset named a kind nothing registered, OR named one that IS
-            // registered but declares no summarize half (a cut-only plugin
-            // strategy referenced by mistake) -- EffectiveCompactor falls
-            // through to the settings-level strategy or the built-in in both
-            // cases, and both deserve the same operator-visible signal: a
-            // silent fallback here is indistinguishable from the preset's
-            // choice actually taking effect.
-            const auto* found = compaction_strategies_->Find(preset_.compaction_strategy);
-            if (found == nullptr || !found->summarize) {
+            // The preset named a kind nothing registered -- EffectiveCompactor
+            // falls through to the settings-level strategy or the built-in,
+            // and that deserves an operator-visible signal: a silent fallback
+            // here is indistinguishable from the preset's choice actually
+            // taking effect. (A registered strategy always has both halves.)
+            if (compaction_strategies_->Find(preset_.compaction_strategy) == nullptr) {
                 // Warn ONCE per loop, not per attempt -- a failing summarizer
                 // already has a per-turn cooldown, but the name is a config
                 // typo, not a transient condition, so per-attempt repetition
@@ -196,9 +193,8 @@ Compactor CompactionController::ResolveSummarizer() {
                     compaction_strategy_warned_ = true;
                     session_.logger.warn(
                         "session {}: agent preset '{}' names compaction strategy '{}' which is "
-                        "not usable ({}); using the settings-level strategy or the built-in",
-                        session_.session_id, preset_.name, preset_.compaction_strategy,
-                        found == nullptr ? "not registered" : "registered with no summarizer");
+                        "not registered; using the settings-level strategy or the built-in",
+                        session_.session_id, preset_.name, preset_.compaction_strategy);
                 }
             }
         }
@@ -222,17 +218,34 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
         keep_recent_tokens =
             std::max<std::int64_t>(1, total - common::PercentOf(total, config_.compaction_replace_percent));
     }
+    // The same strategy ResolveSummarizer picks (the preset's, else the
+    // settings-level one): a preset's strategy cuts where it summarizes.
+    const CutSelector& selector =
+        config_.EffectiveStrategy(preset_, compaction_strategies_).cut_selector;
     // Strategy code is plugin code: a throwing selector or summarizer fails
     // the COMPACTION (flagged by failure_guard, the turn continues
     // uncompacted), not every turn that crosses the trigger.
     std::size_t candidate = 0;
-    try {
-        candidate = config_.compaction_strategy.cut_selector
-                        ? config_.compaction_strategy.cut_selector(working_.messages(), keep_recent_tokens)
-                        : ProposeSummarizeCut(working_.messages(), keep_recent_tokens);
-    } catch (const std::exception& error) {
+    const auto selector_failed = [&](const std::string& reason) {
         session_.logger.warn("session {}: compaction cut selector threw: {}", session_.session_id,
-                             error.what());
+                             reason);
+        if (config_.hooks != nullptr) {
+            config_.hooks->EmitAsync(
+                hooks::kPostCompact,
+                nlohmann::json{{"session_id", session_.session_id},
+                              {"project_root", session_.project_root.string()},
+                              {"trigger", trigger},
+                              {"error", "compaction cut selector threw"}});
+        }
+    };
+    try {
+        candidate = selector ? selector(working_.messages(), keep_recent_tokens)
+                             : ProposeSummarizeCut(working_.messages(), keep_recent_tokens);
+    } catch (const std::exception& error) {
+        selector_failed(error.what());
+        return std::nullopt;
+    } catch (...) {
+        selector_failed("a non-standard exception");
         return std::nullopt;
     }
 
@@ -246,10 +259,13 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
     // fallback on every turn (silently truncating a tool result) and log
     // "no safe compaction boundary" for a misconfiguration that has no
     // boundary problem at all.
+    // A plugin selector may decline for reasons of its own, so the message
+    // names the keep-recent budget only as the likely cause.
     if (candidate == 0) {
         session_.logger.info(
-            "session {}: compaction_keep_recent_tokens covers the whole working set ({} "
-            "messages); nothing to compact",
+            "session {}: the cut selector proposed no cut in {} messages (with the built-in "
+            "selector, compaction_keep_recent_tokens covers the whole working set); nothing to "
+            "compact",
             session_.session_id, working_.messages().size());
         if (config_.hooks != nullptr) {
             config_.hooks->EmitAsync(
@@ -257,8 +273,7 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
                 nlohmann::json{{"session_id", session_.session_id},
                               {"project_root", session_.project_root.string()},
                               {"trigger", trigger},
-                              {"skipped", "compaction_keep_recent_tokens covers the whole "
-                                          "working set; nothing to compact"}});
+                              {"skipped", "the cut selector proposed no cut; nothing to compact"}});
         }
         return std::nullopt;
     }
