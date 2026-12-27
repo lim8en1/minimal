@@ -290,8 +290,13 @@ private:
     void ReadStreamOwed(const std::shared_ptr<Pending>& p, std::uint64_t want);
     void AttributeStreamLocked(std::string_view bytes);
     void AttributeDiagLocked(std::string_view bytes);
-    // Takes `p`'s ring end past stream byte `streamed` back, in order:
-    // (is_stream, bytes) pieces for the request that runs next.
+    // Appends process output (fd 1/2) to `p`'s ring and records where it
+    // entered (diag_marks), so reconciliation can tell it from stream bytes.
+    static void AppendDiagLocked(Pending& p, std::string_view bytes);
+    // Takes `p`'s ring end past stream byte `streamed` back, in order, as
+    // (is_stream, bytes) pieces. Stream pieces belong to the request that
+    // runs next; process-output pieces are `p`'s own (already in its
+    // capture) and only rejoin the next request's live ring.
     static std::vector<std::pair<bool, std::string>> TakeOvershootLocked(Pending& p,
                                                                          std::uint64_t streamed);
 
