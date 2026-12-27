@@ -69,6 +69,14 @@ public:
         // not a choice made now: the server falls back instead of refusing
         // when they no longer resolve (see created() for what actually ran).
         bool remembered_selection = false;
+        // Session management (CreateSessionRequest). origin picks the
+        // retention default: the headless client says HEADLESS.
+        v1::SessionOrigin origin = v1::SESSION_ORIGIN_UNSPECIFIED;
+        std::string launched_by_session_id;
+        std::string retention_class;
+        // A group reference ("new:<name>", "<name>", "<name>@<path>", ULID).
+        // Sent on a resume too: there it must name the session's own group.
+        std::string group;
     };
 
     // One persistent session stream: a single gRPC bidi with its own reader thread
@@ -335,6 +343,7 @@ public:
     struct CreateResult {
         std::string session_id;
         grpc::Status status;
+        v1::SessionSummary summary;  // the row as created (group, retention, ...)
     };
     CreateResult CreateSession(const CreateOptions& options);
 
@@ -375,6 +384,11 @@ public:
         // reachable from no client call site at all.
         std::optional<int64_t> before_updated_at;
         std::optional<std::string> before_id;
+        // Session management filters (ListSessionsRequest 7..10).
+        bool roots_only = false;
+        std::string children_of;
+        std::string group_id;
+        bool include_pruned = false;
     };
     struct ListSessionsResult {
         v1::ListSessionsResponse response;
@@ -501,6 +515,29 @@ public:
     // Deletes a stored session that has no stream open. The picker's delete
     // action closes the tab first; the server refuses an open session.
     grpc::Status DeleteSession(const std::string& session_id);
+    // The same, saying what went: the session, its subagents and -- unless
+    // keep_launched -- the runs it launched.
+    struct DeleteSessionResult {
+        v1::DeleteSessionResponse response;
+        grpc::Status status;
+    };
+    DeleteSessionResult DeleteSessionSet(const std::string& session_id, bool keep_launched);
+
+    // --- Session management: retention, the on-demand sweep, run groups ------
+    template <typename Response>
+    struct Answer {
+        Response response;
+        grpc::Status status;
+    };
+    Answer<v1::SessionSummary> UpdateSessionRetention(const std::string& session_id,
+                                                      const std::string& retention_class);
+    Answer<v1::PruneSessionsResponse> PruneSessions(const v1::PruneSessionsRequest& request);
+    Answer<v1::CreateGroupResponse> CreateGroup(const v1::CreateGroupRequest& request);
+    Answer<v1::GroupSummary> GetGroup(const std::string& ref, const std::string& project_root);
+    Answer<v1::ListGroupsResponse> ListGroups(const std::string& project_root, bool all_dirs);
+    Answer<v1::GroupSummary> UpdateGroup(const v1::UpdateGroupRequest& request);
+    Answer<v1::DeleteGroupResponse> DeleteGroup(const std::string& ref,
+                                                const std::string& project_root);
 
     // --- The generic plugin channel (E5; docs/EXTENSIBILITY.md 2.5) ----------
     //

@@ -987,7 +987,7 @@ message ListSessionsResponse {
 
 // One stored row by id. The startup --resume probe's primitive: a client that
 // knows a session id (from a previous headless run's session_created line, or
-// --list-sessions) needs exactly this row -- liveness (attach vs resume) and
+// `minimal sessions list`) needs exactly this row -- liveness (attach vs resume) and
 // subagent provenance -- without paging through ListSessions and matching
 // client-side. NOT_FOUND for an unknown id; a subagent row answers normally
 // (its parent_session_id is set), so a caller can refuse one with a message.

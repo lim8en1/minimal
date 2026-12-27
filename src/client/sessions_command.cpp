@@ -1,0 +1,688 @@
+// `minimal sessions ...` and `minimal group ...`: stored sessions and run
+// groups from a shell. Client core, like `minimal plugin` and `minimal
+// status-bar`: every subcommand is one core RPC (the server is the database's
+// only writer), printed for a person or, with --json, for a script.
+//
+// Output contracts scripts rely on (minimal-review parses them):
+//   group create / group rename -- stdout is exactly "<ulid> <public-name>\n";
+//     --json is one object {"id", "name", "project"}. Notices go to stderr.
+// Exit codes follow the headless client's: 0 ok, 1 refused by the server
+// (not found, live, ...), 64 usage (including a request the server calls
+// malformed), 69 no server.
+
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <system_error>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "client_entry.hpp"
+#include "minimal/client/cli_args.hpp"
+#include "minimal/client/command_line.hpp"
+#include "minimal/client/policy.hpp"
+#include "minimal/client/sdk/utf8.hpp"
+#include "minimal/common/clock.hpp"
+#include "minimal/common/env.hpp"
+#include "minimal/common/utf8.hpp"
+
+namespace minimal::client::app {
+namespace {
+
+// NOLINTBEGIN(readability-magic-numbers) -- the calendar's units.
+constexpr std::int64_t kMillisPerMinute = 60 * 1000;
+constexpr std::int64_t kMinutesPerHour = 60;
+constexpr std::int64_t kHoursPerDay = 24;
+// NOLINTEND(readability-magic-numbers)
+
+constexpr const char* kSessionsUsage =
+    "usage: minimal sessions list [--all-dirs] [--records] [--json]\n"
+    "       minimal sessions show SESSION_ID [--json]\n"
+    "       minimal sessions retention SESSION_ID CLASS\n"
+    "       minimal sessions prune [--dry-run] [--older-than DUR] [--class CLASS]...\n"
+    "                              [--preset NAME]... [--all-dirs] [--records] [--yes]\n"
+    "       minimal sessions delete SESSION_ID [--keep-launched]\n"
+    "\n"
+    "Stored sessions of the current project (--all-dirs: every project). A run\n"
+    "another session launched, and a run group's members, are listed under\n"
+    "their launcher or group. Each session is kept by its retention class\n"
+    "(settings.json sessions.retention_classes; keep is built in): once a class\n"
+    "runs out the server purges the transcript and keeps a run record, on its\n"
+    "own. `prune` does that now: with no flags it applies every session's class;\n"
+    "--older-than overrides the classes (DUR: 90m, 12h, 30d, 2w), --class picks\n"
+    "classes (keep only when named, and then only with --yes), --records deletes\n"
+    "run records instead. --dry-run lists what would go.\n"
+    "`delete` removes a session, its subagents and the runs it launched\n"
+    "(--keep-launched: not those); refused while any of them is open.\n"
+    "\n"
+    "Common: --server TARGET, --no-autospawn.\n";
+
+constexpr const char* kGroupUsage =
+    "usage: minimal group create [--name NAME] [--tool TOOL] [--key KEY] [--retention CLASS]\n"
+    "                            [--json]\n"
+    "       minimal group rename GROUP NEW_NAME [--json]\n"
+    "       minimal group add GROUP SESSION_ID...\n"
+    "       minimal group finish GROUP --status ok|partial|failed [--output PATH]\n"
+    "       minimal group show GROUP [--json]\n"
+    "       minimal group retention GROUP CLASS\n"
+    "       minimal group delete GROUP\n"
+    "\n"
+    "A run group gathers the sessions one tool run produced. GROUP is its id,\n"
+    "NAME (in the current project) or NAME@DIR. create prints \"<id> <name>\"\n"
+    "(--json: {\"id\",\"name\",\"project\"}); without --name the server names it\n"
+    "<tool>-<date>, and a name already taken in the project gets the id's last\n"
+    "characters appended. --key makes create idempotent: the same key returns\n"
+    "the same group. A run joins one with `minimal -p --group GROUP` (or\n"
+    "--group new:NAME to create it with its first session); a session started\n"
+    "by a member's process joins on its own. `add` joins existing sessions\n"
+    "(root sessions, any project, all or nothing). A group stays running -- and\n"
+    "none of its sessions expire -- until `finish`. delete removes every member\n"
+    "and keeps the group's record.\n"
+    "\n"
+    "Common: --server TARGET, --no-autospawn.\n";
+
+// The arguments of one subcommand: positionals and flags, flag values
+// following the same rule as the main command line (never flag-shaped;
+// --flag=value for one that is).
+struct Args {
+    std::vector<std::string> positional;
+    std::vector<std::pair<std::string, std::string>> flags;  // name -> value ("" for a switch)
+    std::string error;
+
+    bool Has(std::string_view name) const {
+        for (const auto& [flag, value] : flags) {
+            if (flag == name) return true;
+        }
+        return false;
+    }
+    std::string Value(std::string_view name) const {
+        std::string last;
+        for (const auto& [flag, value] : flags) {
+            if (flag == name) last = value;
+        }
+        return last;
+    }
+    std::vector<std::string> Values(std::string_view name) const {
+        std::vector<std::string> out;
+        for (const auto& [flag, value] : flags) {
+            if (flag == name) out.push_back(value);
+        }
+        return out;
+    }
+};
+
+Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
+                  const std::vector<std::string_view>& valued,
+                  const std::vector<std::string_view>& switches) {
+    Args out;
+    for (std::size_t i = from; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg.size() < 2 || arg.rfind("--", 0) != 0) {
+            out.positional.push_back(arg);
+            continue;
+        }
+        std::string name = arg;
+        std::optional<std::string> inline_value;
+        if (const auto eq = arg.find('='); eq != std::string::npos) {
+            name = arg.substr(0, eq);
+            inline_value = arg.substr(eq + 1);
+        }
+        const auto is = [&](const std::vector<std::string_view>& list) {
+            for (const auto entry : list) {
+                if (entry == name) return true;
+            }
+            return false;
+        };
+        if (is(switches)) {
+            out.flags.emplace_back(name, "");
+        } else if (is(valued)) {
+            if (inline_value) {
+                out.flags.emplace_back(name, *inline_value);
+            } else if (i + 1 < args.size() && !(args[i + 1].size() > 1 && args[i + 1][0] == '-')) {
+                out.flags.emplace_back(name, args[++i]);
+            } else {
+                out.error = name + " needs a value";
+                return out;
+            }
+        } else {
+            out.error = "unexpected argument: " + arg;
+            return out;
+        }
+    }
+    return out;
+}
+
+std::shared_ptr<SessionClient> Connect(const Args& args) {
+    std::string target = DefaultServerTarget();
+    if (args.Has("--server")) target = ResolveServerTarget(args.Value("--server"));
+    return ConnectOrReport(target, !args.Has("--no-autospawn"), /*allow_version_mismatch=*/false);
+}
+
+int Usage(const char* usage, const std::string& error) {
+    if (!error.empty()) std::fprintf(stderr, "%s\n\n", error.c_str());
+    std::fputs(usage, stderr);
+    return kUsage;
+}
+
+// A server answer that is not OK: printed, and mapped to the exit code.
+int Refused(const grpc::Status& status, const std::string& what) {
+    std::fprintf(stderr, "%s: %s\n", what.c_str(), status.error_message().c_str());
+    switch (status.error_code()) {
+        case grpc::StatusCode::INVALID_ARGUMENT: return kUsage;
+        case grpc::StatusCode::UNAVAILABLE:
+        case grpc::StatusCode::DEADLINE_EXCEEDED: return kUnavailable;
+        default: return kRefused;
+    }
+}
+
+void PrintJson(const nlohmann::json& value) {
+    std::fputs(value.dump(2, ' ', false, nlohmann::json::error_handler_t::replace).c_str(),
+               stdout);
+    std::fputc('\n', stdout);
+}
+
+std::string HumanTime(std::int64_t unix_ms) {
+    if (unix_ms <= 0) return "-";
+    const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
+    std::tm local{};
+    localtime_r(&seconds, &local);
+    char buffer[sizeof("YYYY-MM-DD HH:MM")];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local);
+    return buffer;
+}
+
+// "5d", "3h", "12m", "<1m": how long until `unix_ms`.
+std::string Remaining(std::int64_t unix_ms) {
+    const std::int64_t left_ms = unix_ms - common::NowMillis();
+    if (left_ms <= 0) return "due";
+    const std::int64_t minutes = left_ms / kMillisPerMinute;
+    if (minutes < 1) return "<1m";
+    if (minutes < kMinutesPerHour) return std::to_string(minutes) + "m";
+    const std::int64_t hours = minutes / kMinutesPerHour;
+    if (hours < kHoursPerDay) return std::to_string(hours) + "h";
+    return std::to_string(hours / kHoursPerDay) + "d";
+}
+
+// The retention column: blank for keep, "?" for an unknown class, "rec" for
+// a run record, else the class and the time left.
+std::string RetentionBadge(const v1::SessionSummary& row) {
+    if (row.pruned_at_unix_ms() > 0) return "rec";
+    if (row.retention_unknown()) return "?" + row.retention_class();
+    if (row.retention_class().empty() || row.retention_class() == "keep") return "";
+    if (row.expires_at_unix_ms() == 0) return row.retention_class();
+    return row.retention_class() + " " + Remaining(row.expires_at_unix_ms());
+}
+
+std::string QualifiedGroup(const std::string& name, const std::string& home,
+                           const std::string& current) {
+    if (name.empty()) return {};
+    return home == current || home.empty() ? name : name + "@" + home;
+}
+
+std::string DisplayName(const v1::SessionSummary& row) {
+    std::string name = row.name().empty() ? "(unnamed)" : StripControlChars(row.name());
+    if (name.empty()) name = "(unnamed)";
+    if (name.size() > kSessionListNameColumnChars) {
+        name = common::TruncateUtf8Bytes(name, kSessionListNameColumnChars - 1) + "…";
+    }
+    return name;
+}
+
+nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& current) {
+    nlohmann::json item;
+    item["session_id"] = row.session_id();
+    item["name"] = row.name();
+    item["project_root"] = row.project_root();
+    item["agent_preset"] = row.agent_preset();
+    item["message_count"] = row.message_count();
+    item["updated_at_unix_ms"] = row.updated_at_unix_ms();
+    item["is_live"] = row.is_live();
+    item["parent"] = row.parent_session_id();
+    item["launched_by"] = row.launched_by_session_id();
+    item["origin"] = row.origin();
+    item["retention"] = row.retention_class();
+    item["retention_source"] = row.retention_source();
+    item["retention_unknown"] = row.retention_unknown();
+    item["expires_at_unix_ms"] = row.expires_at_unix_ms();
+    item["pruned"] = row.pruned_at_unix_ms() > 0;
+    item["pruned_at_unix_ms"] = row.pruned_at_unix_ms();
+    item["child_count"] = row.child_count();
+    item["group_id"] = row.group_id();
+    item["group"] = QualifiedGroup(row.group_name(), row.group_project_root(), current);
+    nlohmann::json outcome;
+    outcome["stop_reason"] = row.outcome().stop_reason();
+    outcome["failure"] = row.outcome().failure();
+    outcome["turn_count"] = row.outcome().turn_count();
+    if (!row.outcome().result_json().empty()) {
+        outcome["result"] = nlohmann::json::parse(row.outcome().result_json(), nullptr, false);
+    }
+    item["outcome"] = std::move(outcome);
+    return item;
+}
+
+nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& current) {
+    nlohmann::json item;
+    item["id"] = group.group_id();
+    item["name"] = group.name();
+    item["project"] = group.project_root();
+    item["ref"] = QualifiedGroup(group.name(), group.project_root(), current);
+    item["tool"] = group.tool();
+    item["status"] = group.status();
+    item["output"] = group.output_path();
+    item["retention"] = group.retention_class();
+    item["launched_by"] = group.launched_by_session_id();
+    item["member_count"] = group.member_count();
+    item["failed_count"] = group.failed_count();
+    item["live_count"] = group.live_count();
+    item["last_activity_unix_ms"] = group.last_activity_unix_ms();
+    item["deleted"] = group.deleted_at_unix_ms() > 0;
+    return item;
+}
+
+// "<name> · 22 sessions · 1 failed · partial · report.md" -- the picker's
+// summary line too.
+std::string GroupLine(const v1::GroupSummary& group, const std::string& current) {
+    std::string line = QualifiedGroup(group.name(), group.project_root(), current) + " · " +
+                       std::to_string(group.member_count()) +
+                       (group.member_count() == 1 ? " session" : " sessions");
+    if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
+    if (group.live_count() > 0) line += " · " + std::to_string(group.live_count()) + " live";
+    line += " · " + group.status();
+    if (!group.output_path().empty()) line += " · " + group.output_path();
+    return line;
+}
+
+void PrintSessionRow(const v1::SessionSummary& row, const std::string& current,
+                     const char* indent) {
+    std::string label;
+    if (!row.group_name().empty() && row.group_project_root() != row.project_root()) {
+        label = "  (part of " + QualifiedGroup(row.group_name(), row.group_project_root(), current) +
+                ")";
+    }
+    std::printf("%s%-26s  %6d  %s  %s  %-12s  %s%s%s\n", indent, row.session_id().c_str(),
+                row.message_count(), HumanTime(row.updated_at_unix_ms()).c_str(),
+                row.is_live() ? "live" : "    ", RetentionBadge(row).c_str(),
+                DisplayName(row).c_str(),
+                row.child_count() > 0 ? ("  +" + std::to_string(row.child_count())).c_str() : "",
+                label.c_str());
+}
+
+// --- sessions ---------------------------------------------------------------------
+
+int SessionsList(SessionClient& client, const Args& args) {
+    const bool all_dirs = args.Has("--all-dirs");
+    const std::string current = CurrentProjectRootOrEmpty();
+    SessionClient::ListSessionsOptions options;
+    options.include_all_dirs = all_dirs;
+    if (!all_dirs) options.project_root = current;
+    options.roots_only = true;
+    options.include_pruned = args.Has("--records");
+    const auto sessions = client.ListAllSessions(options);
+    if (!sessions.status.ok()) return Refused(sessions.status, "could not list sessions");
+    const auto groups = client.ListGroups(all_dirs ? std::string() : current, all_dirs);
+    if (!groups.status.ok()) return Refused(groups.status, "could not list groups");
+
+    if (args.Has("--json")) {
+        nlohmann::json out;
+        out["sessions"] = nlohmann::json::array();
+        for (const auto& row : sessions.sessions) out["sessions"].push_back(SessionJson(row, current));
+        out["groups"] = nlohmann::json::array();
+        for (const auto& group : groups.response.groups()) {
+            out["groups"].push_back(GroupJson(group, current));
+        }
+        PrintJson(out);
+        return kOk;
+    }
+    if (sessions.sessions.empty() && groups.response.groups().empty()) {
+        if (all_dirs || current.empty()) {
+            std::fprintf(stderr, "no stored sessions\n");
+        } else {
+            std::fprintf(stderr, "no stored sessions for %s\n", current.c_str());
+        }
+        return kOk;
+    }
+    for (const auto& group : groups.response.groups()) {
+        std::printf("group %s  %s\n", group.group_id().c_str(), GroupLine(group, current).c_str());
+    }
+    for (const auto& row : sessions.sessions) PrintSessionRow(row, current, "");
+    return kOk;
+}
+
+int SessionsShow(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 1) return Usage(kSessionsUsage, "show takes one session id");
+    const auto row = client.GetSession(args.positional[0]);
+    if (!row.status.ok()) return Refused(row.status, "could not read the session");
+    const std::string current = CurrentProjectRootOrEmpty();
+    if (args.Has("--json")) {
+        PrintJson(SessionJson(row.summary, current));
+        return kOk;
+    }
+    const auto& s = row.summary;
+    std::printf("session    %s%s\n", s.session_id().c_str(), s.is_live() ? "  (live)" : "");
+    std::printf("name       %s\n", DisplayName(s).c_str());
+    std::printf("project    %s\n", s.project_root().c_str());
+    std::printf("preset     %s\n", s.agent_preset().c_str());
+    std::printf("activity   %s  (%d messages, %d turns)\n", HumanTime(s.updated_at_unix_ms()).c_str(),
+                s.message_count(), s.outcome().turn_count());
+    if (!s.parent_session_id().empty()) std::printf("subagent of %s\n", s.parent_session_id().c_str());
+    if (!s.launched_by_session_id().empty()) {
+        std::printf("started from %s\n", s.launched_by_session_id().c_str());
+    }
+    if (!s.group_id().empty()) {
+        std::printf("group      %s (%s)\n",
+                    QualifiedGroup(s.group_name(), s.group_project_root(), current).c_str(),
+                    s.group_id().c_str());
+    }
+    if (s.pruned_at_unix_ms() > 0) {
+        std::printf("retention  run record since %s (transcript purged)\n",
+                    HumanTime(s.pruned_at_unix_ms()).c_str());
+    } else if (!s.retention_class().empty()) {
+        std::string when = s.retention_unknown()      ? "kept: the class is not defined"
+                           : s.expires_at_unix_ms() == 0 ? "kept"
+                                                     : "expires " + HumanTime(s.expires_at_unix_ms());
+        std::printf("retention  %s (%s) -- %s\n", s.retention_class().c_str(),
+                    s.retention_source().c_str(), when.c_str());
+    }
+    if (!s.outcome().stop_reason().empty()) {
+        std::printf("last turn  %s%s\n", s.outcome().stop_reason().c_str(),
+                    s.outcome().failure().empty() ? ""
+                                                  : (": " + s.outcome().failure()).c_str());
+    }
+    if (!s.outcome().result_json().empty()) {
+        std::printf("result     %s\n", s.outcome().result_json().c_str());
+    }
+    if (s.child_count() > 0) {
+        SessionClient::ListSessionsOptions options;
+        options.children_of = s.session_id();
+        options.include_all_dirs = true;
+        options.include_pruned = true;
+        const auto children = client.ListAllSessions(options);
+        if (children.status.ok() && !children.sessions.empty()) {
+            std::printf("children\n");
+            for (const auto& child : children.sessions) PrintSessionRow(child, current, "  ");
+        }
+    }
+    return kOk;
+}
+
+int SessionsRetention(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 2) {
+        return Usage(kSessionsUsage, "retention takes a session id and a class");
+    }
+    const auto answer = client.UpdateSessionRetention(args.positional[0], args.positional[1]);
+    if (!answer.status.ok()) return Refused(answer.status, "could not change the retention");
+    std::printf("%s %s\n", answer.response.session_id().c_str(),
+                answer.response.retention_class().c_str());
+    return kOk;
+}
+
+int SessionsPrune(SessionClient& client, const Args& args) {
+    v1::PruneSessionsRequest request;
+    request.set_dry_run(args.Has("--dry-run"));
+    request.set_records(args.Has("--records"));
+    if (args.Has("--older-than")) {
+        const auto seconds = ParseDurationSeconds(args.Value("--older-than"));
+        if (!seconds || *seconds <= 0) {
+            return Usage(kSessionsUsage, "--older-than wants a duration such as 90m, 12h, 30d or "
+                                         "2w, got '" + args.Value("--older-than") + "'");
+        }
+        request.set_older_than_seconds(*seconds);
+    }
+    bool names_keep = false;
+    for (const auto& name : args.Values("--class")) {
+        request.add_classes(name);
+        names_keep = names_keep || name == "keep";
+    }
+    // The one way a prune can take what the user said to keep forever: only
+    // on purpose.
+    if (names_keep && !request.dry_run() && !args.Has("--yes")) {
+        return Usage(kSessionsUsage, "--class keep purges sessions kept forever: add --yes "
+                                     "(or --dry-run to see which first)");
+    }
+    for (const auto& name : args.Values("--preset")) request.add_agent_presets(name);
+    request.set_include_all_dirs(args.Has("--all-dirs"));
+    if (!request.include_all_dirs()) request.set_project_root(CurrentProjectRootOrEmpty());
+    const auto answer = client.PruneSessions(request);
+    if (!answer.status.ok()) return Refused(answer.status, "could not prune");
+    const auto& report = answer.response;
+    const char* verb = request.dry_run() ? "would " : "";
+    for (const auto& id : report.purged_session_ids()) std::printf("%spurge   %s\n", verb, id.c_str());
+    for (const auto& id : report.deleted_session_ids()) std::printf("%sdelete  %s\n", verb, id.c_str());
+    for (const auto& id : report.closed_group_ids()) {
+        std::printf("%sclose   group %s (abandoned)\n", verb, id.c_str());
+    }
+    for (const auto& id : report.skipped_live_session_ids()) {
+        std::fprintf(stderr, "skipped %s: it is open\n", id.c_str());
+    }
+    std::fprintf(stderr, "%s%d purged, %d deleted\n", request.dry_run() ? "dry run: " : "",
+                 report.purged_session_ids_size(), report.deleted_session_ids_size());
+    return kOk;
+}
+
+int SessionsDelete(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 1) return Usage(kSessionsUsage, "delete takes one session id");
+    const auto answer = client.DeleteSessionSet(args.positional[0], args.Has("--keep-launched"));
+    if (!answer.status.ok()) return Refused(answer.status, "could not delete");
+    for (const auto& id : answer.response.deleted_session_ids()) std::printf("%s\n", id.c_str());
+    return kOk;
+}
+
+// --- group ------------------------------------------------------------------------
+
+// The fixed create/rename output (see the file comment).
+int PrintGroupIdentity(const v1::GroupSummary& group, bool json) {
+    if (json) {
+        nlohmann::json item;
+        item["id"] = group.group_id();
+        item["name"] = group.name();
+        item["project"] = group.project_root();
+        std::fputs((item.dump() + "\n").c_str(), stdout);
+    } else {
+        std::printf("%s %s\n", group.group_id().c_str(), group.name().c_str());
+    }
+    return kOk;
+}
+
+int GroupCreate(SessionClient& client, const Args& args) {
+    if (!args.positional.empty()) return Usage(kGroupUsage, "create takes no positional arguments");
+    v1::CreateGroupRequest request;
+    request.set_name(args.Value("--name"));
+    request.set_tool(args.Value("--tool"));
+    request.set_idempotency_key(args.Value("--key"));
+    request.set_retention_class(args.Value("--retention"));
+    request.set_project_root(CurrentProjectRootOrEmpty());
+    if (const auto launcher = common::LookupEnv("MINIMAL_SESSION_ID")) {
+        // Best-effort provenance, like a run's: only when it is a session of
+        // this server (CreateGroup refuses an unknown one).
+        if (client.GetSession(*launcher).status.ok()) request.set_launched_by_session_id(*launcher);
+    }
+    const auto answer = client.CreateGroup(request);
+    if (!answer.status.ok()) return Refused(answer.status, "could not create the group");
+    if (!answer.response.created()) {
+        std::fprintf(stderr, "minimal: group %s already exists for key %s\n",
+                     answer.response.group().name().c_str(), request.idempotency_key().c_str());
+    } else if (!request.name().empty() && answer.response.group().name() != request.name()) {
+        std::fprintf(stderr, "minimal: '%s' is taken in this project; the group is '%s'\n",
+                     request.name().c_str(), answer.response.group().name().c_str());
+    }
+    return PrintGroupIdentity(answer.response.group(), args.Has("--json"));
+}
+
+int GroupUpdate(SessionClient& client, v1::UpdateGroupRequest request, const char* what,
+                bool print_identity, bool json) {
+    request.mutable_group()->set_project_root(CurrentProjectRootOrEmpty());
+    const auto answer = client.UpdateGroup(request);
+    if (!answer.status.ok()) return Refused(answer.status, what);
+    if (print_identity) return PrintGroupIdentity(answer.response, json);
+    std::printf("%s\n", GroupLine(answer.response, CurrentProjectRootOrEmpty()).c_str());
+    return kOk;
+}
+
+int GroupRename(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 2) return Usage(kGroupUsage, "rename takes a group and a name");
+    v1::UpdateGroupRequest request;
+    request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+    request.set_name(args.positional[1]);
+    const int code = GroupUpdate(client, request, "could not rename the group",
+                                 /*print_identity=*/true, args.Has("--json"));
+    return code;
+}
+
+int GroupAdd(SessionClient& client, const Args& args) {
+    if (args.positional.size() < 2) {
+        return Usage(kGroupUsage, "add takes a group and one or more session ids");
+    }
+    v1::UpdateGroupRequest request;
+    request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+    for (std::size_t i = 1; i < args.positional.size(); ++i) {
+        request.add_add_session_ids(args.positional[i]);
+    }
+    return GroupUpdate(client, request, "could not add to the group", false, false);
+}
+
+int GroupFinish(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 1) return Usage(kGroupUsage, "finish takes one group");
+    const std::string status = args.Value("--status");
+    if (status != "ok" && status != "partial" && status != "failed") {
+        return Usage(kGroupUsage, "finish needs --status ok, partial or failed");
+    }
+    v1::UpdateGroupRequest request;
+    request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+    request.set_status(status);
+    if (args.Has("--output")) {
+        // Absolute, so the picker's line names the file from anywhere.
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(args.Value("--output"), ec);
+        request.set_output_path(ec ? args.Value("--output") : absolute.lexically_normal().string());
+    }
+    return GroupUpdate(client, request, "could not finish the group", false, false);
+}
+
+int GroupRetention(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 2) return Usage(kGroupUsage, "retention takes a group and a class");
+    v1::UpdateGroupRequest request;
+    request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+    request.set_retention_class(args.positional[1]);
+    return GroupUpdate(client, request, "could not change the group's retention", false, false);
+}
+
+int GroupShow(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 1) return Usage(kGroupUsage, "show takes one group");
+    const std::string current = CurrentProjectRootOrEmpty();
+    const auto group = client.GetGroup(ResolveGroupRefPath(args.positional[0]), current);
+    if (!group.status.ok()) return Refused(group.status, "could not read the group");
+    SessionClient::ListSessionsOptions options;
+    options.group_id = group.response.group_id();
+    options.include_all_dirs = true;
+    options.include_pruned = true;
+    const auto members = client.ListAllSessions(options);
+    if (!members.status.ok()) return Refused(members.status, "could not list the members");
+    if (args.Has("--json")) {
+        nlohmann::json out = GroupJson(group.response, current);
+        out["sessions"] = nlohmann::json::array();
+        for (const auto& row : members.sessions) out["sessions"].push_back(SessionJson(row, current));
+        PrintJson(out);
+        return kOk;
+    }
+    std::printf("group %s  %s\n", group.response.group_id().c_str(),
+                GroupLine(group.response, current).c_str());
+    for (const auto& row : members.sessions) PrintSessionRow(row, current, "  ");
+    return kOk;
+}
+
+int GroupDelete(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 1) return Usage(kGroupUsage, "delete takes one group");
+    const auto answer = client.DeleteGroup(ResolveGroupRefPath(args.positional[0]),
+                                           CurrentProjectRootOrEmpty());
+    if (!answer.status.ok()) return Refused(answer.status, "could not delete the group");
+    for (const auto& id : answer.response.deleted_session_ids()) std::printf("%s\n", id.c_str());
+    return kOk;
+}
+
+}  // namespace
+
+int RunSessionsCommand(const std::vector<std::string>& args) {
+    if (args.empty() || args[0] == "--help" || args[0] == "-h") {
+        std::fputs(kSessionsUsage, args.empty() ? stderr : stdout);
+        return args.empty() ? kUsage : kOk;
+    }
+    const std::string& verb = args[0];
+    const std::vector<std::string_view> common_valued = {"--server"};
+    std::vector<std::string_view> valued = common_valued;
+    std::vector<std::string_view> switches = {"--no-autospawn"};
+    if (verb == "list") {
+        switches.insert(switches.end(), {"--all-dirs", "--records", "--json"});
+    } else if (verb == "show") {
+        switches.push_back("--json");
+    } else if (verb == "retention") {
+    } else if (verb == "prune") {
+        valued.insert(valued.end(), {"--older-than", "--class", "--preset"});
+        switches.insert(switches.end(), {"--dry-run", "--all-dirs", "--records", "--yes"});
+    } else if (verb == "delete") {
+        switches.push_back("--keep-launched");
+    } else {
+        return Usage(kSessionsUsage, "unknown sessions command: " + verb);
+    }
+    const Args parsed = ParseSubArgs(args, 1, valued, switches);
+    if (!parsed.error.empty()) return Usage(kSessionsUsage, parsed.error);
+    if (verb == "list" && !parsed.positional.empty()) {
+        return Usage(kSessionsUsage, "list takes no positional arguments");
+    }
+    if (verb == "prune" && !parsed.positional.empty()) {
+        return Usage(kSessionsUsage, "prune takes no positional arguments");
+    }
+    std::shared_ptr<SessionClient> client;
+    try {
+        client = Connect(parsed);
+    } catch (const std::exception& e) {
+        return Usage(kSessionsUsage, e.what());
+    }
+    if (!client) return kUnavailable;
+    if (verb == "list") return SessionsList(*client, parsed);
+    if (verb == "show") return SessionsShow(*client, parsed);
+    if (verb == "retention") return SessionsRetention(*client, parsed);
+    if (verb == "prune") return SessionsPrune(*client, parsed);
+    return SessionsDelete(*client, parsed);
+}
+
+int RunGroupCommand(const std::vector<std::string>& args) {
+    if (args.empty() || args[0] == "--help" || args[0] == "-h") {
+        std::fputs(kGroupUsage, args.empty() ? stderr : stdout);
+        return args.empty() ? kUsage : kOk;
+    }
+    const std::string& verb = args[0];
+    std::vector<std::string_view> valued = {"--server"};
+    std::vector<std::string_view> switches = {"--no-autospawn"};
+    if (verb == "create") {
+        valued.insert(valued.end(), {"--name", "--tool", "--key", "--retention"});
+        switches.push_back("--json");
+    } else if (verb == "rename" || verb == "show") {
+        switches.push_back("--json");
+    } else if (verb == "finish") {
+        valued.insert(valued.end(), {"--status", "--output"});
+    } else if (verb != "add" && verb != "retention" && verb != "delete") {
+        return Usage(kGroupUsage, "unknown group command: " + verb);
+    }
+    const Args parsed = ParseSubArgs(args, 1, valued, switches);
+    if (!parsed.error.empty()) return Usage(kGroupUsage, parsed.error);
+    std::shared_ptr<SessionClient> client;
+    try {
+        client = Connect(parsed);
+    } catch (const std::exception& e) {
+        return Usage(kGroupUsage, e.what());
+    }
+    if (!client) return kUnavailable;
+    if (verb == "create") return GroupCreate(*client, parsed);
+    if (verb == "rename") return GroupRename(*client, parsed);
+    if (verb == "add") return GroupAdd(*client, parsed);
+    if (verb == "finish") return GroupFinish(*client, parsed);
+    if (verb == "retention") return GroupRetention(*client, parsed);
+    if (verb == "show") return GroupShow(*client, parsed);
+    return GroupDelete(*client, parsed);
+}
+
+}  // namespace minimal::client::app

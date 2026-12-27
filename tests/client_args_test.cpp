@@ -104,10 +104,8 @@ TEST_CASE("the workdir flag names the directory to run in, for every action but 
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.workdir == "this/task");
     }
-    SECTION("the TUI and --list-sessions take it too") {
+    SECTION("the TUI takes it too") {
         CHECK(Parse({"--workdir", "x"}).action == ParsedArgs::Action::Tui);
-        CHECK(Parse({"--workdir", "x", "--list-sessions"}).action ==
-              ParsedArgs::Action::ListSessions);
     }
     SECTION("an empty value is refused") {
         CHECK(Parse({"--workdir=", "-p", "hi"}).action == ParsedArgs::Action::Error);
@@ -355,7 +353,6 @@ TEST_CASE("the --max-steps flag takes a positive number and needs -p", "[client_
     const auto tui = Parse({"--max-steps", "5"});
     REQUIRE(tui.action == ParsedArgs::Action::Error);
     CHECK(tui.error.find("--max-steps needs -p") != std::string::npos);
-    CHECK(Parse({"--list-sessions", "--max-steps", "5"}).action == ParsedArgs::Action::Error);
     CHECK(UsageText().find("--max-steps") != std::string::npos);
 }
 
@@ -404,56 +401,67 @@ TEST_CASE("a build mismatch refuses by default; --allow-version-mismatch overrid
     CHECK(UsageText().find("--allow-version-mismatch") != std::string::npos);
 }
 
-// --- List sessions -------------------------------------------------------------
+// --- Session management flags ------------------------------------------------------
 
-TEST_CASE("list-sessions is its own action", "[client_args][list]") {
-    const auto parsed = Parse({"--list-sessions"});
-    REQUIRE(parsed.action == ParsedArgs::Action::ListSessions);
-    CHECK_FALSE(parsed.headless.all_dirs);
-
-    const auto all = Parse({"--list-sessions", "--all-dirs"});
-    REQUIRE(all.action == ParsedArgs::Action::ListSessions);
-    CHECK(all.headless.all_dirs);
+TEST_CASE("the --list-sessions flag is gone: `minimal sessions list` replaces it", "[client_args][list]") {
+    // Pre-2.0, no shim: the flag is an unknown argument like any other.
+    CHECK(Parse({"--list-sessions"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"--all-dirs"}).action == ParsedArgs::Action::Error);
+    CHECK(Parse({"-p", "hi", "--output-format", "json"}).action == ParsedArgs::Action::Error);
+    CHECK(UsageText().find("--list-sessions") == std::string::npos);
+    CHECK(UsageText().find("minimal sessions") != std::string::npos);
+    CHECK(UsageText().find("minimal group") != std::string::npos);
 }
 
-TEST_CASE("list-sessions refuses the flags it has no use for", "[client_args][list]") {
-    SECTION("-p") {
-        const auto parsed = Parse({"--list-sessions", "-p", "hi"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
-        CHECK(parsed.error.find("-p") != std::string::npos);
-    }
-    SECTION("--resume") {
-        const auto parsed = Parse({"--list-sessions", "--resume", "01ARZ3"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
-        CHECK(parsed.error.find("--resume") != std::string::npos);
-    }
-    SECTION("session-shaping flags") {
-        CHECK(Parse({"--list-sessions", "--agent", "plan"}).action == ParsedArgs::Action::Error);
-        CHECK(Parse({"--list-sessions", "--model", "local/qwen4"}).action ==
+TEST_CASE("the --parent, --no-parent, --group and --retention flags shape a headless run",
+          "[client_args][sessions]") {
+    const auto parsed = Parse({"-p", "hi", "--parent", "01LAUNCHER", "--group", "new:review",
+                               "--retention", "runs"});
+    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+    CHECK(parsed.headless.parent_session_id == "01LAUNCHER");
+    CHECK(parsed.headless.group == "new:review");
+    CHECK(parsed.headless.retention_class == "runs");
+    CHECK(Parse({"-p", "hi", "--no-parent"}).headless.no_parent);
+
+    SECTION("--parent and --no-parent contradict") {
+        CHECK(Parse({"-p", "hi", "--parent", "01A", "--no-parent"}).action ==
               ParsedArgs::Action::Error);
-        CHECK(Parse({"--list-sessions", "--signals", "sessions"}).action ==
+    }
+    SECTION("they need -p") {
+        for (const auto& args : std::vector<std::vector<const char*>>{
+                 {"--parent", "01A"}, {"--no-parent"}, {"--group", "x"}, {"--retention", "runs"}}) {
+            CHECK(Parse(args).action == ParsedArgs::Action::Error);
+        }
+    }
+    SECTION("a resume keeps its link and class, and can only name its own group") {
+        CHECK(Parse({"--resume", "01S", "-p", "go", "--parent", "01A"}).action ==
               ParsedArgs::Action::Error);
+        CHECK(Parse({"--resume", "01S", "-p", "go", "--retention", "runs"}).action ==
+              ParsedArgs::Action::Error);
+        CHECK(Parse({"--resume", "01S", "-p", "go", "--group", "new:x"}).action ==
+              ParsedArgs::Action::Error);
+        const auto joined = Parse({"--resume", "01S", "-p", "go", "--group", "review"});
+        REQUIRE(joined.action == ParsedArgs::Action::Headless);
+        CHECK(joined.headless.group == "review");
+    }
+    SECTION("a NAME@DIR path is resolved like --workdir, names and ids pass through") {
+        CHECK(Parse({"-p", "hi", "--group", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}).headless.group ==
+              "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        const auto qualified = Parse({"-p", "hi", "--group", "review@/tmp/../tmp"});
+        const auto expected =
+            "review@" + std::filesystem::weakly_canonical("/tmp").string();
+        CHECK(qualified.headless.group == expected);
+        CHECK(Parse({"-p", "hi", "--group", "new:review@/tmp"}).headless.group ==
+              "new:review@" + std::filesystem::weakly_canonical("/tmp").string());
     }
 }
 
-TEST_CASE("output-format json belongs to list-sessions", "[client_args][list]") {
-    SECTION("accepted alongside it") {
-        const auto parsed = Parse({"--list-sessions", "--output-format", "json"});
-        REQUIRE(parsed.action == ParsedArgs::Action::ListSessions);
-        CHECK(parsed.headless.list_json);
-    }
-    SECTION("refused on a turn") {
-        // A turn's output formats stay text|jsonl; json would otherwise look
-        // accepted and silently mean jsonl.
-        const auto parsed = Parse({"-p", "hi", "--output-format", "json"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
-        CHECK(parsed.error.find("--list-sessions") != std::string::npos);
-    }
-    SECTION("jsonl refused on a listing") {
-        const auto parsed = Parse({"--list-sessions", "--output-format", "jsonl"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
-        CHECK(parsed.error.find("json") != std::string::npos);
-    }
+TEST_CASE("ParseDurationSeconds reads m, h, d and w", "[client_args][sessions]") {
+    CHECK(ParseDurationSeconds("90m") == std::optional<std::int64_t>(5400));
+    CHECK(ParseDurationSeconds("2w") == std::optional<std::int64_t>(14 * 86400));
+    CHECK_FALSE(ParseDurationSeconds("7"));
+    CHECK_FALSE(ParseDurationSeconds("x7d"));
+    CHECK_FALSE(ParseDurationSeconds("-1d"));
 }
 
 TEST_CASE("a -p prompt with invalid UTF-8 is sanitized, not sent raw",
@@ -525,10 +533,6 @@ TEST_CASE("a prompt file (--prompt-file) is a headless prompt", "[client_args][p
         CHECK(Parse({"--prompt-file"}).action == ParsedArgs::Action::Error);
         CHECK(Parse({"--prompt-file="}).action == ParsedArgs::Action::Error);
     }
-    SECTION("not with --list-sessions") {
-        CHECK(Parse({"--list-sessions", "--prompt-file", "a"}).action ==
-              ParsedArgs::Action::Error);
-    }
     SECTION("documented") {
         CHECK(UsageText().find("--prompt-file PATH") != std::string::npos);
     }
@@ -540,10 +544,6 @@ TEST_CASE("output-format result is a turn format", "[client_args][result]") {
         REQUIRE(parsed.action == ParsedArgs::Action::Headless);
         CHECK(parsed.headless.result_only);
         CHECK_FALSE(parsed.headless.jsonl);
-    }
-    SECTION("refused on a listing") {
-        const auto parsed = Parse({"--list-sessions", "--output-format", "result"});
-        REQUIRE(parsed.action == ParsedArgs::Action::Error);
     }
     SECTION("documented with its exit codes") {
         const auto usage = UsageText();
@@ -581,17 +581,4 @@ TEST_CASE("the last --output-format wins", "[client_args]") {
     REQUIRE(result.action == ParsedArgs::Action::Headless);
     CHECK(result.headless.result_only);
     CHECK_FALSE(result.headless.jsonl);
-
-    const auto listing = Parse(
-        {"--list-sessions", "--output-format", "json", "--output-format", "text"});
-    REQUIRE(listing.action == ParsedArgs::Action::ListSessions);
-    CHECK_FALSE(listing.headless.list_json);
-}
-
-TEST_CASE("listing-only and run-only flags are refused on the other action",
-          "[client_args][list]") {
-    CHECK(Parse({"-p", "hi", "--all-dirs"}).action == ParsedArgs::Action::Error);
-    CHECK(Parse({"--all-dirs"}).action == ParsedArgs::Action::Error);
-    CHECK(Parse({"--list-sessions", "--dangerously-bypass"}).action ==
-          ParsedArgs::Action::Error);
 }

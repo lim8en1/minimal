@@ -16,6 +16,7 @@
 //      when the value legitimately starts with a dash.
 //   2. Anything unrecognised is an error. Silence is what let rule 1 hide.
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -63,11 +64,19 @@ struct HeadlessOptions {
     // (TurnCompletedEvent.result_json) and a newline; a turn without one exits
     // kNoResult. Diagnostics go to stderr.
     bool result_only = false;
-    // --output-format json: a machine-readable listing, valid only alongside
-    // --list-sessions (a turn's output formats stay text|jsonl).
-    bool list_json = false;
-    // --list-sessions: list every project's sessions, not just the cwd's.
-    bool all_dirs = false;
+    // Session management (headless only). The launch link: --parent names
+    // the launching session; with neither --parent nor --no-parent, the
+    // MINIMAL_SESSION_ID a session's process was started with is used (when
+    // it names a session on THIS server -- otherwise dropped with a notice).
+    std::string parent_session_id;
+    bool no_parent = false;
+    // --group: "new:<name>[@<path>]", "<name>", "<name>@<path>" or a ULID;
+    // paths already resolved (tilde, symlinks, relative to where minimal
+    // started). Overrides MINIMAL_GROUP_ID. Allowed with --resume (the
+    // session's own group: a no-op).
+    std::string group;
+    // --retention CLASS: a retention class name; creation only.
+    std::string retention_class;
     bool bypass = false;
     // When nothing is listening on a unix-socket target, the client starts one
     // (see server_spawn.hpp). --no-autospawn restores the old "cannot reach"
@@ -79,13 +88,13 @@ struct HeadlessOptions {
 };
 
 struct ParsedArgs {
-    enum class Action { Tui, Headless, ListSessions, Usage, Version, Error };
+    enum class Action { Tui, Headless, Usage, Version, Error };
 
     Action action = Action::Tui;
     HeadlessOptions headless;
     // --workdir: the directory to run in, as if minimal had been started
     // there -- the new session's project root (AGENTS.md and its trust,
-    // .minimal/, the commands listed, where --list-sessions looks). For a
+    // .minimal/, the commands listed). For a
     // caller that cannot cd first (an agent's tool call). Tilde-expanded, not
     // yet checked: main changes into it before anything else runs. Other
     // relative paths on the command line (--server, --prompt-file) stay
@@ -115,5 +124,15 @@ std::string DefaultServerTarget();
 
 
 std::string UsageText();
+
+// A --group value with its path part made absolute and resolved like
+// --workdir ("~", symlinks), relative to the current directory. Names and
+// ULIDs pass through. Shared with `minimal group`.
+std::string ResolveGroupRefPath(std::string_view value);
+
+// "90m", "12h", "30d", "2w" -> seconds (`minimal sessions prune
+// --older-than`); nullopt when malformed. The server's retention-class
+// syntax, minus "0".
+std::optional<std::int64_t> ParseDurationSeconds(std::string_view text);
 
 }  // namespace minimal::client

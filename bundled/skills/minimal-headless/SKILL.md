@@ -24,10 +24,20 @@ Without `--model` the run uses `settings.json` `default_model`; pass it to pin o
 is denied. `--dangerously-bypass` approves them (denies still hold); use it
 only if the user asked for that.
 
-**Output.** text: stdout is the answer, `[session <id>]` on stderr. jsonl: one
-object per line with `type` and `session_id`: `session_created` first,
-`text_delta` (`text`), `error`, `turn_completed` per turn; `session_idle` last
-when the agent started detached work.
+**Output.** text: stdout is the answer, `[session <id>]` on stderr (and
+`[group <id> <name>]` when the run is in a group). jsonl: one object per line
+with `type` and `session_id`: `session_created` first (with `group_id` and
+`group_name`), `text_delta` (`text`), `error`, `turn_completed` per turn;
+`session_idle` last when the agent started detached work.
+
+**Linking and groups.** A run you start is linked to your session
+automatically and listed under it; `--no-parent` makes it stand alone.
+Several runs of one task belong together: start the first with
+`--group new:NAME` (the name it got is on the group line), pass `--group
+NAME` to the others, and `minimal group finish NAME --status
+ok|partial|failed` when done. `minimal sessions list` and `minimal sessions
+show ID` find a session again; `--retention CLASS` keeps a run for longer or
+shorter (`keep` keeps it).
 
 **Model errors.** A failed request (a transient network error, 429, 5xx) is
 retried with backoff (`settings.json` `provider_retry`; a `notice` per retry).

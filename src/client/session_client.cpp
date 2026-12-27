@@ -14,6 +14,18 @@
 namespace minimal::client {
 
 namespace {
+
+// The session-management half of a CreateSessionRequest, shared by both
+// builders (CreateSession, Stream::Open).
+void FillSessionManagement(v1::CreateSessionRequest& request,
+                           const SessionClient::CreateOptions& options) {
+    request.set_origin(options.origin);
+    request.set_group(options.group);
+    if (options.resume_session_id.empty()) {
+        request.set_launched_by_session_id(options.launched_by_session_id);
+        request.set_retention_class(options.retention_class);
+    }
+}
 // Unary deadlines: client/policy.hpp.
 
 std::chrono::system_clock::time_point In(std::chrono::milliseconds d) {
@@ -112,10 +124,11 @@ SessionClient::CreateResult SessionClient::CreateSession(const CreateOptions& op
     request.set_max_steps(options.max_steps);
     request.mutable_plugin_options()->insert(options.plugin_options.begin(),
                                              options.plugin_options.end());
+    FillSessionManagement(request, options);
 
     v1::CreateSessionResponse response;
     const grpc::Status status = stub_->CreateSession(&context, request, &response);
-    return CreateResult{response.session().session_id(), status};
+    return CreateResult{response.session().session_id(), status, response.session()};
 }
 
 SessionClient::GetMessagesResult SessionClient::GetMessagesPage(
@@ -174,6 +187,10 @@ SessionClient::ListSessionsResult SessionClient::ListSessions(const ListSessions
     request.set_limit(options.limit);
     if (options.before_updated_at.has_value()) request.set_before_updated_at(*options.before_updated_at);
     if (options.before_id.has_value()) request.set_before_id(*options.before_id);
+    request.set_roots_only(options.roots_only);
+    request.set_children_of(options.children_of);
+    request.set_group_id(options.group_id);
+    request.set_include_pruned(options.include_pruned);
 
     ListSessionsResult result;
     result.status = stub_->ListSessions(&context, request, &result.response);
@@ -286,6 +303,95 @@ SessionClient::ListModelsResult SessionClient::ListModels(const ListModelsOption
     request.set_refresh_discovery(options.refresh_discovery);
     result.status = stub_->ListModels(&context, request, &result.response);
     return result;
+}
+
+SessionClient::DeleteSessionResult SessionClient::DeleteSessionSet(const std::string& session_id,
+                                                                  bool keep_launched) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    v1::DeleteSessionRequest request;
+    request.set_session_id(session_id);
+    request.set_keep_launched(keep_launched);
+    DeleteSessionResult result;
+    result.status = stub_->DeleteSession(&context, request, &result.response);
+    return result;
+}
+
+SessionClient::Answer<v1::SessionSummary> SessionClient::UpdateSessionRetention(
+    const std::string& session_id, const std::string& retention_class) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    v1::UpdateSessionRequest request;
+    request.set_session_id(session_id);
+    request.set_retention_class(retention_class);
+    Answer<v1::SessionSummary> answer;
+    answer.status = stub_->UpdateSession(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::PruneSessionsResponse> SessionClient::PruneSessions(
+    const v1::PruneSessionsRequest& request) {
+    grpc::ClientContext context;
+    // A manual prune does the whole backlog at once: the create deadline,
+    // the generous one, rather than a listing's.
+    context.set_deadline(In(kCreateDeadline));
+    Answer<v1::PruneSessionsResponse> answer;
+    answer.status = stub_->PruneSessions(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::CreateGroupResponse> SessionClient::CreateGroup(
+    const v1::CreateGroupRequest& request) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    Answer<v1::CreateGroupResponse> answer;
+    answer.status = stub_->CreateGroup(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::GroupSummary> SessionClient::GetGroup(const std::string& ref,
+                                                                const std::string& project_root) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    v1::GroupRef request;
+    request.set_ref(ref);
+    request.set_project_root(project_root);
+    Answer<v1::GroupSummary> answer;
+    answer.status = stub_->GetGroup(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::ListGroupsResponse> SessionClient::ListGroups(
+    const std::string& project_root, bool all_dirs) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    v1::ListGroupsRequest request;
+    request.set_project_root(project_root);
+    request.set_include_all_dirs(all_dirs);
+    Answer<v1::ListGroupsResponse> answer;
+    answer.status = stub_->ListGroups(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::GroupSummary> SessionClient::UpdateGroup(
+    const v1::UpdateGroupRequest& request) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    Answer<v1::GroupSummary> answer;
+    answer.status = stub_->UpdateGroup(&context, request, &answer.response);
+    return answer;
+}
+
+SessionClient::Answer<v1::DeleteGroupResponse> SessionClient::DeleteGroup(
+    const std::string& ref, const std::string& project_root) {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    v1::GroupRef request;
+    request.set_ref(ref);
+    request.set_project_root(project_root);
+    Answer<v1::DeleteGroupResponse> answer;
+    answer.status = stub_->DeleteGroup(&context, request, &answer.response);
+    return answer;
 }
 
 grpc::Status SessionClient::DeleteSession(const std::string& session_id) {
@@ -734,6 +840,7 @@ std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts
     request.mutable_plugin_options()->insert(opts.plugin_options.begin(),
                                              opts.plugin_options.end());
     request.set_remembered_selection(opts.remembered_selection);
+    FillSessionManagement(request, opts);
 
     v1::CreateSessionResponse response;
     SetStatus(stub_->CreateSession(&context, request, &response));
