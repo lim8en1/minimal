@@ -139,7 +139,10 @@ public:
             out.next = total_;
             return out;
         }
-        const auto end = std::min(offset + static_cast<std::uint64_t>(length), total_);
+        // Clamped before the add: a model-supplied length near 2^64 wrapped
+        // `offset + length` below `offset`, giving an empty slice whose
+        // `next` pointed backwards.
+        const auto end = offset + std::min<std::uint64_t>(length, total_ - offset);
 
         // The retained intervals of the logical stream. Head first; the tail
         // either continues it contiguously (while the stream is short enough
