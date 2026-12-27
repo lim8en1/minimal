@@ -21,6 +21,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 #include <sqlite3.h>
@@ -1724,6 +1725,34 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
     const int after_drop = sink->PushCount();
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(sink->PushCount() == after_drop);
+    hub.Shutdown();
+}
+
+TEST_CASE("a storage error building the index does not take the push thread down",
+          "[cost_tracker][rpc]") {
+    // Ancestor expansion ran outside the per-id try: the index's first build
+    // listing the store threw out of the hub's thread -- std::terminate.
+    Harness harness;
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open((harness.dir.path() / "plugin_storage.db").c_str(), &raw) ==
+                SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, "DROP TABLE plugin_kv;", nullptr, nullptr, nullptr) ==
+                SQLITE_OK);
+        REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    }
+    REQUIRE_THROWS(harness.store.SessionIds());  // the fault the index build meets
+
+    TotalsHub hub(harness.index,
+                  [](const std::string&) { return nlohmann::json{{"turns", 1}}; },
+                  std::chrono::milliseconds(10), std::chrono::milliseconds(1));
+    auto sink = std::make_shared<RecordingSink>();
+    hub.AddSink(sink);
+    hub.MarkDirty("s1");
+    // The session is still pushed, and the thread lives on to push the next.
+    CHECK(WaitUntil([&] { return sink->Totals("s1").has_value(); }, std::chrono::seconds(30)));
+    hub.MarkDirty("s2");
+    CHECK(WaitUntil([&] { return sink->Totals("s2").has_value(); }, std::chrono::seconds(30)));
     hub.Shutdown();
 }
 
