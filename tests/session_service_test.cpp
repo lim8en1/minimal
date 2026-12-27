@@ -1677,6 +1677,40 @@ TEST_CASE("a resume refused for its request leaves the open session running",
     CHECK(fixture.sessions->Find(session_id) == session);
 }
 
+TEST_CASE("a resume naming a preset that does not resolve leaves the open session running",
+          "[session_service][S5]") {
+    // The release closed the open, detached, idle session before Create
+    // resolved the requested preset: a refused resume left it closed.
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        REQUIRE(stream->Attach(session_id).has_value());
+        stream->Resume();
+        const auto deadline = std::chrono::steady_clock::now() + 30s;
+        while (!session->has_subscribers() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(10ms);
+        }
+        REQUIRE(session->has_subscribers());
+        stream->Detach();
+    }
+    REQUIRE(session->WaitForIdleForTesting(30s));
+
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_session_id(session_id);
+    request.set_agent_preset("no-such-preset");
+    v1::CreateSessionResponse response;
+    CHECK(fixture.stub->CreateSession(&context, request, &response).error_code() ==
+          grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK_FALSE(session->terminated());
+    CHECK(fixture.sessions->Find(session_id) == session);
+}
+
 TEST_CASE("the last client detaching signals shutdown", "[session_service]") {
     // No daemon: the server is refcounted by attached clients and goes away when
     // the last one leaves.

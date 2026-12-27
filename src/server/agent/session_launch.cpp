@@ -369,12 +369,15 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         rollback_group();
     };
 
-    SelectAdvisor(context, params);
+    // Every throw, not just a LaunchError: a signal producer's channel check
+    // and the advisor selection run code that may throw anything, and the row
+    // must not outlive the request either way.
     try {
+        SelectAdvisor(context, params);
         ApplySignals(context, request.signals, params);
         ApplyMaxSteps(request.max_steps, params);
         ApplyPluginOptions(context, request.plugin_options, params);
-    } catch (const LaunchError&) {
+    } catch (...) {
         rollback("request refusal");
         throw;
     }
@@ -500,6 +503,20 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     ApplySignals(context, request.signals, params);
     ApplyMaxSteps(request.max_steps, params);
     ApplyPluginOptions(context, request.plugin_options, params);
+
+    // The preset and model this resume will run, resolved now: a refusal of
+    // either (a preset since deleted, a model it cannot name) must come
+    // before the release below, which closes the session it would reopen.
+    // Create resolves them again; the preset lookup is cached.
+    try {
+        (void)context.sessions.resolver().ResolveModel(
+            context.sessions.presets().Resolve(params.agent_preset, params.project_root, nullptr,
+                                               params.model_override),
+            params.model_override);
+    } catch (const std::exception& e) {
+        context.logger.warn("resume of session {} refused: {}", stored->session_id, e.what());
+        throw LaunchError(Code::kFailedPrecondition, e.what());
+    }
 
     // Two live Sessions on one transcript would interleave appends. An open
     // session nobody is attached to and that has nothing in flight is closed
