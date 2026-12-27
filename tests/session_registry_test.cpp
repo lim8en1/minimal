@@ -1344,6 +1344,10 @@ TEST_CASE("the sweeper skips a live session and purges a class-0 one once it lea
     fixture.options.retention = config::RetentionSettings{};
     fixture.Build();
     auto& db = *fixture.db;
+    // The startup pass runs on its own thread: let it finish before the row
+    // exists, or on a slow runner it claims the already-due class-0 row
+    // before Create() can make it live.
+    agent::RetentionSweeper& sweeper = SettledSweeper(fixture);
     const auto row =
         db.CreateSession("", std::nullopt, std::filesystem::temp_directory_path().string(),
                          "build", std::nullopt, RetentionLinks("scratch"));
@@ -1351,9 +1355,7 @@ TEST_CASE("the sweeper skips a live session and purges a class-0 one once it lea
     auto session = fixture.registry->Create(Params(row.session_id));
     REQUIRE(session != nullptr);
 
-    agent::RetentionSweeper* sweeper = fixture.registry->retention_sweeper();
-    REQUIRE(sweeper != nullptr);
-    const auto report = sweeper->Run(agent::PruneRequest{});
+    const auto report = sweeper.Run(agent::PruneRequest{});
     CHECK(std::find(report.skipped_live.begin(), report.skipped_live.end(), row.session_id) !=
           report.skipped_live.end());
     CHECK_FALSE(Pruned(db, row.session_id));
