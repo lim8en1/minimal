@@ -5,6 +5,7 @@ minimal_server_module(agent
         mention_resolver.cpp
         session_groups.cpp
         retention_sweeper.cpp
+        retention_access.cpp
         mention_expansion.cpp
         compaction_boundary.cpp
         transcript_repair.cpp

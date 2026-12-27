@@ -1,6 +1,7 @@
 #include "minimal/agent/session.hpp"
 
 #include "minimal/sidecar/launch_context.hpp"
+#include "minimal/agent/retention_access.hpp"
 
 #include <algorithm>
 
@@ -1201,6 +1202,47 @@ bool Session::RenameSession(const std::string& name) {
         return false;
     }
     SetName(name);
+    return true;
+}
+
+std::optional<commands::SessionControl::RetentionInfo> Session::Retention() const {
+    if (params_.environment.retention == nullptr) return std::nullopt;
+    try {
+        return params_.environment.retention->Info(params_.session_id);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: reading its retention failed: {}", params_.session_id, e.what());
+        return std::nullopt;
+    }
+}
+
+bool Session::SetRetention(const std::string& retention_class, std::string* error) {
+    if (params_.environment.retention == nullptr) {
+        if (error != nullptr) *error = "retention is not available here";
+        return false;
+    }
+    try {
+        if (!params_.environment.retention->Set(params_.session_id, retention_class, error)) {
+            return false;
+        }
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: setting its retention failed: {}", params_.session_id, e.what());
+        if (error != nullptr) *error = "the change could not be stored";
+        return false;
+    }
+    // Announced partial, like a rename: the status bar's {retention} reads it.
+    const auto info = Retention();
+    SessionMetadataChanged metadata;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        metadata.name = info_.name;
+    }
+    metadata.paused = paused();
+    metadata.partial = true;
+    if (info) {
+        metadata.retention = SessionMetadataChanged::Retention{info->retention_class, info->source,
+                                                               info->seconds, info->unknown};
+    }
+    EmitOrWarn(SessionEvent{std::move(metadata)}, "retention metadata");
     return true;
 }
 

@@ -22,8 +22,8 @@ inline constexpr std::string_view kRetentionKeep = "keep";
 // or w -- "90m", "12h", "30d", "2w". Seconds, or nullopt when malformed.
 std::optional<std::int64_t> ParseRetentionDuration(std::string_view text);
 
-// The compact form ParseRetentionDuration reads back: the largest unit that
-// divides evenly ("30d", "90m"), "0" for zero.
+// The compact form ParseRetentionDuration reads back: the largest of d, h, m
+// that divides evenly ("30d", "90m"), "0" for zero.
 std::string FormatRetentionDuration(std::int64_t seconds);
 
 // A class name: [a-z0-9][a-z0-9._-]*, the same slug shape as a group name.

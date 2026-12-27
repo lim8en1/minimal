@@ -32,6 +32,7 @@
 #include "minimal/agent/context_contributor.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/provider_resolver.hpp"
+#include "minimal/agent/retention_access.hpp"
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
@@ -375,6 +376,7 @@ private:
     std::condition_variable reservations_cv_;
     // Declared last so they are destroyed first: their threads read
     // everything above.
+    std::unique_ptr<RetentionAccess> retention_access_;
     std::unique_ptr<RetentionSweeper> sweeper_;
     std::unique_ptr<common::PeriodicTask> reaper_;
 };

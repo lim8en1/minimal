@@ -380,7 +380,7 @@ TEST_CASE("retention durations parse and format round-trip", "[settings_config][
     CHECK_FALSE(ParseRetentionDuration("d"));
     CHECK_FALSE(ParseRetentionDuration("-1d"));
     CHECK_FALSE(ParseRetentionDuration("1.5d"));
-    CHECK(FormatRetentionDuration(14 * 86400) == "2w");
+    CHECK(FormatRetentionDuration(14 * 86400) == "14d");
     CHECK(FormatRetentionDuration(86400 * 30) == "30d");
     CHECK(FormatRetentionDuration(5400) == "90m");
     CHECK(FormatRetentionDuration(0) == "0");

@@ -312,6 +312,12 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 // "absent" encoding), so it is set unconditionally and every
                 // metadata event is wire-authoritative for it.
                 metadata->set_paused(value.paused);
+                if (value.retention) {
+                    metadata->set_retention_class(value.retention->retention_class);
+                    metadata->set_retention_source(value.retention->source);
+                    metadata->set_retention_seconds(value.retention->seconds);
+                    metadata->set_retention_unknown(value.retention->unknown);
+                }
                 if (!value.partial) {
                     metadata->set_agent_preset(Clean(value.agent_preset));
                     metadata->set_model(Clean(value.model));

@@ -218,6 +218,22 @@ public:
     // error surfaced as a command error).
     bool rename_ok = true;
 
+    // A stored class and the classes there are, for /retention.
+    RetentionInfo retention{"keep", "default", -1, false,
+                            {{"keep", -1}, {"runs", 7 * 24 * 3600}, {"scratch", 0}}};
+    std::optional<RetentionInfo> Retention() const override { return retention; }
+    bool SetRetention(const std::string& retention_class, std::string* error) override {
+        for (const auto& entry : retention.classes) {
+            if (entry.name != retention_class) continue;
+            retention.retention_class = retention_class;
+            retention.source = "user";
+            retention.seconds = entry.seconds;
+            return true;
+        }
+        if (error != nullptr) *error = "unknown retention class '" + retention_class + "'";
+        return false;
+    }
+
     // Set (from any thread) to cancel a running command, the way the
     // session's CancelTurn would.
     std::atomic<bool> cancel_requested{false};

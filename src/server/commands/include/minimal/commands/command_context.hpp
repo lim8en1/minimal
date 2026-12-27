@@ -121,6 +121,32 @@ public:
         return false;  // a control surface that never grew the feature refuses
     }
 
+    // Retention (/retention): the class this session's transcript is kept
+    // under -- a subagent's is its root's -- where it came from, and the
+    // classes the server defines (keep first; seconds -1 = forever, 0 =
+    // purged when the session ends). nullopt: retention is not available
+    // here (a control surface that never grew it, or a store failure).
+    struct RetentionClassInfo {
+        std::string name;
+        std::int64_t seconds = -1;
+    };
+    struct RetentionInfo {
+        std::string retention_class;
+        std::string source;          // flag | preset | group | default | user
+        std::int64_t seconds = -1;   // the class's current duration
+        bool unknown = false;        // the class names nothing the settings define
+        std::vector<RetentionClassInfo> classes;
+    };
+    virtual std::optional<RetentionInfo> Retention() const { return std::nullopt; }
+    // Sets the class (on a subagent, its root's) and re-announces it to the
+    // attached clients. False with `error` for an unknown class or a refused
+    // write.
+    virtual bool SetRetention(const std::string& retention_class, std::string* error) {
+        (void)retention_class;
+        if (error != nullptr) *error = "retention is not available here";
+        return false;
+    }
+
     // A predicate a long-running command polls to notice the user cancelling
     // (CancelTurn) or the session terminating while it runs -- the same
     // signal that ends a turn, scoped to "since this probe was made", so a

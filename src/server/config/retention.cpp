@@ -40,9 +40,10 @@ std::optional<std::int64_t> ParseRetentionDuration(std::string_view text) {
 
 std::string FormatRetentionDuration(std::int64_t seconds) {
     if (seconds <= 0) return "0";
+    // Days, never weeks: a class written "7d" reads back as "7d".
     for (const auto& [unit, suffix] :
-         {std::pair{kSecondsPerWeek, 'w'}, std::pair{kSecondsPerDay, 'd'},
-          std::pair{kSecondsPerHour, 'h'}, std::pair{kSecondsPerMinute, 'm'}}) {
+         {std::pair{kSecondsPerDay, 'd'}, std::pair{kSecondsPerHour, 'h'},
+          std::pair{kSecondsPerMinute, 'm'}}) {
         if (seconds % unit == 0) return std::to_string(seconds / unit) + suffix;
     }
     // Sub-minute durations cannot be configured; round up rather than show 0.
