@@ -23,6 +23,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -96,10 +97,18 @@ enum class SearchErrorKind {
 // field) or Retry-After when it sent them. Never the
 // response body, or any text copied from it beyond such short codes: a body
 // is the API's to word, can be large or hostile, and is not the model's to
-// read (tools-web issue #69).
+// read (tools-web issue #69). The model reads `message`, so it names no
+// setting, config file or secret either: what the operator should look at
+// goes in `hint`, which only the server log and the config check show.
 struct SearchError {
+    // A constructor, not an aggregate: most errors carry no hint.
+    SearchError() = default;
+    SearchError(SearchErrorKind kind, std::string message, std::string hint = {})
+        : kind(kind), message(std::move(message)), hint(std::move(hint)) {}
+
     SearchErrorKind kind = SearchErrorKind::kShape;
     std::string message;
+    std::string hint;  // "" when the status says it all
 };
 
 using SearchOutcome = std::variant<SearchResults, SearchError>;
@@ -119,8 +128,9 @@ public:
     // cannot make one -- a key the API requires is missing, or has the wrong
     // form -- with a message that starts with the setting it is about
     // ("search.api_key: ...", "search.options.auth: ...", "search.api_url:
-    // ...") and never quotes
-    // the key. The host refuses a request whose scheme, host or port differs
+    // ...") and never quotes the key. The message is the operator's (the
+    // config check, the server log); the model is told only that search is
+    // not available. The host refuses a request whose scheme, host or port differs
     // from search.api_url's: the permission and the key's binding are for
     // that endpoint only.
     virtual SearchRequest BuildRequest(const SearchQuery& query,

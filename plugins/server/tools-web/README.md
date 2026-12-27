@@ -18,8 +18,8 @@ client, settings parsing, URL policy, and truncation path.
   field): without `search.api_url` the model never sees the tool, rather
   than spending calls on one that can only say "not configured", and the
   config check reports "web search is off". With it set but its
-  `search.backend` plugin not loaded, the tool is there and each search fails
-  naming the backends that are loaded.
+  `search.backend` plugin not loaded, the tool is there and each search fails;
+  the config check and the server log name the backends that are loaded.
 
 ## Configuration
 
@@ -101,12 +101,19 @@ result says so instead of a bare `no results`. The note and a failure's
 message are the backend's own text (an option error, a transport error too):
 each is kept to one line and 512 bytes, the cut mark included.
 
-A failed search tells the model what to do about it, in the backend's terms
+A failed search tells the model what to do about it, in the API's terms
 but never with the response body: `the search API refused the key -- tell
-the user (brave: HTTP 401)`, `... is rate limiting -- retry later (ateve:
-HTTP 429 rate_limit_exceeded, Retry-After: 3, ...)`, `... failed -- retry
-later`, `... refused the request`, `... account cannot pay for searches --
-tell the user`, or `... answer was not understood`.
+the user (HTTP 401)`, `... is rate limiting -- retry later (HTTP 429
+rate_limit_exceeded, Retry-After: 3, ...)`, `... failed -- retry later`,
+`... refused the request`, `... account cannot pay for searches -- tell the
+user`, `... answer was not understood`, `... could not be reached` or `...
+did not answer in time`. The model never reads config detail (docs/PLUGINS.md,
+"What a tool tells the model"): a search that cannot run in this setup -- its
+backend not loaded, a bad option, an unreadable or malformed key, a request
+off `api_url`'s origin -- tells it only `web search is not available in this
+setup -- use web_fetch on a known URL, or tell the user`. The setting, the
+backend and the transport's own words go to the server log (each distinct
+failure once, not per call) and to the config check.
 
 A config written before backends were plugins (`api_url` without `backend`,
 or the old `search.auth`) is refused at startup;
@@ -126,13 +133,17 @@ implements `minimal::tools_web::SearchBackend` and Provides it as
   unsent); it throws when the endpoint cannot make one (a key the API needs
   is missing), the message starting with the setting (`search.api_key: `,
   `search.options.<key>: `, `search.api_url: `) and never quoting the key;
-  the config check shows it on that setting.
+  the config check shows it on that setting, and the model is told only
+  that search is unavailable.
 - `ParseResponse(status, headers, body)` returns rows plus an optional
   degraded note, or a `SearchError` whose kind (`auth`, `billing`, `rate`,
   `bad_request`, `server`, `shape`) decides what the model is told, and whose
   message names the status, the API's error code and request id (a header,
   or a body field such as Brave's `error.id`, when the API sends one) --
-  never the body. It must not throw (a throw is reported as a shape error), and checks
+  never the body, and never a setting or config file: the model reads it.
+  Advice about the operator's setup goes in the error's `hint` (SearXNG's
+  403: its `settings.yml` lacks the JSON format), shown only in the server
+  log and the config check. It must not throw (a throw is reported as a shape error), and checks
   the body with `llm::JsonDepthWithinLimit` before parsing it.
 
 ### Result size
