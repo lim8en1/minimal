@@ -373,3 +373,47 @@ TEST_CASE("only the winning answer runs on_won", "[pending_requests]") {
     CHECK_FALSE(pending.Resolve("req-1", ConfirmationAnswer{"b"}, [&] { ++won; }));
     CHECK(won == 1);
 }
+
+TEST_CASE("a prompt is published before any replay or answer can see its slot",
+          "[pending_requests]") {
+    // Register-then-publish as two steps let an attaching stream replay the
+    // slot before the broadcast was queued -- the prompt twice -- and a fast
+    // answer queue PromptResolved ahead of the prompt, leaving a stale modal.
+    // The publish runs under the lock now: a replay or an answer that starts
+    // mid-publish waits for it. The publish below stalls on purpose, so the
+    // old two-step order would let both observe `published == false`.
+    auto pending = std::make_shared<PendingRequests>();
+    minimal::v1::ServerEvent prompt;
+    prompt.mutable_confirmation_request()->set_request_id("req-1");
+    auto published = std::make_shared<std::atomic<bool>>(false);
+    auto replay_saw = std::make_shared<std::atomic<int>>(-1);
+    auto resolve_saw = std::make_shared<std::atomic<int>>(-1);
+
+    std::thread replay;
+    std::thread answer;
+    auto registration = pending->Register("req-1", prompt, PendingRequests::kAnyKind, [&] {
+        replay = std::thread([pending, published, replay_saw] {
+            pending->DeliverOpenPrompts(
+                [&](minimal::v1::ServerEvent) { *replay_saw = published->load() ? 1 : 0; });
+        });
+        answer = std::thread([pending, published, resolve_saw] {
+            pending->Resolve("req-1", ConfirmationAnswer{"yes"},
+                             [&] { *resolve_saw = published->load() ? 1 : 0; });
+        });
+        std::this_thread::sleep_for(20ms);
+        *published = true;
+    });
+    replay.join();
+    answer.join();
+    // The replay may run after the answer took the slot (nothing to replay);
+    // whatever it saw, it never saw the slot ahead of its broadcast.
+    CHECK(*replay_saw != 0);
+    CHECK(*resolve_saw == 1);
+}
+
+TEST_CASE("a publish that throws leaves no slot behind", "[pending_requests]") {
+    PendingRequests pending;
+    CHECK_THROWS(pending.Register("req-1", std::nullopt, PendingRequests::kAnyKind,
+                                  [] { throw std::runtime_error("publish failed"); }));
+    CHECK(pending.pending_count() == 0);
+}
