@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <string>
 
@@ -47,6 +48,22 @@ RequestHandles BuildHandles(const std::string& tool_use_id, const std::string& c
     handles.session_id = ctx.session_id;
     return handles;
 }
+
+// The preset's python slice, or nullopt when it is malformed. The detail
+// names the operator's config (file, keys, values), so it goes to the log
+// only; the model is told the environment cannot be set up.
+std::optional<PythonSlice> SliceFor(const tools::ToolContext& ctx) {
+    try {
+        return ParseSlice(ctx.tool_config);
+    } catch (const std::exception& e) {
+        ctx.logger.warn("python_exec refused: {}", e.what());
+        return std::nullopt;
+    }
+}
+
+constexpr const char* kBadSliceText =
+    "python_exec cannot run: this agent's Python environment settings are invalid. The user "
+    "can find the reason in the server log.";
 
 std::string Join(const std::vector<std::string>& items) {
     std::string out;
@@ -214,7 +231,9 @@ public:
         // erases it before execute() spawns the plan's (the venv's python
         // whenever the plan wants the venv): a grant held for the old binary
         // must not cover a different one.
-        const auto plan = MakeEnvPlan(ctx.project_root, ParseSlice(ctx.tool_config), S());
+        // A malformed slice: execute() refuses the call, so the prompt shows
+        // the code and the binary of a plain environment.
+        const auto plan = MakeEnvPlan(ctx.project_root, SliceFor(ctx).value_or(PythonSlice{}), S());
         std::shared_ptr<Interpreter> interp;
         if (!BoolField(input, "clean")) interp = store_.Find(ctx.session_id);
         std::string binary;
@@ -238,6 +257,11 @@ public:
                                   "]\n";
         }
         disclosure.grants.push_back({"python_exec:" + binary, binary + " *"});
+        // A live interpreter that exits before execute() is replaced by the
+        // plan's binary: when that is another one, the approval names it too.
+        if (const std::string restart = ResolveInterpreterBinary(plan); restart != binary) {
+            disclosure.grants.push_back({"python_exec:" + restart, restart + " *"});
+        }
         disclosure.complete = true;
         return disclosure;
     }
@@ -269,7 +293,9 @@ public:
         }
         const bool clean = BoolField(input, "clean");
 
-        const auto slice = ParseSlice(ctx.tool_config);
+        const auto parsed = SliceFor(ctx);
+        if (!parsed) return Error(kBadSliceText);
+        const auto& slice = *parsed;
         const auto plan = MakeEnvPlan(ctx.project_root, slice, S());
 
         // Whether clean=true threw away a live interpreter: a failed start

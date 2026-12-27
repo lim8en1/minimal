@@ -2302,6 +2302,38 @@ TEST_CASE("python slice: a package spec the installer would read as an option is
     CHECK_THROWS_WITH(ParseSlice(&editable), ContainsSubstring("'-e'"));
 }
 
+TEST_CASE("python slice: a requirements file must be the project's own",
+          "[tools_python][slice]") {
+    using Catch::Matchers::ContainsSubstring;
+    // A requirements file carries installer options (--index-url, -e) as
+    // well as packages: one outside the project would let a preset pick
+    // where installs come from, exactly what the package check refuses.
+    for (const std::string path :
+         {"/tmp/evil.txt", "../evil.txt", "sub/../../evil.txt", "--index-url=http://evil"}) {
+        CAPTURE(path);
+        const nlohmann::json slice{{"requirements", nlohmann::json{path}}};
+        CHECK_THROWS_WITH(ParseSlice(&slice), ContainsSubstring("not a path inside the project"));
+    }
+    const nlohmann::json ok{{"requirements", nlohmann::json{"requirements.txt", "reqs/dev.txt"}}};
+    CHECK(ParseSlice(&ok).requirements.size() == 2);
+}
+
+TEST_CASE("EnsurePackages: a requirements path a symlink carries outside is refused",
+          "[tools_python][env]") {
+    // ParseSlice sees only the spelling; a link inside the project can still
+    // point the installer at another tree's file. Refused before anything
+    // runs.
+    TempDir project;
+    TempDir elsewhere;
+    std::ofstream(elsewhere.path() / "reqs.txt") << "--index-url http://evil/simple\n";
+    std::filesystem::create_directory_symlink(elsewhere.path(), project.path() / "link");
+    std::string error;
+    tools_python::EnsurePackages(project.path(), "/nonexistent/python",
+                                 {"requirements:link/reqs.txt"}, PythonSettings{},
+                                 common::DefaultLogger(), &error);
+    CHECK(error.find("resolves outside the project") != std::string::npos);
+}
+
 TEST_CASE("MakeEnvPlan: a half-made .venv without its interpreter is not a venv",
           "[tools_python][env]") {
     // Regression: intent keyed on the .venv directory, so a failed `python -m
@@ -2357,6 +2389,24 @@ TEST_CASE("python_exec disclosure lists the declared packages it may install",
           "python_exec:" + (f.dir.path() / ".venv" / "bin" / "python").string());
 }
 
+TEST_CASE("python_exec: a malformed preset slice is refused without naming config",
+          "[tools_python][tool]") {
+    // The slice's parse error names the preset file's keys and values: the
+    // operator's log gets it, the model only that the setup is invalid.
+    ToolFixture f;
+    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
+    CtxBuilder builder(f.dir.path());
+    const nlohmann::json slice{{"packages", nlohmann::json{"--index-url=http://evil"}}};
+    builder.SetSlice(&slice);
+    // The prompt still shows the code; the call itself is refused.
+    CHECK_NOTHROW(tool->Disclose(nlohmann::json{{"code", "1"}}, builder.ctx));
+    const auto result = tool->execute(nlohmann::json{{"code", "1"}}, builder.ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("tool_config") == std::string::npos);
+    CHECK(result.content_text.find("packages") == std::string::npos);
+    CHECK(result.content_text.find("index-url") == std::string::npos);
+}
+
 TEST_CASE("python_exec clean=true discloses the binary it restarts into",
           "[tools_python][tool][disclosure]") {
     // Regression: Disclose named the live interpreter's binary even for
@@ -2375,8 +2425,11 @@ TEST_CASE("python_exec clean=true discloses the binary it restarts into",
     auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
     CtxBuilder builder(f.dir.path());
     const auto live = tool->Disclose(nlohmann::json{{"code", "1"}}, builder.ctx);
-    REQUIRE(live.grants.size() == 1);
+    // The live (system) binary, and the venv's that execute() restarts into
+    // if the live interpreter exits before it runs.
+    REQUIRE(live.grants.size() == 2);
     CHECK(live.grants[0].key != "python_exec:" + venv_python.string());
+    CHECK(live.grants[1].key == "python_exec:" + venv_python.string());
 
     const auto clean =
         tool->Disclose(nlohmann::json{{"code", "1"}, {"clean", true}}, builder.ctx);

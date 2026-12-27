@@ -182,9 +182,22 @@ std::string EnsurePackages(const std::filesystem::path& project_root,
         via = "pip";
     }
     for (const auto& spec : split.package_specs) argv.push_back(spec);
+    // A requirements file carries installer options as well as packages, so
+    // it must be the project's own: a path a symlink carries outside the
+    // project is refused before anything runs (ParseSlice already refused
+    // absolute and `..` spellings).
+    std::error_code root_ec;
+    const auto canonical_root = std::filesystem::weakly_canonical(project_root, root_ec);
     for (const auto& req : split.requirement_paths) {
+        std::error_code ec;
+        const auto canonical = std::filesystem::weakly_canonical(project_root / req, ec);
+        const auto relative = canonical.lexically_relative(canonical_root);
+        if (root_ec || ec || relative.empty() || *relative.begin() == "..") {
+            *error = "requirements file '" + req + "' resolves outside the project; not installed";
+            return {};
+        }
         argv.push_back("-r");
-        argv.push_back((project_root / req).string());
+        argv.push_back(canonical.string());
     }
 
     // The same child env as the interpreter: an install may spawn
