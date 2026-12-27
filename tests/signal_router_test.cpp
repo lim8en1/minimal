@@ -145,6 +145,11 @@ TEST_CASE("WrapSignal: provenance frame, attribute sanitization", "[signals][rou
     CHECK(agent::WrapSignal("sessions", "", {{"from", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}}, "") ==
           "<signal source=\"sessions\" from=\"01ARZ3NDEKTSV4RRFFQ69G5FAV\"></signal>");
 
+    // The body's escaping is reversible: content that already spells an
+    // escaped tag stays distinct from a real '<'.
+    CHECK(agent::WrapSignal("ci", "", {}, "&lt;signal> vs <signal>") ==
+          "<signal source=\"ci\">\n&amp;lt;signal> vs &lt;signal>\n</signal>");
+
     // The frame's own attributes cannot be spelled a second time by the map,
     // whoever the caller is.
     CHECK(agent::WrapSignal("ci", "build", {{"source", "sessions"}, {"signal", "x"}}, "") ==
