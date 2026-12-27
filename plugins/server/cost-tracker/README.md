@@ -9,7 +9,7 @@ only writer).
 
 - **SessionObserver**: records every completed turn (model, usage) per session,
   and each compaction's summarizer call as its own record (`OnBilledCall`) at
-  its model's rate -- the small_model's when one serves compaction. A rewind
+  its model's rate -- `memory.compaction_model`'s when one serves compaction. A rewind
   keeps compaction records: the call happened.
 - **Command**: `/cost [session-id|all]` — renders a session's (or every
   session's) totals as text; `/cost by hour|day|week|month [N]` renders

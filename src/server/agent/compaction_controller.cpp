@@ -363,9 +363,11 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // estimate counts at kConservativeBytesPerToken there, since dense
     // output is what undercounts.
     {
-        const bool small = config_.small_model.has_value() && config_.small_model->provider != nullptr;
+        const bool alternate = config_.compaction_model.has_value() &&
+                               config_.compaction_model->provider != nullptr;
         const std::optional<std::int64_t> window =
-            small ? config_.small_model->context_window_tokens : preset_.context_window_tokens;
+            alternate ? config_.compaction_model->context_window_tokens
+                      : preset_.context_window_tokens;
         if (window && *window > 0) {
             const std::int64_t limit = *window - RequestBuilder::CompactionHeadroomTokens(*window);
             const bool overflowed = trigger == "overflow";
@@ -431,7 +433,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     params.session_label = session_.session_id;
     params.is_cancelled = is_cancelled_;
     // Billed whatever becomes of the summary. model_name is final below
-    // (small_model's when one serves), so the hook reads it at call time.
+    // (memory.compaction_model's when one serves), so the hook reads it at call time.
     if (config_.on_billed_call) {
         params.on_usage = [this, &params](const llm::Usage& usage) {
             config_.on_billed_call(BilledCall{std::string(params.model_name), usage,
@@ -439,28 +441,29 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         };
     }
 
-    // small_model, when configured: the summarizer ALONE runs on the alternate
-    // provider -- its model name, parameters and cap; the session's own model
-    // still answers every turn. A POINTER, not a reference: re-seating a
-    // reference is impossible, and an assignment through one would run the
-    // small provider's copy-assignment against the session's own provider --
-    // corrupting it for every later turn -- rather than switching which
-    // provider the summarizer call uses. Named summarizer_provider to stay
+    // memory.compaction_model, when configured: the summarizer ALONE runs on
+    // the alternate provider -- its model name, parameters and cap; the
+    // session's own model still answers every turn. A POINTER, not a
+    // reference: re-seating a reference is impossible, and an assignment
+    // through one would run the compaction model's provider's copy-assignment
+    // against the session's own provider -- corrupting it for every later
+    // turn -- rather than switching which provider the summarizer call uses. Named summarizer_provider to stay
     // distinct from the summarizer std::function above.
     llm::LlmProvider* summarizer_provider = &provider_.get();
-    if (config_.small_model.has_value() && config_.small_model->provider != nullptr) {
-        summarizer_provider = config_.small_model->provider.get();
-        params.model_name = config_.small_model->model_name;
-        params.parameters = config_.small_model->parameters;
-        params.max_tokens = config_.small_model->max_tokens;
+    if (config_.compaction_model.has_value() && config_.compaction_model->provider != nullptr) {
+        summarizer_provider = config_.compaction_model->provider.get();
+        params.model_name = config_.compaction_model->model_name;
+        params.parameters = config_.compaction_model->parameters;
+        params.max_tokens = config_.compaction_model->max_tokens;
     }
     // The summarizer request carries the whole history too, so the same
     // input + max_tokens <= window rule applies -- against the window of
     // whichever model serves it.
     {
-        const bool small = summarizer_provider != &provider_.get();
+        const bool alternate = summarizer_provider != &provider_.get();
         const std::optional<std::int64_t> window =
-            small ? config_.small_model->context_window_tokens : preset_.context_window_tokens;
+            alternate ? config_.compaction_model->context_window_tokens
+                      : preset_.context_window_tokens;
         const std::int64_t input_tokens = std::max(
             params.last_reported_input_tokens, request_.EstimateContextTokens(params.system, params.tools));
         params.max_tokens = FitOutputCap(params.max_tokens, window, input_tokens);

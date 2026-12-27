@@ -80,7 +80,7 @@ std::vector<CheckResult> StartupSanityCheck::RunAll() {
     append(check_subagent_limit());
     append(check_compaction_strategy());
     append(check_compaction_keep_recent());
-    append(check_small_model());
+    append(check_compaction_model());
     append(check_default_subagent_model());
     return results;
 }
@@ -785,14 +785,14 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_keep_recent() {
     return results;
 }
 
-std::vector<CheckResult> StartupSanityCheck::check_small_model() {
+std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
     std::vector<CheckResult> results;
     if (!bundle_.settings_loaded) return results;  // already Fatal under config_parse
 
-    const std::string& ref_text = bundle_.settings.small_model;
+    const std::string& ref_text = bundle_.settings.memory.compaction_model;
     if (ref_text.empty()) return results;  // compact on the session's own model: normal
 
-    // Same shape check SessionRegistry::ApplySmallModel applies at session
+    // Same shape check SessionRegistry::ApplyCompactionModel applies at session
     // creation (SplitModelRef, so a discovered catalog's slash-bearing model
     // id is accepted here too) -- run here so the misconfiguration surfaces at
     // startup with the rest, not on the first compaction of the first long
@@ -800,14 +800,15 @@ std::vector<CheckResult> StartupSanityCheck::check_small_model() {
     const auto ref = common::SplitModelRef(ref_text);
     if (!ref) {
         results.push_back(
-            Warning("small_model", "settings.json small_model is '" + ref_text +
-                                       "'; not a <provider>/<model> reference -- compaction "
-                                       "behaves as if it were unset"));
+            Warning("compaction_model", "settings.json memory.compaction_model is '" + ref_text +
+                                            "'; not a <provider>/<model> reference -- compaction "
+                                            "behaves as if it were unset"));
         return results;
     }
     if (!bundle_.providers_loaded) return results;  // providers.json already Fatal under config_parse
     if (bundle_.providers.Resolve(*ref) == nullptr) {
-        results.push_back(Warning("small_model", "settings.json small_model '" + ref_text +
+        results.push_back(Warning("compaction_model",
+                                  "settings.json memory.compaction_model '" + ref_text +
                                       "' resolves to nothing in providers.json; compaction "
                                       "behaves as if it were unset"));
     }

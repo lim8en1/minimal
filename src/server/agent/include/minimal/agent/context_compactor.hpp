@@ -99,7 +99,7 @@ struct CompactionRequest {
     // session_id). Emission still respects the same "parameters":
     // {"session_id": false} opt-out the rest of the session's requests honor
     // -- it rides in `parameters` above, whichever entry (the session's own or
-    // small_model's) actually serves the call.
+    // memory.compaction_model's) actually serves the call.
     std::string session_id;
 
     // The whole-context size going into this compaction: the backend-reported

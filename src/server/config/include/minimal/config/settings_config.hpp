@@ -63,6 +63,11 @@ struct MemorySettings {
     // wire usage as estimated. Never feeds cost pricing -- an estimated
     // token count is not a reported one.
     bool estimate_zero_usage = true;
+    // An alternate <provider>/<model> for SUMMARIZATION calls (compaction)
+    // only, never a session's own turns. Empty = compact on the session's
+    // own model. Shape-checked by the sanity check; a reference
+    // providers.json cannot resolve warns and behaves as empty.
+    std::string compaction_model;
 };
 
 // Kept as raw pass-through JSON: each plugin owns the schema of its own slice
@@ -191,11 +196,6 @@ struct SettingsConfig {
     // "<provider>/<model>". Was default_provider, which named a connection back
     // when a connection implied exactly one model.
     std::string default_model;
-    // opencode-compat: an alternate <provider>/<model> for SUMMARIZATION calls
-    // (compaction). Empty = compact on the session's own model. Shape-checked
-    // by the sanity check; a reference providers.json cannot resolve warns and
-    // behaves as empty.
-    std::string small_model;
     // "<provider>/<model>" for spawned subagents. Empty = a child inherits
     // its parent's model (unless its preset declares one or something more
     // specific overrides it). Shape-checked by the sanity check; a reference

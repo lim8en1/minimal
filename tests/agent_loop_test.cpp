@@ -3010,9 +3010,9 @@ TEST_CASE("the output cap is clamped to the room the window has left",
     }
 }
 
-TEST_CASE("small_model: the summarizer alone runs on the alternate provider, and the "
+TEST_CASE("compaction_model: the summarizer alone runs on the alternate provider, and the "
           "session's own provider is left untouched",
-          "[agent_loop][compaction][small_model]") {
+          "[agent_loop][compaction][compaction_model]") {
     Harness h;
     h.AddTool("read");
     agent::AgentPreset preset;
@@ -3020,7 +3020,7 @@ TEST_CASE("small_model: the summarizer alone runs on the alternate provider, and
     agent::LoopConfig config{.auto_compact = true, .compaction_trigger = FixedTrigger(12)};
     auto small_storage = std::make_shared<FakeLlmProvider>();
     FakeLlmProvider* small = small_storage.get();
-    config.small_model = agent::LoopConfig::SmallModel{small_storage, "small-model"};
+    config.compaction_model = agent::LoopConfig::CompactionModel{small_storage, "small-model"};
 
     // Iteration 1's tool call pushes occupancy past the trigger; iteration 2's
     // compaction must go to the SMALL provider, the main call to the main one.

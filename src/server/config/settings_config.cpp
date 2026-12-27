@@ -62,6 +62,7 @@ MemorySettings ParseMemory(Reader& root) {
     result.compaction_strategy =
         memory.String("compaction_strategy", result.compaction_strategy, /*allow_empty=*/false);
     result.estimate_zero_usage = memory.Bool("estimate_zero_usage", result.estimate_zero_usage);
+    result.compaction_model = memory.String("compaction_model", result.compaction_model);
     memory.Finish();
     return result;
 }
@@ -224,7 +225,12 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     Reader root(doc, "settings.json");
     config.default_agent_preset = root.String("default_agent_preset", config.default_agent_preset);
     config.default_model = root.String("default_model", config.default_model);
-    config.small_model = root.String("small_model", config.small_model);
+    // Renamed, not dropped: the error names the new key and the migration
+    // that moves it.
+    if (root.Has("small_model")) {
+        root.Fail("small_model",
+                  "was renamed memory.compaction_model (run `minimal-server --migrate-config`)");
+    }
     config.default_subagent_model =
         root.String("default_subagent_model", config.default_subagent_model);
     config.max_concurrent_subagents =

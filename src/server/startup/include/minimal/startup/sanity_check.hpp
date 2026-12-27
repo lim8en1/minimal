@@ -67,7 +67,7 @@ private:
     std::vector<CheckResult> check_hooks();
     std::vector<CheckResult> check_compaction_strategy();
     std::vector<CheckResult> check_compaction_keep_recent();
-    std::vector<CheckResult> check_small_model();
+    std::vector<CheckResult> check_compaction_model();
     std::vector<CheckResult> check_default_subagent_model();
 
     const config::ConfigBundle& bundle_;

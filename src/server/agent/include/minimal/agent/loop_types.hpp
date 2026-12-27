@@ -151,13 +151,13 @@ struct LoopConfig {
     // unconditionally regardless of where the candidate cut came from.
     CompactionStrategy compaction_strategy;
 
-    // small_model (opencode compat): an alternate <provider>/<model> for the
+    // memory.compaction_model: an alternate <provider>/<model> for the
     // SUMMARIZER call only -- never the session's own turns. Resolved once by
-    // SessionRegistry at startup (settings.small_model against providers.json
-    // + the shared provider cache) and copied into loop_config_ whole, so
+    // SessionRegistry at startup (settings.memory.compaction_model against
+    // providers.json + the shared provider cache) and copied into loop_config_ whole, so
     // every session compacts on the cheap model without per-turn lookups.
     // Unset = compact on the session's own provider, model and settings.
-    struct SmallModel {
+    struct CompactionModel {
         std::shared_ptr<llm::LlmProvider> provider;
         std::string model_name;
         nlohmann::json parameters = nlohmann::json::object();
@@ -165,7 +165,7 @@ struct LoopConfig {
         // Clamps max_tokens so the summarizer request fits the window.
         std::optional<std::int64_t> context_window_tokens = std::nullopt;
     };
-    std::optional<SmallModel> small_model;
+    std::optional<CompactionModel> compaction_model;
 
     // memory.estimate_zero_usage: when a turn's backend usage is all-zero
     // (the OpenAI-compatible proxy gap), seed occupancy from the request's

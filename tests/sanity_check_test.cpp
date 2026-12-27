@@ -392,8 +392,8 @@ TEST_CASE("compaction_keep_recent_tokens below a fixed trigger produces no findi
     CHECK(ByCheck(results, "compaction_keep_recent_tokens").empty());
 }
 
-TEST_CASE("small_model is shape- and resolution-checked at startup",
-          "[sanity_check][usable_provider][small_model]") {
+TEST_CASE("memory.compaction_model is shape- and resolution-checked at startup",
+          "[sanity_check][usable_provider][compaction_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
@@ -402,16 +402,18 @@ TEST_CASE("small_model is shape- and resolution-checked at startup",
     // A resolvable reference is silent.
     {
         f.Write("settings.json",
-                R"({"default_agent_preset":"build","small_model":"fixture-main/test-model"})");
+                R"({"default_agent_preset":"build",
+                    "memory":{"compaction_model":"fixture-main/test-model"}})");
         const auto results = RunChecks(f);
-        CHECK(ByCheck(results, "small_model").empty());
+        CHECK(ByCheck(results, "compaction_model").empty());
     }
     // A malformed reference warns.
     {
         f.Write("settings.json",
-                R"({"default_agent_preset":"build","small_model":"no-slash-at-all"})");
+                R"({"default_agent_preset":"build",
+                    "memory":{"compaction_model":"no-slash-at-all"}})");
         const auto results = RunChecks(f);
-        const auto hits = ByCheck(results, "small_model");
+        const auto hits = ByCheck(results, "compaction_model");
         REQUIRE(hits.size() == 1);
         CHECK(hits[0]->severity == CheckSeverity::Warning);
         CHECK(hits[0]->message.find("no-slash-at-all") != std::string::npos);
@@ -419,9 +421,10 @@ TEST_CASE("small_model is shape- and resolution-checked at startup",
     // A well-shaped reference to nothing in providers.json warns.
     {
         f.Write("settings.json",
-                R"({"default_agent_preset":"build","small_model":"fixture-main/ghost"})");
+                R"({"default_agent_preset":"build",
+                    "memory":{"compaction_model":"fixture-main/ghost"}})");
         const auto results = RunChecks(f);
-        const auto hits = ByCheck(results, "small_model");
+        const auto hits = ByCheck(results, "compaction_model");
         REQUIRE(hits.size() == 1);
         CHECK(hits[0]->severity == CheckSeverity::Warning);
         CHECK(hits[0]->message.find("fixture-main/ghost") != std::string::npos);
