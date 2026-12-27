@@ -315,46 +315,51 @@ PermissionMode PermissionPolicy::outside_mode_for(
     return mode;
 }
 
-bool PermissionPolicy::ask_pattern_matches(std::string_view key, const PatternSubjects& subjects,
-                                           bool subject_is_path) const {
-    if (operator_only && operator_only->ask_pattern_matches(key, subjects, subject_is_path)) {
-        return true;
-    }
+std::vector<std::string> PermissionPolicy::ask_patterns_matching(
+    std::string_view key, const PatternSubjects& subjects, bool subject_is_path) const {
+    std::vector<std::string> out;
+    if (operator_only) out = operator_only->ask_patterns_matching(key, subjects, subject_is_path);
     const ToolRule* rule = RuleFor(*this, key);
-    if (rule == nullptr) return false;
+    if (rule == nullptr) return out;
     auto matches = [&](const std::string& subject) {
         for (const auto& pattern : rule->call.patterns) {
             if (pattern.mode == PermissionMode::Ask &&
                 GlobMatch(pattern.glob, subject, subject_is_path)) {
-                return true;
+                out.push_back(pattern.glob);
             }
         }
-        return false;
     };
-    if (subjects.whole && matches(*subjects.whole)) return true;
-    for (const auto& stage : subjects.stages) {
-        if (matches(stage)) return true;
-    }
-    for (const auto& spelling : subjects.restrict_only) {
-        if (matches(spelling)) return true;
-    }
-    return false;
+    if (subjects.whole) matches(*subjects.whole);
+    for (const auto& stage : subjects.stages) matches(stage);
+    for (const auto& spelling : subjects.restrict_only) matches(spelling);
+    return out;
 }
 
-bool PermissionPolicy::outside_ask_pattern_matches(
+std::vector<std::string> PermissionPolicy::outside_ask_patterns_matching(
     std::string_view key, const std::optional<std::filesystem::path>& absolute) const {
-    if (operator_only && operator_only->outside_ask_pattern_matches(key, absolute)) return true;
+    std::vector<std::string> out;
+    if (operator_only) out = operator_only->outside_ask_patterns_matching(key, absolute);
     const ToolRule* rule = RuleFor(*this, key);
-    if (rule == nullptr || !rule->outside) return false;
+    if (rule == nullptr || !rule->outside) return out;
     for (const auto& pattern : rule->outside->patterns) {
         if (pattern.mode != PermissionMode::Ask) continue;
         // An unresolved path may be the one the pattern names
         // (outside_mode_for judges it so).
         if (!absolute || GlobMatch(pattern.glob, absolute->string(), /*slash_terminates=*/true)) {
-            return true;
+            out.push_back(pattern.glob);
         }
     }
-    return false;
+    return out;
+}
+
+bool PermissionPolicy::ask_pattern_matches(std::string_view key, const PatternSubjects& subjects,
+                                           bool subject_is_path) const {
+    return !ask_patterns_matching(key, subjects, subject_is_path).empty();
+}
+
+bool PermissionPolicy::outside_ask_pattern_matches(
+    std::string_view key, const std::optional<std::filesystem::path>& absolute) const {
+    return !outside_ask_patterns_matching(key, absolute).empty();
 }
 
 bool PermissionPolicy::has_patterns(std::string_view key) const {

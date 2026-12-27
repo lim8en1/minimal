@@ -1,6 +1,7 @@
 #include "minimal/tools/tool_executor.hpp"
 
 #include <algorithm>
+#include <set>
 #include <unordered_set>
 #include <utility>
 
@@ -566,10 +567,12 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // the project when it resolves there or not at all, as the gate folds it.
     std::optional<std::string> root_subject;
     bool root_outside = false;
+    bool root_resolved = false;
     if (auto typed = tool.ExtractPath(input)) {
         const ConfineResult confined = confine(ctx.project_root, *typed, /*must_exist=*/false);
         root_subject = confined.ok ? confined.absolute_path.string() : *typed;
         root_outside = !confined.ok || confined.outside_project_root;
+        root_resolved = confined.ok;
     }
     // A walked file is outside when it does not sit under the canonical root.
     // The walk yields canonical paths under its (confined) root without
@@ -593,27 +596,34 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
     struct Judged {
         PermissionMode mode;
-        bool ask_pattern;  // an `ask` pattern names this subject
+        // The `ask` patterns naming this subject, tagged by policy and rule.
+        std::set<std::string> ask_patterns;
     };
     // The gate's own folds, per subject: the call rule, the outside rule for
-    // a subject outside the project, the parent's ceiling over both.
+    // a subject outside the project (against no path when it did not
+    // resolve, as the gate judges it), the parent's ceiling over both.
     auto judge = [own, ceiling, key, run_mode](const std::optional<std::string>& subject,
-                                               bool outside) {
+                                               bool outside, bool resolved) {
         PatternSubjects subjects;
         subjects.whole = subject;
         const std::optional<std::filesystem::path> absolute =
-            outside && subject ? std::optional<std::filesystem::path>(*subject) : std::nullopt;
-        Judged judged{PermissionMode::AlwaysAllow, false};
+            outside && subject && resolved ? std::optional<std::filesystem::path>(*subject)
+                                           : std::nullopt;
+        Judged judged{PermissionMode::AlwaysAllow, {}};
+        const auto note = [&judged](std::string_view tag, std::vector<std::string> globs) {
+            for (auto& glob : globs) judged.ask_patterns.insert(std::string(tag) + glob);
+        };
         for (const PermissionPolicy* policy : {own.get(), ceiling.get()}) {
             if (policy == nullptr) continue;
+            const std::string_view whose = policy == own.get() ? "own:" : "parent:";
             judged.mode =
                 most_restrictive(judged.mode, policy->mode_for(key, subjects, /*subject_is_path=*/true));
-            judged.ask_pattern =
-                judged.ask_pattern || policy->ask_pattern_matches(key, subjects, true);
+            note(std::string(whose) + "call:",
+                 policy->ask_patterns_matching(key, subjects, /*subject_is_path=*/true));
             if (outside) {
                 judged.mode = most_restrictive(judged.mode, policy->outside_mode_for(key, absolute));
-                judged.ask_pattern =
-                    judged.ask_pattern || policy->outside_ask_pattern_matches(key, absolute);
+                note(std::string(whose) + "outside:",
+                     policy->outside_ask_patterns_matching(key, absolute));
             }
         }
         judged.mode = apply_run_mode(judged.mode, run_mode);
@@ -624,14 +634,19 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // covers every file the rules treat alike, and nothing a rule treats
     // more strictly -- a deny pattern, or an ask pattern that would have
     // prompted for that file by name. The last needs its own test: an ask
-    // pattern's file resolves to Ask, which an approved Ask call equals.
-    const Judged reference = judge(root_subject, root_outside);
+    // pattern's file resolves to Ask, which an approved Ask call equals. The
+    // approval covers only the ask patterns the root itself fell under: a
+    // root asked about as `/data/*` says nothing for a file `**/*.key` asks
+    // about.
+    const Judged reference = judge(root_subject, root_outside, root_resolved);
     return [judge, reference, canonical_root](const std::filesystem::path& absolute) {
         const std::filesystem::path relative = absolute.lexically_relative(canonical_root);
         const bool outside = relative.empty() || *relative.begin() == "..";
-        const Judged file = judge(absolute.string(), outside);
+        const Judged file = judge(absolute.string(), outside, /*resolved=*/true);
         if (file.mode < reference.mode) return false;
-        return !(file.mode == PermissionMode::Ask && file.ask_pattern && !reference.ask_pattern);
+        if (file.mode != PermissionMode::Ask) return true;
+        return std::includes(reference.ask_patterns.begin(), reference.ask_patterns.end(),
+                             file.ask_patterns.begin(), file.ask_patterns.end());
     };
 }
 

@@ -192,6 +192,15 @@ struct PermissionPolicy {
     bool outside_ask_pattern_matches(std::string_view key,
                                      const std::optional<std::filesystem::path>& absolute) const;
 
+    // The `ask` globs behind ask_pattern_matches / outside_ask_pattern_matches,
+    // as written (operator_only's first): what a tree walk compares to tell
+    // whether the ask its root was approved under is the one a file falls to.
+    std::vector<std::string> ask_patterns_matching(std::string_view key,
+                                                   const PatternSubjects& subjects,
+                                                   bool subject_is_path) const;
+    std::vector<std::string> outside_ask_patterns_matching(
+        std::string_view key, const std::optional<std::filesystem::path>& absolute) const;
+
     // True when the tool's call or outside rule carries pattern rules (here
     // or in operator_only) -- only then is a pattern subject worth computing,
     // or a per-file check of a walk.
