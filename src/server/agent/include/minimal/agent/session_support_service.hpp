@@ -4,8 +4,9 @@
 // Find(kSessionSupportServiceName) -- the sanctioned pull channel, with CORE as
 // the provider (an empty attribution, the same convention core tool
 // registrations use). It exists because a plugin that reacts to session
-// lifecycle (the LLM session titler is the canonical case) needs exactly three
-// things core does not otherwise expose across the plugin ABI:
+// lifecycle (auto-naming, which titles sessions and run groups, is the
+// canonical case) needs things core does not otherwise expose across the
+// plugin ABI:
 //
 //   1. a SessionReader for the session's transcript (observers get seq ranges,
 //      deliberately not content -- SessionReader is the sanctioned read path);
@@ -14,7 +15,10 @@
 //      shared ProviderInstanceCache (never a second connection);
 //   3. the rename itself, which must land in SQLite AND in a live session's
 //      in-memory name AND on the wire as SessionMetadataEvent -- three places
-//      no plugin should have to keep consistent.
+//      no plugin should have to keep consistent;
+//   4. a session's run group -- which one, its first member, whether it has a
+//      display title -- and the group title itself, set only where no title
+//      (generated or the user's) exists yet.
 //
 // INTERFACE ONLY, header-only, pure virtual: the concrete implementation lives
 // in the server binary (agent/session_support.cpp), and virtual dispatch needs
@@ -54,6 +58,20 @@ struct SessionListing {
     std::string agent_preset;
     std::int64_t updated_at_unix_ms = 0;  // last activity
     bool live = false;                    // open in this server now
+};
+
+// A session's run group, as SessionSupportService::GroupOfSession reports it.
+struct SessionGroupInfo {
+    std::string group_id;
+    std::string name;  // the public name (a slug): what people type
+    // The display title, "" when there is none. `titled` is whether one was
+    // ever set -- generated, or by the user, who may also have cleared it --
+    // which is when SetGroupTitle refuses.
+    std::string title;
+    bool titled = false;
+    // The earliest-created top-level member: the session whose first message
+    // a group title is made from. "" for a group without one.
+    std::string first_member_session_id;
 };
 
 struct SessionListQuery {
@@ -110,6 +128,24 @@ public:
     // name -- a user's choice is never clobbered by a generated title (the
     // same protection the free default-name rule's `name = ''` guard gives it).
     virtual bool RenameSession(const std::string& session_id, const std::string& name) = 0;
+
+    // The run group `session_id` belongs to; nullopt for a session in none, an
+    // unknown session, or a host without groups.
+    virtual std::optional<SessionGroupInfo> GroupOfSession(const std::string& session_id) {
+        (void)session_id;
+        return std::nullopt;
+    }
+
+    // Sets the group's display title -- what lists show in place of its
+    // public name, which never changes here. Once per group: false when the
+    // group was ever titled (a generated title, or the user's own -- never
+    // clobbered, the RenameSession rule), is unknown or deleted, or `title` is
+    // blank. Checked atomically with the write.
+    virtual bool SetGroupTitle(const std::string& group_id, const std::string& title) {
+        (void)group_id;
+        (void)title;
+        return false;
+    }
 
     // Sessions -- subagents included, each with its parent -- newest activity
     // first: the open ones (live_only), or the stored ones with each marked

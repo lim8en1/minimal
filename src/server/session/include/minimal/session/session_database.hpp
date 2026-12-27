@@ -78,7 +78,8 @@ inline constexpr std::string_view kSessionsPageSql =
     " g.name, g.project_root,"
     " (SELECT COUNT(*) FROM sessions c WHERE c.parent_session_id = s.id)"
     " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
-    " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id)"
+    " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
+    " g.title"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id"
     " WHERE (?1 IS NULL OR s.project_root = ?1) AND (?2 OR s.parent_session_id IS NULL)"
     " AND s.updated_at <= COALESCE(?3, 9223372036854775807)"
@@ -149,6 +150,9 @@ struct SessionSummary {
     // member listed outside its group's home carries a "part of" label).
     std::string group_name;
     std::string group_project_root;
+    // The group's display title (v14), "" when it has none: lists show it in
+    // place of the name.
+    std::string group_title;
     // How it started: interactive | headless | fork | subagent ('' = pre-v13).
     std::string origin;
     // The retention CLASS name (settings sessions.retention_classes; "keep" is
@@ -206,6 +210,12 @@ struct GroupRecord {
     std::optional<std::int64_t> deleted_at_unix_ms;
     std::int64_t created_at_unix_ms = 0;
     std::int64_t updated_at_unix_ms = 0;
+    // The display title (v14): what lists show in place of `name`, which stays
+    // the identity people type. "" = none (lists show the name). Its source,
+    // like a session's name_source: '' never titled, 'observer' generated
+    // (SetGroupTitleIfUntitled), 'explicit' the user's (UpdateGroupTitle).
+    std::string title;
+    std::string title_source;
     // Aggregates over the members, filled by the readers.
     int member_count = 0;
     int failed_count = 0;
@@ -308,7 +318,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 13;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 14;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this
@@ -503,9 +513,23 @@ public:
     bool UnmarkGroupDeleted(const std::string& group_id);
     // A new public name, with CreateGroup's collision rule (another group of
     // that name in the home project: "-" + the ULID's tail). The ULID never
-    // changes. Returns the stored name; nullopt for an unknown id.
+    // changes, and neither does the display title (UpdateGroupTitle's).
+    // Returns the stored name; nullopt for an unknown id.
     std::optional<std::string> RenameGroup(const std::string& group_id,
                                            const std::string& name);
+    // The display title, the user's: set (or, with "", cleared) whatever the
+    // group had, and recorded 'explicit' so a generated title never replaces
+    // it. Touches updated_at. False for an unknown or deleted group.
+    bool UpdateGroupTitle(const std::string& group_id, const std::string& title);
+    // A generated title ('observer'), only while the group has never had
+    // one -- atomically, in the SQL, as UpdateSessionNameUnlessExplicit does
+    // for sessions: a user's title landing first wins, and a group is titled
+    // once. False for a titled, unknown or deleted group.
+    bool SetGroupTitleIfUntitled(const std::string& group_id, const std::string& title);
+    // The group's first member: its earliest-created top-level session
+    // (ties by id) that still has its transcript -- the one whose first
+    // message a title is made from. nullopt for a group with none.
+    std::optional<std::string> FirstGroupMember(const std::string& group_id) const;
     // Joins existing ROOT sessions to the group, all or nothing: every id is
     // validated first (exists, top-level, not in another group); any refusal
     // leaves everything untouched and is described in `refusals` (one line

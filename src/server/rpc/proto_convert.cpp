@@ -478,6 +478,7 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     out.set_group_id(summary.group_id.value_or(""));
     out.set_group_name(Clean(summary.group_name));
     out.set_group_project_root(Clean(summary.group_project_root));
+    out.set_group_title(Clean(summary.group_title));
     return out;
 }
 
@@ -496,6 +497,8 @@ v1::GroupSummary ToProto(const session::GroupRecord& group) {
     out.set_member_count(group.member_count);
     out.set_failed_count(group.failed_count);
     out.set_deleted_at_unix_ms(group.deleted_at_unix_ms.value_or(0));
+    out.set_title(Clean(group.title));
+    out.set_title_source(group.title_source);
     return out;
 }
 

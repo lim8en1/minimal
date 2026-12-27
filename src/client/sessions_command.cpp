@@ -67,6 +67,7 @@ constexpr const char* kGroupUsage =
     "usage: minimal group create [--name NAME] [--tool TOOL] [--key KEY] [--retention CLASS]\n"
     "                            [--json]\n"
     "       minimal group rename GROUP NEW_NAME [--json]\n"
+    "       minimal group title GROUP TITLE\n"
     "       minimal group add GROUP SESSION_ID...\n"
     "       minimal group finish GROUP --status ok|partial|failed [--output PATH]\n"
     "       minimal group show GROUP [--json]\n"
@@ -77,9 +78,11 @@ constexpr const char* kGroupUsage =
     "NAME (in the current project) or NAME@DIR. create prints \"<id> <name>\"\n"
     "(--json: {\"id\",\"name\",\"project\"}); without --name the server names it\n"
     "<tool>-<date>, and a name already taken in the project gets the id's last\n"
-    "characters appended. --key makes create idempotent: the same key returns\n"
-    "the same group. A run joins one with `minimal -p --group GROUP` (or\n"
-    "--group new:NAME to create it with its first session); a session started\n"
+    "characters appended; `rename` changes that name. `title` sets the display\n"
+    "title lists show in place of the name (\"\" clears it); a title you set is\n"
+    "never replaced by a generated one. --key makes create idempotent: the\n"
+    "same key returns the same group. A run joins one with `minimal -p --group\n"
+    "GROUP` (or --group new:NAME to create it with its first session); a session started\n"
     "by a member's process joins on its own. `add` joins existing sessions\n"
     "(root sessions, any project, all or nothing). A group stays running -- and\n"
     "none of its sessions expire -- until `finish`. delete removes every member\n"
@@ -236,6 +239,14 @@ std::string QualifiedGroup(const std::string& name, const std::string& home,
     return home == current || home.empty() ? name : name + "@" + home;
 }
 
+// A group as lists show it: its display title with the name people type
+// beside it, or the name alone when it has no title.
+std::string GroupLabel(const std::string& title, const std::string& qualified_name) {
+    const std::string clean = StripControlChars(title);
+    if (clean.empty()) return qualified_name;
+    return clean + " (" + qualified_name + ")";
+}
+
 std::string DisplayName(const v1::SessionSummary& row) {
     std::string name = row.name().empty() ? "(unnamed)" : StripControlChars(row.name());
     if (name.empty()) name = "(unnamed)";
@@ -266,6 +277,7 @@ nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& cur
     item["child_count"] = row.child_count();
     item["group_id"] = row.group_id();
     item["group"] = QualifiedGroup(row.group_name(), row.group_project_root(), current);
+    item["group_title"] = row.group_title();
     nlohmann::json outcome;
     outcome["stop_reason"] = row.outcome().stop_reason();
     outcome["failure"] = row.outcome().failure();
@@ -283,6 +295,8 @@ nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& curre
     item["name"] = group.name();
     item["project"] = group.project_root();
     item["ref"] = QualifiedGroup(group.name(), group.project_root(), current);
+    item["title"] = group.title();
+    item["title_source"] = group.title_source();
     item["tool"] = group.tool();
     item["status"] = group.status();
     item["output"] = group.output_path();
@@ -296,10 +310,12 @@ nlohmann::json GroupJson(const v1::GroupSummary& group, const std::string& curre
     return item;
 }
 
-// "<name> · 22 sessions · 1 failed · partial · report.md" -- the picker's
-// summary line too.
+// "<title> (<name>) · 22 sessions · 1 failed · partial · report.md", or the
+// name alone when the group has no title.
 std::string GroupLine(const v1::GroupSummary& group, const std::string& current) {
-    std::string line = QualifiedGroup(group.name(), group.project_root(), current) + " · " +
+    std::string line =
+        GroupLabel(group.title(), QualifiedGroup(group.name(), group.project_root(), current)) +
+        " · " +
                        std::to_string(group.member_count()) +
                        (group.member_count() == 1 ? " session" : " sessions");
     if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
@@ -313,7 +329,9 @@ void PrintSessionRow(const v1::SessionSummary& row, const std::string& current,
                      const char* indent) {
     std::string label;
     if (!row.group_name().empty() && row.group_project_root() != row.project_root()) {
-        label = "  (part of " + QualifiedGroup(row.group_name(), row.group_project_root(), current) +
+        label = "  (part of " +
+                GroupLabel(row.group_title(),
+                           QualifiedGroup(row.group_name(), row.group_project_root(), current)) +
                 ")";
     }
     std::printf("%s%-26s  %6d  %s  %s  %-12s  %s%s%s\n", indent, row.session_id().c_str(),
@@ -398,8 +416,10 @@ int SessionsShow(SessionClient& client, const Args& args) {
         std::printf("started from %s\n", s.launched_by_session_id().c_str());
     }
     if (!s.group_id().empty()) {
-        std::printf("group      %s (%s)\n",
-                    QualifiedGroup(s.group_name(), s.group_project_root(), current).c_str(),
+        std::printf("group      %s  %s\n",
+                    GroupLabel(s.group_title(),
+                               QualifiedGroup(s.group_name(), s.group_project_root(), current))
+                        .c_str(),
                     s.group_id().c_str());
     }
     if (s.pruned_at_unix_ms() > 0) {
@@ -564,6 +584,14 @@ int GroupRename(SessionClient& client, const Args& args) {
     const int code = GroupUpdate(client, request, "could not rename the group",
                                  /*print_identity=*/true, args.Has("--json"));
     return code;
+}
+
+int GroupTitle(SessionClient& client, const Args& args) {
+    if (args.positional.size() != 2) return Usage(kGroupUsage, "title takes a group and a title");
+    v1::UpdateGroupRequest request;
+    request.mutable_group()->set_ref(ResolveGroupRefPath(args.positional[0]));
+    request.set_title(args.positional[1]);
+    return GroupUpdate(client, request, "could not set the group's title", false, false);
 }
 
 int GroupAdd(SessionClient& client, const Args& args) {
@@ -734,7 +762,7 @@ int RunGroupCommand(const std::vector<std::string>& args) {
         valued.insert(valued.end(), {"--status", "--output"});
     } else if (verb == "delete") {
         switches.push_back("--yes");
-    } else if (verb != "add" && verb != "retention") {
+    } else if (verb != "add" && verb != "retention" && verb != "title") {
         return Usage(kGroupUsage, "unknown group command: " + verb);
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
@@ -747,9 +775,10 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     if ((verb == "show" || verb == "delete" || verb == "finish") && positional != 1) {
         return Usage(kGroupUsage, verb + " takes one group");
     }
-    if ((verb == "rename" || verb == "retention") && positional != 2) {
-        return Usage(kGroupUsage, verb + (verb == "rename" ? " takes a group and a name"
-                                                           : " takes a group and a class"));
+    if ((verb == "rename" || verb == "retention" || verb == "title") && positional != 2) {
+        return Usage(kGroupUsage, verb + (verb == "rename"   ? " takes a group and a name"
+                                          : verb == "title" ? " takes a group and a title"
+                                                            : " takes a group and a class"));
     }
     if (verb == "add" && positional < 2) {
         return Usage(kGroupUsage, "add takes a group and one or more session ids");
@@ -760,7 +789,10 @@ int RunGroupCommand(const std::vector<std::string>& args) {
             return Usage(kGroupUsage, "finish needs --status ok, partial or failed");
         }
     }
-    for (const auto& ref : parsed.positional) {
+    // The group reference only: what follows it (a name, a title, session
+    // ids) is not one.
+    if (!parsed.positional.empty()) {
+        const std::string& ref = parsed.positional.front();
         if (ref.size() > 1 && ref.back() == '@') {
             return Usage(kGroupUsage, "'" + ref + "' names no directory after '@'");
         }
@@ -775,6 +807,7 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     if (verb == "create") return GroupCreate(*client, parsed);
     if (verb == "rename") return GroupRename(*client, parsed);
     if (verb == "add") return GroupAdd(*client, parsed);
+    if (verb == "title") return GroupTitle(*client, parsed);
     if (verb == "finish") return GroupFinish(*client, parsed);
     if (verb == "retention") return GroupRetention(*client, parsed);
     if (verb == "show") return GroupShow(*client, parsed);

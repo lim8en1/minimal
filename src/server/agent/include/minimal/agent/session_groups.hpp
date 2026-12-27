@@ -25,6 +25,12 @@ namespace minimal::agent {
 // pass back.
 bool IsValidGroupName(std::string_view name);
 
+// A user's display title for a group, trimmed of surrounding whitespace, or
+// nullopt with `error` set: a control character (a title is shown in one
+// list row) or more than session::kGroupTitleMaxChars code points. "" is a
+// valid title -- it clears one.
+std::optional<std::string> NormalizeGroupTitle(std::string_view title, std::string& error);
+
 // "name" when the group's home is `current_project`, "name@home" otherwise
 // -- the form a reader in `current_project` can pass back.
 std::string QualifiedGroupName(const session::GroupRecord& group,

@@ -279,6 +279,19 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              "CREATE INDEX idx_sessions_retention ON sessions(retention_class)"
              " WHERE parent_session_id IS NULL AND pruned_at IS NULL;",
          }},
+        // A group's display title, beside its public name: the slug is what
+        // people type and scripts parse, so it never changes on its own; the
+        // title is what lists show, generated from the first member's first
+        // message (a plugin, through core.session_support) or set by the user.
+        // title_source mirrors sessions.name_source: '' (never titled),
+        // 'observer' (generated -- once, never over another title) or
+        // 'explicit' (the user's, never overwritten). Pre-v14 groups backfill
+        // '' and '': untitled, so lists show their name exactly as before.
+        {14,
+         {
+             "ALTER TABLE groups ADD COLUMN title TEXT NOT NULL DEFAULT '';",
+             "ALTER TABLE groups ADD COLUMN title_source TEXT NOT NULL DEFAULT '';",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -490,7 +503,7 @@ std::vector<StoredMessage> DecodeRows(std::vector<RawRow> rows) {
 }
 
 // One sessions row -> SessionSummary. Column order is the contract shared by
-// GetSession and kSessionsPageSql (0..24); the two used to carry their own
+// GetSession and kSessionsPageSql (0..25); the two used to carry their own
 // copies of this mapping, and the list query's copy silently lagged the
 // columns the detail query grew (fork source, model overrides).
 SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
@@ -529,11 +542,12 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
     summary.group_project_root = optional_text(22).value_or("");
     summary.child_count = sqlite3_column_int(stmt, 23);
     summary.launched_count = sqlite3_column_int(stmt, 24);
+    summary.group_title = optional_text(25).value_or("");
     return summary;
 }
 
 // The kSessionsPageSql column list for one row by id, plus last_result_json
-// (column 25), which only the detail read carries.
+// (column 26), which only the detail read carries.
 constexpr const char* kGetSessionSql =
     "SELECT s.id, s.parent_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
@@ -544,20 +558,21 @@ constexpr const char* kGetSessionSql =
     " (SELECT COUNT(*) FROM sessions c WHERE c.parent_session_id = s.id)"
     " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
-    " s.last_result_json"
+    " g.title, s.last_result_json"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id WHERE s.id = ?;";
 
 // One groups row plus its member aggregates. Column order is shared by every
-// group read below.
+// group read below; an ORDER BY names the alias, never an ordinal, so a
+// column added here cannot silently re-sort a listing.
 constexpr const char* kGroupColumns =
     "SELECT g.id, g.name, g.project_root, g.tool, g.idempotency_key,"
     " g.launched_by_session_id, g.status, g.output_path, g.retention_class, g.deleted_at,"
-    " g.created_at, g.updated_at,"
+    " g.created_at, g.updated_at, g.title, g.title_source,"
     " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL),"
     " (SELECT COUNT(*) FROM sessions m WHERE m.group_id = g.id AND m.parent_session_id IS NULL"
     "   AND m.last_failure != ''),"
     " COALESCE((SELECT MAX(m.updated_at) FROM sessions m WHERE m.group_id = g.id),"
-    "   g.updated_at)"
+    "   g.updated_at) AS last_activity"
     " FROM groups g";
 
 GroupRecord ReadGroupRow(sqlite3_stmt* stmt) {
@@ -580,9 +595,11 @@ GroupRecord ReadGroupRow(sqlite3_stmt* stmt) {
     }
     group.created_at_unix_ms = sqlite3_column_int64(stmt, 10);
     group.updated_at_unix_ms = sqlite3_column_int64(stmt, 11);
-    group.member_count = sqlite3_column_int(stmt, 12);
-    group.failed_count = sqlite3_column_int(stmt, 13);
-    group.last_activity_unix_ms = sqlite3_column_int64(stmt, 14);
+    group.title = text(12);
+    group.title_source = text(13);
+    group.member_count = sqlite3_column_int(stmt, 14);
+    group.failed_count = sqlite3_column_int(stmt, 15);
+    group.last_activity_unix_ms = sqlite3_column_int64(stmt, 16);
     return group;
 }
 
@@ -803,12 +820,13 @@ SessionSummary SessionDatabase::CreateSession(std::string name,
     summary.retention_class = links.retention_class;
     summary.retention_source = links.retention_source;
     if (links.group_id) {
-        Stmt group(db_, "SELECT name, project_root FROM groups WHERE id = ?;",
+        Stmt group(db_, "SELECT name, project_root, title FROM groups WHERE id = ?;",
                    "failed to read the session's group");
         sqlite3_bind_text(group.stmt, 1, links.group_id->c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(group.stmt) == SQLITE_ROW) {
             summary.group_name = ColumnTextOrEmpty(group.stmt, 0);
             summary.group_project_root = ColumnTextOrEmpty(group.stmt, 1);
+            summary.group_title = ColumnTextOrEmpty(group.stmt, 2);
         }
     }
     return summary;
@@ -1538,7 +1556,7 @@ std::vector<GroupRecord> SessionDatabase::ListGroups(
     Stmt query(db_,
                (std::string(kGroupColumns) +
                 " WHERE (?1 IS NULL OR g.project_root = ?1) AND (?2 OR g.deleted_at IS NULL)"
-                " ORDER BY 15 DESC, g.id ASC;")
+                " ORDER BY last_activity DESC, g.id ASC;")
                    .c_str(),
                "failed to list groups");
     BindOptionalText(query.stmt, 1, project_root);
@@ -1657,6 +1675,51 @@ std::optional<std::string> SessionDatabase::RenameGroup(const std::string& group
         BestEffortRollback(db_);
         throw;
     }
+}
+
+bool SessionDatabase::UpdateGroupTitle(const std::string& group_id, const std::string& title) {
+    std::lock_guard lock(mu_);
+    Stmt update(db_,
+                "UPDATE groups SET title = ?, title_source = 'explicit', updated_at = ?"
+                " WHERE id = ? AND deleted_at IS NULL;",
+                "failed to set the group title");
+    sqlite3_bind_text(update.stmt, 1, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(update.stmt, 2, NextTimestamp());
+    sqlite3_bind_text(update.stmt, 3, group_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(update.stmt) != SQLITE_DONE) {
+        ThrowSqliteError(db_, "failed to set the group title");
+    }
+    return sqlite3_changes(db_) > 0;
+}
+
+bool SessionDatabase::SetGroupTitleIfUntitled(const std::string& group_id,
+                                              const std::string& title) {
+    std::lock_guard lock(mu_);
+    // updated_at stays: a generated title is not activity, and the group's
+    // place in a list must not move because a namer finished.
+    Stmt update(db_,
+                "UPDATE groups SET title = ?, title_source = 'observer'"
+                " WHERE id = ? AND title_source = '' AND deleted_at IS NULL;",
+                "failed to set the group title");
+    sqlite3_bind_text(update.stmt, 1, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.stmt, 2, group_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(update.stmt) != SQLITE_DONE) {
+        ThrowSqliteError(db_, "failed to set the group title");
+    }
+    return sqlite3_changes(db_) > 0;
+}
+
+std::optional<std::string> SessionDatabase::FirstGroupMember(const std::string& group_id) const {
+    std::lock_guard lock(mu_);
+    Stmt query(db_,
+               "SELECT id FROM sessions WHERE group_id = ? AND parent_session_id IS NULL"
+               " AND pruned_at IS NULL ORDER BY created_at ASC, id ASC LIMIT 1;",
+               "failed to read the group's first member");
+    sqlite3_bind_text(query.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+    const int rc = sqlite3_step(query.stmt);
+    if (rc == SQLITE_ROW) return ColumnTextOrEmpty(query.stmt, 0);
+    CheckRowLoopEnd(db_, rc, "failed to read the group's first member");
+    return std::nullopt;
 }
 
 bool SessionDatabase::AddToGroup(const std::string& group_id,
@@ -1794,7 +1857,7 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     }
 
     SessionSummary summary = ReadSummaryRow(query.stmt);
-    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 25);
+    summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     return summary;
 }
 

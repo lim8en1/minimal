@@ -330,3 +330,63 @@ TEST_CASE("a roots-only stored listing is not crowded out by a review's node run
     query.roots_only = false;
     CHECK(fixture.support->ListSessions(query).size() == 500);
 }
+
+TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTitle is once",
+          "[session_support][groups]") {
+    SupportFixture fixture;
+    const auto loner = fixture.db->CreateSession("", std::nullopt, "/p", "build");
+    CHECK_FALSE(fixture.support->GroupOfSession(loner.session_id));
+    CHECK_FALSE(fixture.support->GroupOfSession("no-such-session"));
+
+    session::NewGroup request;
+    request.name = "review-main";
+    request.project_root = "/p";
+    const auto group = fixture.db->CreateGroup(request);
+    session::SessionLinks links;
+    links.origin = "headless";
+    links.group_id = group.group_id;
+    const auto first =
+        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+    const auto second =
+        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+
+    auto found = fixture.support->GroupOfSession(second.session_id);
+    REQUIRE(found);
+    CHECK(found->group_id == group.group_id);
+    CHECK(found->name == "review-main");
+    CHECK(found->title.empty());
+    CHECK_FALSE(found->titled);
+    CHECK(found->first_member_session_id == first.session_id);
+
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, ""));
+    CHECK(fixture.support->SetGroupTitle(group.group_id, "Review of main"));
+    found = fixture.support->GroupOfSession(first.session_id);
+    REQUIRE(found);
+    CHECK(found->title == "Review of main");
+    CHECK(found->titled);
+    // Once per group, and never over the user's.
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "Another"));
+    CHECK(fixture.db->GetGroup(group.group_id)->title == "Review of main");
+    CHECK(fixture.db->GetGroup(group.group_id)->name == "review-main");
+
+    CHECK_FALSE(fixture.support->SetGroupTitle("01NOPE", "Another"));
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "  "));
+
+    // A title the user cleared is still the user's: it stays cleared.
+    request.name = "cleared";
+    const auto cleared = fixture.db->CreateGroup(request);
+    links.group_id = cleared.group_id;
+    const auto member =
+        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+    REQUIRE(fixture.db->UpdateGroupTitle(cleared.group_id, ""));
+    found = fixture.support->GroupOfSession(member.session_id);
+    REQUIRE(found);
+    CHECK(found->title.empty());
+    CHECK(found->titled);
+    CHECK_FALSE(fixture.support->SetGroupTitle(cleared.group_id, "Generated"));
+
+    // A deleted group is no group to title.
+    REQUIRE(fixture.db->MarkGroupDeleted(group.group_id));
+    CHECK_FALSE(fixture.support->GroupOfSession(first.session_id));
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "Late"));
+}

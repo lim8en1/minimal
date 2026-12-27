@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "minimal/common/utf8.hpp"
+
 namespace minimal::agent {
 
 SessionSupport::SessionSupport(common::Logger& logger) : logger_(logger) {}
@@ -127,6 +129,37 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
     // attached client to notify; the database row is the authoritative record.
     if (auto session = sessions_->Find(session_id)) {
         session->SetName(name);
+    }
+    return true;
+}
+
+std::optional<SessionGroupInfo> SessionSupport::GroupOfSession(const std::string& session_id) {
+    if (db_ == nullptr) return std::nullopt;
+    const auto row = db_->GetSession(session_id);
+    if (!row || !row->group_id) return std::nullopt;
+    const auto group = db_->GetGroup(*row->group_id);
+    if (!group || group->deleted_at_unix_ms) return std::nullopt;
+    SessionGroupInfo out;
+    out.group_id = group->group_id;
+    out.name = group->name;
+    out.title = group->title;
+    out.titled = !group->title_source.empty();
+    out.first_member_session_id = db_->FirstGroupMember(group->group_id).value_or("");
+    return out;
+}
+
+bool SessionSupport::SetGroupTitle(const std::string& group_id, const std::string& title) {
+    if (db_ == nullptr) return false;
+    if (std::all_of(title.begin(), title.end(), common::IsAsciiSpace)) {
+        logger_.warn("group {}: refusing an empty title", group_id);
+        return false;
+    }
+    // The guard is in the SQL (SetGroupTitleIfUntitled), not a read before
+    // the write: a user's `group title` landing between the two must win.
+    // Nothing live to update: lists read the row.
+    if (!db_->SetGroupTitleIfUntitled(group_id, title)) {
+        logger_.info("group {}: not titled (already titled, unknown or deleted)", group_id);
+        return false;
     }
     return true;
 }
