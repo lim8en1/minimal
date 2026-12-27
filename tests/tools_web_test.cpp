@@ -163,6 +163,17 @@ TEST_CASE("CheckUrl: a malformed port is refused, not allowed unpinned",
     CHECK_FALSE(check.reason.empty());
 }
 
+TEST_CASE("CheckUrl: a non-ASCII host is refused, never fetched unpinned",
+         "[tools_web][url_policy]") {
+    // libcurl looks an IDN host up by its punycode form, so a pin keyed by
+    // the UTF-8 spelling would never be consulted. Hermetic: refused before
+    // any resolution.
+    const auto check = CheckUrl("https://b\xC3\xBC" "cher.example/", false);
+    CHECK_FALSE(check.ok);
+    CHECK(check.resolve_entries.empty());
+    CHECK(check.reason.find("xn--") != std::string::npos);
+}
+
 // ---------------------------------------------------------------------------
 // html_text
 // ---------------------------------------------------------------------------

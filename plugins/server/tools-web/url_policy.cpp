@@ -162,6 +162,20 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts) {
 
     if (allow_private_hosts) return UrlCheck{true, "", parsed->host};
 
+    // The pin below is keyed by the host as written, while an IDN-capable
+    // libcurl looks up the name's punycode (ACE) form: a non-ASCII host would
+    // miss its own entry and connect re-resolved, unpinned -- the rebinding
+    // window the pin exists to close. Refused rather than converted: the
+    // ASCII `xn--` spelling names the same host and pins as written.
+    for (const char c : parsed->host) {
+        if (!isascii(static_cast<unsigned char>(c))) {
+            return UrlCheck{false,
+                            "non-ASCII host names are not supported; use the host's ASCII "
+                            "(xn--) form",
+                            parsed->host};
+        }
+    }
+
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
