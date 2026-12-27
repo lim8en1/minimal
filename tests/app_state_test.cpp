@@ -1259,7 +1259,7 @@ TEST_CASE("ResumeTab revives a stored session and its tab sends again",
     // the pair of ids.
     const auto wait_rows = [&app](const std::string& tab, const std::string& session,
                                   size_t n) {
-        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        const auto deadline = std::chrono::steady_clock::now() + 20s;  // generous: a loaded CI runner took over 5s for the resumed turn
         while (std::chrono::steady_clock::now() < deadline) {
             app.RequestScrollback(session, /*newest=*/true);
             std::this_thread::sleep_for(50ms);
@@ -1278,7 +1278,7 @@ TEST_CASE("ResumeTab revives a stored session and its tab sends again",
     // CloseTab drops the client side; the registry drop is polled.
     app.CloseTab(tab);
     fixture.sessions->Terminate(sid);
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto deadline = std::chrono::steady_clock::now() + 20s;
     while (fixture.sessions->Find(sid) != nullptr &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(10ms);
