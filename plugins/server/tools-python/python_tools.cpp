@@ -122,8 +122,8 @@ public:
             "environment is shared per project: "
             "<project_root>/.venv, created on demand when the agent preset declares packages. "
             "The interpreter starts on .venv/bin/python when .venv exists or the preset "
-            "declares packages, on system python otherwise; its [started ...] note names the "
-            "binary. A missing package "
+            "declares packages, on system python otherwise; its [started ...] note says which. "
+            "A missing package "
             "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "
             "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m pip install "
             "<pkg>` without uv -- with a shell tool, or subprocess inside {tool:python_exec}; "
@@ -338,11 +338,24 @@ private:
         std::string spawn_error;
         auto interp = Interpreter::Spawn(config, S(), ctx.logger, &spawn_error);
         if (!interp) {
-            *error = "failed to start the python interpreter: " + spawn_error;
+            // Why it failed names the configured interpreter path: the
+            // operator's, in the log. The model can only stop and say so
+            // (docs/PLUGINS.md "What a tool tells the model").
+            // Spawn's own error names the path when exec could not find it;
+            // the handshake timeout does not.
+            const bool named = spawn_error.find(config.python_path) != std::string::npos;
+            ctx.logger.error("python[{}]: failed to start the interpreter{}: {}", ctx.session_id,
+                             named ? std::string() : " (" + config.python_path + ")",
+                             spawn_error);
+            *error = "the Python interpreter could not be started, so nothing ran -- tell the "
+                     "user (the server log has the reason)";
             return nullptr;
         }
         store_.Add(ctx.session_id, interp);
-        *advisory = "[started " + interp->version() + " in " + config.python_path +
+        // Which kind of interpreter, not where it lives: the system one's
+        // path is the operator's `python` setting.
+        *advisory = "[started " + interp->version() +
+                    (config.venv.empty() ? " (system python)" : " in the project venv") +
                     (note.empty() ? "]" : "; " + note + "]");
         if (!conflicts.empty() && interp->NoticeShown("declared_conflict")) {
             *advisory += " " + ConflictNotice(conflicts, ctx);
