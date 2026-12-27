@@ -13,8 +13,9 @@
 
 namespace minimal::common {
 
-// `title` trimmed of surrounding whitespace, or nullopt with `error` set: a
-// control character (a title is shown in one list row) or more than
+// `title` trimmed of surrounding ASCII whitespace -- a trailing newline from
+// a shell substitution included -- or nullopt with `error` set: a control
+// character left inside (a title is shown in one list row) or more than
 // kGroupTitleMaxChars code points. "" is a valid title -- it clears one.
 inline std::optional<std::string> NormalizeGroupTitle(std::string_view title,
                                                       std::string& error) {
