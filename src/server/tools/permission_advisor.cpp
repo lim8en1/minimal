@@ -16,7 +16,8 @@ namespace {
 // kMaxAbandonedAdvisors caps advisor threads launched and not yet exited (a
 // normal call returns to zero; an abandoned one stays counted until its thread
 // finishes). Past it the advisor is skipped and the human is prompted
-// directly, the same fallback an abandoned wait already takes.
+// directly, the same fallback an abandoned wait already takes (FallThrough:
+// a denial instead when the turn is cancelled).
 
 // An advisor answers ONE invocation; it never mints session grants. A grant is
 // blanket ("this binary, any arguments") and is copied into every subagent,

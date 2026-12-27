@@ -286,7 +286,7 @@ TEST_CASE("a wedged advisor does not outlive cancellation", "[permission_advisor
     // starved past 2 s under an 8-way parallel ASan/TSan ctest on a loaded
     // machine -- the invariant under test is "returns once cancelled", not
     // "returns within 2 s". (Observed flaking exactly there.)
-    CHECK(call.WaitFor(10s));
+    REQUIRE(call.WaitFor(10s));
     // The checker's abandon path does not wait for the advisor to NOTICE the
     // cancel -- it detaches the thread and falls through. That detached 1 ms
     // poller races everything else in an 8-way parallel run, so whether it
@@ -297,7 +297,7 @@ TEST_CASE("a wedged advisor does not outlive cancellation", "[permission_advisor
     REQUIRE(minimal::testing::WaitForDeadline(10s, [&] { return saw_cancel->load(); }));
     // The turn is cancelled: the call is denied, never handed to the human,
     // whose prompt would outlive the turn it belongs to.
-    CHECK(call.Ready());
+    REQUIRE(call.Ready());
     CHECK(inner_ptr->seen.empty());
     CHECK(call.Get().decision == PermissionDecision::Deny);
 }
@@ -355,9 +355,10 @@ TEST_CASE("cancellation abandons the bounded wait before the budget is spent",
     std::this_thread::sleep_for(50ms);
     cancelled.store(true);
     // Promptly -- milliseconds, not the 10s budget -- because Terminate cannot
-    // afford to wait out an advisor that will never answer. And denied: the
-    // cancelled turn's call never reaches the human.
-    CHECK(call.WaitFor(2s));
+    // afford to wait out an advisor that will never answer (5 s: well under
+    // the budget, with room for a slow CI). And denied: the cancelled turn's
+    // call never reaches the human.
+    REQUIRE(call.WaitFor(5s));
     CHECK(inner_ptr->seen.empty());
     CHECK(call.Get().decision == PermissionDecision::Deny);
 }
