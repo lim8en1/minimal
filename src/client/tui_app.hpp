@@ -21,6 +21,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -132,6 +133,10 @@ private:
     AppState::CommandScope CommandScope() const;
     void CloseTab(const std::string& id);
     std::string FocusedOrNewTab();
+    // True (and the text kept in the editor, with a notice) while the
+    // startup resume would be overtaken by a submission -- see
+    // startup_resume_pending_.
+    bool HeldForStartupResume(const std::string& text);
     // The create options every new tab starts from: the cwd's project root,
     // plus --agent/--model when given, else this project's remembered last
     // pick (a soft preference the server may fall back from).
@@ -175,7 +180,12 @@ private:
     const ParsedArgs& args_;
     std::shared_ptr<SessionClient> client_;
     std::optional<v1::SessionSummary> startup_resume_;
-    std::optional<std::vector<CommandCatalogEntry>> seed_catalog_;
+    // Started by Connect, collected by BuildEditor / BuildModals: both run
+    // while the client plugins load. A future left uncollected (an early
+    // return) blocks in its destructor until the call's own deadline; each
+    // holds its own reference to the client.
+    std::future<SessionClient::ListCommandsResult> seed_catalog_fetch_;
+    std::future<std::optional<TrustQuestion>> startup_trust_fetch_;
     // Asked once the modals exist (Connect fetches it; BuildModals shows it).
     std::optional<TrustQuestion> startup_trust_;
     // MUST stay in place for the object's lifetime: several of its fields
@@ -261,6 +271,10 @@ private:
     std::mutex shutdown_mtx_;
     std::condition_variable shutdown_cv_;
     std::atomic<bool> running_{false};
+    // The startup --resume is queued and has not finished (BuildState): a
+    // submission on the still-empty app would open a fresh tab instead of
+    // landing in the session being opened, so it is held back meanwhile.
+    std::atomic<bool> startup_resume_pending_{false};
     std::thread pump_;
     std::thread heartbeat_;
     bool bracketed_paste_ = false;
