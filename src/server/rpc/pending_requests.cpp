@@ -71,7 +71,8 @@ bool PendingRequests::Registration::Abandoned() const {
 
 PendingRequests::Registration PendingRequests::Register(std::string request_id,
                                                          std::optional<v1::ServerEvent> prompt,
-                                                         std::size_t expected_kind) {
+                                                         std::size_t expected_kind,
+                                                         const std::function<void()>& publish) {
     std::uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -80,6 +81,14 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
         slot.expected_kind = expected_kind;
         slot.order = next_order_++;
         epoch = epoch_;
+        if (publish) {
+            try {
+                publish();
+            } catch (...) {
+                slots_.erase(request_id);  // no Registration will ever release it
+                throw;
+            }
+        }
     }
     return Registration(this, std::move(request_id), epoch);
 }

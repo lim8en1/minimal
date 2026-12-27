@@ -5,9 +5,10 @@
 // own one
 // WirePrompt and keep only their own event construction and answer filtering.
 //
-// Ask() registers the request id BEFORE publishing -- the client can answer
-// the instant the event is written, so the slot must exist first or a fast
-// answer arrives with nowhere to go. It then awaits and narrows the typed
+// Ask() registers the request id and publishes in one step under the pending
+// lock -- the client can answer the instant the event is written, so the slot
+// must exist first or a fast answer arrives with nowhere to go; and an attach
+// replaying open prompts must not see the slot before its broadcast is queued. It then awaits and narrows the typed
 // PendingAnswer to the caller's alternative. nullopt covers every fail-closed
 // case alike: cancelled, terminating, timed out, or an answer of another
 // broker's type delivered against this id (structurally unreadable here, not
@@ -69,12 +70,15 @@ public:
         event.set_session_id(session_id_);
         std::forward<Build>(build)(event, request_id);
         // Registered WITH the event: the slot keeps it for replay to a stream
-        // that attaches while the worker is still parked here.
-        auto registration =
-            pending_.Register(request_id, event, PendingAnswer{std::in_place_type<Answer>}.index());
-        // Never blocks: a full subscriber drops its own oldest. Every attached
+        // that attaches while the worker is still parked here. Published under
+        // the same lock (see PendingRequests::Register): a replay racing it
+        // would otherwise queue the prompt twice, or a fast answer's
+        // PromptResolved ahead of the prompt, stranding a modal. Publish never
+        // blocks: a full subscriber drops its own oldest. Every attached
         // subscriber gets the prompt; the first answer wins.
-        queue_.Publish(std::move(event));
+        auto registration = pending_.Register(
+            request_id, event, PendingAnswer{std::in_place_type<Answer>}.index(),
+            [&] { queue_.Publish(std::move(event)); });
 
         // THE UNATTENDED BOUND counts only time with NO client attached: a user
         // who is attached but away from the keyboard is exactly who the prompt

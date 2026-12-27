@@ -76,8 +76,8 @@ public:
     // Register() returning the handle you need in order to wait makes the
     // correct order the only expressible one:
     //
-    //     auto registration = pending.Register(id);
-    //     queue.Push(request_event);            // now safe: the slot exists
+    //     auto registration = pending.Register(id, event, kind,
+    //                                          [&] { queue.Publish(event); });
     //     auto answer = registration.AwaitResponse();
     //
     // RAII on the slot matters as much as ordering here: the waiter is the
@@ -142,10 +142,19 @@ public:
     // with a confirmation payload) is refused by Resolve -- false, slot still
     // open -- so the prompt stays answerable instead of being consumed by a
     // payload the waiter cannot read and turned into a Deny.
+    //
+    // `publish` (the prompt's broadcast) runs under the lock once the slot
+    // exists, so registering and publishing are one step to
+    // DeliverOpenPrompts and Resolve: a stream attaching concurrently either
+    // finds no slot (and gets the broadcast) or finds one whose broadcast is
+    // already queued (and the replay dedups against it); and an answer's
+    // PromptResolved can never be queued ahead of the prompt itself. It must
+    // not call back into this object.
     static constexpr std::size_t kAnyKind = std::variant_npos;
     [[nodiscard]] Registration Register(std::string request_id,
                                         std::optional<v1::ServerEvent> prompt = std::nullopt,
-                                        std::size_t expected_kind = kAnyKind);
+                                        std::size_t expected_kind = kAnyKind,
+                                        const std::function<void()>& publish = {});
 
     // The prompt events whose slots are still unanswered, in registration order.
     // Any thread.
