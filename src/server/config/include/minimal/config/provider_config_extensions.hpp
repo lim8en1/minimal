@@ -1,9 +1,8 @@
 #pragma once
 
 // Plugin extensions to config parsing. Core parses only its own shapes; a
-// plugin that reads another tool's config (the opencode-compat plugin:
-// opencode's provider blocks and its auth.json) does so here, so core never
-// names that tool.
+// backend plugin checks or rewrites the keys of its own entries here
+// (provider-openai's options, provider-anthropic's thinking variants).
 //
 //   - A ProviderEntryTranslator rewrites one providers.json entry into core's
 //     shape BEFORE core parses it. Translators run in registration order; each

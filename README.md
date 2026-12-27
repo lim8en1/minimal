@@ -170,7 +170,7 @@ What ships in the box, every piece of it removable or replaceable:
 | Models | `provider-openai`, `provider-anthropic` |
 | Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `session-titler`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
-| Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks), `opencode-compat` (reads an existing opencode setup) |
+| Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks) |
 
 | | Client plugins |
 |---|---|

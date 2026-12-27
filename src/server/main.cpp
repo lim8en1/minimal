@@ -448,7 +448,8 @@ static int RunServer(int argc, char** argv) {
     // fatal at startup via the name resolution below. Also handed to every
     // plugin as the consumer side, through PluginRegistrationContext.
     minimal::plugins::ServiceRegistry services;
-    // providers.json translators/credential sources plugins add (opencode-compat).
+    // providers.json translators and secret sources plugins add (provider-openai's
+    // and provider-anthropic's entry checks).
     minimal::config::ProviderConfigExtensions provider_config_extensions;
     // Per-preset tool definitions and prompt appendices plugins add (skills).
     minimal::agent::PresetExtensionRegistry preset_extensions;
