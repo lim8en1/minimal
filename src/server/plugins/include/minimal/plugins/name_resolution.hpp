@@ -42,9 +42,11 @@ struct RegistrationNames {
 
 // A tool name that reaches the model without being in the ToolRegistry -- a
 // compaction strategy's request tools ride every request -- and the plugin
-// that declared it ("" for core). Claimed in the tool namespace like any
-// tool, so a registered tool of the same name is a fatal collision rather
-// than a duplicate definition the strategy's stray-call reply shadows.
+// that declared it ("" for core). Checked against every tool's resolved
+// surface name, so a registered tool of the same name (aliased onto it, or
+// unaliased) is a fatal collision rather than a duplicate definition the
+// strategy's stray-call reply shadows. Not aliasable, and not a tool a
+// permission key or a preset's tools: list names.
 struct DeclaredToolName {
     std::string plugin;
     std::string name;
