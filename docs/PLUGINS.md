@@ -708,7 +708,11 @@ registers a **`PermissionModel`** instead (`registry.Register(model)`,
 `minimal/tools/permission_model.hpp`): it claims its own tools
 (`Claims`), builds a layer from the operator's and the preset's slice
 (`BuildLayer`, honoring `preset_trusted == false` by only narrowing),
-answers each call (`Resolve` → `{mode, why}`), and describes itself for
+answers each call (`Resolve` → `{mode, why, model_why}`: `why` is the
+operator's and may say where the rule is written, `model_why` is what a
+denial shows the model and names no config -- `tools::model_rule_text`
+words it as core does; left empty, the model reads only that a rule
+decided), and describes itself for
 `/permissions` (`Describe`) and `/config` (`DescribeSlice`). Keep its
 defaults in `permission.hpp` too (tools-web's `kDefaultHostMode`, mcp's
 `kDefaultServerMode`, skills' `DefaultSkillAccess`). Either way, a plugin

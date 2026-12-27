@@ -74,6 +74,15 @@ std::string rule_text(std::string_view where, std::string_view key, PermissionMo
     return out;
 }
 
+std::string model_rule_text(std::string_view subject, PermissionMode mode) {
+    switch (mode) {
+        case PermissionMode::AlwaysAllow: return "a rule allows " + std::string(subject);
+        case PermissionMode::Ask: return "a rule asks the user about " + std::string(subject);
+        case PermissionMode::AlwaysDeny: break;
+    }
+    return "a rule denies " + std::string(subject);
+}
+
 namespace {
 
 // Literal characters in a glob: what "more specific" means. An escaped
@@ -122,11 +131,16 @@ std::string Quote(std::string_view glob, PermissionMode mode) {
 }
 
 // One ModeRule against one subject set. `key` names the rule in the
-// explanation ("preset: bash=deny").
+// operator's explanation ("preset: bash=deny"), `model_subject` in the
+// model's ("a rule denies `bash`"). Past the rule's own mode the two agree:
+// a pattern is the rule's content, not where it is written.
 PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
-                        const PatternSubjects& subjects, bool subject_is_path,
-                        std::string& why) {
+                        std::string_view model_subject, const PatternSubjects& subjects,
+                        bool subject_is_path, PermissionReason& reason) {
+    std::string& why = reason.text;
+    std::string& model_why = reason.model;
     why = rule_text(rule.source, key, rule.mode);
+    model_why = model_rule_text(model_subject, rule.mode);
     if (rule.patterns.empty() ||
         (!subjects.whole && subjects.stages.empty() && subjects.restrict_only.empty())) {
         return rule.mode;
@@ -190,10 +204,12 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     }
     if (restrictive) {
         why = restrictive_why;
+        model_why = restrictive_why;
         return *restrictive;
     }
     if (all_allowed && !allow_why.empty()) {
         why = allow_why;
+        model_why = allow_why;
         return PermissionMode::AlwaysAllow;
     }
     // Fell to the rule's mode past allow patterns that might have let it
@@ -203,15 +219,18 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
         std::any_of(rule.patterns.begin(), rule.patterns.end(),
                     [](const auto& p) { return p.mode == PermissionMode::AlwaysAllow; });
     if (has_allow && rule.mode != PermissionMode::AlwaysAllow) {
+        std::string past;
         if (!subjects.allow_eligible) {
-            why += "; allow patterns cannot vouch for this input (a shell command that writes "
+            past = "; allow patterns cannot vouch for this input (a shell command that writes "
                    "a file with `>` or reads one with `<`, or that cannot be read in full)";
         } else if (!unmatched.empty()) {
-            why += "; no allow pattern matches ";
+            past = "; no allow pattern matches ";
             for (std::size_t i = 0; i < unmatched.size(); ++i) {
-                why += (i == 0 ? "`" : ", `") + unmatched[i] + "`";
+                past += (i == 0 ? "`" : ", `") + unmatched[i] + "`";
             }
         }
+        why += past;
+        model_why += past;
     }
     return rule.mode;
 }
@@ -222,54 +241,63 @@ const ToolRule* RuleFor(const PermissionPolicy& policy, std::string_view key) {
 }
 
 // Folds the operator-only answer of an untrusted preset's policy over `mode`.
+// The model's words drop the "project preset" framing: the rule that decided
+// is what it can act on.
 template <typename Resolve>
 PermissionMode FoldOperatorOnly(const PermissionPolicy& policy, PermissionMode mode,
-                                std::string& why, Resolve&& resolve) {
+                                PermissionReason& why, Resolve&& resolve) {
     if (!policy.operator_only) return mode;
-    std::string operator_why;
-    const PermissionMode floor = resolve(*policy.operator_only, operator_why);
+    PermissionReason floor_why;
+    const PermissionMode floor = resolve(*policy.operator_only, floor_why);
     if (floor < mode) {
-        why = "project preset may only narrow: " + operator_why;
+        why.text = "project preset may only narrow: " + floor_why.text;
+        why.model = std::move(floor_why.model);
         return floor;
     }
     return mode;
 }
 
+std::string Ticked(std::string_view key) { return "`" + std::string(key) + "`"; }
+
 }  // namespace
 
 PermissionMode PermissionPolicy::mode_for(std::string_view key, const PatternSubjects& subjects,
-                                          bool subject_is_path, std::string* reason) const {
-    std::string why;
+                                          bool subject_is_path, PermissionReason* reason) const {
+    PermissionReason why;
     PermissionMode mode = PermissionMode::Ask;
     if (const ToolRule* rule = RuleFor(*this, key)) {
-        mode = Evaluate(rule->call, key, subjects, subject_is_path, why);
+        mode = Evaluate(rule->call, key, Ticked(key), subjects, subject_is_path, why);
     } else {
-        why = "no permission rule for " + std::string(key);
+        why = {"no permission rule for " + std::string(key), "no rule covers " + Ticked(key)};
     }
-    mode = FoldOperatorOnly(*this, mode, why, [&](const PermissionPolicy& floor, std::string& w) {
-        return floor.mode_for(key, subjects, subject_is_path, &w);
-    });
+    mode = FoldOperatorOnly(*this, mode, why,
+                            [&](const PermissionPolicy& floor, PermissionReason& floor_why) {
+                                return floor.mode_for(key, subjects, subject_is_path, &floor_why);
+                            });
     if (reason != nullptr) *reason = std::move(why);
     return mode;
 }
 
 PermissionMode PermissionPolicy::outside_mode_for(
     std::string_view key, const std::optional<std::filesystem::path>& absolute,
-    std::string* reason) const {
-    std::string why;
+    PermissionReason* reason) const {
+    PermissionReason why;
     PermissionMode mode = PermissionMode::Ask;
     const ToolRule* rule = RuleFor(*this, key);
     if (rule != nullptr && rule->outside) {
         PatternSubjects subjects;
         if (absolute) subjects.whole = absolute->string();
-        mode = Evaluate(*rule->outside, std::string(key) + " outside the project", subjects,
+        mode = Evaluate(*rule->outside, std::string(key) + " outside the project",
+                        Ticked(key) + " outside the project", subjects,
                         /*subject_is_path=*/true, why);
     } else {
-        why = "no outside-the-project rule for " + std::string(key);
+        why = {"no outside-the-project rule for " + std::string(key),
+               "no rule covers " + Ticked(key) + " outside the project"};
     }
-    mode = FoldOperatorOnly(*this, mode, why, [&](const PermissionPolicy& floor, std::string& w) {
-        return floor.outside_mode_for(key, absolute, &w);
-    });
+    mode = FoldOperatorOnly(*this, mode, why,
+                            [&](const PermissionPolicy& floor, PermissionReason& floor_why) {
+                                return floor.outside_mode_for(key, absolute, &floor_why);
+                            });
     if (reason != nullptr) *reason = std::move(why);
     return mode;
 }

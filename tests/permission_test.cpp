@@ -71,9 +71,9 @@ TEST_CASE("a tool with no rule asks", "[permission]") {
     // The fail-safe default: nobody's spec governs the tool (an unclaimed
     // plugin tool, or a test policy that never named it), so a human decides.
     const PermissionPolicy empty;
-    std::string why;
+    PermissionReason why;
     CHECK(empty.mode_for("anything", {}, false, &why) == PermissionMode::Ask);
-    CHECK(why == "no permission rule for anything");
+    CHECK(why.text == "no permission rule for anything");
     CHECK(empty.outside_mode_for("anything", std::filesystem::path("/etc/passwd")) ==
           PermissionMode::Ask);
     CHECK_FALSE(empty.has_patterns("anything"));
@@ -83,9 +83,9 @@ TEST_CASE("a tool with no rule asks", "[permission]") {
 TEST_CASE("each tool resolves from its own rule", "[permission]") {
     const auto policy = Rules({{"read", PermissionMode::AlwaysAllow},
                                {"bash", PermissionMode::AlwaysDeny}});
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("read", {}, false, &why) == PermissionMode::AlwaysAllow);
-    CHECK(why == "test: read=allow");
+    CHECK(why.text == "test: read=allow");
     CHECK(policy.mode_for("bash", {}, false) == PermissionMode::AlwaysDeny);
     CHECK(policy.mode_for("write", {}, false) == PermissionMode::Ask);
 }
@@ -107,14 +107,14 @@ TEST_CASE("a matching deny pattern beats the tool's allow default",
                 {{"**/.env", PermissionMode::AlwaysDeny}, {"**/.env.*", PermissionMode::AlwaysDeny}});
     REQUIRE(policy.has_patterns("read"));
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("read", Path("/proj/.env"), true, &why) == PermissionMode::AlwaysDeny);
-    CHECK(why == "pattern `**/.env`=deny");
+    CHECK(why.text == "pattern `**/.env`=deny");
     CHECK(policy.mode_for("read", Path("/proj/sub/.env.local"), true) == PermissionMode::AlwaysDeny);
     // A non-matching path keeps the tool's default.
     CHECK(policy.mode_for("read", Path("/proj/main.cpp"), true, &why) ==
           PermissionMode::AlwaysAllow);
-    CHECK(why == "test: read=allow");
+    CHECK(why.text == "test: read=allow");
     // No subject (the tool named no path): only the default applies.
     CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysAllow);
 }
@@ -176,20 +176,22 @@ TEST_CASE("staged subjects: allow needs every stage, one ask or deny decides",
                  {"git push *", PermissionMode::AlwaysDeny},
                  {"* | sh", PermissionMode::AlwaysDeny}});
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("bash", Stages("git status | wc -l", {"git status", "wc -l"}), false,
                           &why) == PermissionMode::AlwaysAllow);
-    CHECK(why == "every command matches an allow pattern");
+    CHECK(why.text == "every command matches an allow pattern");
     // One stage no allow covers: the default -- and the reason names it, so
     // the model is not left guessing which part kept the command out.
     CHECK(policy.mode_for("bash", Stages("git status; ls", {"git status", "ls"}), false, &why) ==
           PermissionMode::Ask);
-    CHECK(why == "test: bash=ask; no allow pattern matches `ls`");
+    CHECK(why.text == "test: bash=ask; no allow pattern matches `ls`");
+    // The model's words keep the why, not where the rule is written.
+    CHECK(why.model == "a rule asks the user about `bash`; no allow pattern matches `ls`");
     // An input the tool cannot vouch for says so instead.
     PatternSubjects redirected = Stages("git status > out", {"git status"});
     redirected.allow_eligible = false;
     CHECK(policy.mode_for("bash", redirected, false, &why) == PermissionMode::Ask);
-    CHECK(why.rfind("test: bash=ask; allow patterns cannot vouch", 0) == 0);
+    CHECK(why.text.rfind("test: bash=ask; allow patterns cannot vouch", 0) == 0);
     // One denied stage denies the whole line.
     CHECK(policy.mode_for("bash", Stages("git status; git push -f", {"git status", "git push -f"}),
                           false) == PermissionMode::AlwaysDeny);
@@ -211,15 +213,15 @@ TEST_CASE("a single-stage command's whole line still meets ask/deny rules",
                  {"coproc *", PermissionMode::AlwaysDeny},
                  {"time *", PermissionMode::Ask}});
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("bash", Stages("coproc ls /", {"ls /"}), false, &why) ==
           PermissionMode::AlwaysDeny);
-    CHECK(why == "pattern `coproc *`=deny");
+    CHECK(why.text == "pattern `coproc *`=deny");
     CHECK(policy.mode_for("bash", Stages("time ls /", {"ls /"}), false) == PermissionMode::Ask);
     // A line identical to its one stage is unaffected.
     CHECK(policy.mode_for("bash", Stages("ls /", {"ls /"}), false, &why) ==
           PermissionMode::AlwaysAllow);
-    CHECK(why == "pattern `ls *`=allow");
+    CHECK(why.text == "pattern `ls *`=allow");
 }
 
 TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
@@ -230,13 +232,13 @@ TEST_CASE("specific precedence: a narrower allow carves out of a broad ask",
                  {"git status", PermissionMode::AlwaysAllow},
                  {"git status --porcelain*", PermissionMode::AlwaysDeny}});
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("bash", Stages("git status", {"git status"}), false, &why) ==
           PermissionMode::AlwaysAllow);
-    CHECK(why == "pattern `git status`=allow");
+    CHECK(why.text == "pattern `git status`=allow");
     CHECK(policy.mode_for("bash", Stages("git push", {"git push"}), false, &why) ==
           PermissionMode::Ask);
-    CHECK(why == "pattern `git *`=ask");
+    CHECK(why.text == "pattern `git *`=ask");
     // A deny wins whatever its specificity.
     CHECK(policy.mode_for("bash",
                           Stages("git status --porcelain", {"git status --porcelain"}),
@@ -306,11 +308,14 @@ TEST_CASE("the outside-the-project rule", "[permission][out_of_workdir]") {
     auto policy = Rules({{"write", PermissionMode::AlwaysAllow}}, PermissionMode::AlwaysDeny);
     policy.tools["write"].outside->patterns.push_back({"/tmp/**", PermissionMode::AlwaysAllow});
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.outside_mode_for("write", std::filesystem::path("/etc/passwd"), &why) ==
           PermissionMode::AlwaysDeny);
     // The reason names the path no allow pattern let out.
-    CHECK(why == "test: write outside the project=deny; no allow pattern matches `/etc/passwd`");
+    CHECK(why.text ==
+          "test: write outside the project=deny; no allow pattern matches `/etc/passwd`");
+    CHECK(why.model ==
+          "a rule denies `write` outside the project; no allow pattern matches `/etc/passwd`");
     // Its patterns match the canonical absolute path.
     CHECK(policy.outside_mode_for("write", std::filesystem::path("/tmp/scratch/a.txt")) ==
           PermissionMode::AlwaysAllow);
@@ -321,7 +326,7 @@ TEST_CASE("the outside-the-project rule", "[permission][out_of_workdir]") {
         policy.tools["write"].outside.reset();
         CHECK(policy.outside_mode_for("write", std::filesystem::path("/etc/passwd"), &why) ==
               PermissionMode::Ask);
-        CHECK(why == "no outside-the-project rule for write");
+        CHECK(why.text == "no outside-the-project rule for write");
     }
 }
 
@@ -337,9 +342,9 @@ TEST_CASE("operator_only folds most-restrictively over an untrusted preset's rul
     AddPatterns(floor, "bash", {{"git push *", PermissionMode::Ask}});
     policy.operator_only = std::make_shared<const PermissionPolicy>(std::move(floor));
 
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("bash", Stages("ls", {"ls"}), false, &why) == PermissionMode::Ask);
-    CHECK(why.starts_with("project preset may only narrow: "));
+    CHECK(why.text.starts_with("project preset may only narrow: "));
     CHECK(policy.mode_for("read", {}, true) == PermissionMode::AlwaysDeny);
     // The fold covers the outside-the-project rule too.
     CHECK(policy.outside_mode_for("read", std::filesystem::path("/etc/hosts")) ==

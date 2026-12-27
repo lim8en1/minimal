@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <fstream>
 #include <string>
 
@@ -15,6 +17,19 @@
 #include "minimal/common/logging_setup.hpp"
 
 namespace fs = std::filesystem;
+
+namespace {
+
+// ConfigureLogging installs a new default logger. Every test that calls it
+// puts the run's own back on the way out, a failed REQUIRE included: other
+// tests' LogCaptures hang off the default logger the test main installed
+// (log_capture.hpp).
+struct RestoreDefaultLogger {
+    std::shared_ptr<spdlog::logger> previous = spdlog::default_logger();
+    ~RestoreDefaultLogger() { spdlog::set_default_logger(previous); }
+};
+
+}  // namespace
 
 TEST_CASE("ConfigureLogging's swap is visible through DefaultLogger", "[logging][invariant]") {
     // The logging.path contract: after ConfigureLogging installs the file sink,
@@ -33,15 +48,16 @@ TEST_CASE("ConfigureLogging's swap is visible through DefaultLogger", "[logging]
     fs::remove(log, ec);
 
     minimal::common::DefaultLogger().info("before the swap");  // first use, pre-configure
+    std::optional<RestoreDefaultLogger> restore{std::in_place};
 
     const std::string problem = minimal::common::ConfigureLogging(
         {.level = "info", .path = log.string(), .max_size_mb = 5, .max_files = 1});
     REQUIRE(problem.empty());
     minimal::common::DefaultLogger().warn("after the swap");  // warn flushes the file sink
 
-    // Back to console-only, so other tests are not affected by this default.
-    auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-    spdlog::set_default_logger(std::make_shared<spdlog::logger>("minimal", console));
+    // Back to the logger the run started with (it holds no file), so
+    // other tests are not affected by this default.
+    restore.reset();
 
     std::ifstream in(log);
     REQUIRE(in.is_open());
@@ -99,6 +115,7 @@ std::string CaptureFd(int fd, const std::function<void()>& write) {
 TEST_CASE("console_stderr keeps log lines off stdout", "[logging]") {
     // `minimal status-bar` prints its result on stdout: a warning logged
     // there landed inside the block meant for pasting.
+    const RestoreDefaultLogger restore;
     std::string out;
     const std::string err = CaptureFd(STDERR_FILENO, [&out] {
         out = CaptureFd(STDOUT_FILENO, [] {
@@ -115,6 +132,7 @@ TEST_CASE("console_stderr keeps log lines off stdout", "[logging]") {
 TEST_CASE("a huge max_size_mb is clamped, not wrapped to zero", "[logging][regression]") {
     // 2^44 MiB is 2^64 bytes: the multiply wrapped to 0 and spdlog refused
     // the sink, reported as "cannot open logging.path".
+    const RestoreDefaultLogger restore;
     fs::path log = fs::temp_directory_path() /
                    ("minimal-logger-size-" + std::to_string(::getpid()) + ".log");
     std::error_code ec;

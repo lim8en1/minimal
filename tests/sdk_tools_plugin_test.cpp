@@ -432,13 +432,13 @@ public:
 
 tools::PermissionMode Resolve(const tools::PermissionModel& model, const tools::Tool& tool,
                               const json& operator_slice, const json& preset_slice,
-                              bool trusted, std::string* why = nullptr) {
+                              bool trusted, tools::PermissionReason* why = nullptr) {
     const auto layer = model.BuildLayer(operator_slice, preset_slice, trusted);
     tools::ToolContext ctx(common::DefaultLogger());
     const json input = json::object();
     const auto answer = model.Resolve(
         tools::PermissionQuery{tool, "sdk__calc__add", input, ctx, layer.get()});
-    if (why != nullptr) *why = answer.why;
+    if (why != nullptr) *why = {answer.why, answer.model_why};
     return answer.mode;
 }
 
@@ -463,15 +463,21 @@ TEST_CASE("sdk-tools: an untrusted preset never widens the operator's answer", "
     CHECK(Resolve(*model, *tool, calc_ask, {{"tools", {{"sdk__calc__add", "allow"}}}}, false) ==
           PermissionMode::Ask);
     // Narrowing works, and says where it came from.
-    std::string why;
+    tools::PermissionReason why;
     CHECK(Resolve(*model, *tool, nullptr, {{"toolsets", {{"calc", "deny"}}}}, false, &why) ==
           PermissionMode::AlwaysDeny);
-    CHECK(why.rfind("project preset: ", 0) == 0);
+    CHECK(why.text.rfind("project preset: ", 0) == 0);
+    // The model reads what the rule governs, never where it is written.
+    CHECK(why.model == "a rule denies the `calc` toolset");
+    CHECK(Resolve(*model, *tool, {{"tools", {{"sdk__calc__add", "deny"}}}}, nullptr, true, &why) ==
+          PermissionMode::AlwaysDeny);
+    CHECK(why.text == "plugins.d/sdk-tools.json: sdk__calc__add=deny");
+    CHECK(why.model == "a rule denies `sdk__calc__add`");
     // A trusted preset's answer wins either way.
     CHECK(Resolve(*model, *tool, deny_all, {{"toolsets", {{"calc", "allow"}}}}, true) ==
           PermissionMode::AlwaysAllow);
     CHECK(Resolve(*model, *tool, nullptr, nullptr, true, &why) == sdk_tools::kDefaultToolsetMode);
-    CHECK(why.find("sdk-tools default") != std::string::npos);
+    CHECK(why.text.find("sdk-tools default") != std::string::npos);
     // Slices that cannot be built are refused.
     CHECK_THROWS(model->BuildLayer(nullptr, json{{"default", "allow"}}, true));
     CHECK_THROWS(model->BuildLayer(json{{"toolsets", "calc"}}, nullptr, true));

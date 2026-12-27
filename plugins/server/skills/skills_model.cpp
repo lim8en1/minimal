@@ -47,11 +47,14 @@ public:
 
     PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         const auto* layer = static_cast<const SkillsLayer*>(query.layer);
-        if (layer == nullptr) return {PermissionMode::AlwaysDeny, "no skills are configured"};
+        if (layer == nullptr) {
+            return {PermissionMode::AlwaysDeny, "no skills are configured",
+                    "no skills are available in this session"};
+        }
         const auto it = query.input.find("name");
-        if (it == query.input.end() || !it->is_string()) {
+        if (it == query.input.end() || !it->is_string() || it->get<std::string>().empty()) {
             // A malformed call: let execute answer it with its own error.
-            return {PermissionMode::AlwaysAllow, "skill name missing"};
+            return {PermissionMode::AlwaysAllow, "skill name missing", "skill name missing"};
         }
         const std::string name = it->get<std::string>();
         // The skill as this session sees it -- a learned one may have been
@@ -59,15 +62,24 @@ public:
         const auto meta = registry_ != nullptr ? registry_->FindFor(query.ctx.project_root, name)
                                                : std::nullopt;
         const SkillMode mode = ModeFor(layer->access, name, meta && meta->learned);
+        // The operator's words name the rule (`skills <name>=<mode>`); the
+        // model's say what it means for the call.
         const std::string why = "skills " + name + "=" + ModeName(mode);
+        const std::string subject = "the `" + name + "` skill";
         switch (mode) {
-            case SkillMode::Allow: return {PermissionMode::AlwaysAllow, why};
-            case SkillMode::Ask: return {PermissionMode::Ask, why};
+            case SkillMode::Allow:
+                return {PermissionMode::AlwaysAllow, why,
+                        tools::model_rule_text(subject, PermissionMode::AlwaysAllow)};
+            case SkillMode::Ask:
+                return {PermissionMode::Ask, why,
+                        tools::model_rule_text(subject, PermissionMode::Ask)};
             case SkillMode::Preload:
-                return {PermissionMode::AlwaysDeny, why + " (already in your context)"};
+                return {PermissionMode::AlwaysDeny, why + " (already in your context)",
+                        subject + " is already in your context"};
             case SkillMode::Deny: break;
         }
-        return {PermissionMode::AlwaysDeny, why};
+        return {PermissionMode::AlwaysDeny, why,
+                tools::model_rule_text(subject, PermissionMode::AlwaysDeny)};
     }
 
     // A name matching no global skill (a typo, or a skill that is not

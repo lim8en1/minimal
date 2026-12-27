@@ -71,6 +71,8 @@ TEST_CASE("host model: no slice falls back to the plugin's default host mode",
     CHECK(tools_web::kDefaultHostMode == PermissionMode::Ask);
     CHECK(verdict.mode == tools_web::kDefaultHostMode);
     CHECK(verdict.reason == "tools-web default=ask");
+    // The model is told the host and the rule, not the config key.
+    CHECK(verdict.model_reason == "a rule asks the user about host `a.example`");
 }
 
 TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") {
@@ -85,6 +87,7 @@ TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") 
     const auto internal = web.Explain(global, nullptr, "web_fetch", Url("http://db.internal/"));
     CHECK(internal.mode == PermissionMode::AlwaysDeny);
     CHECK(internal.reason == "host db.internal matches `*.internal`=deny");
+    CHECK(internal.model_reason == "a rule denies host `db.internal`");
     // Unmatched: the slice's default, else the plugin's.
     CHECK(web.Explain({{"default", "deny"}}, nullptr, "web_fetch", Url("https://x.org/")).mode ==
           PermissionMode::AlwaysDeny);

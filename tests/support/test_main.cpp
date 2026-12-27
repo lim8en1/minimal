@@ -10,6 +10,8 @@
 
 #include <catch2/catch_session.hpp>
 
+#include "log_capture.hpp"
+
 #include <csignal>
 #include <signal.h>
 #include <sys/types.h>
@@ -106,6 +108,9 @@ int main(int argc, char* argv[]) {
     // is an EPIPE the caller handles, not a signal that kills the process.
     // Without it, such a test died of SIGPIPE whenever the child won the race.
     std::signal(SIGPIPE, SIG_IGN);
+    // Before any test (and any thread): LogCapture never swaps the default
+    // logger, it hangs off this hub (log_capture.hpp).
+    minimal::testing::InstallLogCaptureHub();
     const int result = Catch::Session().run(argc, argv);
     KillLingeringChildren();
     return result;

@@ -53,7 +53,7 @@ public:
         if (throws) throw std::runtime_error("boom");
         const FakeLayer layer =
             query.layer != nullptr ? *static_cast<const FakeLayer*>(query.layer) : FakeLayer{};
-        return {layer.base, "fake " + std::string(tools::mode_name(layer.base))};
+        return {layer.base, "fake " + std::string(tools::mode_name(layer.base)), {}};
     }
 
     // Non-tool subjects of kind "thing" resolve to the layer's base mode;
@@ -65,7 +65,8 @@ public:
         const FakeLayer layer =
             query.layer != nullptr ? *static_cast<const FakeLayer*>(query.layer) : FakeLayer{};
         return tools::PermissionAnswer{layer.base,
-                                       "fake thing " + std::string(tools::mode_name(layer.base))};
+                                       "fake thing " + std::string(tools::mode_name(layer.base)),
+                                       {}};
     }
 
     bool throws = false;
@@ -200,6 +201,24 @@ TEST_CASE("PermissionModel: a throwing model fails closed", "[permission_model]"
     // Deny survives Bypass: the run mode only washes Ask.
     CHECK(verdict.mode == PermissionMode::AlwaysDeny);
     CHECK(verdict.reason == "permission model 'fake' failed: boom");
+    // The model reads that the check failed, not whose or how.
+    CHECK(verdict.model_reason == "the permission check for this call failed");
+}
+
+TEST_CASE("PermissionModel: a model that gives no model text still tells the model a rule "
+          "decided",
+          "[permission_model]") {
+    Fixture f;
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry),
+                                 tools::PermissionModels{Bound(model, {PermissionMode::AlwaysDeny})},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto verdict = executor.Explain(*f.registry.Find("fetch"), nlohmann::json::object(), ctx);
+    CHECK(verdict.reason == "fake deny");
+    CHECK(verdict.model_reason == "a rule denies this call");
 }
 
 TEST_CASE("PermissionModel: run modes still wrap the model's answer", "[permission_model]") {
@@ -348,6 +367,17 @@ TEST_CASE("MCP permission model: operator and preset slices build the server pol
     // tool resolves: it cannot widen the operator's deny.
     CHECK(mcp::ResolveMcpToolMode(policy_of(operator_slice, preset, false), "gh",
                                   "mcp__gh__get_issue") == PermissionMode::AlwaysDeny);
+    // The operator reads where the deciding rule is written; the model only
+    // what it governs.
+    tools::PermissionReason why;
+    mcp::ResolveMcpToolMode(policy_of({{"tools", {{"mcp__gh__get_issue", "deny"}}}}, nullptr, true),
+                            "gh", "mcp__gh__get_issue", &why);
+    CHECK(why.text == "plugins.d/mcp.json: mcp__gh__get_issue=deny");
+    CHECK(why.model == "a rule denies `mcp__gh__get_issue`");
+    mcp::ResolveMcpToolMode(policy_of(operator_slice, preset, true), "gh", "mcp__gh__get_issue",
+                            &why);
+    CHECK(why.text == "preset mcp server: gh=allow");
+    CHECK(why.model == "a rule allows the `gh` server's tools");
     CHECK(policy_of(nullptr, nullptr, true).default_mode == mcp::kDefaultServerMode);
     CHECK_THROWS(policy_of({{"default", "maybe"}}, nullptr, true));
     CHECK(model->Claims("mcp__gh__get_issue"));

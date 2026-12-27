@@ -49,19 +49,31 @@ const BoundPermissionModel* ToolExecutor::ClaimantFor(const PermissionModels& mo
 
 namespace {
 
+// What the model reads for a call whose permission check itself failed: the
+// operator's text names the plugin and its exception, neither of which the
+// model can act on.
+constexpr const char* kModelCheckFailed = "the permission check for this call failed";
+
 // One plugin permission model's answer. Fail-closed: a model that throws
 // answers Deny, naming itself -- plugin code is not trusted to return
-// normally, like every other entry point.
+// normally, like every other entry point. A model that leaves `model_why`
+// empty gets the bare "a rule decided" in the model's words.
 PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& tool,
                               std::string_view permission_key, const nlohmann::json& input,
                               const ToolContext& ctx, const void* layer) {
     try {
-        return bound.model->Resolve(PermissionQuery{tool, permission_key, input, ctx, layer});
+        PermissionAnswer answer =
+            bound.model->Resolve(PermissionQuery{tool, permission_key, input, ctx, layer});
+        if (answer.model_why.empty()) {
+            answer.model_why = model_rule_text("this call", answer.mode);
+        }
+        return answer;
     } catch (const std::exception& e) {
         return {PermissionMode::AlwaysDeny,
-                "permission model '" + bound.name + "' failed: " + e.what()};
+                "permission model '" + bound.name + "' failed: " + e.what(), kModelCheckFailed};
     } catch (...) {
-        return {PermissionMode::AlwaysDeny, "permission model '" + bound.name + "' failed"};
+        return {PermissionMode::AlwaysDeny, "permission model '" + bound.name + "' failed",
+                kModelCheckFailed};
     }
 }
 
@@ -126,20 +138,23 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     }
 
     // `why` names the rule behind `mode`; every fold below that TIGHTENS the
-    // mode replaces it, so it always explains the final answer.
-    std::string why;
+    // mode replaces it, so it always explains the final answer. `why.text` is
+    // the operator's and may name where a rule is written; `why.model` says
+    // the same without it, for the model's denial.
+    PermissionReason why;
     PermissionMode mode = PermissionMode::AlwaysDeny;
     if (claimant != nullptr) {
         PermissionAnswer answer =
             ResolveModel(*claimant, tool, permission_key, input, ctx, claimant->layer.get());
         mode = answer.mode;
-        why = std::move(answer.why);
+        why = {std::move(answer.why), std::move(answer.model_why)};
     } else if (registry_.IsReserved(permission_key)) {
         // A dynamic tool in a reserved namespace that no model governs (its
         // plugin registered none, or none is bound to this preset). Fail
         // closed to a human.
         mode = PermissionMode::Ask;
-        why = "no permission model governs " + std::string(permission_key);
+        why = {"no permission model governs " + std::string(permission_key),
+               "no rule covers this call"};
     } else {
         mode = policy_.mode_for(rule_key, subjects, subject_is_path, &why);
     }
@@ -167,9 +182,13 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         }
     }
     if (mode != PermissionMode::AlwaysDeny && outside && claimant == nullptr) {
-        std::string outside_why;
-        const PermissionMode folded = policy_.outside_mode_for(rule_key, outside_path, &outside_why);
-        tighten(folded, [&] { return "outside the project: " + outside_why; });
+        PermissionReason outside_why;
+        const PermissionMode folded =
+            policy_.outside_mode_for(rule_key, outside_path, &outside_why);
+        tighten(folded, [&] {
+            return PermissionReason{"outside the project: " + outside_why.text,
+                                    "outside the project: " + outside_why.model};
+        });
     }
 
     // 3. Subagent ceiling, when one was handed down: a child is never more
@@ -183,18 +202,27 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
             if (parent_model != nullptr) {
                 const PermissionAnswer answer = ResolveModel(
                     *parent_model, tool, permission_key, input, ctx, parent_model->layer.get());
-                tighten(answer.mode, [&] { return "parent session: " + answer.why; });
+                tighten(answer.mode, [&] {
+                    return PermissionReason{"parent session: " + answer.why,
+                                            "parent session: " + answer.model_why};
+                });
             }
         } else if (policy_ceiling_) {
-            std::string ceiling_why;
+            PermissionReason ceiling_why;
             const PermissionMode ceiling_mode =
                 policy_ceiling_->mode_for(rule_key, subjects, subject_is_path, &ceiling_why);
-            tighten(ceiling_mode, [&] { return "parent session: " + ceiling_why; });
+            tighten(ceiling_mode, [&] {
+                return PermissionReason{"parent session: " + ceiling_why.text,
+                                        "parent session: " + ceiling_why.model};
+            });
             if (outside) {
                 const PermissionMode folded =
                     policy_ceiling_->outside_mode_for(rule_key, outside_path, &ceiling_why);
-                tighten(folded,
-                        [&] { return "parent session, outside the project: " + ceiling_why; });
+                tighten(folded, [&] {
+                    const std::string where = "parent session, outside the project: ";
+                    return PermissionReason{where + ceiling_why.text,
+                                            where + ceiling_why.model};
+                });
             }
         }
     }
@@ -225,28 +253,30 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                         path_subject.whole =
                             where.ok ? where.absolute_path.string() : target->string();
                     }
-                    std::string write_why;
-                    PermissionMode target_mode =
-                        policy.mode_for(write_key, path_subject, /*subject_is_path=*/true,
-                                        &write_why);
+                    PermissionReason write_why;
+                    PermissionMode target_mode = policy.mode_for(
+                        write_key, path_subject, /*subject_is_path=*/true, &write_why);
                     if (!where.ok || where.outside_project_root) {
-                        std::string outside_why;
+                        PermissionReason outside_why;
                         const PermissionMode folded = policy.outside_mode_for(
                             write_key,
                             where.ok ? std::optional(where.absolute_path) : std::nullopt,
                             &outside_why);
                         if (folded < target_mode) {
                             target_mode = folded;
-                            write_why = "outside the project: " + outside_why;
+                            write_why = {"outside the project: " + outside_why.text,
+                                         "outside the project: " + outside_why.model};
                         }
                     }
                     if (target_mode != PermissionMode::AlwaysAllow) write_restricts = true;
                     tighten(target_mode, [&] {
-                        return std::string(who) +
-                               (target ? "writes `" + target->string() + "`"
-                                       : std::string("writes a file whose path the command "
-                                                     "computes")) +
-                               ": " + write_why;
+                        const std::string what =
+                            std::string(who) +
+                            (target ? "writes `" + target->string() + "`"
+                                    : std::string("writes a file whose path the command "
+                                                  "computes")) +
+                            ": ";
+                        return PermissionReason{what + write_why.text, what + write_why.model};
                     });
                 };
                 for (const auto& target : writes.paths) judge_one(target);
@@ -265,8 +295,12 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     if (mode != PermissionMode::AlwaysDeny) {
         if (auto narrowed = tool.mode_override_for(input, ctx)) {
             tighten(*narrowed, [&] {
-                return "the tool requires " + std::string(mode_name(*narrowed)) +
-                       " for this input";
+                // The model's words carry no config vocabulary ("ask").
+                return PermissionReason{
+                    "the tool requires " + std::string(mode_name(*narrowed)) + " for this input",
+                    *narrowed == PermissionMode::AlwaysDeny
+                        ? "the tool refuses this input"
+                        : "the tool needs the user's approval for this input"};
             });
         }
     }
@@ -287,11 +321,18 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
     verdict.mode = apply_run_mode(mode, run_mode);
     if (verdict.mode != mode) {
-        why = run_mode == PermissionRunMode::AllowOnly
-                  ? "run mode allow-only turns ask into deny (would ask: " + why + ")"
-                  : "run mode bypass approves prompts (would ask: " + why + ")";
+        if (run_mode == PermissionRunMode::AllowOnly) {
+            why = {"run mode allow-only turns ask into deny (would ask: " + why.text + ")",
+                   "no one can approve a call in this session, so a call that needs approval "
+                   "is denied (" + why.model + ")"};
+        } else {
+            why = {"run mode bypass approves prompts (would ask: " + why.text + ")",
+                   "calls that need approval are approved in this session (" + why.model +
+                       ")"};
+        }
     }
-    verdict.reason = std::move(why);
+    verdict.reason = std::move(why.text);
+    verdict.model_reason = std::move(why.model);
     return verdict;
 }
 
@@ -383,12 +424,16 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
     prepared.was_inside_project_root = verdict.inside_project_root;
 
     if (mode == PermissionMode::AlwaysDeny) {
-        // The rule rides along: the model reads WHY (a plan preset's
-        // file_write=deny is not worth retrying; a missing grant under
-        // allow-only is the operator's to change), and so does anyone
-        // reading the transcript.
-        prepared.denial = ErrorResult(
-            tool_use_id, "permission denied for tool: " + tool_name + " (" + verdict.reason + ")");
+        // The rule rides along: the model reads WHY (a deny rule on writes is
+        // not worth retrying; a missing grant under allow-only is the user's
+        // to change), in its own words -- what the rule says, never the
+        // config file or preset it is written in. That is the operator's:
+        // the log, the prompt and /permissions carry `reason`.
+        ctx.logger.info("session {}: denied '{}': {}", ctx.session_id, tool_name,
+                        verdict.reason);
+        prepared.denial =
+            ErrorResult(tool_use_id, "permission denied for tool: " + tool_name + " (" +
+                                         verdict.model_reason + ")");
         return prepared;
     }
 
@@ -697,14 +742,16 @@ namespace {
 
 std::optional<PermissionAnswer> ResolveSubjectGuarded(const BoundPermissionModel& bound,
                                                       const PermissionSubject& subject) {
+    // No model text: a subject's verdict (SubjectVerdict::why) is the
+    // operator's alone -- its one caller logs it.
     try {
         return bound.model->ResolveSubject(SubjectQuery{subject, bound.layer.get()});
     } catch (const std::exception& e) {
         return PermissionAnswer{PermissionMode::AlwaysDeny,
-                                "permission model '" + bound.name + "' failed: " + e.what()};
+                                "permission model '" + bound.name + "' failed: " + e.what(), {}};
     } catch (...) {
         return PermissionAnswer{PermissionMode::AlwaysDeny,
-                                "permission model '" + bound.name + "' failed"};
+                                "permission model '" + bound.name + "' failed", {}};
     }
 }
 

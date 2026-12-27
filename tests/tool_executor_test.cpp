@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "minimal/mcp/naming.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -1396,19 +1397,51 @@ TEST_CASE("an operator MCP tool allow cannot widen a preset's per-server deny",
 
 // --- explanations ------------------------------------------------------------------
 
-TEST_CASE("a denial names the rule that denied it", "[tool_executor][explain]") {
+TEST_CASE("a denial tells the model the rule, the operator where it is written",
+          "[tool_executor][explain]") {
     Fixture f;
-    f.AddTool("write");
+    auto& write = f.AddTool("write");
     UnreachablePermissionChecker checker;
 
     tools::PermissionPolicy policy;
-    policy.tools["write"].call = tools::ModeRule{PermissionMode::AlwaysDeny, {}, "preset"};
+    policy.tools["write"].call =
+        tools::ModeRule{PermissionMode::AlwaysDeny, {}, "plugins.d/tools-fs.json"};
     tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
     auto ctx = f.Context();
 
+    LogCapture log;
     const auto block = executor.Run("t1", "write", nlohmann::json::object(), ctx);
     REQUIRE(block.is_error);
-    CHECK(TextOf(block).find("preset: write=deny") != std::string::npos);
+    CHECK(TextOf(block) == "permission denied for tool: write (a rule denies `write`)");
+    // The operator's log keeps where the rule is written.
+    CHECK(log.Count("denied 'write': plugins.d/tools-fs.json: write=deny") == 1);
+    CHECK(TextOf(block).find("plugins.d") == std::string::npos);
+    CHECK(TextOf(block).find("write=deny") == std::string::npos);
+
+    const auto verdict = executor.Explain(write, nlohmann::json::object(), ctx);
+    CHECK(verdict.reason == "plugins.d/tools-fs.json: write=deny");
+    CHECK(verdict.model_reason == "a rule denies `write`");
+}
+
+TEST_CASE("a project preset's narrowing reaches the model without the preset",
+          "[tool_executor][explain]") {
+    Fixture f;
+    auto& write = f.AddTool("write");
+    UnreachablePermissionChecker checker;
+
+    tools::PermissionPolicy policy;
+    policy.tools["write"].call = tools::ModeRule{PermissionMode::AlwaysAllow, {}, "preset"};
+    auto floor = std::make_shared<tools::PermissionPolicy>();
+    floor->tools["write"].call =
+        tools::ModeRule{PermissionMode::AlwaysDeny, {}, "plugins.d/tools-fs.json"};
+    policy.operator_only = floor;
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    const auto verdict = executor.Explain(write, nlohmann::json::object(), ctx);
+    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
+    CHECK(verdict.reason == "project preset may only narrow: plugins.d/tools-fs.json: write=deny");
+    CHECK(verdict.model_reason == "a rule denies `write`");
 }
 
 TEST_CASE("a prompt carries the rule that made it ask", "[tool_executor][explain]") {
@@ -1441,11 +1474,16 @@ TEST_CASE("Explain names folds, ceilings and run modes", "[tool_executor][explai
     const auto asked = normal.Explain(read, outside, ctx);
     CHECK(asked.mode == PermissionMode::Ask);
     CHECK(asked.reason == "outside the project: test: read outside the project=ask");
+    CHECK(asked.model_reason ==
+          "outside the project: a rule asks the user about `read` outside the project");
 
     tools::ToolExecutor headless(f.registry, checker, policy, {}, PermissionRunMode::AllowOnly);
     const auto denied = headless.Explain(read, outside, ctx);
     CHECK(denied.mode == PermissionMode::AlwaysDeny);
     CHECK(denied.reason.rfind("run mode allow-only", 0) == 0);
+    // The model is told what it means, not the run mode's name.
+    CHECK(denied.model_reason.find("run mode") == std::string::npos);
+    CHECK(denied.model_reason.find("needs approval is denied") != std::string::npos);
 
     const tools::PermissionPolicy parent =
         Rules({{"read", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysDeny);
@@ -1456,4 +1494,6 @@ TEST_CASE("Explain names folds, ceilings and run modes", "[tool_executor][explai
     CHECK(capped.mode == PermissionMode::AlwaysDeny);
     CHECK(capped.reason ==
           "parent session, outside the project: test: read outside the project=deny");
+    CHECK(capped.model_reason ==
+          "parent session, outside the project: a rule denies `read` outside the project");
 }

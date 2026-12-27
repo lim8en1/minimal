@@ -64,11 +64,12 @@ McpPermissionPolicy BuildMcpPolicy(
 
 // One MCP tool's mode (see the precedence above): a rule on the full name
 // (`mcp__<server>__<tool>`) lets `get_issue` be allowed while `delete_repo`
-// asks.
+// asks. `reason` gets the deciding rule in both registers: the operator's
+// words say where it is written, the model's only what it governs.
 tools::PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
                                          std::string_view server_name,
                                          std::string_view tool_name,
-                                         std::string* reason = nullptr,
+                                         tools::PermissionReason* reason = nullptr,
                                          std::optional<std::string_view> locality = std::nullopt);
 
 // `locality_of` answers a server's "local"/"remote" (the plugin passes its

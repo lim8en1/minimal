@@ -88,9 +88,14 @@ struct SubjectQuery {
 
 struct PermissionAnswer {
     PermissionMode mode = PermissionMode::Ask;
-    // The rule that decided, in the words a denial and a prompt show the
-    // operator ("mcp default gh=ask", "host `*.internal`=deny").
+    // The rule that decided, in the words a prompt and the log show the
+    // operator ("mcp default gh=ask", "host `*.internal`=deny"): may name
+    // where it is written.
     std::string why;
+    // The same rule in the words a denial shows the MODEL: no config file,
+    // preset or key name (model_rule_text, permission.hpp). Empty: core
+    // substitutes model_rule_text("this call", mode) -- the mode, no rule.
+    std::string model_why;
 };
 
 class PermissionModel {

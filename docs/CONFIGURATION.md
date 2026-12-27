@@ -976,10 +976,16 @@ subagent's answer is folded with its parent's.
 
 ### Seeing what applies
 
-Every denial and every permission prompt names the rule that decided it
-(`preset: write=deny`, ``pattern `git push *`=ask``, `outside the project:
-…`, `project preset may only narrow: …`, `parent session: …`, `run mode
-allow-only …`); a prompt also names the plugin that owns the tool.
+Every permission prompt names the rule that decided it -- for a spec rule
+and an MCP tool rule also where it is written (`preset: write=deny`,
+``pattern `git push *`=ask``, `outside the project: …`, `project preset may
+only narrow: …`, `parent session: …`, `run mode allow-only …`); a prompt also
+names the plugin that owns the tool. A
+denial goes to the server log in the same words. The model reads the same
+rule without where it is written -- ``a rule denies `write` ``, ``pattern
+`git push *`=deny``, `outside the project: …` -- so it knows whether
+another approach is worth trying, but never sees a config file, preset or
+setting name.
 `/permissions` shows the session's run mode, every rule with where it came
 from, each plugin model's own summary, and the held grants:
 
