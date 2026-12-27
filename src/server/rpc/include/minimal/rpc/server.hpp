@@ -13,11 +13,14 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include <grpcpp/grpcpp.h>
 
@@ -68,6 +71,9 @@ public:
 
 private:
     std::filesystem::path socket_path_;
+    // The bound socket file's (device, inode): ~Server removes the path only
+    // while it still names this file, never a replacement server's.
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> socket_id_;
     std::unique_ptr<grpc::Server> server_;
     std::chrono::milliseconds shutdown_grace_;
     std::mutex mutex_;

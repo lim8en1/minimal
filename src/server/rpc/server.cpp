@@ -21,12 +21,16 @@ namespace minimal::rpc {
 namespace {
 
 // A socket file left behind by a crashed server would block every future bind.
-// Removing one is safe only when nothing is listening on it, which connect()
-// answers definitively -- an existence check cannot, and would happily delete a
-// live server's socket out from under it.
+// Removing one is safe only when it IS a socket and nothing is listening on it,
+// which connect() answers definitively -- an existence check cannot, and would
+// happily delete a live server's socket out from under it. Anything else at
+// the path (nothing, a regular file someone left there) is not ours to delete:
+// the bind then fails and listening() reports it.
 bool SocketIsDead(const std::filesystem::path& path) {
     const std::string name = path.string();
     if (name.size() + 1 > sizeof(sockaddr_un{}.sun_path)) return false;
+    struct stat st {};
+    if (::lstat(name.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
 
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return false;
@@ -56,9 +60,7 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
     std::error_code ec;
     std::filesystem::create_directories(socket_path_.parent_path(), ec);
 
-    if (std::filesystem::exists(socket_path_) && SocketIsDead(socket_path_)) {
-        std::filesystem::remove(socket_path_, ec);
-    }
+    if (SocketIsDead(socket_path_)) std::filesystem::remove(socket_path_, ec);
 
     grpc::ServerBuilder builder;
     // EXPLICIT message limits (common::kMaxWireMessageBytes, the client's
@@ -92,16 +94,29 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
             common::DefaultLogger().warn("could not restrict permissions on {}: {}",
                                          socket_path_.string(), std::strerror(errno));
         }
+        if (struct stat st {}; ::lstat(socket_path_.c_str(), &st) == 0) {
+            socket_id_ = {static_cast<std::uint64_t>(st.st_dev),
+                          static_cast<std::uint64_t>(st.st_ino)};
+        }
     }
 }
 
 Server::~Server() {
     Shutdown();
-    // The socket file is ours only if we bound it; leaving it behind would make
-    // the next start pay for a stale-socket probe that this can just avoid.
-    if (server_ != nullptr) {
-        std::error_code ec;
-        std::filesystem::remove(socket_path_, ec);
+    // The socket file is ours only if we bound it, and only while it is still
+    // the one we bound: teardown takes seconds after the listener stops, and a
+    // client finding nothing to talk to may spawn a replacement that binds the
+    // same path meanwhile -- removing THAT would strand every later client.
+    // Leaving our own behind would make the next start pay for a stale-socket
+    // probe that this can just avoid.
+    if (server_ != nullptr && socket_id_) {
+        struct stat st {};
+        if (::lstat(socket_path_.c_str(), &st) == 0 &&
+            std::pair{static_cast<std::uint64_t>(st.st_dev),
+                      static_cast<std::uint64_t>(st.st_ino)} == *socket_id_) {
+            std::error_code ec;
+            std::filesystem::remove(socket_path_, ec);
+        }
     }
 }
 
