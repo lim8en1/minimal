@@ -129,6 +129,21 @@ int TuiApp::Connect() {
                               args_.headless.allow_version_mismatch);
     if (!client_) return kUnavailable;
 
+    // The /-command catalog: SEEDED with one fetch at connect (the startup
+    // project root), so the very first `/` has something to show; from then
+    // on PULLED per tab scope by CommandCatalogCache (BuildState) -- every
+    // read answers from the last known list and, at most every 2 s,
+    // refetches in the background. So a command file added to the project
+    // mid-run appears the next time autocomplete or /help opens, and a tab in
+    // a different project lists that project's commands. The seed depends on
+    // nothing below, so it runs concurrently with the resume probe, the trust
+    // status and the client plugin load, and is collected in BuildEditor:
+    // those used to run one after another before the first frame.
+    seed_catalog_fetch_ = std::async(std::launch::async,
+                                     [client = client_, root = CurrentProjectRootOrEmpty()] {
+                                         return client->ListCommands(root);
+                                     });
+
     // The startup --resume probe: resolve the target session BEFORE the UI is
     // built, so a bad id fails fast with a clear line instead of an empty TUI.
     // What is kept from the summary is exactly what the attach step needs:
@@ -159,27 +174,26 @@ int TuiApp::Connect() {
         startup_resume_ = found.summary;
     }
 
-    // The /-command catalog: SEEDED here with one synchronous fetch at
-    // connect (the startup project root), so the very first `/` has
-    // something to show; from then on PULLED per tab scope by
-    // CommandCatalogCache (BuildState) -- every read answers from the last
-    // known list and, at most every 2 s, refetches in the background. So a
-    // command file added to the project mid-run appears the next time
-    // autocomplete or /help opens, and a tab in a different project lists
-    // that project's commands.
-    const auto listed = client_->ListCommands(CurrentProjectRootOrEmpty());
-    if (listed.status.ok()) seed_catalog_ = ToCatalogEntries(listed.response);
-
     // "Trust this directory?" -- for the project the first session will run
     // in: a resumed session keeps its stored root. A server without the
     // endpoint (another build) or a failed call asks nothing: the question
-    // is a convenience over /trust-directory, never a gate.
+    // is a convenience over /trust-directory, never a gate. Fetched alongside
+    // the plugin load and collected in BuildModals -- still before the first
+    // frame, so the question is up before anything can be sent.
     const std::string trust_root = startup_resume_ ? startup_resume_->project_root()
                                                    : CurrentProjectRootOrEmpty();
     if (!trust_root.empty()) {
-        const auto status = client_->PluginCall(
-            "trust", "status", nlohmann::json{{"project_root", trust_root}}.dump());
-        if (status.status.ok()) startup_trust_ = TrustQuestionFrom(status.payload);
+        startup_trust_fetch_ = std::async(
+            std::launch::async, [client = client_, trust_root]() -> std::optional<TrustQuestion> {
+                // replace, not throw: a project path that is not UTF-8 must
+                // not abort startup over a convenience question.
+                const auto status = client->PluginCall(
+                    "trust", "status",
+                    nlohmann::json{{"project_root", trust_root}}.dump(
+                        -1, ' ', false, nlohmann::json::error_handler_t::replace));
+                if (!status.status.ok()) return std::nullopt;
+                return TrustQuestionFrom(status.payload);
+            });
     }
     return kOk;
 }
@@ -211,6 +225,12 @@ void TuiApp::BuildState() {
                 });
         });
 
+    // Memory bounds (track R2): ui.json's values, or the built-in defaults
+    // (SetUiBounds treats 0 as "keep the default"). Applied before any tab can
+    // open -- the startup resume below included -- so every SessionState
+    // starts bounded: bounds are taken at tab construction.
+    app_->SetUiBounds(env_.ui.scrollback_window_max_messages, env_.ui.tool_output_buffer_bytes);
+
     // THE STARTUP RESUME, on the probed session (Connect's probe, before the
     // UI was built). LIVE opens the whole tab group -- the session plus every
     // live subagent child (AttachSessionGroup); anything else REVIVES the
@@ -220,12 +240,23 @@ void TuiApp::BuildState() {
     // and its failure is visible as an Error tab, never silent. Either way
     // the tab focuses itself (focus-if-empty), so no separate SetFocusedTab
     // is needed here.
+    //
+    // On the RPC worker, like the picker's opens: the attach/revive RPCs
+    // (CreateSession, a paged ListSessions) carry multi-second deadlines, and
+    // the first frame no longer waits for them -- the tab appears when they
+    // land. A message or command submitted before then would open a fresh
+    // tab instead of reaching the resumed session, so it is held back
+    // (HeldForStartupResume) until the job ends.
     if (startup_resume_) {
-        const std::string session_id = startup_resume_->session_id();
-        if (startup_resume_->is_live()) {
-            if (!app_->AttachSessionGroup(session_id).empty()) startup_resume_ = std::nullopt;
-        }
-        if (startup_resume_) (void)app_->ResumeTab(session_id);
+        startup_resume_pending_.store(true, std::memory_order_release);
+        app_->RunOnRpcQueue([this, app = app_.get(), resume = *startup_resume_] {
+            const std::string& session_id = resume.session_id();
+            if (!resume.is_live() || app->AttachSessionGroup(session_id).empty()) {
+                (void)app->ResumeTab(session_id);
+            }
+            startup_resume_pending_.store(false, std::memory_order_release);
+        });
+        startup_resume_ = std::nullopt;
     }
     // The focus seam's target, now that AppState exists (host_seams.hpp:
     // plugin load ran before app construction, so the provider attaches here).
@@ -240,10 +271,6 @@ void TuiApp::BuildState() {
          .theme_names = [this] { return ListThemeNames(); },
          .activity = [this] { return activity_feed_.Get(*app_); },
          .client_plugins = [this] { return env_.client_plugins; }});
-    // Memory bounds (track R2): ui.json's values, or the built-in defaults
-    // (SetUiBounds treats 0 as "keep the default"). Applied before any tab can
-    // open, so every SessionState starts bounded.
-    app_->SetUiBounds(env_.ui.scrollback_window_max_messages, env_.ui.tool_output_buffer_bytes);
 
     // FULLSCREEN ALTERNATE SCREEN (screen_), not TerminalOutput: the
     // alternate buffer is repaint-safe on terminal resize. TerminalOutput
@@ -309,9 +336,18 @@ void TuiApp::BuildEditor() {
     // The catalog lists the table's own commands after every server list;
     // seeded only now that the table is complete.
     command_catalog_cache_->SetClientSide(command_router_.CatalogEntries());
-    if (seed_catalog_) {
-        command_catalog_cache_->Seed({}, CurrentProjectRootOrEmpty(), std::move(*seed_catalog_));
-        seed_catalog_.reset();
+    if (seed_catalog_fetch_.valid()) {
+        const auto listed = seed_catalog_fetch_.get();
+        if (listed.status.ok()) {
+            command_catalog_cache_->Seed({}, CurrentProjectRootOrEmpty(),
+                                         ToCatalogEntries(listed.response));
+        } else {
+            // Not fatal -- the cache refetches on the first read -- but said:
+            // until a list lands, a server command typed on a sessionless tab
+            // can only be answered "not listed yet".
+            common::DefaultLogger().warn("tui: listing the server's commands at startup failed: {}",
+                                         listed.status.error_message());
+        }
     }
 
     // Per-tab prompt editors (prompt_host.hpp): the slot's factory makes one
@@ -435,6 +471,7 @@ void TuiApp::BuildModals() {
     // Above the quit confirmation's layer only by declaration order; they never
     // compete (this one is up before any work can be in flight).
     modals_.Set(ModalId::kTrustConfirm, MakeModalHost(trust_confirm_child_, show_trust_confirm_));
+    if (startup_trust_fetch_.valid()) startup_trust_ = startup_trust_fetch_.get();
     if (startup_trust_) {
         *trust_confirm_child_ = MakeTrustConfirm(*startup_trust_);
         show_trust_confirm_ = true;
@@ -968,7 +1005,20 @@ std::string TuiApp::FocusedOrNewTab() {
     return app_->OpenTab(NewTabOptions());   // local-only; focuses itself
 }
 
+bool TuiApp::HeldForStartupResume(const std::string& text) {
+    if (!startup_resume_pending_.load(std::memory_order_acquire) ||
+        !app_->FocusedTabId().empty()) {
+        return false;
+    }
+    if (auto* editor = prompt_editors_.Editor(""); editor != nullptr && editor->Text().empty()) {
+        editor->SetText(text);
+    }
+    FocusedNotice("still opening the resumed session -- send again in a moment");
+    return true;
+}
+
 void TuiApp::SubmitChat(const std::string& text) {
+    if (HeldForStartupResume(text)) return;
     const std::string tab = FocusedOrNewTab();
     // A new session with no agent/model chosen and no default to fall back
     // on asks first (the pickers), then sends; dismissing a picker puts the
@@ -1011,6 +1061,7 @@ void TuiApp::SubmitCommand(const std::string& line) {
     // "start a session first" was exactly the /providers confusion). Only
     // when the catalog actually arrived, though: after a failed ListCommands
     // it is empty and knows nothing.
+    if (HeldForStartupResume(line)) return;
     const auto parsed = SplitCommand(line);
     bool known = false;
     bool sessionless = false;
@@ -1029,6 +1080,13 @@ void TuiApp::SubmitCommand(const std::string& line) {
     if (tab.empty()) return;
     if (!known && commands_listed) {
         app_->TabNotice(tab, "unknown command: /" + parsed.name + " (try /help)");
+    } else if (!known) {
+        // No list yet (the startup fetch failed; the read above started a
+        // refetch): whether this name needs a session is not known, so do
+        // not claim it does.
+        app_->TabNotice(tab, "/" + parsed.name +
+                                 ": the server's command list has not arrived yet -- try again "
+                                 "in a moment");
     } else if (known && !sessionless && submits_prompt) {
         // A prompt command starts the session, like a first message: the
         // command parks on the tab, EnsureSession creates the session with
@@ -1214,19 +1272,32 @@ void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
     }
     // Escape (or anything unexpected): undecided, asked again next start.
     if (chosen != "yes" && chosen != "no") return;
-    const auto answer = client_->PluginCall(
-        "trust", "decide", nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump());
-    const auto doc = nlohmann::json::parse(answer.payload, nullptr, /*allow_exceptions=*/false);
-    std::string problem;
-    if (!answer.status.ok()) {
-        problem = answer.status.error_message();
-    } else if (doc.is_object() && doc.contains("error")) {
-        problem = doc["error"].is_string() ? doc["error"].get<std::string>() : doc["error"].dump();
-    }
-    if (!problem.empty()) {
+    // Recorded on the RPC worker: the server writes the trust file under a
+    // lock, and the call's 5 s deadline must not freeze rendering and input
+    // (quit included) on the UI thread. Every AppState method is safe from
+    // there; the outcome only ever surfaces as a notice.
+    const std::string request =
+        nlohmann::json{{"project_root", root}, {"trust", chosen == "yes"}}.dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+    app_->RunOnRpcQueue([client = client_, app = app_.get(), root, request] {
+        const auto answer = client->PluginCall("trust", "decide", request);
+        const auto doc = nlohmann::json::parse(answer.payload, nullptr, /*allow_exceptions=*/false);
+        std::string problem;
+        if (!answer.status.ok()) {
+            problem = answer.status.error_message();
+        } else if (doc.is_object() && doc.contains("error")) {
+            problem = doc["error"].is_string() ? doc["error"].get<std::string>()
+                                               : doc["error"].dump();
+        }
+        if (problem.empty()) return;
         common::DefaultLogger().warn("tui: recording the trust answer for {}: {}", root, problem);
-        FocusedNotice("could not record the trust answer: " + problem);
-    }
+        const std::string notice = "could not record the trust answer: " + problem;
+        if (const std::string tab = app->FocusedTabId(); !tab.empty()) {
+            app->TabNotice(tab, notice);
+        } else {
+            app->AppNotice(notice);
+        }
+    });
 }
 
 void TuiApp::StageClose(std::vector<std::string> ids, bool quit) {
