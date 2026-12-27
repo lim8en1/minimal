@@ -65,16 +65,31 @@ std::string FrameFile(const std::string& path_attr, const tools::FileWindow& win
     return out;
 }
 
+// True when `dir` resolves inside `canonical_root`.
+bool ResolvesInside(const std::filesystem::path& dir, const std::filesystem::path& canonical_root) {
+    std::error_code ec;
+    const std::filesystem::path canonical = std::filesystem::weakly_canonical(dir, ec);
+    if (ec) return false;
+    const std::filesystem::path rel = canonical.lexically_relative(canonical_root);
+    return !rel.empty() && *rel.begin() != "..";
+}
+
 // Depth- and entry-bounded listing, one relative path per line, sorted per
 // directory so the output is deterministic. Returns false once the entry cap
 // forced a stop. Symlinks to directories are followed (is_directory follows
-// them); the depth cap is what keeps a symlink loop from recursing forever.
+// them) only while they resolve inside the project: a mention never inlines
+// material from outside it, entry names included. The depth cap is what
+// keeps a symlink loop from recursing forever.
 bool AppendTree(std::string& out, const std::filesystem::path& dir,
-                const std::string& rel_prefix, int depth, std::size_t& count) {
+                const std::filesystem::path& canonical_root, const std::string& rel_prefix,
+                int depth, std::size_t& count) {
     std::error_code ec;
     std::vector<std::filesystem::path> entries;
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        entries.push_back(entry.path());
+    // increment(ec), not range-for: the range-for's operator++ throws on an
+    // error the constructor's `ec` never sees.
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        entries.push_back(it->path());
     }
     if (ec) return true;  // unreadable subdirectory: stop this branch silently
     std::sort(entries.begin(), entries.end());
@@ -90,18 +105,22 @@ bool AppendTree(std::string& out, const std::filesystem::path& dir,
         const bool is_dir = std::filesystem::is_directory(path, type_ec);
         out += rel_prefix + name + (is_dir ? "/" : "") + "\n";
         ++count;
-        if (is_dir && depth < kMentionTreeMaxDepth) {
-            if (!AppendTree(out, path, rel_prefix + name + "/", depth + 1, count)) return false;
+        if (is_dir && depth < kMentionTreeMaxDepth && ResolvesInside(path, canonical_root)) {
+            if (!AppendTree(out, path, canonical_root, rel_prefix + name + "/", depth + 1, count)) {
+                return false;
+            }
         }
     }
     return true;
 }
 
 std::string FrameTree(const std::string& path_attr, const std::filesystem::path& dir,
-                      const std::string& rel_prefix) {
+                      const std::filesystem::path& project_root, const std::string& rel_prefix) {
     std::string listing;
     std::size_t count = 0;
-    AppendTree(listing, dir, rel_prefix, /*depth=*/1, count);
+    std::error_code ec;
+    const std::filesystem::path canonical_root = std::filesystem::weakly_canonical(project_root, ec);
+    if (!ec) AppendTree(listing, dir, canonical_root, rel_prefix, /*depth=*/1, count);
     std::string out = "<file-tree path=\"" + path_attr + "\">\n";
     // Always-on, self-describing: the listing lines are project-root-relative
     // -- the coordinate system read/write/edit resolve against -- so a line is
@@ -157,7 +176,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
             // pasted into read() works as-is; the attribute keeps the typed
             // form. Root mention -> "" (bare names already correct).
             std::string framed = FrameTree(
-                path_text, resolved.absolute_path,
+                path_text, resolved.absolute_path, project_root,
                 tools::ProjectRelativePrefix(resolved, /*is_dir=*/true));
             if (expanded_bytes + framed.size() > kMaxMentionBytesPerMessage) {
                 ++unresolved;
