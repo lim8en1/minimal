@@ -38,6 +38,10 @@
 // EVICTION: on each heartbeat, sessions no open tab shows are dropped (only
 // with a FocusProvider; without one entries are never evicted).
 //
+// STARTUP: the worker starts on the first SetFocus/Session call naming a
+// session. Until a tab has one there is nothing to show, and a segment hidden
+// by ui.json or a panel never opened costs neither a thread nor a stream.
+//
 // TEARDOWN: Stop() waits for the next payload (bounded by the server's
 // heartbeat) or one in-flight PluginCall. Bounded either way; never detached
 // (background_poller.hpp).
@@ -97,7 +101,9 @@ public:
     SessionFeed(ClientApi* api, FocusProvider* focus, Wire wire, Timing timing)
         : api_(api), focus_(focus), wire_(std::move(wire)), timing_(std::move(timing)) {
         // Constructor BODY, not an initializer -- see background_poller.hpp.
-        Start([this] { RunLoop(); });
+        // Deferred: the worker and its subscription start with the first
+        // read for a real session (STARTUP below), not at plugin load.
+        Defer([this] { RunLoop(); });
     }
 
     ~SessionFeed() {
@@ -117,6 +123,7 @@ public:
     // The focus hint: a changed session id wakes the fallback poller at once.
     // Render paths call it with the frame's own session id.
     void SetFocus(const std::string& session_id) const {
+        if (!session_id.empty()) EnsureStarted();
         std::lock_guard<std::mutex> lock(mtx_);
         if (session_id == focused_session_id_) return;
         focused_session_id_ = session_id;
@@ -125,6 +132,7 @@ public:
     }
 
     Snapshot Session(const std::string& session_id) const {
+        if (!session_id.empty()) EnsureStarted();
         std::lock_guard<std::mutex> lock(mtx_);
         const auto it = cache_.find(session_id);
         if (it == cache_.end()) return {};

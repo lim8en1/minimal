@@ -325,6 +325,20 @@ TEST_CASE("pushes fill a per-session cache; a switch to a cached session renders
     CHECK(api.LastStreamMethod() == "changes");
 }
 
+TEST_CASE("the shared feed subscribes only once a session is read", "[checklist_view][feed]") {
+    // Regression (cold start): plugin load started the worker and its
+    // stream, whether or not a {todo} segment or the panel was ever shown.
+    StreamApi api;
+    ChecklistFeed feed(&api, nullptr, kFastTiming);
+    CHECK(feed.SegmentText("").empty());   // the empty app's frame
+    std::this_thread::sleep_for(50ms);
+    CHECK(api.Subscribes() == 0);
+
+    api.Push(ChecklistPush("s1", kThree));
+    CHECK(WaitFor([&] { return feed.Session("s1").known; }));
+    CHECK(api.Subscribes() >= 1);
+}
+
 TEST_CASE("an empty push clears the session: a real state, not a failure",
           "[checklist_view][feed]") {
     StreamApi api;
@@ -397,6 +411,7 @@ TEST_CASE("a server that keeps refusing the stream is retried with backoff",
     StreamApi api;
     api.SetRefuse(true);
     ChecklistFeed feed(&api, nullptr, kFastTiming);
+    (void)feed.Session("s1");   // starts the worker
     // Fallback periods 100, 200, 400, 400 ms: after ~0.75 s the fixed period
     // would have subscribed 8 times, the backoff about 3.
     std::this_thread::sleep_for(750ms);
@@ -428,6 +443,7 @@ TEST_CASE("a null api degrades to a quiet feed; teardown stays bounded",
         const auto start = std::chrono::steady_clock::now();
         {
             ChecklistFeed feed(&api, nullptr, kFastTiming);
+            (void)feed.Session("s1");   // starts the worker
             REQUIRE(WaitFor([&] { return api.Subscribes() == 1; }));
         }
         CHECK(std::chrono::steady_clock::now() - start < 1s);

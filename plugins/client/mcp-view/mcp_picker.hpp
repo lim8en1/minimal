@@ -12,20 +12,18 @@
 // never blocks on the server. OnShow queues a fresh fetch; the component
 // rebuilds its menu at render time when a newer snapshot has landed.
 
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <ftxui/component/component.hpp>
 
 #include "mcp_picker_model.hpp"
 #include "minimal/client/sdk/host.hpp"
+#include "minimal/client/sdk/task_worker.hpp"
 #include "minimal/client/sdk/views.hpp"
 #include "minimal/client/sdk/widgets.hpp"
 #include "minimal/client/sdk/theme.hpp"
@@ -58,22 +56,20 @@ public:
     std::string action_error() const;
 
 private:
-    void Post(std::function<void()> task);
-    void Run();
     void FetchList();
 
     plugins::ClientApi* api_;
     plugins::HostUi* ui_;
     mutable std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<std::function<void()>> tasks_;
-    bool stop_ = false;
     std::vector<McpServerStatus> servers_;
     std::uint64_t generation_ = 0;
     std::string status_;
     std::string pending_;
     std::string action_error_;
-    std::thread worker_;  // last: starts after every member above exists
+    // Last: destroyed first, while everything its tasks touch still exists.
+    // Its thread starts with the first task -- the modal's first open -- not
+    // at plugin load.
+    plugins::TaskWorker worker_{"mcp-view"};
 };
 
 class McpPickerView final : public plugins::View {

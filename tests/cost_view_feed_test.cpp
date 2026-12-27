@@ -333,7 +333,23 @@ TEST_CASE("teardown is bounded by the stream's heartbeat", "[cost_view]") {
     const auto start = std::chrono::steady_clock::now();
     {
         TotalsFeed feed(&api, kFastTiming);
+        feed.SetFocus("s1");   // starts the worker
         REQUIRE(WaitFor([&] { return api.Subscribes() == 1; }));
     }
     CHECK(std::chrono::steady_clock::now() - start < 1s);
+}
+
+TEST_CASE("the feed subscribes only once a session is focused", "[cost_view]") {
+    // Regression (cold start): every TUI start opened the totals stream and
+    // its worker at plugin load, before any session existed to show.
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming);
+    CHECK(feed.Render("", TotalsField::kCost).empty());   // the empty app's frame
+    feed.SetFocus("");
+    std::this_thread::sleep_for(50ms);
+    CHECK(api.Subscribes() == 0);
+
+    api.Push(TotalsPush("s1", 1.0));
+    CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == "$1.00"; }));
+    CHECK(api.Subscribes() >= 1);
 }
