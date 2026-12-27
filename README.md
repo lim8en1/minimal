@@ -133,6 +133,7 @@ minimal sessions delete "$id" --yes             # with its subagents and launche
 g=$(minimal group create --tool review | cut -d' ' -f1)   # prints "<id> <name>"
 minimal -p "plan it" --group "$g"               # or --group new:NAME to create one
 minimal group rename "$g" review-main
+minimal group title review-main "Review of main"  # what lists show (the name stays)
 minimal group add "$g" "$id"                    # join sessions after the fact
 minimal group finish review-main --status ok --output report.md
 ```
@@ -192,7 +193,7 @@ What ships in the box, every piece of it removable or replaceable:
 |---|---|
 | Tools | `tools-fs` (read/write/edit), `tools-search` (grep/glob), `tools-bash`, `tools-python` (persistent interpreter), `tools-web` (fetch/search; search APIs through `search-searxng`, `search-brave`, `search-ateve`), `tool-ask` (structured questions to the user), `checklist`, `signals-message` (cross-session talk: `message_session`, `search_sessions`), `mcp` (MCP servers as dynamic tools), `sdk-tools` (tools served by a connected SDK program) |
 | Models | `provider-openai`, `provider-anthropic` |
-| Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `session-titler`\* |
+| Agent behavior | `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `auto-naming`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
 | Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks) |
 

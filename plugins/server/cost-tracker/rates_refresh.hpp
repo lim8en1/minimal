@@ -23,7 +23,7 @@
 // an all-default SessionObserver whose destructor is the hook, registered so
 // the observer registry's own teardown -- which drains first and is destroyed
 // before plugin_storage in main()'s reverse-order cascade -- guarantees the
-// ordering. Same discipline as session-titler's drain-on-destroy workers.
+// ordering. Same discipline as auto-naming's drain-on-destroy workers.
 //
 // THREADING. MaybeStart is main-thread (registration); the worker touches
 // only CostStore/RateTable, both internally synchronized; the .rpc service's

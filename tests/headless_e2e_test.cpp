@@ -59,7 +59,7 @@
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/tools/permission_model.hpp"
 
-#include "titler.hpp"
+#include "auto_naming.hpp"
 
 #include "task_index.hpp"
 #include "task_waiters.hpp"
@@ -133,7 +133,7 @@ struct HeadlessFixture {
         steps.push_back({std::move(response), std::move(events), std::nullopt});
     }
 
-    // Set BEFORE Start() to load the session titler (a real observer, the real
+    // Set BEFORE Start() to load auto-naming (a real observer, the real
     // plugin source, over a real core-provided SessionSupportService).
     bool title = false;
     // The registry's sweep runs every quarter of this; SessionIdleEvent takes
@@ -185,7 +185,7 @@ struct HeadlessFixture {
         observers = std::make_unique<agent::SessionObserverRegistry>(common::DefaultLogger());
         if (title) {
             // Provided before serving starts, exactly like main.cpp; the
-            // titler resolves it lazily at titling time.
+            // plugin resolves it lazily at titling time.
             services.Provide(agent::kSessionSupportServiceName, &support);
         }
         // The cost-tracker plugin's observer, exactly as the plugin registers
@@ -209,9 +209,9 @@ struct HeadlessFixture {
             *db, loop_config, common::DefaultLogger(), attach_guard);
         if (title) {
             support.Wire(*sessions, *db, *presets);
-            session_titler::TitlerConfig titler_config;
-            observers->Register(std::make_shared<session_titler::TitlerObserver>(
-                titler_config, &services, common::DefaultLogger()));
+            auto_naming::AutoNamingConfig naming_config;
+            observers->Register(std::make_shared<auto_naming::AutoNamingObserver>(
+                naming_config, &services, common::DefaultLogger()));
         }
         // The commands registry and presets reach the service as in main:
         // ListCommands and RunSessionlessCommand (the -p /command fast path)
@@ -1086,10 +1086,10 @@ TEST_CASE("a pre_tool_use hook denies a tool call over the wire and the model ad
     CHECK(fixture.provider_attempts->load() == 2);  // the loop continued after the denial
 }
 
-TEST_CASE("the session titler renames a fresh session after its first turn",
-          "[headless][titler]") {
+TEST_CASE("auto-naming renames a fresh session after its first turn",
+          "[headless][auto_naming]") {
     // The full path over a real socket: turn completes, the observer fires, the
-    // titler reads the first user text through SessionSupportService, calls the
+    // plugin reads the first user text through SessionSupportService, calls the
     // LLM (consuming the second scripted step from the SAME shared provider
     // instance), and the rename lands in SQLite -- where ListSessions would
     // serve it to the picker.
@@ -1115,7 +1115,7 @@ TEST_CASE("the session titler renames a fresh session after its first turn",
                                                 [](const v1::ServerEvent&) { return true; });
     CHECK(status.ok());
 
-    // The rename runs on the titler's detached thread, after the turn
+    // The rename runs on the plugin's worker thread, after the turn
     // completed; poll with a deadline. A timeout means the feature is broken,
     // and the residual name says which layer failed.
     const auto deadline = std::chrono::steady_clock::now() + 5s;
@@ -1131,6 +1131,51 @@ TEST_CASE("the session titler renames a fresh session after its first turn",
     // title happens once per session). The count is 3, not 2, because the
     // counting fake double-counts a Complete(): it delegates to its own
     // virtual StreamComplete, and the override increments again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(fixture.provider_attempts->load() == 3);
+}
+
+TEST_CASE("auto-naming titles a run group from its first session, in the same call",
+          "[headless][auto_naming][groups]") {
+    // The group half over a real socket: a session created with --group new:
+    // is its group's first member, so its title -- one provider call -- is
+    // also the group's display title; the group's public name never moves.
+    HeadlessFixture fixture;
+    fixture.title = true;
+    fixture.Script(testing::TextResponse("the answer is 42"),
+                   TextStream("the answer is 42", llm::StopReason::EndTurn));
+    fixture.Script(testing::TextResponse("The Answer Question"),
+                   TextStream("The Answer Question", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    client::SessionClient::CreateOptions options;
+    options.project_root = (fixture.dir / "work").string();
+    options.agent_preset = "main";
+    options.run_mode = v1::PERMISSION_RUN_MODE_ALLOW_ONLY;
+    options.group = "new:answers";
+    const auto created = fixture.client->CreateSession(options);
+    REQUIRE(created.status.ok());
+    const auto group_id = fixture.db->GetSession(created.session_id)->group_id;
+    REQUIRE(group_id);
+
+    const auto status = fixture.client->RunTurn(created.session_id, "what is the answer?",
+                                                [](const v1::ServerEvent&) { return true; });
+    CHECK(status.ok());
+
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    std::string title;
+    while (std::chrono::steady_clock::now() < deadline) {
+        title = fixture.db->GetGroup(*group_id)->title;
+        if (!title.empty()) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(title == "The Answer Question");
+    const auto group = fixture.db->GetGroup(*group_id);
+    CHECK(group->title_source == "observer");
+    CHECK(group->name == "answers");
+    CHECK(fixture.db->GetSession(created.session_id)->name == "The Answer Question");
+    // The turn and one title call: 3, as above (the counting fake counts the
+    // title's Complete() twice).
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(fixture.provider_attempts->load() == 3);
 }
@@ -2236,6 +2281,59 @@ TEST_CASE("`minimal group create|rename` print exactly '<ulid> <name>' or one JS
     run = RunClient(fixture, {"--retention", "forever"}, 30s, {}, {}, {}, {"group", "create"});
     CHECK(run.exit_code == 64);
     CHECK(fixture.db->ListGroups(std::nullopt, true).size() == groups_before);
+}
+
+TEST_CASE("`minimal group title` sets what lists show; the name stays", "[headless][groups][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    session::NewGroup request;
+    request.name = "review-main";
+    request.project_root = Work(fixture);
+    const auto group = fixture.db->CreateGroup(request);
+
+    // Untitled: lists show the name.
+    auto run = RunClient(fixture, {"review-main"}, 30s, {}, {}, {}, {"group", "show"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find("review-main · 0 sessions") != std::string::npos);
+
+    run = RunClient(fixture, {"review-main", "  Review of main  "}, 30s, {}, {}, {},
+                    {"group", "title"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find("Review of main (review-main) · 0 sessions") != std::string::npos);
+    auto stored = fixture.db->GetGroup(group.group_id);
+    CHECK(stored->title == "Review of main");  // trimmed
+    CHECK(stored->title_source == "explicit");
+    CHECK(stored->name == "review-main");
+    // The user's title is never replaced by a generated one.
+    CHECK_FALSE(fixture.db->SetGroupTitleIfUntitled(group.group_id, "Generated"));
+
+    run = RunClient(fixture, {"--json"}, 30s, {}, {}, {}, {"sessions", "list"});
+    REQUIRE(run.exit_code == 0);
+    const auto listed = nlohmann::json::parse(run.out);
+    REQUIRE(listed["groups"].size() == 1);
+    CHECK(listed["groups"][0]["title"] == "Review of main");
+    CHECK(listed["groups"][0]["title_source"] == "explicit");
+    CHECK(listed["groups"][0]["name"] == "review-main");
+
+    // A rename moves the name only.
+    run = RunClient(fixture, {"review-main", "review-2"}, 30s, {}, {}, {}, {"group", "rename"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(fixture.db->GetGroup(group.group_id)->title == "Review of main");
+
+    // A title is one line, and bounded.
+    run = RunClient(fixture, {"review-2", "two\nlines"}, 30s, {}, {}, {}, {"group", "title"});
+    CHECK(run.exit_code == 64);
+    run = RunClient(fixture, {"review-2", std::string(200, 'x')}, 30s, {}, {}, {},
+                    {"group", "title"});
+    CHECK(run.exit_code == 64);
+    CHECK(fixture.db->GetGroup(group.group_id)->title == "Review of main");
+    // "" clears it.
+    run = RunClient(fixture, {"review-2", ""}, 30s, {}, {}, {}, {"group", "title"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(fixture.db->GetGroup(group.group_id)->title.empty());
+    CHECK(run.out.find("review-2 · 0 sessions") != std::string::npos);
+    run = RunClient(fixture, {"review-2"}, 30s, {}, {}, {}, {"group", "title"});
+    CHECK(run.exit_code == 64);  // usage: no title given
 }
 
 TEST_CASE("`minimal group add` joins sessions all or nothing", "[headless][groups][e2e]") {

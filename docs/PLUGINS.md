@@ -41,7 +41,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
 | `tasks` | Command `/tasks`, the `tasks.endpoint` (`list` + a `changes` push stream) `tasks-view` reads, and the tool `wait_tasks` (`mode`: `all`/`any`/`task:<id>`, `timeout_s`): every session's background tasks, whichever producer runs them (bash, python, non-blocking subagents), indexed from `SessionObserver::OnBackgroundTask`. `wait_tasks` waits inside the turn and returns the finished tasks' results inline, taking each out of the injection queue (`ToolContext::claim_task_result`) so it is delivered once and wakes no turn -- how a preset that may only end its turn through a tool call (a node) waits for work it detached. In memory; a session's tasks are dropped when it ends. Disabled, `wait_tasks` is gone and results arrive as `<task-result>` messages as before |
 | `cost-tracker` | Command `/cost` (`/cost by hour\|day\|week\|month [N]`: every session's spend by local period; `/cost project [by …]`: only the sessions started in this session's project directory or under it); startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to and whose `spend` method answers spend by period (`minimal plugin call cost-tracker spend '{"by":"day","format":"text"}'`; `"project": "<dir>"` narrows it, and `list`, to that directory tree); a spend ceiling per run, its subagents included (`minimal -p --plugin-option cost-tracker.max_usd=5`, or `max_session_usd` for every run): a round gate refuses the next request once the run's spend reaches it, failing closed when the spend cannot be priced |
-| `session-titler` | Session observer that auto-titles sessions (~100 tokens/session spend). **Ships disabled** |
+| `auto-naming` | Session observer that titles sessions after their first turn, and gives run groups a display title from their first member's first message (~100 tokens per session; the core `session_support` service). Formerly `session-titler`. **Ships disabled** |
 | `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugins: - skills:` entry over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt. Disabled, no skill concept remains |
 | `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. See its README |
 | `project-context` | The project's instructions file (`AGENTS.md`, else `CLAUDE.md`) as the first section of every session's context (context contributor, priority 0), for trusted projects only (`project_local.mode`); a preset opts out with `context_contributors`. Config: `{"files": [...], "max_bytes": 262144, "search_ancestors": false}`. Disabled, no instructions file is read |
@@ -187,7 +187,7 @@ Enablement is recorded in `<config>/plugins.json` (client:
   user plugins default **disabled**. A bundled plugin can opt out of the
   enabled default from its own build: `minimal_add_plugin(<name>
   DISABLED_BY_DEFAULT ...)` installs a `<name>.disabled-by-default` marker
-  beside the module (`session-titler` and `decision-advisor` do). Once an
+  beside the module (`auto-naming` and `decision-advisor` do). Once an
   entry says `enabled`, your value wins forever.
 - A hand-written entry may omit `provenance` (the file name picks the
   plugin; an error when both directories ship that name) and `enabled` (the
@@ -444,7 +444,7 @@ object code.
   was refused, a typo in the path, not an API), `ListOpenAiModels` +
   `ModelNotServed`, `ModelRefProblem`, `ResolveKey`, `ExecutableProblem`.
   The bundled checks: decision-advisor, cost-tracker,
-  session-titler, tools-web, tools-python, tools-bash
+  auto-naming, tools-web, tools-python, tools-bash
 
 A plugin that owns a config file validates it itself and reports problems
 through `PluginRegistrationContext::report_warning`; the startup sanity check

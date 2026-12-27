@@ -1,6 +1,6 @@
 // signals-message -- cross-session talk: message_session (the first producer
 // on the core.signals service) and search_sessions (who is there to talk to).
-// Ships ENABLED (unlike session-titler it spends no tokens unprompted, and a
+// Ships ENABLED (unlike auto-naming it spends no tokens unprompted, and a
 // message changes nothing but the recipient's conversation): gated twice --
 // the sender by the tool's permission mode (allow by default; an operator
 // sets `message_session: ask`), the receiver by its "sessions" subscription.

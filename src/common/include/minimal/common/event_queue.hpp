@@ -2,7 +2,7 @@
 
 // A bounded, thread-safe FIFO: many producers, one draining consumer.
 //
-// Users: SerialExecutor (its task queue) and the session-titler plugin (its
+// Users: SerialExecutor (its task queue) and the auto-naming plugin (its
 // job queue). The server's outbound event stream does NOT use it -- that is
 // EventBroadcaster, a never-blocking drop-oldest design with its own byte
 // accounting.

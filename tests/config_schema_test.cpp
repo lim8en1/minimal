@@ -202,7 +202,7 @@ TEST_CASE("every bundled plugin's schema agrees with its own parser", "[config_s
         CHECK(error.find("no_such_field: unknown field") != std::string::npos);
     }
     // tools-fs, tools-search, tools-bash, tools-python, tools-web, memory,
-    // mcp, cost-tracker, session-titler, project-context, decision-advisor,
+    // mcp, cost-tracker, auto-naming, project-context, decision-advisor,
     // repetition-guard, sdk-tools.
     CHECK(described == 13);
 }
