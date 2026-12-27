@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/json_fields.hpp"
 #include "minimal/common/logger.hpp"
 
 namespace minimal::mcp_view {
@@ -130,8 +131,10 @@ void McpFeed::Toggle(const std::string& name) {
         if (!answer) {
             failure = "no answer";
         } else if (const auto doc = nlohmann::json::parse(*answer, nullptr, false);
-                   doc.is_object() && !doc.value("ok", false)) {
-            failure = doc.value("error", std::string("refused"));
+                   doc.is_object() && !client::FieldOr(doc, "ok", false)) {
+            // Typed reads: json::value() threw on a mistyped field, before
+            // `pending_` cleared below, and every later toggle was refused.
+            failure = client::FieldOr(doc, "error", "refused");
         }
         if (!failure.empty()) {
             common::DefaultLogger().warn("mcp toggle for '{}' failed: {}", name, failure);

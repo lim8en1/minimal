@@ -64,6 +64,26 @@ TEST_CASE("memory-view: list and entry answers decode; other shapes do not", "[m
     CHECK_FALSE(KeyFromRowId("no-slashes").has_value());
 }
 
+TEST_CASE("memory-view: a mistyped field reads as absent instead of throwing", "[memory_view]") {
+    // json::value() threw type_error on a mistyped member, out of the feed's
+    // worker and past the reset of its in-flight mark: the view stayed
+    // "loading" for good.
+    std::optional<Listing> listing;
+    CHECK_NOTHROW(listing = ParseListing(
+                      R"({"budget": {"used": "lots", "total": 3000}, "project_trusted": 1,
+                          "entries": [{"name": "ci", "pinned": "yes", "tokens": "12",
+                                       "type": 3}]})"));
+    REQUIRE(listing.has_value());
+    CHECK(listing->used == 0);
+    CHECK(listing->total == 3000);
+    CHECK_FALSE(listing->project_trusted);
+    REQUIRE(listing->entries.size() == 1);
+    CHECK_FALSE(listing->entries[0].pinned);
+    CHECK(listing->entries[0].tokens == 0);
+    CHECK(listing->entries[0].type == "fact");
+    CHECK_NOTHROW(ParseEntry(R"({"entry": {"name": "ci", "body": 7}})"));
+}
+
 TEST_CASE("memory-view: rows show type, scope, pin, cost and preview, and filter", "[memory_view]") {
     const auto listing = *ParseListing(kListing);
     const auto rows = BuildRows(listing, "");

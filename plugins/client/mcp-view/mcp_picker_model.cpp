@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/json_fields.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 
 namespace minimal::mcp_view {
@@ -17,12 +18,13 @@ std::optional<std::vector<McpServerStatus>> ParseServerList(const std::string& j
     for (const auto& server : doc.at("servers")) {
         if (!server.is_object()) continue;
         McpServerStatus status;
-        status.name = server.value("name", std::string());
+        // Typed reads (FieldOr): json::value() threw on a mistyped member.
+        status.name = client::FieldOr(server, "name", "");
         if (status.name.empty()) continue;
-        status.transport = server.value("transport", std::string("stdio"));
-        status.enabled = server.value("enabled", false);
-        status.alive = server.value("alive", false);
-        status.error = server.value("error", std::string());
+        status.transport = client::FieldOr(server, "transport", "stdio");
+        status.enabled = client::FieldOr(server, "enabled", false);
+        status.alive = client::FieldOr(server, "alive", false);
+        status.error = client::FieldOr(server, "error", "");
         out.push_back(std::move(status));
     }
     return out;
