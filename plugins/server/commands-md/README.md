@@ -11,7 +11,6 @@ reference is CONFIGURATION.md § commands/.
 
 - **Commands**: one per markdown file, named by the file stem
   (`commands/deploy.md` → `/deploy`).
-- Compatible with opencode's existing command files (zero-copy).
 
 ## Discovery
 
@@ -21,8 +20,7 @@ different registries:
 1. **Global** (`<config>/commands/`) — registered once, at server startup,
    into the process-wide command registry. Trusted: this is the operator's
    own config.
-2. **Project-local** (`<project_root>/.minimal/commands/` and
-   `<project_root>/.opencode/commands/`, opencode's own layout, walking
+2. **Project-local** (`<project_root>/.minimal/commands/`, walking
    ancestors up to the git root) — registered lazily, the first time a
    session rooted at that project asks for its command catalog
    (`ProjectCommandSource`), into a registry scoped to that root alone, and

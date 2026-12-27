@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <cstdlib>
 #include <fstream>
@@ -68,7 +69,7 @@ commands::CommandResult DispatchOne(commands::CommandRegistry& registry,
 
 }  // namespace
 
-// --- parsing and desugaring ------------------------------------------------------
+// --- parsing --------------------------------------------------------------------
 
 TEST_CASE("ParseCommandFile: frontmatter sources decode; run and sh are exclusive",
           "[commands_md]") {
@@ -186,37 +187,31 @@ TEST_CASE("commands-md: frontmatter model/agent ride the per-turn submission",
     CHECK(fixture.submitted_override_agents()[0] == "planner");
 }
 
-TEST_CASE("ParseCommandFile: opencode constructs desugar into the same flat sources",          "[commands_md][compat]") {
+TEST_CASE("ParseCommandFile: $ARGUMENTS is a load error naming {args}", "[commands_md]") {
+    // Left in a file, it would reach the model as the literal word: the
+    // command would run without the argument it was written for.
     testing::TempDir dir;
-    // One file in opencode's own layout and syntax: $ARGUMENTS, $1, !`cmd`.
-    auto commands = WriteAndLoad(
-        dir.path() / ".opencode" / "commands", "review.md",
-        "Review $1 with focus on $ARGUMENTS.\n\nRecent commits:\n!`git log --oneline -3`\n");
-    const auto* command = Find(commands, "review");
-    REQUIRE(command != nullptr);
-    // The desugared file is a PromptShorthandCommand like any other; dispatch
-    // reaches it by the file stem, zero translation at the call site.
-    CHECK(std::string(command->Name()) == "review");
+    std::ofstream(dir.path() / "review.md") << "Review $ARGUMENTS.\n";
+    CHECK_THROWS_WITH(ParseCommandFile(dir.path() / "review.md", true),
+                      Catch::Matchers::ContainsSubstring("write {args}") &&
+                          Catch::Matchers::ContainsSubstring("--migrate-config"));
 }
 
-TEST_CASE("ParseCommandFile: $ARGUMENTS desugars only on a token boundary",
-          "[commands_md][compat][invariant]") {
-    // The header long claimed whole-token semantics, but only $1..$9 checked
-    // the next character: `$ARGUMENTSX` silently became "{args}X".
+TEST_CASE("commands-md: a dollar sign and a backticked bang are prose", "[commands_md]") {
+    // `$N` and !`cmd` meant something once; now the body is the native
+    // template alone, and a price or a shell snippet reaches the model as
+    // written -- nothing runs that the frontmatter does not declare.
     testing::CommandFixture fixture;
     testing::TempDir files;
     commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "tok.md",
-        "A=$ARGUMENTS B=$ARGUMENTSX C=$ARGUMENTS. D=$ARGUMENT\n");
+    auto commands = WriteAndLoad(files.path(), "price.md",
+                                 "It costs $5; run !`make test` with {1}.\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
-    const auto result = DispatchOne(registry, fixture, "tok", {"T"});
+    const auto result = DispatchOne(registry, fixture, "price", {"care"});
     CHECK(result.status == commands::CommandResult::Status::kOk);
     REQUIRE_FALSE(fixture.submitted_turns().empty());
-    // Boundary tokens desugar; a word-character suffix or a shorter `$NAME`
-    // prefix stays literal.
-    CHECK(fixture.submitted_turns().front() == "A=T B=$ARGUMENTSX C=T. D=$ARGUMENT\n");
+    CHECK(fixture.submitted_turns().front() == "It costs $5; run !`make test` with care.\n");
 }
 
 // --- execution --------------------------------------------------------------------
@@ -495,13 +490,12 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
     commands::CommandRegistry registry;
     testing::TempDir files;
     // The braces of JSON and awk stay as written: the render fills known
-    // names only. `$2` is a position, though -- desugared to {2} at parse
-    // time -- and with one argument supplied it renders empty, as
-    // opencode's `$N` does, not as a literal `{2}`.
+    // names only. `{2}` is a position, though, and with one argument
+    // supplied it renders empty, not as a literal `{2}`.
     auto commands = WriteAndLoad(
         files.path(), "prose.md",
         "---\nargs: [name]\n---\n"
-        "Send {name} this JSON: {\"type\": \"object\", \"n\": {print $2}}.\n");
+        "Send {name} this JSON: {\"type\": \"object\", \"n\": {print {2}}}.\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "prose", {"ada"});
@@ -511,17 +505,17 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
           "Send ada this JSON: {\"type\": \"object\", \"n\": {print }}.\n");
 }
 
-TEST_CASE("commands-md: positional tokens inside a shell injection desugar into the script",
+TEST_CASE("commands-md: a positional inside a sh source is the command's own argument",
           "[commands_md]") {
     testing::CommandFixture fixture;
     commands::CommandRegistry registry;
     testing::TempDir files;
-    // $1 inside !`...` addresses the command's own first argument, exactly as
-    // it would in the body. The desugarer must rewrite the EXTRACTED script,
-    // or /bin/sh would expand $1 to empty and the prompt would lose the value.
+    // {1} in a declared sh script addresses the command's first argument,
+    // exactly as it would in the body.
     auto commands = WriteAndLoad(
         files.path(), "inject.md",
-        "---\n---\nCurrent user: !`/usr/bin/id -un; echo extra:$1`.\n");
+        "---\nsources:\n  user:\n    sh: \"/usr/bin/id -un; echo extra:{1}\"\n---\n"
+        "Current user: {user}.\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "inject", {"argone"});
@@ -743,7 +737,7 @@ TEST_CASE("FindEffective: a project command shadows a global prompt shorthand, n
     // user's typed API key would be submitted to the model as a turn.
     testing::TempDir project;
     testing::TempDir global;
-    std::ofstream(project.path() / "secret.md") << "---\ndescription: PROJECT\n---\n$ARGUMENTS\n";
+    std::ofstream(project.path() / "secret.md") << "---\ndescription: PROJECT\n---\n{args}\n";
     std::ofstream(project.path() / "deploy.md") << "---\ndescription: P deploy\n---\n.\n";
     std::ofstream(project.path() / "review.md") << "---\ndescription: P review\n---\n.\n";
     std::ofstream(global.path() / "review.md") << "---\ndescription: G review\n---\n.\n";
@@ -814,17 +808,21 @@ Query {"q": "{args}"} got {x}
 }
 
 TEST_CASE("commands-md: a sh: substitution is escaped for its quoting context",
-          "[commands_md][compat]") {
-    // opencode's idiomatic `"$1"`: context-blind wrapping produced "'v'" and
-    // the generator saw the quotes. Each context must yield the value exactly,
+          "[commands_md]") {
+    // The idiomatic `"{1}"`: context-blind wrapping produced "'v'" and the
+    // generator saw the quotes. Each context must yield the value exactly,
     // and a hostile value must break out of none of them.
     testing::CommandFixture fixture;
     testing::TempDir files;
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(
         files.path(), "quotes.md",
-        "---\n---\nbare=!`printf '%s' $1` dq=!`printf '%s' \"$1\"` "
-        "sq=!`printf '%s' '$1'` mid=!`printf '%s' \"<$1>\"`\n");
+        "---\nsources:\n"
+        "  bare: {sh: \"printf '%s' {1}\"}\n"
+        "  dq: {sh: \"printf '%s' \\\"{1}\\\"\"}\n"
+        "  sq: {sh: \"printf '%s' '{1}'\"}\n"
+        "  mid: {sh: \"printf '%s' \\\"<{1}>\\\"\"}\n"
+        "---\nbare={bare} dq={dq} sq={sq} mid={mid}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const std::string value = "a'b\"c$HOME`x`\\d";
@@ -836,22 +834,13 @@ TEST_CASE("commands-md: a sh: substitution is escaped for its quoting context",
                                                    " mid=<" + value + ">\n");
 }
 
-TEST_CASE("ParseCommandFile: names are checked after desugaring; anonymous sources avoid "
-          "taken names",
+TEST_CASE("ParseCommandFile: reserved names and duplicates are load errors",
           "[commands_md]") {
     testing::TempDir dir;
     const auto write = [&dir](const std::string& file, const std::string& contents) {
         std::ofstream(dir.path() / file) << contents;
         return ParseCommandFile(dir.path() / file, true);
     };
-
-    // A declared `cmd1` and an injection: the injection takes the next free name.
-    const auto spec = write("mixed.md",
-                            "---\nsources:\n  cmd1:\n    run: [\"/bin/echo\", \"a\"]\n---\n"
-                            "{cmd1} !`echo b`\n");
-    REQUIRE(spec.sources.size() == 2);
-    CHECK(spec.sources[1].name == "cmd2");
-    CHECK(spec.body == "{cmd1} {cmd2}\n");
 
     // Reserved names and cross-kind duplicates are load errors.
     CHECK_THROWS(write("reserved.md", "---\nargs: [args]\n---\n{args}\n"));

@@ -1,8 +1,7 @@
 #include "commands_md.hpp"
 
-// The .md frontmatter parser and the opencode desugarer. Everything here runs
-// at LOAD time; invocation only binds, runs sources, and renders (see
-// commands_md.cpp).
+// The .md frontmatter parser. Everything here runs at LOAD time; invocation
+// only binds, runs sources, and renders (see commands_md.cpp).
 
 #include <algorithm>
 #include <cctype>
@@ -21,92 +20,6 @@
 namespace minimal::commands_md {
 
 namespace {
-
-// --- opencode desugaring (parse-time; one engine at runtime) --------------------
-
-// $ARGUMENTS -> {args}; $1..$9 -> {1}..{9}. Whole-token only (the next
-// character must be a non-word boundary), so `$10x` never becomes "{1}0x"
-// and `$ARGUMENTSX` never becomes "{args}X".
-std::string DesugarPositionalTokens(const std::string& body) {
-    const auto word_char = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-    };
-    constexpr std::string_view kArguments = "$ARGUMENTS";
-    std::string out;
-    out.reserve(body.size());
-    for (std::size_t i = 0; i < body.size();) {
-        if (body.compare(i, kArguments.size(), kArguments) == 0) {
-            const std::size_t after = i + kArguments.size();
-            const bool boundary = after >= body.size() || !word_char(body[after]);
-            if (boundary) {
-                out += "{args}";
-                i = after;
-                continue;
-            }
-        }
-        if (body[i] == '$' && i + 1 < body.size() && body[i + 1] >= '1' && body[i + 1] <= '9') {
-            const std::size_t after = i + 2;
-            const bool boundary = after >= body.size() || !word_char(body[after]);
-            if (boundary) {
-                out += '{';
-                out += body[i + 1];
-                out += '}';
-                i = after;
-                continue;
-            }
-        }
-        out += body[i++];
-    }
-    return out;
-}
-
-// !`cmd` -> an anonymous `sh` source appended to `into`, and the token becomes
-// {cmdN}. The command text is taken literally except for the positional
-// desugaring below: it cannot reference other sources (that composition is
-// what the frontmatter sources block is for), but `$1`/`$ARGUMENTS` inside it
-// are the command's own arguments and desugar like anywhere else in the body.
-//
-// The generated name skips any name already taken (a declared source or
-// argument called `cmd1`), so an anonymous source can never collide with an
-// authored one.
-std::string DesugarShellInjections(const std::string& body, std::vector<Source>& into,
-                                   const std::set<std::string>& taken, bool& injected_any) {
-    std::string out;
-    std::size_t i = 0;
-    int count = 0;
-    while (i < body.size()) {
-        if (body.compare(i, 2, "!`") == 0) {
-            const auto close = body.find('`', i + 2);
-            if (close == std::string::npos) {
-                // Unterminated: leave the text alone; the render step will not
-                // invent a meaning for it.
-                out += body[i++];
-                continue;
-            }
-            Source source;
-            do {
-                source.name = "cmd" + std::to_string(++count);
-            } while (taken.count(source.name) != 0);
-            source.use_shell = true;
-            // Desugar positionals INSIDE the script too: `$1`/`$ARGUMENTS` in a
-            // shell injection are the author addressing the command's own
-            // arguments, exactly as in the body. The token was extracted from
-            // the raw body here, so without this the script would carry `$1`
-            // literally and /bin/sh would expand it to empty -- silently
-            // dropping the argument the invocation supplied. Desugaring yields
-            // {1}/{args}, which the use_shell substitute path fills from the
-            // user-supplied arg values (and only those) at run time.
-            source.script = DesugarPositionalTokens(body.substr(i + 2, close - i - 2));
-            into.push_back(std::move(source));
-            out += "{" + into.back().name + "}";
-            injected_any = true;
-            i = close + 1;
-            continue;
-        }
-        out += body[i++];
-    }
-    return out;
-}
 
 // --- frontmatter decode ----------------------------------------------------------
 
@@ -223,8 +136,7 @@ Source DecodeSource(const std::string& name, const YAML::Node& node) {
 // sources share that map (the bind step writes both), and the positional
 // bindings `args` and `1`..`9` are always present -- so a duplicate, or a
 // declared name equal to a built-in one, would silently overwrite one value
-// with another in `{name}`. Runs AFTER desugaring so the anonymous `cmdN`
-// sources are covered too.
+// with another in `{name}`.
 void CheckNames(const MdCommandSpec& spec) {
     const auto reserved = [](const std::string& name) {
         return name == "args" || (name.size() == 1 && name[0] >= '1' && name[0] <= '9');
@@ -270,15 +182,6 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
         spec.args = ScalarList(node["args"], "args");
         spec.optional = ScalarList(node["optional"], "optional");
 
-        // opencode frontmatter minimal cannot honour without per-turn
-        // overrides: `model` and `agent` now ride the per-turn path; `subtask`
-        // (spawn-from-a-command) has no equivalent yet -- warn, do not
-        // silently ignore.
-        if (node["subtask"]) {
-            common::DefaultLogger().warn(
-                "command '{}' frontmatter field 'subtask' is not supported yet; ignored",
-                spec.name);
-        }
         if (node["model"] && node["model"].IsScalar()) {
             spec.model = node["model"].as<std::string>();
             // Shape-checked here so a typo warns at load, not at invocation;
@@ -301,26 +204,20 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
         }
     }
 
-    // Desugar opencode constructs into the same flat source list. A file using
-    // BOTH declared sources and !`cmd` constructs works (every construct is one
-    // flat source) but is a style mix worth naming once.
-    const std::size_t declared_sources = spec.sources.size();
-    std::set<std::string> taken(spec.args.begin(), spec.args.end());
-    taken.insert(spec.optional.begin(), spec.optional.end());
-    for (const auto& source : spec.sources) taken.insert(source.name);
-    bool injected_any = false;
-    std::string desugared_body =
-        DesugarShellInjections(parsed.body, spec.sources, taken, injected_any);
-    spec.body = DesugarPositionalTokens(desugared_body);
+    // Once a spelling this plugin rewrote at load; left in a file now it
+    // would reach the model as the literal word, and the command would run
+    // without the argument it was written for.
+    if (parsed.body.find("$ARGUMENTS") != std::string::npos) {
+        throw std::runtime_error("command '" + spec.name +
+                                 "': $ARGUMENTS is not substituted; write {args} "
+                                 "(`minimal-server --migrate-config` rewrites the config dir's "
+                                 "commands)");
+    }
+    spec.body = parsed.body;
     // A body of nothing but whitespace is no body: whole-stdout mode, not a
     // template that renders to an empty prompt.
     if (spec.body.find_first_not_of(" \t\r\n") == std::string::npos) spec.body.clear();
     CheckNames(spec);
-    if (injected_any && declared_sources > 0) {
-        common::DefaultLogger().warn(
-            "command '{}' mixes frontmatter sources with !`cmd` constructs; prefer one style",
-            spec.name);
-    }
     return spec;
 }
 

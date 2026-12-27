@@ -8,8 +8,9 @@ To use one, copy it into a discovery directory and restart the server:
 
 ```sh
 mkdir -p .minimal/commands
-cp greet.md .minimal/commands/           # project-local: untrusted — every
-                                         # invocation confirms before running
+cp greet.md .minimal/commands/           # project-local: untrusted — an
+                                         # invocation that runs a source or
+                                         # borrows agent:/model: confirms first
 # or, trusted, no per-run prompt:
 cp greet.md ~/.config/minimal/commands/  # ($XDG_CONFIG_HOME/minimal if set)
 ```
@@ -21,7 +22,7 @@ Files (walked through step by step in
 |---|---|
 | `greet.md` | Minimal command: template + required/optional args, no sources |
 | `branch-review.md` | `run:` argv sources, positional substitution, optional argv-entry omission, `output_cap: fail` |
-| `release-notes.md` | opencode syntax: `$1`, `!`cmd`` shell injections (desugared at load) |
+| `release-notes.md` | A `sh:` source (a shell pipeline), a required argument |
 | `prompt-from-script.md` | No-body mode: a script whose stdout IS the whole prompt, `output_cap: confirm` |
 | `agent-override.md` | Per-turn `agent:`/`model:` overrides: the borrowed preset/model run one turn, the session's sticky choices untouched |
 | `extract-total.md` | A JSON body with `{name\|json}` feeding a node preset (`examples/agents/node-extract.md`); headless: `minimal -p "/extract-total invoice.txt" --output-format result` |
@@ -35,5 +36,3 @@ Notes:
 - `prompt-from-script.md` invokes `./scripts/compose-review-prompt.sh` from
   the server's working directory — point it at any script that prints a
   prompt to stdout.
-- Copying into the project's `.opencode/commands/` works identically
-  (opencode's own layout, loaded as-is).

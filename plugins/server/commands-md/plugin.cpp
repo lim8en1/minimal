@@ -1,10 +1,8 @@
 // commands-md -- markdown-defined /-commands, as one plugin.
 //
-// Discovery: the global config dir's
-// commands/ plus the project's commands/ and .opencode/commands/ (opencode's
-// own layout, so existing command files work zero-copy). The nearest directory
-// wins a stem collision -- the same nearest-first rule project-local agents and
-// skills follow.
+// Discovery: the global config dir's commands/ plus the project's
+// .minimal/commands/. The nearest directory wins a stem collision -- the same
+// nearest-first rule project-local agents and skills follow.
 //
 // TWO SEPARATE HOOKS, because they run at two different times against two
 // different registries:
@@ -25,7 +23,7 @@
 //     (commands::ProjectMayShadow, applied at lookup).
 //
 // Template logic is deliberately ALL here, plugin-local (consumer-first rule):
-// the argument split, file desugaring, and shell handling promote to a shared
+// the argument split and shell handling promote to a shared
 // header only when a second real consumer appears.
 
 #include <filesystem>
@@ -49,9 +47,9 @@ std::vector<minimal::commands_md::CommandDir> GlobalCommandDirs() {
 // Project-local command directories for ONE root, nearest first, bounded the
 // same way the agents/skills walk is: `project_root` and its ancestors up to
 // the git root. Reused here through config::ProjectDirs so the three
-// discovery surfaces cannot disagree about what "the project" is. Both
-// entries are untrusted (see MdCommandSpec::trusted): working-tree-supplied
-// content a command file there did not ask the operator to trust.
+// discovery surfaces cannot disagree about what "the project" is. Each is
+// untrusted (see MdCommandSpec::trusted): working-tree-supplied content a
+// command file there did not ask the operator to trust.
 std::vector<minimal::commands_md::CommandDir> ProjectCommandDirs(
     const std::filesystem::path& project_root) {
     std::vector<minimal::commands_md::CommandDir> dirs;
@@ -59,7 +57,6 @@ std::vector<minimal::commands_md::CommandDir> ProjectCommandDirs(
     const minimal::config::ProjectDirs project(project_root);
     for (const auto& dir : project.dirs()) {
         dirs.push_back({minimal::common::ProjectLocalDir(dir) / "commands", /*trusted=*/false});
-        dirs.push_back({dir / ".opencode" / "commands", /*trusted=*/false});
     }
     return dirs;
 }

@@ -4,10 +4,9 @@
 //
 // minimal_plugin_register_commands (commands-md's global hook) runs ONCE at
 // startup, before any session exists -- so it has no project root to anchor
-// project-local discovery on (<project_root>/commands/,
-// .opencode/commands/). The old workaround anchored on the SERVER PROCESS's
-// own cwd instead, which the client's auto-spawn path chdir()s to "/" before
-// exec -- so under the normal spawn, project-local commands were discovered,
+// project-local discovery on (<project_root>/.minimal/commands/). The old
+// workaround anchored on the SERVER PROCESS's own cwd instead, which the
+// client's auto-spawn path chdir()s to "/" before exec -- so under the normal spawn, project-local commands were discovered,
 // period. See docs/COMMANDS_HOWTO.md and plugins/server/commands-md/README.md.
 //
 // This is the actual anchor: one CommandRegistry PER project root, built

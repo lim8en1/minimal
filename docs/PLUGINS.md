@@ -33,7 +33,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `openai-deepseek` | provider-openai's `deepseek` dialect: DeepSeek's flat `prompt_cache_hit_tokens` as the cached prompt tokens. Inert until an entry says `"dialect": "deepseek"` |
 | `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`; `/secret import` reads a key file in a format a plugin's `SecretImporter` provides) — `/mcp` is the `mcp` plugin's |
-| `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir, project, and `.opencode/commands/`; opencode-syntax desugaring — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
+| `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir and project `.minimal/commands/` — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md) |
 | `checklist` | Tool `checklist` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to |
 | `peek` | Watch a live session from a shell, read-only: `minimal plugin subscribe peek watch '{"session_id": …}'` (`follow`, `"format": "text"`), on core's `core.session_events`. See its README |
 | `sdk-tools` | Tools served by a connected SDK client (tool source `sdk`, tools `sdk__<toolset>__<tool>`): the client subscribes to `sdk-tools serve`, each call is pushed to it, and its `result` call answers. Routed per session (`bind`); default permission allow. Inert until a client connects. See its README |

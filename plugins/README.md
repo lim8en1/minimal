@@ -58,7 +58,7 @@ names. Configured in providers.json, not plugins.json
 | Plugin | Adds | README |
 | --- | --- | --- |
 | commands-core | `/help`, `/compact`, `/clear`, `/agent`, `/model`, `/sessions`, `/secret` | [README](server/commands-core/README.md) |
-| commands-md | One `/command` per markdown file (global + project commands dirs, opencode-compatible) | [README](server/commands-md/README.md) |
+| commands-md | One `/command` per markdown file (global + project commands dirs) | [README](server/commands-md/README.md) |
 
 ## Observability & services
 
