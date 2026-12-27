@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "minimal/tools/tool.hpp"
 #include "temp_dir.hpp"
 
@@ -1500,6 +1501,55 @@ TEST_CASE("python_exec starts on first use and state persists across calls",
     const auto second = f.Exec(nlohmann::json{{"code", "answer"}, {"timeout", 10}});
     REQUIRE_FALSE(second.result.is_error);
     CHECK(second.result.content_text.find("42") != std::string::npos);
+}
+
+TEST_CASE("python_exec's start notice says which interpreter, not its path",
+          "[tools_python][tool]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    f.settings.python = ResolveOnPath("python3");  // an absolute path, as an operator sets it
+
+    const auto run = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 10}});
+    REQUIRE_FALSE(run.result.is_error);
+    CAPTURE(run.result.content_text);
+    CHECK(run.result.content_text.find("(system python)") != std::string::npos);
+    CHECK(run.result.content_text.find(f.settings.python) == std::string::npos);
+}
+
+TEST_CASE("python_exec's start notice names the project venv, not its path",
+          "[tools_python][tool]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    // An existing .venv/bin/python is what the interpreter starts on; no
+    // declared packages, so nothing is created or installed.
+    const auto bin = f.dir.path() / ".venv" / "bin";
+    std::filesystem::create_directories(bin);
+    std::filesystem::create_symlink(ResolveOnPath("python3"), bin / "python");
+
+    const auto run = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 10}});
+    REQUIRE_FALSE(run.result.is_error);
+    CAPTURE(run.result.content_text);
+    CHECK(run.result.content_text.find(" in the project venv]") != std::string::npos);
+    CHECK(run.result.content_text.find(bin.string()) == std::string::npos);
+}
+
+TEST_CASE("python_exec: an interpreter that cannot start leaves its path to the log",
+          "[tools_python][tool]") {
+    // The configured interpreter path is the operator's (docs/PLUGINS.md
+    // "What a tool tells the model"): the model is told to stop and say so.
+    ToolFixture f;
+    f.settings.python = "/nonexistent/minimal-test-python3";
+    f.settings.startup_timeout = 2;  // exec fails in the child: the handshake never comes
+    minimal::testing::LogCapture log;
+
+    const auto run = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 10}});
+    REQUIRE(run.result.is_error);
+    CAPTURE(run.result.content_text);
+    CHECK(run.result.content_text.find("could not be started") != std::string::npos);
+    CHECK(run.result.content_text.find("tell the user") != std::string::npos);
+    CHECK(run.result.content_text.find("minimal-test-python3") == std::string::npos);
+    CHECK(run.result.content_text.find("/nonexistent") == std::string::npos);
+    CHECK(log.Count("minimal-test-python3") >= 1);
 }
 
 TEST_CASE("python_exec clean=true restarts into a fresh interpreter",
