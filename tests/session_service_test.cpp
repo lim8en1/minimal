@@ -1642,6 +1642,37 @@ TEST_CASE("a TERMINATE never written is resent even when the call finished OK",
     server->Shutdown();
 }
 
+TEST_CASE("a TERMINATE on a stream that never resumed is still delivered",
+          "[session_service][S5]") {
+    // Detach on a stream whose Resume() never ran cancels and reaps the call
+    // directly -- and returned there, before the resend the graceful path
+    // makes. The cancelled call never named the session, so "close anyway"
+    // left it running.
+    testing::TempDir dir;
+    const auto socket = dir.path() / "never-resumed.sock";
+    ClosingSessionService service;
+    grpc::ServerBuilder builder;
+    builder.AddListeningPort(rpc::SocketTarget(socket), grpc::InsecureServerCredentials());
+    builder.RegisterService(&service);
+    auto server = builder.BuildAndStart();
+    REQUIRE(server != nullptr);
+
+    {
+        minimal::client::SessionClient client(rpc::SocketTarget(socket));
+        auto stream = client.MakeStream([](const v1::ServerEvent&) {});
+        REQUIRE(stream->Attach("idle-session").has_value());
+        stream->Detach(minimal::client::EndSessionMode::kTerminate);
+    }
+
+    const auto firsts = service.first_events();
+    REQUIRE_FALSE(firsts.empty());
+    REQUIRE(firsts.back().has_end_session());
+    CHECK(firsts.back().session_id() == "idle-session");
+    CHECK(firsts.back().end_session().mode() == v1::EndSession::TERMINATE);
+    for (const auto& first : firsts) CHECK_FALSE(first.has_attach());   // never named
+    server->Shutdown();
+}
+
 TEST_CASE("a resume refused for its request leaves the open session running",
           "[session_service][S5]") {
     // Resume closes an open, detached, idle session before reopening it. It
@@ -2588,6 +2619,31 @@ TEST_CASE("a PluginSubscribe call outliving SessionClient's destruction doesn't 
     // crash.
     subscriber.join();
     CHECK(subscriber_done.load());
+}
+
+TEST_CASE("a throwing PluginSubscribe callback leaves no context registered for the teardown sweep",
+          "[session_service][e5]") {
+    // `&context` sits in the subscription registry while the call runs; a
+    // throwing on_payload unwound past the erase, so the registry kept a
+    // pointer to a dead stack frame and ~SessionClient's cancel sweep called
+    // TryCancel on it. Meaningful primarily under ASan.
+    ServiceFixture fixture;
+    fixture.LoadEndpointPlugin();
+    fixture.Start();
+
+    auto client =
+        std::make_unique<minimal::client::SessionClient>(rpc::SocketTarget(fixture.socket));
+    CHECK_THROWS_AS(client->PluginSubscribe("fixture-endpoint", "ticks", "99",
+                                            [](const std::string&) -> bool {
+                                                throw std::runtime_error("subscriber bug");
+                                            }),
+                    std::runtime_error);
+    // Clobber the dead frame, then sweep: a registered dangling context would
+    // be dereferenced here.
+    std::vector<char> scribble(64 * 1024, '\x5a');
+    REQUIRE(scribble.back() == '\x5a');
+    client.reset();
+    SUCCEED();
 }
 
 TEST_CASE("PluginSubscribe after CancelSubscriptions is refused immediately, not left "
