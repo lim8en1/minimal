@@ -601,7 +601,9 @@ consent.
 `/secret import <path>` reads a credential file a service hands out (Brave
 Search API's dashboard download, for example) and stores the key it holds,
 with the host binding the file implies. The formats come from plugins
-(`search-brave` reads Brave's), and each file's format is detected:
+(`search-brave` reads Brave's; `search-searxng` reads a `SEARXNG_URL`/
+`SEARXNG_USER`/`SEARXNG_PASSWORD` or `SEARXNG_TOKEN` env file), and each
+file's format is detected:
 
 ```
 /secret import ~/Downloads/brave-api-key.json
@@ -646,14 +648,17 @@ To search with it, select the brave backend in tools-web:
   it goes before the path or after it (`/secret import key.json --type
   brave`). An unknown format lists the known ones, and a file the format
   cannot read is refused with its reason. `--type brave` still refuses a
-  file whose `base_url` is not on `api.search.brave.com`.
+  file whose `base_url` is not on `api.search.brave.com`, and `--type
+  searxng` an `http://` URL on a public host.
 - **Storing** follows `/secret set`: an existing secret of the same name is
   replaced, binding included (the message says so). The key is never shown,
   and neither is the file's content in an error.
 - After storing, the format prints the steps that finish its setup: for
   Brave, the `minimal plugin set` lines that select the backend, and a reminder
   to delete the downloaded file. A Brave key whose `expires_at` has passed is
-  refused.
+  refused. For SearXNG, the same lines with the matching
+  `search.options` auth, and a reminder that the instance must list `json` in
+  its `search.formats`.
 
 ---
 

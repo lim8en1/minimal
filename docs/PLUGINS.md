@@ -21,7 +21,7 @@ Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless n
 | `tool-ask` | Tool `ask_user` — structured model→operator questions (up to 4, options with descriptions, multi-select, optional free text), asked through core's plugin prompt (kind `ask`) and answered in the `ask-view` client plugin's modal; see ARCHITECTURE.md "Asking the user" |
 | `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `before_command`; per-session cwd/env retention |
 | `tools-web` | Tools `web_fetch`, `web_search` (a search API spoken through a backend plugin, `search.backend`; the contract is `include/minimal/ext/tools-web/search_backend.hpp`); a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
-| `search-searxng` | The `web_search` backend `searxng` for tools-web (`"search": {"backend": "searxng"}`): a SearXNG instance's JSON API, or any API of its shape; `options.auth` bearer or basic. Inert unless selected |
+| `search-searxng` | The `web_search` backend `searxng` for tools-web (`"search": {"backend": "searxng"}`): a SearXNG instance's JSON API, or any API of its shape; `options.auth` bearer or basic; `http://` only on a private host, a numeric host read as `inet_aton` reads it (`010.1.2.3` is `8.1.2.3`). Inert unless selected. Also the `/secret import` format `searxng`: an env file with `SEARXNG_URL` and `SEARXNG_USER`/`SEARXNG_PASSWORD` or `SEARXNG_TOKEN`, stored as `secret:searxng` bound to the URL's host |
 | `search-brave` | The `web_search` backend `brave` for tools-web: the Brave Search API's web search (`X-Subscription-Token`, `count` at most 20); billing (402, a spent monthly quota), rate and key errors told apart by status and `error.code`, with the reset time from `X-RateLimit-Reset`. Inert unless selected. Also the `/secret import` format `brave`: the dashboard's key file, stored as `secret:brave` bound to the API host |
 | `search-ateve` | The `web_search` backend `ateve` for tools-web: the Ateve Search API (a POST with `{query, max_results}`, Bearer key); every documented error status classified, the message naming the status, `error.code` and `X-Request-Id` (and `Retry-After`, `X-Ateve-Limit-Scope` on a 429), never the body. Inert unless selected |
 | `mcp` | The MCP client: `mcps.json` servers as tool source `mcp` (`mcp__<server>__<tool>` tools), their per-server permission model, `/mcp`, the `mcp.endpoint` the `mcp-view` picker reads, and `channels.json` channels as external signal channels. Limits in its `config` (`connect_timeout_ms`, `request_timeout_ms`, `max_list_pages`, `restart_cooldown_ms`). Disabled, nothing MCP remains |
@@ -631,7 +631,8 @@ whitespace; the value non-empty; each host a `host` or `host:port`, with no
 `/`, `@`, `?`, `#`, whitespace or control character; and no `next_steps`
 line quoting the value. An existing secret of that name is replaced. Two plugins claiming one type is a
 fatal service-name collision at startup. `search-brave` is the reference
-(`brave_importer.cpp`).
+(`brave_importer.cpp`) for a JSON export, `search-searxng`
+(`searxng_importer.cpp`) for a dotenv file.
 
 ### Permissions
 

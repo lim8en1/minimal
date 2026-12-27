@@ -376,6 +376,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # tools-web's search backends: each parser compiled in, and run through
     # the host's web_search against the same loopback server.
     "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng/searxng_backend.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/search-searxng/searxng_importer.cpp"
+    searxng_importer_test.cpp
     search_searxng_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave/brave_backend.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/search-brave/brave_importer.cpp"
