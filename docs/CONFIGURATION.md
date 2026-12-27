@@ -1108,6 +1108,20 @@ answer for both tools in `plugins.d/memory.json`:
   (it left `*.pre-migrate` backups). A `memory.json` that already rules on
   either tool keeps its rule. Set them to `"allow"` to drop the prompt.
 
+### Renamed plugins
+
+1.2 renamed the bundled `session-titler` plugin `auto-naming` (it now titles
+run groups too). The old name is not accepted. `--migrate-config` -- which
+`cmake --install` runs when a config dir still has either of these -- renames
+`plugins.d/session-titler.json` to `plugins.d/auto-naming.json` (refused,
+both left as they are, when the new file exists too) and the
+`session-titler.so`/`.dylib` entry in `plugins.json` to `auto-naming`,
+keeping `enabled` (where a server already listed `auto-naming`, the old
+entry's `enabled` moves onto it). Started before migrating, the server drops
+the old entry as a plugin no longer shipped and lists `auto-naming` disabled,
+as a new plugin; turn it back on in `/config` or `plugins.json`, and run the
+migration for the settings file.
+
 ---
 
 ## hooks.json

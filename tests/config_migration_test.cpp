@@ -1617,3 +1617,167 @@ TEST_CASE("an opencode command file never replaces a commands/ file of its name"
     CHECK(common::ReadFile(commands / "c.md").contents == "C {1}\n");
     CHECK(common::ReadFile(opencode / "a.md").contents == "Theirs $1\n");  // left in place
 }
+
+TEST_CASE("a renamed bundled plugin keeps its settings file and its plugins.json choice",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    const auto old_settings = config.path() / "plugins.d" / "session-titler.json";
+    const auto new_settings = config.path() / "plugins.d" / "auto-naming.json";
+    const auto plugins_json = config.path() / "plugins.json";
+    WriteFile(old_settings, R"({"model": "local/small", "max_tokens": 128})");
+    WriteFile(plugins_json, R"({
+      "plugins": [
+        {"file": "tools-fs.so", "provenance": "bundled", "enabled": true},
+        {"file": "session-titler.dylib", "provenance": "bundled", "enabled": true}
+      ],
+      "retire_missing_bundled": true
+    })");
+    const std::string old_text = common::ReadFile(old_settings).contents;
+    const std::string old_plugins = common::ReadFile(plugins_json).contents;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    // A dry run says what it would write and writes none of it.
+    const auto dry = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(dry.errors.empty());
+    REQUIRE(dry.files.size() == 2);
+    CHECK(dry.files[0].first == new_settings);
+    CHECK(dry.files[1].first == plugins_json);
+    CHECK(dry.files[1].second.find("auto-naming.dylib") != std::string::npos);
+    CHECK(std::filesystem::exists(old_settings));
+    CHECK_FALSE(std::filesystem::exists(new_settings));
+    CHECK(common::ReadFile(plugins_json).contents == old_plugins);
+    CHECK_FALSE(std::filesystem::exists(plugins_json.string() + ".pre-migrate"));
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    // The settings file moves as it was.
+    CHECK_FALSE(std::filesystem::exists(old_settings));
+    CHECK(common::ReadFile(new_settings).contents == old_text);
+    // The bundled entry takes the new name, extension kept, and the user's
+    // choice; the original is the backup.
+    const auto plugins = ReadJson(plugins_json).at("plugins");
+    REQUIRE(plugins.size() == 2);
+    CHECK(plugins[1] == nlohmann::json::parse(
+                            R"({"file": "auto-naming.dylib", "provenance": "bundled",
+                                "enabled": true})"));
+    CHECK(common::ReadFile(plugins_json.string() + ".pre-migrate").contents == old_plugins);
+
+    // Once only.
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a renamed plugin's settings move with no plugins.json, and every module entry goes",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    SECTION("no plugins.json: the settings file alone") {
+        WriteFile(config.path() / "plugins.d" / "session-titler.json", R"({"max_tokens": 32})");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        CHECK(common::ReadFile(config.path() / "plugins.d" / "auto-naming.json").contents ==
+              R"({"max_tokens": 32})");
+        CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.json"));
+    }
+    SECTION("a .so and a .dylib entry, one with no enabled: one entry, the user's choice") {
+        WriteFile(config.path() / "plugins.json", R"({
+          "plugins": [
+            {"file": "session-titler.so", "provenance": "bundled"},
+            {"file": "session-titler.dylib", "enabled": true}
+          ]
+        })");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        const auto plugins = ReadJson(config.path() / "plugins.json").at("plugins");
+        REQUIRE(plugins.size() == 1);
+        CHECK(plugins[0].at("file") == "auto-naming.so");
+        CHECK(plugins[0].at("enabled") == true);
+    }
+}
+
+TEST_CASE("a user plugin that shares the old name keeps its entry and its settings",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    const auto settings = config.path() / "plugins.d" / "session-titler.json";
+    const auto plugins_json = config.path() / "plugins.json";
+    WriteFile(settings, R"({"mine": true})");
+    WriteFile(plugins_json, R"({
+      "plugins": [
+        {"file": "session-titler.so", "provenance": "user", "enabled": false}
+      ]
+    })");
+    const std::string before = common::ReadFile(plugins_json).contents;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+    CHECK(common::ReadFile(plugins_json).contents == before);
+    CHECK(common::ReadFile(settings).contents == R"({"mine": true})");
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "auto-naming.json"));
+}
+
+TEST_CASE("an unreadable plugins.json leaves a renamed plugin's files for the re-run",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    const auto settings = config.path() / "plugins.d" / "session-titler.json";
+    WriteFile(settings, R"({"max_tokens": 32})");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    SECTION("malformed") { WriteFile(config.path() / "plugins.json", "{ not json"); }
+    SECTION("a plugins member that is no list") {
+        WriteFile(config.path() / "plugins.json", R"({"plugins": {"file": "x.so"}})");
+    }
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.size() == 1);
+    CHECK(report.errors[0].rfind("plugins.json: ", 0) == 0);
+    CHECK(std::filesystem::exists(settings));
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "auto-naming.json"));
+}
+
+TEST_CASE("a renamed plugin already listed under its new name takes the old entry's choice",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    const auto plugins_json = config.path() / "plugins.json";
+    // retire_missing_bundled: false kept the old entry beside the one a
+    // server of this release appended with the plugin's disabled default.
+    WriteFile(plugins_json, R"({
+      "plugins": [
+        {"file": "session-titler.so", "provenance": "bundled", "enabled": true},
+        {"file": "auto-naming.so", "provenance": "bundled", "enabled": false}
+      ],
+      "retire_missing_bundled": false
+    })");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    const auto plugins = ReadJson(plugins_json).at("plugins");
+    REQUIRE(plugins.size() == 1);
+    CHECK(plugins[0].at("file") == "auto-naming.so");
+    CHECK(plugins[0].at("enabled") == true);
+}
+
+TEST_CASE("a renamed plugin whose new settings file exists too is left for the user",
+          "[config_migration][plugin_rename]") {
+    testing::TempDir config;
+    const auto old_settings = config.path() / "plugins.d" / "session-titler.json";
+    const auto new_settings = config.path() / "plugins.d" / "auto-naming.json";
+    WriteFile(old_settings, R"({"model": "local/old"})");
+    WriteFile(new_settings, R"({"model": "local/new"})");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.size() == 1);
+    CHECK(report.errors[0].find("auto-naming.json exists too") != std::string::npos);
+    CHECK(common::ReadFile(old_settings).contents == R"({"model": "local/old"})");
+    CHECK(common::ReadFile(new_settings).contents == R"({"model": "local/new"})");
+}

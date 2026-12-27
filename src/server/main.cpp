@@ -364,8 +364,11 @@ static int RunServer(int argc, char** argv) {
 
     // Persist anything newly discovered, so its enablement is user-editable.
     // Skipped on any problem: writing a degraded default back would erase the
-    // user's actual config. And under --check, which only reads.
-    if (plugin_config_problems.empty() && !check_only) {
+    // user's actual config. And under --check, which only reads -- and under
+    // --migrate-config, which rewrites plugins.json itself: retiring a
+    // renamed bundled plugin's entry here would lose the choice the migration
+    // is about to carry over to the new name.
+    if (plugin_config_problems.empty() && !check_only && !migrate_config) {
         const bool written = WriteConfigIfChanged(
             plugins_json, minimal::plugins::SerializePluginConfig(plugin_config),
             plugins_json_before);
@@ -1242,7 +1245,7 @@ static int RunServer(int argc, char** argv) {
     // `observers` is declared before `services`, `session_support`,
     // `session_db` and `sessions`, so its destructor runs after all of them --
     // and the backlog it drains (TerminateAll's OnSessionEnded among it) plus
-    // any observer-owned worker (session-titler's rename) reach exactly those.
+    // any observer-owned worker (auto-naming's rename) reach exactly those.
     observers.Shutdown();
     return 0;
 }

@@ -12,8 +12,10 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 #include <yaml-cpp/yaml.h>
@@ -21,6 +23,7 @@
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/common/config_paths.hpp"
+#include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_dirs.hpp"
@@ -2296,6 +2299,168 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     }
 }
 
+// --- Bundled plugins a release renamed ----------------------------------------
+
+// A bundled plugin's name keys its plugins.json entry (by module file) and its
+// settings file (plugins.d/<name>.json). Left alone across a rename, the entry
+// is retired as a plugin this release no longer ships -- taking the user's
+// enabled choice with it, which for a plugin shipped disabled is the whole
+// decision -- and the settings file is never read again. Pre-2.0, so no alias:
+// the old name stops existing and this carries the user's files across.
+struct PluginRename {
+    const char* from;
+    const char* to;
+};
+constexpr PluginRename kPluginRenames[] = {
+    // 1.2: it names run groups as well as sessions.
+    {"session-titler", "auto-naming"},
+};
+
+// The plugin a plugins.json entry's module file names: its stem, for the two
+// extensions discovery loads.
+std::optional<std::string> ModuleStem(const std::string& file) {
+    for (const std::string_view ext : {".so", ".dylib"}) {
+        if (file.size() > ext.size() && file.ends_with(ext)) {
+            return file.substr(0, file.size() - ext.size());
+        }
+    }
+    return std::nullopt;
+}
+
+// Whether `entry` is a plugins.json entry of the BUNDLED plugin `name`: a user
+// plugin that happens to share the name is the user's own, never renamed.
+bool IsBundledEntryOf(const Json& entry, std::string_view name) {
+    if (!entry.is_object() || !entry.contains("file") || !entry["file"].is_string()) return false;
+    if (entry.contains("provenance") && entry["provenance"] != "bundled") return false;
+    return ModuleStem(entry["file"].get<std::string>()) == name;
+}
+
+bool IsUserEntryOf(const Json& entry, std::string_view name) {
+    if (!entry.is_object() || !entry.contains("file") || !entry["file"].is_string()) return false;
+    return entry.contains("provenance") && entry["provenance"] == "user" &&
+           ModuleStem(entry["file"].get<std::string>()) == name;
+}
+
+void MigratePluginRenames(const std::filesystem::path& config_dir, bool dry_run,
+                          MigrationReport& report) {
+    std::error_code ec;
+    const auto settings_dir = config_dir / common::kPluginConfigDirName;
+    const std::string settings_label = std::string(common::kPluginConfigDirName) + "/";
+    const auto plugins_path = config_dir / "plugins.json";
+
+    // plugins.json first: what it says decides whose settings file
+    // plugins.d/<old>.json is. Unreadable, nothing here moves -- a re-run
+    // once it is fixed does both halves together.
+    Json doc;
+    Json* entries = nullptr;
+    if (std::filesystem::exists(plugins_path, ec)) {
+        try {
+            doc = ReadJson(plugins_path);
+        } catch (const std::exception& e) {
+            report.errors.push_back("plugins.json: " + std::string(e.what()) +
+                                    " -- renamed plugins left unmigrated");
+            return;
+        }
+        if (!doc.is_object() || (doc.contains("plugins") && !doc["plugins"].is_array())) {
+            report.errors.push_back("plugins.json: not an object with a \"plugins\" list -- "
+                                    "renamed plugins left unmigrated");
+            return;
+        }
+        if (doc.contains("plugins")) entries = &doc["plugins"];
+    }
+
+    std::vector<std::string> entry_notes;
+    for (const auto& rename : kPluginRenames) {
+        const auto any_entry = [&](auto&& matches) {
+            return entries != nullptr &&
+                   std::any_of(entries->begin(), entries->end(),
+                               [&](const Json& entry) { return matches(entry, rename.from); });
+        };
+        const bool bundled_listed = any_entry(IsBundledEntryOf);
+        const bool user_listed = any_entry(IsUserEntryOf);
+
+        // --- plugins.d/<from>.json -> plugins.d/<to>.json ------------------
+        // Unless the only plugin of the old name is a user plugin: then the
+        // file is its settings.
+        const std::string from_file = std::string(rename.from) + ".json";
+        const std::string to_file = std::string(rename.to) + ".json";
+        const auto from = settings_dir / from_file;
+        const auto to = settings_dir / to_file;
+        if (std::filesystem::exists(from, ec) && !(user_listed && !bundled_listed)) {
+            if (std::filesystem::exists(to, ec)) {
+                report.errors.push_back(settings_label + from_file + ": " + settings_label +
+                                        to_file +
+                                        " exists too; keep one (merge by hand) -- left unchanged");
+            } else {
+                try {
+                    const std::string text = ReadText(from);
+                    if (!dry_run) {
+                        // A rename, not a rewrite: the contents are the
+                        // user's as they were, so there is nothing to back up.
+                        std::filesystem::rename(from, to, ec);
+                        if (ec) {
+                            throw std::runtime_error("cannot rename to " + to.string() + ": " +
+                                                     ec.message());
+                        }
+                    }
+                    report.files.emplace_back(to, text);
+                    report.notes.push_back(settings_label + from_file + " is now " +
+                                           settings_label + to_file + " (" + rename.from +
+                                           " was renamed " + rename.to + ")");
+                } catch (const std::exception& e) {
+                    report.errors.push_back(settings_label + from_file + ": " + e.what() +
+                                            " -- left unchanged");
+                }
+            }
+        }
+
+        // --- its plugins.json entries --------------------------------------
+        // Every one (a config dir shared by a Linux and a macOS build lists
+        // both module files).
+        if (entries == nullptr) continue;
+        for (;;) {
+            const auto old_it = std::find_if(entries->begin(), entries->end(), [&](const Json& e) {
+                return IsBundledEntryOf(e, rename.from);
+            });
+            if (old_it == entries->end()) break;
+            const std::string old_file = (*old_it)["file"].get<std::string>();
+            const auto new_it = std::find_if(entries->begin(), entries->end(), [&](const Json& e) {
+                return IsBundledEntryOf(e, rename.to);
+            });
+            if (new_it != entries->end()) {
+                // The new name is listed already -- a server of this release
+                // appended it beside an old entry retire_missing_bundled:
+                // false kept, or a second module file of the old name was
+                // just renamed. The old entry's choice is the user's.
+                if (old_it->contains("enabled")) (*new_it)["enabled"] = (*old_it)["enabled"];
+                entries->erase(old_it);
+                entry_notes.push_back("plugins.json: the " + old_file + " entry's choice moved to " +
+                                      rename.to + "'s (" + rename.from + " was renamed " +
+                                      rename.to + ")");
+            } else {
+                const std::string new_file =
+                    std::string(rename.to) + old_file.substr(std::string(rename.from).size());
+                (*old_it)["file"] = new_file;
+                entry_notes.push_back("plugins.json: the " + old_file + " entry is now " +
+                                      new_file + " (" + rename.from + " was renamed " +
+                                      rename.to + ")");
+            }
+        }
+    }
+    if (entry_notes.empty()) return;
+    try {
+        const std::string text = JsonText(doc);
+        if (!dry_run) {
+            Backup(plugins_path);
+            WriteText(plugins_path, text);
+        }
+        report.files.emplace_back(plugins_path, text);
+        report.notes.insert(report.notes.end(), entry_notes.begin(), entry_notes.end());
+    } catch (const std::exception& e) {
+        report.errors.push_back(std::string(e.what()) + " -- plugins.json left unchanged");
+    }
+}
+
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
@@ -2336,6 +2501,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             report.errors.push_back(std::string(e.what()) + " -- providers.json left unchanged");
         }
     }
+
+    // Before the permission half, which writes plugins.d/<plugin>.json under
+    // each plugin's current name.
+    MigratePluginRenames(config_dir, dry_run, report);
 
     MigratePermissions(config_dir, models, dry_run, report);
 
