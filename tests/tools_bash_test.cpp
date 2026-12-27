@@ -774,7 +774,7 @@ TEST_CASE("the scanner records each file a redirect writes", "[tools_bash][scann
     CHECK(two.write_targets_known);
 
     // Nothing is written: no targets, nothing to judge.
-    for (const char* inert : {"make 2>&1 | tail -5", "echo x > /dev/null", "ls 2>&-",
+    for (const char* inert : {"make 2>&1 | tail -5", "echo x > /dev/null", "ls 2>&-", "ls >&- foo",
                               "wc -l < in.txt"}) {
         CAPTURE(inert);
         CHECK_FALSE(ScanCommand(inert).writes_files);
@@ -803,6 +803,10 @@ TEST_CASE("an incomplete scan knows no write target", "[tools_bash][scanner][red
         CHECK(scan.writes_files);
         CHECK_FALSE(scan.write_targets_known);
     }
+    // With no write seen, an incomplete parse still knows no target: what it
+    // could not read may be one.
+    CHECK_FALSE(ScanCommand("$RUN x").write_targets_known);
+    CHECK(ScanCommand("ls").write_targets_known);
 }
 
 TEST_CASE("a redirect operator the scan does not know is a write",
@@ -810,7 +814,10 @@ TEST_CASE("a redirect operator the scan does not know is a write",
     // Regression: `1<>file` opens the file for writing, but only the listed
     // output operators counted as writes and only `<`/`<&` as reads, so it
     // was neither -- a write nothing judged.
-    for (const char* rw : {"echo x 1<>file", "echo x <>file", "ls && cat 3<> f"}) {
+    // A word glued to an fd-close (`>&-file`) is a file zsh opens for
+    // writing (`>& -file`), though bash takes it as an argument.
+    for (const char* rw : {"echo x 1<>file", "echo x <>file", "ls && cat 3<> f",
+                           "echo x >&-file", "exec >&-out", "echo x 2>&-log"}) {
         CAPTURE(rw);
         const auto scan = ScanCommand(rw);
         CHECK(scan.writes_files);
