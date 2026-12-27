@@ -17,7 +17,10 @@
 // fallback instead of wrapped glyphs. Every render path is also covered by
 // the host's throw containment, but the plugin throws nothing by design.
 
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <random>
 #include <utility>
@@ -28,6 +31,23 @@
 #include "minimal/common/abi_tag.hpp"
 
 namespace plugins = minimal::client::plugins;
+
+namespace {
+
+// The banner's randomness is cosmetic: a random_device that throws (no
+// entropy source) or is unavailable must not fail a bundled plugin -- which
+// refuses the TUI's start -- so the clock stands in.
+std::uint32_t Seed() {
+    try {
+        std::random_device device;
+        return device();
+    } catch (const std::exception&) {
+        return static_cast<std::uint32_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+    }
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -43,8 +63,7 @@ void minimal_client_plugin_register_start_views(
                      config.text.c_str());
         return;
     }
-    std::random_device device;
-    registry.Register(std::make_unique<minimal::logo::LogoStartView>(std::move(config), device()));
+    registry.Register(std::make_unique<minimal::logo::LogoStartView>(std::move(config), Seed()));
 }
 
 }  // extern "C"
