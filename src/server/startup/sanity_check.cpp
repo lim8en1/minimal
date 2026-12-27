@@ -109,7 +109,12 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
         if (!registered) {
             // Once per provider, not once per model: five models behind one dead
             // backend is one problem, and five copies of it buries the others.
-            if (!backend_reported[ref->provider]) {
+            // A discover-entry's static models are the discover loop's to
+            // report: its message also says discovery cannot run.
+            const auto entry = bundle_.providers.provider_entries().find(ref->provider);
+            const bool discover_entry =
+                entry != bundle_.providers.provider_entries().end() && entry->second.discover;
+            if (!discover_entry && !backend_reported[ref->provider]) {
                 backend_reported[ref->provider] = true;
                 results.push_back(Warning("usable_provider",
                                           "providers.json provider '" + ref->provider +
@@ -134,6 +139,7 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
             std::find(kinds.begin(), kinds.end(), entry.backend) != kinds.end();
         if (!backend_registered) {
             if (!backend_reported[name]) {
+                backend_reported[name] = true;
                 results.push_back(Warning(
                     "usable_provider", "providers.json provider '" + name + "': backend '" +
                                            entry.backend +
@@ -250,16 +256,33 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
     // every later check -- breaking the linter property this class documents
     // ("EVERY check runs regardless of what the earlier ones found").
     // skill_registry.cpp:153 already had the right shape.
-    for (auto it = std::filesystem::directory_iterator(agents_dir, ec);
-         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+    // A stat failure on one entry is that entry's problem, named; on the
+    // directory itself it is said as such, not as an empty agents/.
+    auto it = std::filesystem::directory_iterator(agents_dir, ec);
+    for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
         const auto& entry = *it;
-            if (!entry.is_regular_file(ec) || entry.path().extension() != ".md") continue;
+            if (entry.path().extension() != ".md") continue;
+            std::error_code entry_ec;
+            const bool regular = entry.is_regular_file(entry_ec);
             const auto preset_name = entry.path().stem().string();
+            if (entry_ec) {
+                results.push_back(Warning("presets", "agents/" + preset_name +
+                                                         ".md: cannot be read: " +
+                                                         entry_ec.message()));
+                continue;
+            }
+            if (!regular) continue;
             try {
-                presets_[preset_name] = agent::LoadAgentPresetFrontmatter(entry.path());
+                auto frontmatter = agent::LoadAgentPresetFrontmatter(entry.path());
+                // `disable: true` refuses every resolve: such a preset is no
+                // more available than a missing one, to any check below.
+                if (!frontmatter.disable) presets_[preset_name] = std::move(frontmatter);
             } catch (const std::exception& e) {
                 results.push_back(Warning("presets", "agents/" + preset_name + ".md: " + e.what()));
             }
+        }
+        if (ec) {
+            results.push_back(Warning("presets", "agents/ could not be listed: " + ec.message()));
         }
     }
 
@@ -267,8 +290,8 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
         // No session can be created at all -- the cold-start case. Loud by
         // design: there is no onboarding wizard, just a check with a reason.
         results.push_back(Fatal("presets", "no agent preset available -- create agents/<name>.md "
-                             "(frontmatter: name; body: system prompt) -- bundled/agents/ has "
-                             "examples"));
+                             "(frontmatter: name; body: system prompt; not disable: true) -- "
+                             "bundled/agents/ has examples"));
     }
 
     // Whether `model_text` resolves the way AgentPresetRegistry would resolve
@@ -330,7 +353,14 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
                                                          "; spawns of it use their fallback model"));
             }
         }
-        if (!raw.compression_prompt.empty() &&
+        // The shape AgentPresetRegistry::LoadCompressionPromptFile enforces:
+        // a bare file name, or every resolve of the preset throws.
+        const std::string& prompt = raw.compression_prompt;
+        if (prompt.find_first_of("/\\") != std::string::npos || prompt == "." || prompt == "..") {
+            results.push_back(Warning("presets", "agent preset '" + preset_name +
+                                                     "': compression_prompt must be a file name "
+                                                     "in prompts/, got '" + prompt + "'"));
+        } else if (!prompt.empty() &&
             !std::filesystem::exists(inputs_.config_dir / "prompts" / (raw.compression_prompt + ".md"), ec)) {
             results.push_back(Warning("presets", "agent preset '" + preset_name +
                                  "': compression prompt 'prompts/" + raw.compression_prompt + ".md' not found"));
@@ -865,7 +895,7 @@ std::vector<CheckResult> StartupSanityCheck::check_hooks() {
 
     // Structural warnings that do not need the point registry.
     for (const auto& action : bundle_.hooks.hooks) {
-        if (action.command.find_first_not_of(" \t\n") == std::string::npos) {
+        if (action.command.find_first_not_of(" \t\n\r\v\f") == std::string::npos) {
             results.push_back(Warning("hooks", "action on '" + action.on +
                                   "': command is whitespace only and will fail open"));
         }

@@ -2,6 +2,7 @@
 
 #include <sqlite3.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -1461,4 +1462,92 @@ TEST_CASE("a preset plugins: entry naming no loaded plugin, or one without tools
     CHECK(mentions("'disabled-one' names no loaded plugin") == 1);
     CHECK(mentions("'typo' names no loaded plugin") == 1);
     CHECK(mentions("'memory'") == 0);
+}
+
+TEST_CASE("a preset set to disable: true is not an available preset",
+          "[sanity_check][presets]") {
+    // Regression: a config whose only preset was disabled passed the cold-start
+    // check, and every session then failed to resolve it.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\ndisable: true\ntools:\n"
+            "  - nosuchtool\n---\nBody.\n");
+
+    const auto results = RunChecks(f);
+    const auto presets = ByCheck(results, "presets");
+    REQUIRE_FALSE(presets.empty());
+    CHECK(std::any_of(presets.begin(), presets.end(), [](const CheckResult* r) {
+        return r->severity == CheckSeverity::Fatal &&
+               r->message.find("no agent preset") != std::string::npos;
+    }));
+    // Nor is it linted: its tools entry governs nothing.
+    CHECK(ByCheck(results, "naming_model").empty());
+}
+
+TEST_CASE("a discover-entry on an unregistered backend is reported once, as a discover-entry",
+          "[sanity_check][usable_provider][discover]") {
+    // Regression: its static models drew the generic warning first, which
+    // suppressed the one that says discovery cannot run.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("providers.json",
+            R"({"providers":{"fixture-main":{"backend":"fixture","url":"http://localhost:1/v1",)"
+            R"("models":{"test-model":{}}},"disc":{"backend":"gone","url":"http://localhost:1/v1",)"
+            R"("discover":true,"models":{"a":{},"b":{}}}}})");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "usable_provider");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->message.find("'disc'") != std::string::npos);
+    CHECK(hits[0]->message.find("discovery cannot run") != std::string::npos);
+}
+
+TEST_CASE("an unlistable agents/ directory is said as such", "[sanity_check][presets]") {
+    if (::geteuid() == 0) SKIP("root lists any directory");
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    std::filesystem::permissions(f.config_dir / "agents", std::filesystem::perms::owner_write);
+
+    const auto results = RunChecks(f);
+    std::filesystem::permissions(f.config_dir / "agents", std::filesystem::perms::owner_all);
+    const auto presets = ByCheck(results, "presets");
+    CHECK(std::any_of(presets.begin(), presets.end(), [](const CheckResult* r) {
+        return r->message.find("agents/ could not be listed") != std::string::npos;
+    }));
+}
+
+TEST_CASE("a compression_prompt that is not a bare file name warns", "[sanity_check][presets]") {
+    // Regression: only existence was checked, so '../x' (which exists) passed
+    // while every resolve of the preset refused the name.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("x.md", "Summarize.\n");
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\ncompression_prompt: ../x\n---\n"
+            "Body.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "presets");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->message.find("must be a file name") != std::string::npos);
+}
+
+TEST_CASE("a hook command of carriage returns is whitespace only", "[sanity_check][hooks]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("hooks.json", "{\"hooks\": [{\"on\": \"core.pre_tool_use\", \"filter\": "
+                          "{\"tool_name\": \"bash\"}, \"command\": \"\\r\\n\"}]}");
+
+    const auto results = RunChecks(f);
+    const auto hooks = ByCheck(results, "hooks");
+    CHECK(std::any_of(hooks.begin(), hooks.end(), [](const CheckResult* r) {
+        return r->message.find("whitespace only") != std::string::npos;
+    }));
 }
