@@ -55,6 +55,40 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
                                                      [this] { ReapOnce(); });
+    if (options.retention) {
+        RetentionSweeper::Registry hooks;
+        hooks.is_live = [this](const std::string& id) { return Find(id) != nullptr; };
+        hooks.try_reserve = [this](const std::vector<std::string>& ids) {
+            return TryReserveForRemoval(ids);
+        };
+        hooks.release = [this](const std::vector<std::string>& ids) { ReleaseRemoval(ids); };
+        sweeper_ = std::make_unique<RetentionSweeper>(db_, *options.retention, std::move(hooks),
+                                                      logger_, options.retention_sweep_interval);
+        sweeper_->Start();
+    }
+}
+
+bool SessionRegistry::TryReserveForRemoval(const std::vector<std::string>& ids) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (closed_) return false;
+    for (const auto& id : ids) {
+        if (sessions_.count(id) != 0 || reserved_.count(id) != 0) return false;
+    }
+    for (const auto& id : ids) {
+        reserved_.insert(id);
+        removing_.insert(id);
+    }
+    return true;
+}
+
+void SessionRegistry::ReleaseRemoval(const std::vector<std::string>& ids) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& id : ids) {
+            if (removing_.erase(id) != 0) reserved_.erase(id);
+        }
+    }
+    reservations_cv_.notify_all();
 }
 
 void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
@@ -83,6 +117,7 @@ SessionRegistry::~SessionRegistry() {
 // Idempotent: PeriodicTask::Stop is.
 void SessionRegistry::StopReaper() {
     if (reaper_ != nullptr) reaper_->Stop();
+    if (sweeper_ != nullptr) sweeper_->Stop();
 }
 
 std::shared_ptr<Session> SessionRegistry::Create(SessionParams params) {
@@ -120,6 +155,13 @@ std::shared_ptr<Session> SessionRegistry::ForkSession(
     // creation path follows. The fork transaction copies the source's
     // persisted model/subagent_model columns verbatim, and the returned row
     // reports them.
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (removing_.count(source_session_id) != 0) {
+            throw std::runtime_error("cannot fork '" + source_session_id +
+                                     "': it is being pruned or deleted");
+        }
+    }
     session::SessionSummary row = db_.ForkSession(source_session_id, name, agent_preset);
 
     // The fork's model: an explicit request override wins; otherwise the
@@ -209,6 +251,10 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (closed_) throw std::runtime_error(kRegistryClosed);
+        if (removing_.count(session_id) != 0) {
+            throw SessionAlreadyOpen("session '" + session_id +
+                                     "' is being pruned or deleted; try again in a moment");
+        }
         if (sessions_.count(session_id) || reserved_.count(session_id)) {
             throw SessionAlreadyOpen("session '" + session_id + "' is already open");
         }
@@ -617,6 +663,9 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
         throw;
     }
     release();
+    // A session leaving the registry may be the last thing keeping its
+    // class-0 transcript (or a finished group's) from expiring.
+    if (sweeper_ != nullptr) sweeper_->Wake();
 }
 
 bool SessionRegistry::ReleaseForResume(const std::string& session_id) {

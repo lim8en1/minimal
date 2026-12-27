@@ -30,7 +30,9 @@
 
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/provider_resolver.hpp"
+#include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/common/logger.hpp"
@@ -111,6 +113,11 @@ public:
         // sessions.unattended_prompt_timeout_seconds, applied through the same
         // CreateResolved funnel. Zero means every prompt waits forever.
         std::chrono::milliseconds prompt_timeout{0};
+        // settings sessions.retention_*: when set, the registry runs the
+        // RetentionSweeper (startup, every session leaving, periodically).
+        // Unset (tests that do not exercise retention): no sweeper.
+        std::optional<config::RetentionSettings> retention;
+        std::chrono::milliseconds retention_sweep_interval = kRetentionSweepInterval;
     };
 
     static Options GuardOnly(std::chrono::milliseconds initial_attach_guard) {
@@ -244,6 +251,16 @@ public:
 
     std::size_t size() const;
 
+    // Claims every id for a removal (a purge, a delete) -- all or none: false
+    // when any is live or already claimed. A claimed id refuses resume and
+    // fork ("being pruned") until ReleaseRemoval; this is what closes the
+    // race between a delete's liveness check and a concurrent resume.
+    bool TryReserveForRemoval(const std::vector<std::string>& ids);
+    void ReleaseRemoval(const std::vector<std::string>& ids);
+
+    // The retention sweeper, or null when Options.retention was unset.
+    RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
+
 private:
     // One reaper sweep: the never-attach guard, then the detached-idle TTL.
     void ReapOnce();
@@ -349,12 +366,16 @@ private:
     // until its worker is joined: the old Session may still append to the
     // transcript while it unwinds, so a resume must not build a second one.
     std::unordered_set<std::string> reserved_;
+    // The subset of reserved_ claimed by TryReserveForRemoval: a resume of one
+    // is told it is being removed, not that it is "already open".
+    std::unordered_set<std::string> removing_;
     // Set by TerminateAll, never cleared: the registry admits no new session.
     bool closed_ = false;
     // Signalled whenever reserved_ shrinks; TerminateAll waits on it.
     std::condition_variable reservations_cv_;
-    // Declared last so it is destroyed first: its thread reads everything
-    // above.
+    // Declared last so they are destroyed first: their threads read
+    // everything above.
+    std::unique_ptr<RetentionSweeper> sweeper_;
     std::unique_ptr<common::PeriodicTask> reaper_;
 };
 

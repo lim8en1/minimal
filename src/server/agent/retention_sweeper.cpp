@@ -1,0 +1,323 @@
+#include "minimal/agent/retention_sweeper.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <system_error>
+#include <utility>
+
+#include "minimal/agent/policy.hpp"
+#include "minimal/common/clock.hpp"
+#include "minimal/tools/tool_output_spill.hpp"
+
+namespace minimal::agent {
+namespace {
+
+constexpr std::int64_t kMillisPerSecond =
+    std::chrono::milliseconds(std::chrono::seconds(1)).count();
+
+bool Contains(const std::vector<std::string>& list, const std::string& value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
+// The spill directory of each purged session. Best-effort: a directory that
+// cannot be removed (permissions, a vanished project) is logged, and the
+// purge stands -- the transcript is what the record no longer has.
+void RemoveSpills(const std::vector<session::PurgeTarget>& targets, common::Logger& logger) {
+    for (const auto& target : targets) {
+        if (target.project_root.empty()) continue;
+        const auto dir = tools::ToolOutputDir(target.project_root, target.session_id);
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(target.project_root) / dir, ec);
+        if (ec) {
+            logger.warn("retention: could not remove {}: {}",
+                        (std::filesystem::path(target.project_root) / dir).string(),
+                        ec.message());
+        }
+    }
+}
+
+std::vector<std::string> IdsOf(const std::vector<session::PurgeTarget>& targets) {
+    std::vector<std::string> ids;
+    ids.reserve(targets.size());
+    for (const auto& target : targets) ids.push_back(target.session_id);
+    return ids;
+}
+
+}  // namespace
+
+RetentionSweeper::RetentionSweeper(session::SessionDatabase& db,
+                                   config::RetentionSettings retention, Registry registry,
+                                   common::Logger& logger, std::chrono::milliseconds interval)
+    : db_(db),
+      retention_(std::move(retention)),
+      registry_(std::move(registry)),
+      logger_(logger),
+      interval_(interval) {}
+
+RetentionSweeper::~RetentionSweeper() { Stop(); }
+
+void RetentionSweeper::Start() {
+    std::lock_guard lock(mu_);
+    if (thread_.joinable() || stopping_) return;
+    wake_ = true;  // the startup sweep
+    thread_ = std::thread([this] { ThreadMain(); });
+}
+
+void RetentionSweeper::Wake() {
+    {
+        std::lock_guard lock(mu_);
+        wake_ = true;
+    }
+    cv_.notify_one();
+}
+
+void RetentionSweeper::Stop() {
+    {
+        std::lock_guard lock(mu_);
+        stopping_ = true;
+    }
+    cv_.notify_one();
+    if (thread_.joinable()) thread_.join();
+}
+
+void RetentionSweeper::ThreadMain() {
+    std::unique_lock lock(mu_);
+    while (!stopping_) {
+        cv_.wait_for(lock, interval_, [this] { return wake_ || stopping_; });
+        if (stopping_) break;
+        wake_ = false;
+        lock.unlock();
+        try {
+            // A backlog larger than one batch keeps going, one batch at a
+            // time, until it is done or the server stops.
+            while (true) {
+                const PruneReport report = Run(PruneRequest{});
+                if (report.purged.size() < kPurgeSessionsPerPass) break;
+                std::lock_guard check(mu_);
+                if (stopping_) break;
+            }
+        } catch (const std::exception& e) {
+            // The store failing a sweep must not take the thread down: the
+            // next pass retries, and purges are idempotent.
+            logger_.warn("retention sweep failed: {}", e.what());
+        }
+        lock.lock();
+    }
+}
+
+std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
+    const config::RetentionSettings& retention, const std::optional<std::string>& retention_class,
+    std::int64_t updated_at_unix_ms) {
+    if (!retention_class) return std::nullopt;
+    const auto seconds = retention.Seconds(*retention_class);
+    if (!seconds) return std::nullopt;
+    return updated_at_unix_ms + *seconds * kMillisPerSecond;
+}
+
+bool RetentionSweeper::SubtreeLive(const std::string& root) const {
+    for (const auto& id : db_.SubtreeIds(root, /*include_launched=*/false)) {
+        if (registry_.is_live(id)) return true;
+    }
+    return false;
+}
+
+bool RetentionSweeper::PurgeRoot(const std::string& root) {
+    const auto ids = db_.SubtreeIds(root, /*include_launched=*/false);
+    if (ids.empty()) return true;  // deleted meanwhile: nothing to purge
+    if (!registry_.try_reserve(ids)) return false;
+    try {
+        // Mark first: from here every reader sees a run record, so a crash
+        // before the deletes below is finished by the next start
+        // (FinishUnfinishedPurges), never half-visible.
+        const auto marked = db_.MarkPruned({root});
+        RemoveSpills(marked, logger_);
+        db_.PurgeTranscripts(IdsOf(marked));
+    } catch (...) {
+        registry_.release(ids);
+        throw;
+    }
+    registry_.release(ids);
+    return true;
+}
+
+void RetentionSweeper::FinishUnfinishedPurges() {
+    const auto unfinished = db_.UnfinishedPurges();
+    if (unfinished.empty()) return;
+    logger_.info("retention: finishing {} purge(s) an earlier run left half-done",
+                 unfinished.size());
+    RemoveSpills(unfinished, logger_);
+    db_.PurgeTranscripts(IdsOf(unfinished));
+}
+
+std::vector<std::string> RetentionSweeper::CloseAbandonedGroups(bool dry_run) {
+    std::vector<std::string> closed;
+    const std::int64_t now = common::NowMillis();
+    const std::int64_t idle_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(kAbandonedGroupIdle).count();
+    for (const auto& group : db_.ListGroups(std::nullopt, /*include_deleted=*/false)) {
+        if (group.status != "running") continue;
+        if (now - group.last_activity_unix_ms < idle_ms) continue;
+        session::ListSessionsFilter members;
+        members.group_id = group.group_id;
+        members.include_pruned = true;
+        bool live = false;
+        for (const auto& member : db_.ListSessions(members)) {
+            if (SubtreeLive(member.session_id)) {
+                live = true;
+                break;
+            }
+        }
+        if (live) continue;
+        if (!dry_run) {
+            db_.FinishGroup(group.group_id, "done", "");
+            logger_.info("retention: group {} ({}) idle since {} with nothing live; closed as "
+                         "done, its members' retention applies from now",
+                         group.name, group.group_id, group.last_activity_unix_ms);
+        }
+        closed.push_back(group.group_id);
+    }
+    return closed;
+}
+
+PruneReport RetentionSweeper::Run(const PruneRequest& request) {
+    std::lock_guard run_lock(run_mu_);
+    PruneReport report;
+    const std::int64_t now = common::NowMillis();
+
+    if (request.records) {
+        // Run records only: rows whose transcript is already gone. The whole
+        // subtree goes (the subagents were purged with their root).
+        session::ListSessionsFilter filter;
+        filter.project_root = request.project_root;
+        filter.include_pruned = true;
+        for (const auto& row : db_.ListSessions(filter)) {
+            if (!row.pruned_at_unix_ms) continue;
+            if (request.older_than_seconds &&
+                now - row.updated_at_unix_ms < *request.older_than_seconds * kMillisPerSecond) {
+                continue;
+            }
+            if (!request.agent_presets.empty() && !Contains(request.agent_presets, row.agent_preset)) {
+                continue;
+            }
+            if (!request.classes.empty() &&
+                !Contains(request.classes, row.retention_class.value_or(""))) {
+                continue;
+            }
+            if (!request.dry_run) {
+                const auto ids = db_.SubtreeIds(row.session_id, /*include_launched=*/false);
+                if (!registry_.try_reserve(ids)) {
+                    report.skipped_live.push_back(row.session_id);
+                    continue;
+                }
+                try {
+                    db_.DeleteSessions(ids);
+                } catch (...) {
+                    registry_.release(ids);
+                    throw;
+                }
+                registry_.release(ids);
+            }
+            report.deleted.push_back(row.session_id);
+        }
+        return report;
+    }
+
+    if (!request.dry_run) FinishUnfinishedPurges();
+    report.closed_groups = CloseAbandonedGroups(request.dry_run);
+
+    // Which candidates have expired, by the request's rule.
+    const bool keep_allowed = Contains(request.classes, std::string(config::kRetentionKeep));
+    const auto expired = [&](const session::RetentionCandidate& c) {
+        if (request.project_root && c.project_root != *request.project_root) return false;
+        if (!request.agent_presets.empty() && !Contains(request.agent_presets, c.agent_preset)) {
+            return false;
+        }
+        const std::string cls = c.retention_class.value_or(std::string(config::kRetentionKeep));
+        if (!request.classes.empty() && !Contains(request.classes, cls)) return false;
+        if (cls == config::kRetentionKeep && !keep_allowed) return false;
+        if (request.older_than_seconds) {
+            return now - c.updated_at_unix_ms >= *request.older_than_seconds * kMillisPerSecond;
+        }
+        // Class 0 expires the moment nothing in it is live, whatever the
+        // clock says: the store's timestamps run up to a few ms AHEAD of the
+        // wall clock (they are kept strictly increasing), and "ended" must
+        // not wait on that drift.
+        //
+        // Except a row still being born: the store mints the row before the
+        // registry publishes its session, so a fresh, empty row may be one
+        // a client is creating right now -- purged, its start would fail.
+        if (c.retention_class && retention_.Seconds(*c.retention_class) == 0) {
+            const std::int64_t grace_ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(kRetentionNewRowGrace)
+                    .count();
+            return c.message_count > 0 || now - c.created_at_unix_ms >= grace_ms;
+        }
+        const auto at = ExpiresAt(retention_, c.retention_class, c.updated_at_unix_ms);
+        return at && now >= *at;
+    };
+
+    std::vector<std::string> due;  // roots, in candidate order
+    std::map<std::string, std::vector<const session::RetentionCandidate*>> groups;
+    const auto candidates = db_.ListRetentionCandidates(keep_allowed);
+    for (const auto& candidate : candidates) {
+        if (candidate.group_id) {
+            groups[*candidate.group_id].push_back(&candidate);
+        } else if (expired(candidate)) {
+            due.push_back(candidate.session_id);
+        }
+    }
+    // A group goes as a unit: finished, and every member expired.
+    for (const auto& [group_id, members] : groups) {
+        const auto group = db_.GetGroup(group_id);
+        if (!group || group->status == "running") continue;
+        if (!std::all_of(members.begin(), members.end(),
+                         [&](const auto* member) { return expired(*member); })) {
+            continue;
+        }
+        for (const auto* member : members) due.push_back(member->session_id);
+    }
+
+    // The guard against a class edit expiring a backlog at once: say so.
+    if (due.size() > kRetentionMassExpiryLogThreshold && !request.dry_run &&
+        !request.older_than_seconds) {
+        std::map<std::string, std::size_t> by_class;
+        for (const auto& candidate : candidates) {
+            if (Contains(due, candidate.session_id)) {
+                ++by_class[candidate.retention_class.value_or("?")];
+            }
+        }
+        std::string detail;
+        for (const auto& [cls, count] : by_class) {
+            detail += (detail.empty() ? "" : ", ") + cls + " " + std::to_string(count);
+        }
+        logger_.warn("retention: {} sessions expired in one pass ({}); if a "
+                     "sessions.retention_classes edit did this, `minimal sessions prune "
+                     "--dry-run` previews a change before it applies",
+                     due.size(), detail);
+    }
+
+    for (const auto& root : due) {
+        if (!request.unbounded && report.purged.size() >= kPurgeSessionsPerPass) break;
+        if (SubtreeLive(root)) {
+            report.skipped_live.push_back(root);
+            continue;
+        }
+        if (request.dry_run) {
+            report.purged.push_back(root);
+            continue;
+        }
+        if (PurgeRoot(root)) {
+            report.purged.push_back(root);
+        } else {
+            report.skipped_live.push_back(root);
+        }
+    }
+    if (!request.dry_run && !report.purged.empty()) {
+        logger_.info("retention: purged {} session(s) to run records", report.purged.size());
+    }
+    return report;
+}
+
+}  // namespace minimal::agent

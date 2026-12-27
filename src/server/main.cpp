@@ -973,6 +973,10 @@ static int RunServer(int argc, char** argv) {
     session_options.compaction_model = settings.memory.compaction_model;
     session_options.prompt_timeout =
         std::chrono::seconds(settings.sessions.unattended_prompt_timeout_seconds);
+    // Automatic retention: the sweeper's first pass runs as the registry
+    // starts -- required, since this process exits seconds after its last
+    // client and a periodic tick alone would rarely fire.
+    session_options.retention = settings.sessions.retention;
     minimal::agent::SessionRegistry sessions(*presets, minimal::rpc::FinishSessionWiring,
                                              registries, *session_db, loop_config,
                                              minimal::common::DefaultLogger(),

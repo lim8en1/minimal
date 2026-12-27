@@ -12,6 +12,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sqlite3.h>
 
 #include "fakes.hpp"
 #include "minimal/rpc/session_wiring.hpp"
@@ -20,6 +23,7 @@
 #include "minimal/common/logger.hpp"
 #include "session_events.hpp"
 #include "temp_dir.hpp"
+#include "deadline.hpp"
 #include "project_context.hpp"
 #include "permissions_brief.hpp"
 #include "tools-bash/permission.hpp"
@@ -97,6 +101,13 @@ struct RegistryFixture {
         // SqliteHistoryStore does not touch the connection until it appends.
         // What is being tested is registry lifetime, not persistence.
         db = std::make_unique<session::SessionDatabase>(db_dir.path() / "sessions.db");
+        BuildRegistry();
+    }
+
+    // A fresh registry over the same store, with the current options -- a
+    // server restart, as far as the store is concerned.
+    void BuildRegistry() {
+        registry.reset();
         registry = std::make_unique<agent::SessionRegistry>(*presets, rpc::FinishSessionWiring,
             plugins::HostRegistries{.tools = &tools_registry,
                                     .providers = &providers,
@@ -1226,4 +1237,261 @@ TEST_CASE("a session in an untrusted project that ships its own content is told 
     again.project_root = project.path();
     auto trusted = fixture.registry->Create(std::move(again));
     CHECK_FALSE(notified(*trusted));
+}
+
+// --- retention sweeper ---------------------------------------------------------
+
+namespace {
+
+session::SessionLinks RetentionLinks(std::string retention_class,
+                                     std::optional<std::string> group_id = std::nullopt) {
+    session::SessionLinks links;
+    links.origin = "headless";
+    links.retention_class = std::move(retention_class);
+    links.retention_source = "flag";
+    links.group_id = std::move(group_id);
+    return links;
+}
+
+llm::Message UserText(std::string text) {
+    return llm::Message{llm::Role::User, {llm::TextBlock{std::move(text)}}};
+}
+
+// Moves a row's last activity into the past (the sweeper measures idleness
+// from updated_at), through a second connection like any out-of-process
+// reader.
+void Backdate(const std::filesystem::path& db_path, const std::string& table,
+              const std::string& id, std::chrono::hours by) {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK);
+    sqlite3_busy_timeout(raw, 5000);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(by).count();
+    const std::string sql = "UPDATE " + table + " SET updated_at = updated_at - " +
+                            std::to_string(ms) + " WHERE id = '" + id + "';";
+    REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+}
+
+bool Pruned(session::SessionDatabase& db, const std::string& id) {
+    const auto row = db.GetSession(id);
+    return row && row->pruned_at_unix_ms.has_value();
+}
+
+}  // namespace
+
+TEST_CASE("the startup sweep purges what expired while no server ran, and keeps the rest",
+          "[session_registry][retention]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    auto& db = *fixture.db;
+    const auto scratch =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("scratch"));
+    const auto runs =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("runs"));
+    const auto kept =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("keep"));
+    const auto unknown =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("gone"));
+    for (const auto* row : {&scratch, &runs, &kept, &unknown}) {
+        db.AppendMessage(row->session_id, UserText("hi"));
+        Backdate(db.path(), "sessions", row->session_id, std::chrono::hours(24 * 365));
+    }
+    // A fresh run of `runs` (7d) is not due.
+    const auto fresh =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("runs"));
+
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.BuildRegistry();  // the server start
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return Pruned(db, scratch.session_id); }));
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return Pruned(db, runs.session_id); }));
+    CHECK(db.GetSession(scratch.session_id)->message_count == 0);
+    CHECK_FALSE(Pruned(db, kept.session_id));
+    CHECK_FALSE(Pruned(db, unknown.session_id));  // an unknown class keeps
+    CHECK_FALSE(Pruned(db, fresh.session_id));
+}
+
+TEST_CASE("a fresh, empty class-0 row is not swept from under its own creation",
+          "[session_registry][retention]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    const auto row = fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                               RetentionLinks("scratch"));
+    CHECK(fixture.registry->retention_sweeper()->Run(agent::PruneRequest{}).purged.empty());
+    CHECK_FALSE(Pruned(*fixture.db, row.session_id));
+}
+
+TEST_CASE("the sweeper skips a live session and purges a class-0 one once it leaves",
+          "[session_registry][retention]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    const auto row =
+        db.CreateSession("", std::nullopt, std::filesystem::temp_directory_path().string(),
+                         "build", std::nullopt, RetentionLinks("scratch"));
+    db.AppendMessage(row.session_id, UserText("ran a turn"));
+    auto session = fixture.registry->Create(Params(row.session_id));
+    REQUIRE(session != nullptr);
+
+    agent::RetentionSweeper* sweeper = fixture.registry->retention_sweeper();
+    REQUIRE(sweeper != nullptr);
+    const auto report = sweeper->Run(agent::PruneRequest{});
+    CHECK(std::find(report.skipped_live.begin(), report.skipped_live.end(), row.session_id) !=
+          report.skipped_live.end());
+    CHECK_FALSE(Pruned(db, row.session_id));
+
+    // Leaving the registry wakes the sweeper: TTL 0 means "when it ends".
+    fixture.registry->Terminate(row.session_id);
+    CHECK(testing::WaitForDeadline(5s, [&] { return Pruned(db, row.session_id); }));
+}
+
+TEST_CASE("a removal reservation refuses resume and fork until released",
+          "[session_registry][retention]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.Build();
+    const auto row = fixture.db->CreateSession("", std::nullopt,
+                                               std::filesystem::temp_directory_path().string(),
+                                               "build");
+    REQUIRE(fixture.registry->TryReserveForRemoval({row.session_id}));
+    // All or none: a second claim of the same id fails.
+    CHECK_FALSE(fixture.registry->TryReserveForRemoval({row.session_id}));
+    const auto resume_params = [&] {
+        auto params = Params(row.session_id);
+        params.resume = true;
+        return params;
+    };
+    try {
+        fixture.registry->Create(resume_params());
+        FAIL("resume of a reserved session must be refused");
+    } catch (const agent::SessionAlreadyOpen& e) {
+        CHECK(std::string(e.what()).find("being pruned") != std::string::npos);
+    }
+    CHECK_THROWS_WITH(fixture.registry->ForkSession(row.session_id, "", "", std::nullopt,
+                                                    std::nullopt, std::nullopt),
+                      Catch::Matchers::ContainsSubstring("being pruned"));
+    fixture.registry->ReleaseRemoval({row.session_id});
+    CHECK(fixture.registry->Create(resume_params()) != nullptr);
+    // A live session cannot be claimed at all.
+    CHECK_FALSE(fixture.registry->TryReserveForRemoval({row.session_id}));
+}
+
+TEST_CASE("a running group is never purged; a finished one goes as a unit",
+          "[session_registry][retention][groups]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    session::NewGroup request;
+    request.name = "review-main";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    // A class-0 planner whose own run ended: the merger will resume it.
+    const auto planner = db.CreateSession("", std::nullopt, "/p", "plan", std::nullopt,
+                                          RetentionLinks("scratch", group.group_id));
+    const auto node = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                       RetentionLinks("runs", group.group_id));
+    db.AppendMessage(planner.session_id, UserText("plan"));
+    Backdate(db.path(), "sessions", node.session_id, std::chrono::hours(24 * 30));
+    auto* sweeper = fixture.registry->retention_sweeper();
+    REQUIRE(sweeper != nullptr);
+
+    sweeper->Run(agent::PruneRequest{});
+    CHECK_FALSE(Pruned(db, planner.session_id));
+    CHECK_FALSE(Pruned(db, node.session_id));
+
+    db.FinishGroup(group.group_id, "partial", "/p/report.md");
+    const auto report = sweeper->Run(agent::PruneRequest{});
+    CHECK(Pruned(db, planner.session_id));
+    CHECK(Pruned(db, node.session_id));
+    CHECK(report.purged.size() == 2);
+}
+
+TEST_CASE("a finished group with one kept member keeps every member",
+          "[session_registry][retention][groups]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    session::NewGroup request;
+    request.name = "nightly";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    const auto expired = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                          RetentionLinks("scratch", group.group_id));
+    db.AppendMessage(expired.session_id, UserText("ran"));
+    (void)db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                           RetentionLinks("keep", group.group_id));
+    db.FinishGroup(group.group_id, "ok", "");
+    fixture.registry->retention_sweeper()->Run(agent::PruneRequest{});
+    CHECK_FALSE(Pruned(db, expired.session_id));
+}
+
+TEST_CASE("an abandoned running group is closed as done, then its retention applies",
+          "[session_registry][retention][groups]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    session::NewGroup request;
+    request.name = "orphan";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    const auto member = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                         RetentionLinks("scratch", group.group_id));
+    db.AppendMessage(member.session_id, UserText("ran"));
+    auto* sweeper = fixture.registry->retention_sweeper();
+
+    // Idle, but not for long enough: still running, nothing purged.
+    sweeper->Run(agent::PruneRequest{});
+    CHECK(db.GetGroup(group.group_id)->status == "running");
+    CHECK_FALSE(Pruned(db, member.session_id));
+
+    Backdate(db.path(), "sessions", member.session_id, std::chrono::hours(48));
+    Backdate(db.path(), "groups", group.group_id, std::chrono::hours(48));
+    const auto report = sweeper->Run(agent::PruneRequest{});
+    CHECK(report.closed_groups == std::vector<std::string>{group.group_id});
+    CHECK(db.GetGroup(group.group_id)->status == "done");
+    CHECK(Pruned(db, member.session_id));
+}
+
+TEST_CASE("a prune dry run changes nothing; records mode deletes run records",
+          "[session_registry][retention]") {
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.options.retention = config::RetentionSettings{};
+    fixture.Build();
+    auto& db = *fixture.db;
+    const auto kept =
+        db.CreateSession("", std::nullopt, "/p", "build", std::nullopt, RetentionLinks("keep"));
+    Backdate(db.path(), "sessions", kept.session_id, std::chrono::hours(24 * 10));
+    auto* sweeper = fixture.registry->retention_sweeper();
+
+    agent::PruneRequest dry;
+    dry.dry_run = true;
+    dry.older_than_seconds = 24 * 3600;
+    dry.classes = {"keep"};  // keep is only touched when named
+    CHECK(sweeper->Run(dry).purged == std::vector<std::string>{kept.session_id});
+    CHECK_FALSE(Pruned(db, kept.session_id));
+
+    agent::PruneRequest without_keep = dry;
+    without_keep.classes.clear();
+    CHECK(sweeper->Run(without_keep).purged.empty());
+
+    agent::PruneRequest now = dry;
+    now.dry_run = false;
+    sweeper->Run(now);
+    CHECK(Pruned(db, kept.session_id));
+
+    agent::PruneRequest records;
+    records.records = true;
+    CHECK(sweeper->Run(records).deleted == std::vector<std::string>{kept.session_id});
+    CHECK_FALSE(db.SessionExists(kept.session_id));
 }
