@@ -748,6 +748,39 @@ void LiveTurnBuffer::Trim() {
     }
 }
 
+void LiveTurnBuffer::DiscardAttempt() {
+    if (turn_ended_) return;   // nothing of a new turn has streamed
+    is_streaming_ = false;
+    // A tool marker means its round's response arrived whole, so the failed
+    // attempt is everything of this turn after the last one.
+    bool dropped = false;
+    while (!segments_.empty() && segments_.back().kind != LiveTurnSegment::Kind::Tool &&
+           segments_.back().turn_seq == turn_seq_) {
+        segments_.pop_back();
+        dropped = true;
+    }
+    if (!dropped) return;
+    // Rebuild the turn's flat accumulations from what survives, by
+    // ClearIfTurn's rule (text blocks joined by a blank line).
+    std::string text;
+    std::string thinking;
+    for (const auto& segment : segments_) {
+        if (segment.turn_seq != turn_seq_ || segment.text.empty()) continue;
+        if (segment.kind == LiveTurnSegment::Kind::Text) {
+            if (!text.empty()) text.append("\n\n");
+            text.append(segment.text);
+        } else if (segment.kind == LiveTurnSegment::Kind::Thinking) {
+            thinking.append(segment.text);
+        }
+    }
+    text_ = std::move(text);
+    text_truncated_ = text_.size() > kLiveTextCapBytes;
+    if (thinking_turn_seq_ == turn_seq_) {
+        thinking_ = std::move(thinking);
+        thinking_truncated_ = thinking_.size() > kLiveTextCapBytes;
+    }
+}
+
 void LiveTurnBuffer::Clear() {
     text_.clear();
     text_truncated_ = false;

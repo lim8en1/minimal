@@ -696,6 +696,13 @@ void SessionState::OnNotice(const std::string& message) {
                                   /*view_hint=*/{}});
 }
 
+void SessionState::OnRetryNotice(const std::string& message) {
+    std::lock_guard lk(mtx_);
+    live_.DiscardAttempt();
+    SetNoticeLocked(CommandNotice{message, /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS,
+                                  /*view_hint=*/{}});
+}
+
 void SessionState::OnSendFailed(const std::string& error_message) {
     std::lock_guard lk(mtx_);
     // Same transient-notice surface OnError uses, and nothing else: no
@@ -1175,6 +1182,20 @@ const char* ErrorCategoryName(v1::LlmErrorCategory category) {
 
 }  // namespace
 
+std::string ErrorEventText(const v1::ErrorEvent& error) {
+    std::string message = error.message();
+    std::string tag;
+    const char* category = ErrorCategoryName(error.category());
+    if (category != nullptr) tag = category;
+    if (error.has_http_status()) {
+        if (!tag.empty()) tag += ", ";
+        tag += "HTTP " + std::to_string(error.http_status());
+    }
+    if (!tag.empty()) message += " (" + tag + ")";
+    if (category != nullptr && !error.is_retryable()) message += " [non-retryable]";
+    return message;
+}
+
 AppState::AppState(std::shared_ptr<SessionClient> client) : client_(std::move(client)) {}
 
 // The whole point of ~AppState running CloseAllTabs: leave NO stream alive
@@ -1642,19 +1663,13 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         // are produced server-side; rendering them into the visible text is
         // what makes a non-retryable failure READ as one instead of a generic
         // error the user keeps re-sending.
-        const auto& err = event.error();
-        std::string message = err.message();
-        std::string tag;
-        if (const char* category = ErrorCategoryName(err.category())) tag = category;
-        if (err.has_http_status()) {
-            if (!tag.empty()) tag += ", ";
-            tag += "HTTP " + std::to_string(err.http_status());
-        }
-        if (!tag.empty()) message += " (" + tag + ")";
-        if (!err.is_retryable()) message += " [non-retryable]";
-        target->OnServerError(message);
+        target->OnServerError(ErrorEventText(event.error()));
     } else if (event.has_notice()) {
-        target->OnNotice(event.notice().message());
+        if (event.notice().has_retry()) {
+            target->OnRetryNotice(event.notice().message());
+        } else {
+            target->OnNotice(event.notice().message());
+        }
     } else if (event.has_resync_required()) {
         // S5: this stream's delivery had a hole. The durable record is the
         // transcript; bumping the version makes the next maintain() pass
@@ -1780,6 +1795,10 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
         std::lock_guard lk(mtx_);   // append only; deferred spawn happens after unlock below
         pending_subagents_.emplace_back(session_id, event.subagent_started());
         has_pending_subagents_.store(true, std::memory_order_release);
+    } else if (event.has_session_idle()) {
+        // Headless's end-of-run signal (no turn, task or child left). The tab
+        // already reads idle from the turn and tool events; nothing to do --
+        // but known, so it does not warn as an unknown payload every time.
     } else {
         // No final else used to exist: an UNSET payload and an UNKNOWN future
         // case (a NEWER server against this client) both fell through
