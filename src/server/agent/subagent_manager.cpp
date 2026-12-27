@@ -77,9 +77,13 @@ ChildResult ResultOf(const TurnResult& result) {
     }
     // A plugin stopped it (a budget, a looping response): whatever text it
     // left is not an answer.
+    // The guard's reason is written for the user (StreamStop/RoundStop) and
+    // may point at the plugin's config; the child's own stream and the log
+    // carry it. The parent model gets what it can do.
     if (result.stop_reason == llm::StopReason::Guarded) {
-        return {true, "subagent was stopped by plugin " +
-                          result.guard_stop.value_or(std::string("(no reason given)"))};
+        return {true,
+                "subagent was stopped before it finished, so it gave no answer -- spawn it "
+                "again with a narrower task, or tell the user"};
     }
     // A child that used its whole budget answered on a final round -- with
     // tools off, or for a tool_choice preset with them on (agent_loop.cpp).
@@ -235,7 +239,8 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
         std::find(allowed_subagents->begin(), allowed_subagents->end(), preset_name) ==
             allowed_subagents->end()) {
         return SubagentOutcome::Error("agent preset '" + preset_name +
-                                      "' is not in this agent's allowed_subagents");
+                                      "' is not one this agent may spawn -- use one this "
+                                      "tool's description lists");
     }
 
     // The child's model, by precedence: an explicit model on the spawn call
@@ -245,6 +250,26 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     // parent" -- which is the default this chain exists to express.
     std::optional<common::ModelRef> spawn_model = request.model;
     if (!spawn_model) spawn_model = parent->subagent_model_override();
+
+    // A child that cannot be built: why is the operator's (a preset file's
+    // error, providers.json and the models it defines), so it goes to the
+    // log; the model reads what it asked for and what it can do instead
+    // (docs/PLUGINS.md "What a tool tells the model").
+    const auto cannot_start = [&](const std::string& why) {
+        logger_.warn("session {}: cannot start a subagent with preset '{}'{}: {}", parent_id,
+                     preset_name,
+                     spawn_model ? " and model '" + spawn_model->str() + "'" : std::string(),
+                     why);
+        std::string text = "could not start a subagent with agent preset '" + preset_name + "'";
+        if (request.model) text += " and model '" + request.model->str() + "'";
+        // The failure may lie in what the model did not pass (the preset's
+        // own model, the session's subagent model): retrying the same call
+        // is not a way out, so the text offers the ones that are.
+        text += " -- ";
+        if (request.model) text += "omit `model` for the default, ";
+        text += "use another preset this tool's description lists, or tell the user";
+        return SubagentOutcome::Error(std::move(text));
+    };
 
     AgentPreset child_preset;
     try {
@@ -291,7 +316,7 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
             }
         }
     } catch (const std::exception& e) {
-        return SubagentOutcome::Error(e.what());
+        return cannot_start(e.what());
     }
 
     // --- Inheritance: a child is never more permissive than its parent -------
@@ -358,9 +383,15 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
                 }
             }
             if (!up) {
-                return SubagentOutcome::Error("subagent preset '" + preset_name + "' requires " +
-                                              source_name + " member '" + member +
-                                              "' which is unavailable: " + error);
+                // Why the member is down (mcps.json, an unset env variable, a
+                // command not on PATH) is the operator's: logged, not told.
+                logger_.warn("session {}: subagent preset '{}' requires {} member '{}', which "
+                             "is unavailable: {}",
+                             parent_id, preset_name, source_name, member, error);
+                return SubagentOutcome::Error("subagent preset '" + preset_name + "' needs '" +
+                                              member +
+                                              "', which is not available -- use another "
+                                              "preset, or tell the user");
             }
         }
     }
@@ -374,8 +405,11 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
         row = db_.CreateSession(/*name=*/"", parent_id, parent->info().project_root.string(),
                                 preset_name);
     } catch (const std::exception& e) {
-        return SubagentOutcome::Error(std::string("could not record the subagent session: ") +
-                                      e.what());
+        // The store's error (sqlite's words, session ids) is the operator's.
+        logger_.warn("session {}: could not record a subagent session: {}", parent_id, e.what());
+        return SubagentOutcome::Error(
+            "could not start a subagent: its session could not be recorded -- try again later, "
+            "or tell the user");
     }
 
     SessionParams params;
@@ -526,7 +560,7 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
             logger_.warn("session {}: spawn rollback delete failed: {}", row.session_id,
                          rollback_error.what());
         }
-        return SubagentOutcome::Error(e.what());
+        return cannot_start(e.what());
     }
     // The child is countable in ChildCount from here; give the ticket's place
     // back. (Microscopically conservative: a concurrent checker between the

@@ -674,7 +674,10 @@ TEST_CASE("a subagent cut off by a stream guard is an error result for its paren
     const auto& block =
         std::get<llm::ToolResultBlock>(stored.messages[1].message.content.front());
     CHECK(block.is_error);
-    CHECK(TextOf(block).find("stopped by plugin 'looper': looping") != std::string::npos);
+    // The guard's reason is the user's (it may point at the plugin's
+    // config): the parent model reads that the child stopped, not why.
+    CHECK(TextOf(block).find("subagent was stopped before it finished") != std::string::npos);
+    CHECK(TextOf(block).find("looper") == std::string::npos);
 
     // The child's own stream says why its turn stopped.
     const auto child_id = fixture.WaitForSubagentStarted(parent);
@@ -1761,8 +1764,9 @@ TEST_CASE("the parent's allowed_subagents gate spawns", "[subagent][preset]") {
         const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
         const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
         CHECK(block.is_error);
-        CHECK(TextOf(block).find("allowed_subagents") != std::string::npos);
+        CHECK(TextOf(block).find("is not one this agent may spawn") != std::string::npos);
         CHECK(TextOf(block).find("child-allow") != std::string::npos);
+        CHECK(TextOf(block).find("allowed_subagents") == std::string::npos);
     }
 
     SECTION("own preset not listed: the default spawn is refused too") {
@@ -1783,7 +1787,8 @@ TEST_CASE("the parent's allowed_subagents gate spawns", "[subagent][preset]") {
         const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
         const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
         CHECK(block.is_error);
-        CHECK(TextOf(block).find("allowed_subagents") != std::string::npos);
+        CHECK(TextOf(block).find("is not one this agent may spawn") != std::string::npos);
+        CHECK(TextOf(block).find("allowed_subagents") == std::string::npos);
     }
 }
 
@@ -1816,7 +1821,11 @@ TEST_CASE("an unresolvable spawn-time model rolls back the minted row without ma
     const auto& block =
         std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
     CHECK(block.is_error);
-    CHECK(TextOf(block).find("unknown model") != std::string::npos);
+    // The model reads what it asked for; why it failed (providers.json and
+    // the models it defines) is the operator's.
+    CHECK(TextOf(block).find("could not start a subagent") != std::string::npos);
+    CHECK(TextOf(block).find("main/nonexistent-model") != std::string::npos);
+    CHECK(TextOf(block).find("providers.json") == std::string::npos);
 
     // No orphan child row survives the failed spawn.
     session::ListSessionsFilter filter;
