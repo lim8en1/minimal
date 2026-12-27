@@ -5,6 +5,7 @@
 // shadow it) and "shared-harness" a harness command (it may not -- see
 // commands::ProjectMayShadow), so a test can prove both halves of the rule.
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -56,6 +57,9 @@ void minimal_plugin_register_project_commands(
     // looking at without any other bookkeeping.
     registry.Register(std::make_unique<FixtureCommand>(
         "project-only", "from the project registry at " + project_root.string()));
+    // A root named "throws" fails the hook half-way, after a registration:
+    // the loader must not leave that partial registry behind.
+    if (project_root.filename() == "throws") throw std::runtime_error("fixture throws");
     registry.Register(
         std::make_unique<FixtureCommand>("shared", "from the project registry"));
     registry.Register(

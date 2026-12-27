@@ -11,6 +11,7 @@
 #include <utility>
 #include <functional>
 #include <iterator>
+#include <optional>
 
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_reader.hpp"
@@ -127,6 +128,23 @@ bool GuardedRegistration(PluginRecord& record, const char* what, Open&& open, Bo
     }
     close();
     return true;
+}
+
+// Calls one of the required identity symbols (abi tag, name, version). They
+// are plugin code like any hook: a throw is reported as this plugin's outcome
+// -- `error` names the symbol -- instead of escaping LoadAll and skipping
+// every candidate after it. Null when the call threw or returned null.
+std::optional<std::string> CallIdentity(const char* (*fn)(), const char* symbol,
+                                        std::string& error) {
+    try {
+        const char* value = fn();
+        return value != nullptr ? std::optional<std::string>(value) : std::nullopt;
+    } catch (const std::exception& thrown) {
+        error = std::string(symbol) + " threw: " + thrown.what();
+    } catch (...) {
+        error = std::string(symbol) + " threw a non-standard exception";
+    }
+    return std::nullopt;
 }
 
 // The data dir is keyed by the plugin's own declared name
@@ -398,7 +416,15 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     // different toolchain/ABI is exactly what the ABI gate exists to prevent.
     // A mismatch report therefore names the FILE, not the plugin's own name
     // (which we no longer read).
-    if (const char* tag = abi_tag_fn(); tag != nullptr) record.abi_tag = tag;
+    std::string threw;
+    if (auto tag = CallIdentity(abi_tag_fn, "minimal_plugin_abi_tag", threw)) {
+        record.abi_tag = std::move(*tag);
+    }
+    if (!threw.empty()) {
+        record.status = LoadStatus::RegistrationThrew;
+        record.error = std::move(threw);
+        return record;
+    }
     // Checked before any registration callback runs: a plugin built against a
     // different toolchain must never get to execute against our types.
     if (record.abi_tag != std::string(common::AbiTag())) {
@@ -409,8 +435,17 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     }
 
     // Safe now: the ABI matched, so these run against compatible types.
-    if (const char* name = name_fn(); name != nullptr) record.name = name;
-    if (const char* version = version_fn(); version != nullptr) record.version = version;
+    if (auto name = CallIdentity(name_fn, "minimal_plugin_name", threw)) {
+        record.name = std::move(*name);
+    }
+    if (auto version = CallIdentity(version_fn, "minimal_plugin_version", threw)) {
+        record.version = std::move(*version);
+    }
+    if (!threw.empty()) {
+        record.status = LoadStatus::RegistrationThrew;
+        record.error = std::move(threw);
+        return record;
+    }
     record.config = ResolveConfigSymbols(handle);
 
     // An empty name is the sentinel core registrations attribute themselves
@@ -501,8 +536,17 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     // A user plugin's failure is only a warning, so a plugin whose hook throws
     // must not leave live, attributed registrations behind: everything it
     // registered, in every registry, is removed.
+    // The loader's own per-plugin state goes too: a failed plugin's
+    // permission slice would warn as governing no tool and be inherited by a
+    // later plugin of the same name (failed plugins never enter loaded_, so
+    // the duplicate check lets one through). Its warnings stay on its record.
     auto rollback = [this, &record] {
         for (const auto& target : targets_) target->Remove(record.name);
+        operator_permission_slices_.erase(record.name);
+        if (const auto it = warnings_.find(record.name); it != warnings_.end()) {
+            record.warnings = std::move(it->second);
+            warnings_.erase(it);
+        }
         common::DefaultLogger().warn(
             "plugin '{}': registration threw; everything it registered was removed", record.name);
     };
@@ -564,20 +608,26 @@ void PluginLoader::RegisterProjectCommands(commands::CommandRegistry& registry,
         // reason: a collision within this project registry should be able to
         // name which plugin is responsible.
         registry.SetAttribution(plugin.name);
+        bool threw = true;
         try {
             fn(registry, project_root, plugin.context);
+            threw = false;
         } catch (const std::exception& error) {
             common::DefaultLogger().warn(
                 "plugin '{}': minimal_plugin_register_project_commands threw for project root "
-                "'{}': {}",
+                "'{}': {}; its commands for that root were removed",
                 plugin.name, project_root.string(), error.what());
         } catch (...) {
             common::DefaultLogger().warn(
                 "plugin '{}': minimal_plugin_register_project_commands threw a non-standard "
-                "exception for project root '{}'",
+                "exception for project root '{}'; its commands for that root were removed",
                 plugin.name, project_root.string());
         }
         registry.ClearAttribution();
+        // The caller caches this registry until the fingerprint changes, and
+        // the other plugins' commands in it are good: strip only this
+        // plugin's half-finished share, the same rollback startup applies.
+        if (threw) registry.RemoveByAttribution(plugin.name);
     }
 }
 
@@ -656,13 +706,22 @@ InspectedPlugin InspectPluginConfig(const std::filesystem::path& file) {
         out.error = "not a minimal plugin: missing minimal_plugin_abi_tag/name";
         return out;
     }
-    const char* tag = abi_tag_fn();
-    if (tag == nullptr || std::string(tag) != common::AbiTag()) {
-        out.error = "built for '" + std::string(tag ? tag : "") + "', host is '" +
+    std::string threw;
+    const auto tag = CallIdentity(abi_tag_fn, "minimal_plugin_abi_tag", threw);
+    if (!threw.empty()) {
+        out.error = std::move(threw);
+        return out;
+    }
+    if (!tag || *tag != common::AbiTag()) {
+        out.error = "built for '" + tag.value_or("") + "', host is '" +
                     std::string(common::AbiTag()) + "' -- rebuild the plugin";
         return out;
     }
-    if (const char* name = name_fn(); name != nullptr) out.name = name;
+    if (auto name = CallIdentity(name_fn, "minimal_plugin_name", threw)) out.name = *name;
+    if (!threw.empty()) {
+        out.error = std::move(threw);
+        return out;
+    }
     out.config = ResolveConfigSymbols(handle);
     return out;
 }
