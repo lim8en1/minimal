@@ -233,6 +233,17 @@ TEST_CASE("tab bar hit boxes map a click to the tab under it", "[tab_bar]") {
     CHECK(hits.TabAt(79, 0).empty());   // past the last cell
 }
 
+TEST_CASE("tab bar: an unnamed tab reads as a new session", "[tab_bar]") {
+    // Core leaves an unnamed tab's display_name empty (TabStatus's contract);
+    // the placeholder is the bar's own, not core's.
+    minimal::client::plugins::TabBarModel model;
+    model.tabs = {BarTab("tab-a", "", /*focused=*/true), BarTab("tab-b", "beta")};
+    minimal::client::plugins::TabBarHits hits;
+    const auto bar = minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits);
+    REQUIRE(bar != nullptr);
+    CHECK(Draw(bar).find("1 new session") != std::string::npos);
+}
+
 TEST_CASE("tab bar: hidden for a lone tab, shown for it under a filter", "[tab_bar]") {
     minimal::client::plugins::TabBarModel model;
     model.tabs = {BarTab("a", "alpha", true)};
