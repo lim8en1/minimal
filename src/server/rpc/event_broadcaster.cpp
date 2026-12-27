@@ -115,6 +115,9 @@ void EventBroadcaster::Unsubscribe(const Handle& handle) {
 }
 
 bool EventBroadcaster::Publish(v1::ServerEvent event) {
+    const std::lock_guard<std::mutex> publish_lock(publish_mutex_);
+    if (ended_.load(std::memory_order_acquire)) return false;
+    if (event.has_session_ended()) ended_.store(true, std::memory_order_release);
     std::vector<Handle> observers;
     {
         std::lock_guard<std::mutex> lock(set_mutex_);
@@ -163,17 +166,25 @@ bool EventBroadcaster::Publish(v1::ServerEvent event) {
 bool EventBroadcaster::PublishTo(const Handle& handle, v1::ServerEvent event) {
     // A turn edge here would reach one subscriber and skip NoteTurnEdge:
     // every later resync notice would then contradict it.
-    if (handle == nullptr || IsTurnEdge(event)) return false;
+    if (handle == nullptr || IsTurnEdge(event) || ended_.load(std::memory_order_acquire)) {
+        return false;
+    }
     return Deliver(*handle, std::move(event));
 }
 
 bool EventBroadcaster::PublishToIfAbsent(const Handle& handle, v1::ServerEvent event) {
-    if (handle == nullptr || IsTurnEdge(event)) return false;
+    if (handle == nullptr || IsTurnEdge(event) || ended_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    bool delivered = false;
     {
         // Only an event of the same oneof case can be identical, so the
         // integer compare runs first and only those few candidates (the open
         // prompts) are serialized. Serializing every queued event -- up to
         // the 65k / 64 MiB bound, once per replayed prompt -- was the cost.
+        // The scan and the enqueue are one critical section: released between
+        // them, a concurrent publish of the same event could land in the gap
+        // and both would queue it.
         const auto wanted_case = event.payload_case();
         const std::string wanted = event.SerializeAsString();
         std::lock_guard<std::mutex> lock(handle->mutex);
@@ -181,8 +192,10 @@ bool EventBroadcaster::PublishToIfAbsent(const Handle& handle, v1::ServerEvent e
             if (item.event.payload_case() != wanted_case) continue;
             if (item.event.SerializeAsString() == wanted) return true;  // already queued
         }
+        delivered = DeliverLocked(*handle, std::move(event));
     }
-    return Deliver(*handle, std::move(event));
+    if (delivered) handle->cv.notify_one();
+    return delivered;
 }
 
 std::optional<v1::ServerEvent> EventBroadcaster::Pop(const Handle& handle) {
@@ -282,20 +295,24 @@ std::size_t EventBroadcaster::queued(const Handle& handle) const {
 // fresh one is appended.
 // False means the subscriber was already closed and the event went nowhere.
 bool EventBroadcaster::Deliver(SubscriberState& sub, v1::ServerEvent event) {
-    bool dropped = false;
     {
         std::lock_guard<std::mutex> sub_lock(sub.mutex);
-        if (sub.closed) return false;
-        const std::size_t bytes = SizeOf(event);
-        // A single event larger than the whole cap is accepted onto an EMPTY
-        // queue rather than dropped into an unreachable loop (the old queue's
-        // oversized-event rule, kept verbatim).
-        dropped = EvictOldestUntilFits(sub.events, sub.bytes, bytes, max_bytes_,
-                                       &sub.resync_queued);
-        AcceptLocked(sub, std::move(event), bytes);
-        if (dropped) TakeResyncLocked(sub, "overflow");
+        if (!DeliverLocked(sub, std::move(event))) return false;
     }
     sub.cv.notify_one();
+    return true;
+}
+
+bool EventBroadcaster::DeliverLocked(SubscriberState& sub, v1::ServerEvent event) {
+    if (sub.closed) return false;
+    const std::size_t bytes = SizeOf(event);
+    // A single event larger than the whole cap is accepted onto an EMPTY
+    // queue rather than dropped into an unreachable loop (the old queue's
+    // oversized-event rule, kept verbatim).
+    const bool dropped =
+        EvictOldestUntilFits(sub.events, sub.bytes, bytes, max_bytes_, &sub.resync_queued);
+    AcceptLocked(sub, std::move(event), bytes);
+    if (dropped) TakeResyncLocked(sub, "overflow");
     return true;
 }
 

@@ -16,7 +16,10 @@ public:
     virtual ~SessionTransport() = default;
 
     // Hands one event to every attached client. Never blocks. False when the
-    // transport is closed and the event was dropped.
+    // event was dropped: the transport is closed, or SessionEnded -- the
+    // terminal event -- was already published. Terminate publishes it before
+    // the worker is joined, so whatever the worker or a watcher publishes
+    // after it must be refused, never delivered behind it.
     virtual bool Publish(const SessionEvent& event) = 0;
 
     // Fails every outstanding client prompt (permission, confirmation, ask)

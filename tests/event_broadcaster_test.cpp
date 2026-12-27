@@ -461,3 +461,29 @@ TEST_CASE("an unsubscribed observer gets nothing more", "[broadcaster]") {
     CHECK(ended);
     CHECK(broadcaster.backlog_size() == 1);   // the event went where it would have gone
 }
+
+TEST_CASE("nothing is published after SessionEnded", "[broadcaster]") {
+    // Terminate publishes SessionEnded before it joins the worker, and
+    // background watchers hold the sink past it: their events used to land
+    // after the terminal event on the wire.
+    EventBroadcaster broadcaster{"s1"};
+    auto sub = Subscribe(broadcaster);
+    auto watcher = broadcaster.SubscribeObserver();
+    REQUIRE(broadcaster.TryPop(watcher)->has_resync_required());
+
+    REQUIRE(broadcaster.Publish(Text("s1", "before")));
+    v1::ServerEvent ended;
+    ended.set_session_id("s1");
+    ended.mutable_session_ended();
+    REQUIRE(broadcaster.Publish(ended));
+    CHECK_FALSE(broadcaster.Publish(Text("s1", "after")));
+    CHECK_FALSE(broadcaster.Publish(ended));  // terminal once
+    CHECK_FALSE(broadcaster.PublishTo(sub, Text("s1", "targeted")));
+    CHECK_FALSE(broadcaster.PublishToIfAbsent(sub, Text("s1", "replayed")));
+
+    for (const auto& handle : {sub, watcher}) {
+        CHECK(broadcaster.TryPop(handle)->stream_event().text_delta().text() == "before");
+        CHECK(broadcaster.TryPop(handle)->has_session_ended());
+        CHECK(broadcaster.TryPop(handle) == std::nullopt);
+    }
+}
