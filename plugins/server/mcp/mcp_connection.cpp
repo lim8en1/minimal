@@ -449,6 +449,9 @@ private:
         };
         spec.cpu_seconds = 0;
         spec.file_size_bytes = 0;
+        // One server serves every session: it must not carry the session
+        // whose thread happened to start (or restart) it.
+        spec.shared = true;
 
         sidecar::Launched launched = sidecar::Launch(spec);
         if (!launched.ok) {

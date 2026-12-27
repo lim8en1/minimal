@@ -41,15 +41,15 @@ ScopedLaunchContext::ScopedLaunchContext(LaunchContext context)
 
 ScopedLaunchContext::~ScopedLaunchContext() { t_context = std::move(previous_); }
 
-void ApplyLaunchContext(std::map<std::string, std::string>& env) {
+void ApplyLaunchContext(std::map<std::string, std::string>& env, bool shared) {
     std::string identity;
     {
         std::lock_guard lock(IdentityMutex());
         identity = Identity();
     }
     SetOrErase(env, kEnvServer, identity);
-    SetOrErase(env, kEnvSessionId, t_context.session_id);
-    SetOrErase(env, kEnvGroupId, t_context.group_id);
+    SetOrErase(env, kEnvSessionId, shared ? std::string() : t_context.session_id);
+    SetOrErase(env, kEnvGroupId, shared ? std::string() : t_context.group_id);
 }
 
 }  // namespace minimal::sidecar

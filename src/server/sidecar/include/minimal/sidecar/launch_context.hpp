@@ -14,8 +14,9 @@
 // The session is the CALLING THREAD's: core sets a ScopedLaunchContext where
 // work runs on a session's behalf (its worker, its tool pool, an off-worker
 // command, a queued hook), so a plugin's Launch needs no session argument.
-// A process started outside any session (an MCP server shared by every
-// session, a sessionless command) gets MINIMAL_SERVER only.
+// A process started outside any session (a sessionless command) gets
+// MINIMAL_SERVER only -- and so does one launched with LaunchSpec::shared (an
+// MCP stdio server, shared by every session), on whatever thread.
 //
 // Core only: plugins never set or read this; they just call Launch.
 
@@ -55,7 +56,8 @@ private:
 };
 
 // What Launch does to every child environment: the three variables set from
-// the identity and the calling thread's context, or removed.
-void ApplyLaunchContext(std::map<std::string, std::string>& env);
+// the identity and the calling thread's context, or removed. `shared`: the
+// session and group are removed whatever the context.
+void ApplyLaunchContext(std::map<std::string, std::string>& env, bool shared = false);
 
 }  // namespace minimal::sidecar
