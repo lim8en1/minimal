@@ -246,6 +246,29 @@ TEST_CASE("a directory mention never descends a link that leaves the project",
     CHECK(text.find("src/in/inner.cpp\n") != std::string::npos);
 }
 
+TEST_CASE("an unreadable directory in a mention says so instead of listing nothing",
+          "[mention_expansion]") {
+    TempDir dir;
+    WriteFile(dir, "src/main.cpp", "x");
+    WriteFile(dir, "src/locked/secret.txt", "y");
+    const auto locked = dir.path() / "src" / "locked";
+    std::filesystem::permissions(locked, std::filesystem::perms::none);
+    std::error_code probe;
+    std::filesystem::directory_iterator readable(locked, probe);
+    if (!probe) {
+        std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+        SKIP("running with permission to read a mode-000 directory (root)");
+    }
+
+    const auto message = agent::ExpandMentions("see @src", dir.path(), common::DefaultLogger());
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+
+    REQUIRE(message.content.size() == 2);
+    const auto text = BlockText(message, 1);
+    CHECK(text.find("src/main.cpp\n") != std::string::npos);
+    CHECK(text.find("src/locked/\n[could not list src/locked/]\n") != std::string::npos);
+}
+
 TEST_CASE("directory mention spellings that name the same directory list identically",
           "[mention_expansion]") {
     TempDir dir;
