@@ -22,8 +22,8 @@ minimal plugin subscribe peek watch '{"session_id": "<id>", "follow": true}'    
 The first event says the watch joined mid-run (`resync_required`,
 `late_attach`): earlier output is in the transcript. A watch is read-only -- it
 starts no turn, answers no prompt, cancels nothing, and does not keep the
-session alive; Ctrl-C only drops it. A session that is not running is refused
-with the reason. There is no `call`: every method is a subscription.
+session alive; Ctrl-C only drops it. A session that is not running (or is
+already ending) is refused with the reason, and so is an unknown key. There is no `call`: every method is a subscription.
 
 The transcript so far is session-export's: here its newest 30 messages, as
 plain text, one line per tool call (see its README):

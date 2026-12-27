@@ -26,6 +26,13 @@ WatchRequest ParseWatch(const std::string& json_payload) {
     const auto args = nlohmann::json::parse(json_payload.empty() ? "{}" : json_payload, nullptr,
                                             /*allow_exceptions=*/false);
     if (!args.is_object()) throw plugins::PluginRefusal("the arguments are not a JSON object");
+    // A misspelt key ("folow") would otherwise watch the wrong way silently.
+    for (const auto& [key, value] : args.items()) {
+        if (key != "session_id" && key != "follow" && key != "format") {
+            throw plugins::PluginRefusal("unknown key \"" + key +
+                                         "\" (takes session_id, follow, format)");
+        }
+    }
     WatchRequest request;
     const auto id = args.find("session_id");
     if (id == args.end() || !id->is_string() || id->get<std::string>().empty()) {
@@ -82,6 +89,8 @@ void Relay(std::unique_ptr<agent::SessionWatch> watch, WatchRequest request,
         }
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("peek: watch relay stopped: {}", error.what());
+    } catch (...) {
+        common::DefaultLogger().warn("peek: watch relay stopped: a non-standard exception");
     }
     sink->End();
 }
