@@ -79,15 +79,17 @@ void TuiApp::RegisterClientCommands() {
             return true;
         }
         int n = 1;   // default: undo the most recent user turn
-        if (!parsed.raw.empty()) {
+        if (!parsed.positional.empty()) {
             // Reject a partially-numeric arg ("2x" -- stoi stops at the first
-            // non-digit) and a non-positive one, rather than acting on a
-            // depth the user never typed.
-            bool valid = true;
+            // non-digit), a non-positive one and a second word, rather than
+            // acting on a depth the user never typed. The word, not `raw`:
+            // raw keeps trailing blanks, and "/rewind 2 " was refused.
+            const std::string& arg = parsed.positional.front();
+            bool valid = parsed.positional.size() == 1;
             try {
                 std::size_t consumed = 0;
-                n = std::stoi(parsed.raw, &consumed);
-                valid = consumed == parsed.raw.size() && n > 0;
+                n = std::stoi(arg, &consumed);
+                valid = valid && consumed == arg.size() && n > 0;
             } catch (const std::exception&) {
                 valid = false;   // "/rewind all", overflow, no digits at all
             }

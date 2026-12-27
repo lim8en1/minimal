@@ -936,15 +936,18 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
                (file.problems.empty() ? std::string() : ": " + file.problems.front()));
         return;
     }
-    const auto provenance = env_.client_plugin_provenance.at(id);
+    const auto& target = env_.client_plugin_entries.at(id);
     bool found = false;
     for (auto& entry : file.plugins) {
-        if (entry.file != id || (entry.provenance && *entry.provenance != provenance)) continue;
-        entry.provenance = provenance;
+        if (entry.file != target.file ||
+            (entry.provenance && *entry.provenance != target.provenance)) {
+            continue;
+        }
+        entry.provenance = target.provenance;
         entry.enabled = enabled;
         found = true;
     }
-    if (!found) file.plugins.push_back({id, provenance, enabled});
+    if (!found) file.plugins.push_back({target.file, target.provenance, enabled});
     if (!WriteConfigFileAtomic(path, plugins::SerializeClientPluginConfig(file))) {
         refuse("could not write " + path.string());
         return;

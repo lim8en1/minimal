@@ -78,7 +78,8 @@ struct TabActivitySnapshot {
 // One client plugin, as the TUI has it (HostUi::ClientPlugins): what
 // /config lists and toggles.
 struct ClientPluginInfo {
-    std::string id;                // its file: what SetClientPluginEnabled names
+    std::string id;                // what SetClientPluginEnabled names: its file,
+                                   // "<file> (bundled|user)" when two share it
     std::string name;              // its own name; the file's stem when it never loaded
     bool enabled = false;          // on for this run
     bool enabled_in_file = false;  // client-plugins.json now: the next start's
