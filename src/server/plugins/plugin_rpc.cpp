@@ -32,10 +32,20 @@ RpcCallResult DispatchPluginCall(const ServiceRegistry* services, std::string_vi
     }
 
     try {
-        const auto reply = handler->Handle(std::string(method), json_payload);
-        result.outcome = reply.ok ? RpcOutcome::kOk : RpcOutcome::kInvalid;
-        result.payload = std::move(reply.payload);
-        result.error = std::move(reply.error);
+        auto reply = handler->Handle(std::string(method), json_payload);
+        // Normalized to RpcCallResult's contract whatever the handler filled
+        // in: a payload only on success, an error only on refusal -- and a
+        // refusal is never reasonless on the wire.
+        if (reply.ok) {
+            result.outcome = RpcOutcome::kOk;
+            result.payload = std::move(reply.payload);
+        } else {
+            result.outcome = RpcOutcome::kInvalid;
+            result.error = reply.error.empty()
+                               ? "plugin '" + std::string(plugin_name) + "' refused '" +
+                                     std::string(method) + "' without a reason"
+                               : std::move(reply.error);
+        }
         return result;
     } catch (const std::exception& error) {
         // Plugin code is arbitrary native code by design; a throw is an
