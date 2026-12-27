@@ -270,6 +270,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # Its dialect plugins' logic, the same way (each plugin.cpp stays out).
     "${CMAKE_SOURCE_DIR}/plugins/server/openai-openrouter/openrouter_dialect.cpp"
     openai_openrouter_test.cpp
+    # The whole body against tests/data/openai_request/ (generic and openrouter).
+    openai_request_golden_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/openai-litellm/litellm_dialect.cpp"
     openai_litellm_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/openai-vllm/vllm_dialect.cpp"
