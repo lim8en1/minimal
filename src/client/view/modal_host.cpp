@@ -1,5 +1,7 @@
 #include "minimal/client/view/modal_host.hpp"
 
+#include <exception>
+#include <functional>
 #include <utility>
 
 #include <ftxui/component/component.hpp>
@@ -105,9 +107,65 @@ private:
     std::function<void()> close_;
 };
 
+// A prompt's component, built by a plugin renderer, under core's fail-closed
+// rule: a throw from its render or event handling is logged and answers the
+// prompt through `on_fault` (once) instead of escaping into the ftxui loop,
+// where it ended the TUI. Faulted, it draws nothing and takes no keys; the
+// answer clears the request, and the modal with it.
+class FailClosedModalImpl : public ComponentBase {
+public:
+    FailClosedModalImpl(Component inner, std::function<void()> on_fault)
+        : inner_(std::move(inner)), on_fault_(std::move(on_fault)) {
+        Add(inner_);
+    }
+
+private:
+    Element OnRender() override {
+        if (faulted_) return emptyElement();
+        try {
+            return inner_->Render();
+        } catch (const std::exception& error) {
+            Fault("render", error.what());
+        } catch (...) {
+            Fault("render", "a non-standard exception");
+        }
+        return emptyElement();
+    }
+    bool OnEvent(Event event) override {
+        if (faulted_) return false;
+        try {
+            return inner_->OnEvent(std::move(event));
+        } catch (const std::exception& error) {
+            Fault("event", error.what());
+        } catch (...) {
+            Fault("event", "a non-standard exception");
+        }
+        return true;
+    }
+    // The host's rule (ModalHostImpl): being shown is being the active
+    // thing, whatever the inner component reports.
+    bool Focusable() const override { return !faulted_; }
+    Component ActiveChild() override { return faulted_ ? nullptr : inner_; }
+
+    void Fault(const char* where, const char* what) {
+        common::DefaultLogger().error("prompt modal threw on {}: {} -- answering no", where, what);
+        faulted_ = true;
+        if (on_fault_) std::exchange(on_fault_, nullptr)();
+    }
+
+    Component inner_;
+    std::function<void()> on_fault_;
+    bool faulted_ = false;
+};
+
 }  // namespace
 
 EscapeAware::~EscapeAware() = default;
+
+ftxui::Component MakeFailClosedModal(ftxui::Component inner, std::function<void()> on_fault) {
+    if (inner == nullptr) return nullptr;
+    return Make<FailClosedModalImpl>(std::move(inner), std::move(on_fault));
+}
 
 ftxui::Component MakePluginModalHost(const std::shared_ptr<ftxui::Component>& child,
                                      const bool& show, std::function<void()> close) {

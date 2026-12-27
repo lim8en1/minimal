@@ -176,3 +176,37 @@ TEST_CASE("MakePluginModalHost: a throwing plugin is contained", "[modal_host]")
     CHECK(SendEvent(host, ftxui::Event::Character("x")));   // consumed, not fatal
     CHECK(RenderFrame(host).find("render") == std::string::npos);
 }
+
+TEST_CASE("MakeFailClosedModal: a prompt that throws answers no once, and the TUI lives",
+          "[modal_host]") {
+    // A permission, confirmation or plugin prompt modal is a plugin's
+    // component; only its Make() was contained. A throw from its render or
+    // event handling escaped MakeModalHost into the ftxui loop and ended the
+    // TUI, against the documented "a throw answers deny".
+    int faults = 0;
+    auto child_slot = std::make_shared<ftxui::Component>();
+    bool show = true;
+    auto host = MakeModalHost(child_slot, show);
+    *child_slot = minimal::client::MakeFailClosedModal(
+        ftxui::CatchEvent(ftxui::Renderer([] { return ftxui::text("question"); }),
+                          [](const ftxui::Event&) -> bool { throw std::runtime_error("event"); }),
+        [&faults] { ++faults; });
+    REQUIRE(*child_slot != nullptr);
+    CHECK_THAT(RenderFrame(host), Catch::Matchers::ContainsSubstring("question"));
+
+    CHECK_NOTHROW(SendEvent(host, ftxui::Event::Character("y")));
+    CHECK(faults == 1);
+    // Faulted: nothing drawn, nothing more answered.
+    CHECK(RenderFrame(host).find("question") == std::string::npos);
+    CHECK_NOTHROW(SendEvent(host, ftxui::Event::Character("y")));
+    CHECK(faults == 1);
+
+    int render_faults = 0;
+    auto throws_on_render = minimal::client::MakeFailClosedModal(
+        ftxui::Renderer([]() -> ftxui::Element { throw std::runtime_error("render"); }),
+        [&render_faults] { ++render_faults; });
+    CHECK_NOTHROW(RenderFrame(throws_on_render));
+    CHECK(render_faults == 1);
+
+    CHECK(minimal::client::MakeFailClosedModal(nullptr, [] {}) == nullptr);
+}
