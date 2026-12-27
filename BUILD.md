@@ -229,6 +229,16 @@ relocatable — no `ldconfig`, no install-name fixing. The dependency libraries
 are gathered by the `minimal_runtime_deps` runtime-dependency set. Only files
 from the vcpkg installed tree are copied; system libraries are never bundled.
 
+**Plugins a release drops are removed.** `cmake --install` otherwise never
+uninstalls, and a bundled plugin left behind by an upgrade would fail its ABI
+check, which is fatal at server startup. So every install ends by deleting
+the modules in `<prefix>/lib/minimal/plugins/{server,client}/` that this
+build does not produce (and any stale `.disabled-by-default` marker), and
+every build does the same in the build tree's `plugins/`
+(`cmake/PruneBundledPlugins.cmake`). The user plugin dir (`<config>/plugins/`)
+is never touched. On the next start, the server drops such a plugin's
+`plugins.json` entry and says so once; entries for user plugins stay.
+
 One-time cleanup on a machine that ran an install of a tree older than the
 `minimal/runtime` split: `cmake --install` never uninstalls, so the libraries
 the old layout dropped into `<prefix>/lib` are still there and still shadow the

@@ -93,6 +93,11 @@ struct PluginConfigFile {
         std::optional<bool> enabled;
     };
     std::vector<BrokenEntry> broken;
+    // Filled by discovery: the files of bundled entries it dropped because
+    // the bundled plugin dir no longer ships them (a plugin removed in an
+    // upgrade). The host says so when it writes the file back -- once, since
+    // the entries are gone after that.
+    std::vector<std::string> retired;
 };
 
 // What differs between hosts.
@@ -124,8 +129,10 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config);
 // `user_dir` (flat), adds an entry to `config` for each one it has not seen
 // (bundled: enabled unless the format says otherwise; user: disabled), and
 // returns one candidate per file, bundled first, each carrying its
-// format.config_dir/<stem>.json. Never throws on a filesystem error: a
-// mid-scan failure just ends that scan early.
+// format.config_dir/<stem>.json. Drops a bundled entry whose file the bundled
+// dir no longer holds (config.retired), when that dir was scanned whole and
+// holds any plugin; user entries are never dropped. Never throws on a
+// filesystem error: a mid-scan failure just ends that scan early.
 std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path& bundled_dir,
                                                      const std::filesystem::path& user_dir,
                                                      PluginConfigFile& config,

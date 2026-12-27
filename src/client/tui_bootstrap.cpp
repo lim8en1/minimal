@@ -135,6 +135,17 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
                 if (!WriteConfigFileAtomic(config_path, serialized)) {
                     std::fprintf(stderr, "minimal: warning: could not write %s\n",
                                  std::filesystem::path(config_path).c_str());
+                } else {
+                    // Said once: the entries are gone from the file now. On
+                    // the terminal, like this file's other notices: the
+                    // client's log is a file nobody reads at startup.
+                    for (const auto& file : plugin_config.retired) {
+                        std::fprintf(stderr,
+                                     "minimal: note: client-plugins.json: dropped the entry for "
+                                     "bundled client plugin %s, which this release no longer "
+                                     "ships\n",
+                                     file.c_str());
+                    }
                 }
             }
         }

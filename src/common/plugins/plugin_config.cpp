@@ -184,15 +184,22 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
     // concurrently-removed subdirectory mid-scan would throw filesystem_error
     // uncaught and crash startup. Manual iteration via the error_code-taking
     // `increment()` keeps every step non-throwing; a mid-scan error just ends that
-    // scan early.
-    auto scan = [&](const std::filesystem::path& dir, PluginProvenance provenance, bool recurse) {
+    // scan early. Returns whether the scan saw the whole directory: no
+    // iteration error, and the type of every entry named like a plugin read
+    // (one that could not be stat'ed may be a plugin, so the scan does not
+    // vouch for its absence).
+    auto scan = [&](const std::filesystem::path& dir, PluginProvenance provenance,
+                    bool recurse) -> bool {
         std::error_code ec;
-        if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return;
+        if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return false;
+        bool every_entry_read = true;
         const auto collect = [&](auto it) {
             const decltype(it) end;
             for (; !ec && it != end; it.increment(ec)) {
                 std::error_code file_ec;
-                if (it->is_regular_file(file_ec) && IsPluginFile(it->path())) {
+                const bool regular = it->is_regular_file(file_ec);
+                if (file_ec && IsPluginFile(it->path())) every_entry_read = false;
+                if (regular && IsPluginFile(it->path())) {
                     found.push_back({it->path(), it->path().filename().string(), provenance});
                 }
             }
@@ -202,12 +209,40 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
         } else {
             collect(std::filesystem::directory_iterator(dir, ec));
         }
+        return !ec && every_entry_read;
     };
 
     // Recurse for bundled so the build tree (one subdirectory per plugin) works the
     // same as the flat installed layout.
-    scan(bundled_dir, PluginProvenance::Bundled, /*recurse=*/true);
+    const bool bundled_complete = scan(bundled_dir, PluginProvenance::Bundled, /*recurse=*/true);
     scan(user_dir, PluginProvenance::User, /*recurse=*/false);
+
+    // A bundled entry whose file this build no longer ships (a plugin removed
+    // in an upgrade) is retired: kept, it would sit in the file forever, and
+    // a user-dir plugin that later took the name would not inherit it anyway
+    // (entries match by provenance). Only on a scan that saw the whole
+    // bundled dir and found plugins in it -- a missing or unreadable dir is
+    // not "nothing ships", and dropping every entry then would re-enable,
+    // once the dir is back, every plugin the user had turned off. User
+    // entries, and entries naming no provenance, are never touched: those
+    // are the user's to remove.
+    const bool any_bundled = std::any_of(found.begin(), found.end(), [](const Found& item) {
+        return item.provenance == PluginProvenance::Bundled;
+    });
+    if (bundled_complete && any_bundled) {
+        const auto retired = [&](const PluginConfigFile::Entry& entry) {
+            return entry.provenance == PluginProvenance::Bundled &&
+                   std::none_of(found.begin(), found.end(), [&](const Found& item) {
+                       return item.provenance == PluginProvenance::Bundled &&
+                              item.file == entry.file;
+                   });
+        };
+        for (const auto& entry : config.plugins) {
+            if (retired(entry)) config.retired.push_back(entry.file);
+        }
+        config.plugins.erase(std::remove_if(config.plugins.begin(), config.plugins.end(), retired),
+                             config.plugins.end());
+    }
     std::sort(found.begin(), found.end(), [](const Found& a, const Found& b) {
         if (a.provenance != b.provenance) return a.provenance == PluginProvenance::Bundled;
         return a.file < b.file;

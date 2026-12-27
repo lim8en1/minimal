@@ -51,3 +51,62 @@ add_subdirectory(client)
 # always means "rebuilt the plugins it will load".
 get_property(_bundled_plugin_targets GLOBAL PROPERTY MINIMAL_BUNDLED_PLUGIN_TARGETS)
 add_custom_target(bundled_plugins DEPENDS ${_bundled_plugin_targets})
+
+# --- Plugins this build no longer ships ----------------------------------------
+# A bundled plugin dropped in an upgrade leaves its module in the bundled
+# plugin dir -- installed and in the build tree alike -- where discovery still
+# finds it: its ABI tag no longer matches, and a bundled plugin that fails is
+# fatal at server startup. So both dirs are pruned to what this build produces
+# (cmake/PruneBundledPlugins.cmake), automatically: on every build of the
+# aggregate above, and at the end of every install. The user plugin dir is
+# never touched. plugins.json's entry for such a plugin is retired by
+# discovery itself (common::DiscoverPluginFiles).
+set(_prune_script "${CMAKE_SOURCE_DIR}/cmake/PruneBundledPlugins.cmake")
+get_property(_server_ships GLOBAL PROPERTY MINIMAL_BUNDLED_SERVER_PLUGINS)
+get_property(_server_disabled GLOBAL PROPERTY MINIMAL_BUNDLED_SERVER_DISABLED)
+get_property(_client_ships GLOBAL PROPERTY MINIMAL_BUNDLED_CLIENT_PLUGINS)
+string(REPLACE ";" "," _server_ships "${_server_ships}")
+string(REPLACE ";" "," _server_disabled "${_server_disabled}")
+string(REPLACE ";" "," _client_ships "${_client_ships}")
+
+# A kind with nothing to ship is skipped, as the install step below skips it:
+# the script refuses an empty ship list rather than empty the dir.
+set(_prune_build_commands "")
+if(NOT _server_ships STREQUAL "")
+    list(APPEND _prune_build_commands
+        COMMAND "${CMAKE_COMMAND}" "-DPLUGIN_DIR=${CMAKE_CURRENT_BINARY_DIR}/server"
+                "-DSHIPS=${_server_ships}" "-DDISABLED=${_server_disabled}" -DRECURSE=ON
+                -P "${_prune_script}")
+endif()
+if(NOT _client_ships STREQUAL "")
+    list(APPEND _prune_build_commands
+        COMMAND "${CMAKE_COMMAND}" "-DPLUGIN_DIR=${CMAKE_CURRENT_BINARY_DIR}/client"
+                "-DSHIPS=${_client_ships}" -DRECURSE=ON -P "${_prune_script}")
+endif()
+if(_prune_build_commands)
+    add_custom_target(prune_stale_bundled_plugins ${_prune_build_commands} VERBATIM)
+else()
+    add_custom_target(prune_stale_bundled_plugins)
+endif()
+add_dependencies(bundled_plugins prune_stale_bundled_plugins)
+
+# Install: the flat installed dirs, under DESTDIR when packaging (a staging
+# root holds only what this install put there, so the prune is a no-op).
+function(_minimal_install_prune install_dir ships disabled)
+    if(ships STREQUAL "")
+        return()
+    endif()
+    if(IS_ABSOLUTE "${install_dir}")
+        set(_dest "${install_dir}")
+    else()
+        set(_dest "\${CMAKE_INSTALL_PREFIX}/${install_dir}")
+    endif()
+    install(CODE "
+        execute_process(
+            COMMAND \"\${CMAKE_COMMAND}\" \"-DPLUGIN_DIR=\$ENV{DESTDIR}${_dest}\"
+                    \"-DSHIPS=${ships}\" \"-DDISABLED=${disabled}\"
+                    -P \"${_prune_script}\"
+            COMMAND_ERROR_IS_FATAL ANY)")
+endfunction()
+_minimal_install_prune("${MINIMAL_PLUGIN_INSTALL_DIR}" "${_server_ships}" "${_server_disabled}")
+_minimal_install_prune("${MINIMAL_CLIENT_PLUGIN_INSTALL_DIR}" "${_client_ships}" "")
