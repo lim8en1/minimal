@@ -10,6 +10,18 @@
 using namespace minimal;
 using namespace std::chrono_literals;
 
+namespace {
+
+// Declared AFTER the pool: destroyed first, so a failed REQUIRE that unwinds
+// the test still frees every blocker before ~CommandExecutor joins it, instead
+// of joining a worker that spins forever.
+struct ReleaseOnExit {
+    std::atomic<bool>& release;
+    ~ReleaseOnExit() { release = true; }
+};
+
+}  // namespace
+
 TEST_CASE("posted tasks run", "[command_executor]") {
     rpc::CommandExecutor pool(/*threads=*/2, /*max_backlog=*/8);
     std::atomic<int> ran{0};
@@ -39,13 +51,21 @@ TEST_CASE("TryPost refuses past the backlog instead of queueing unboundedly",
     // this test once had -- destroyed `release` first, and ASan caught the
     // worker reading a dead atomic on its wake-up.
     std::atomic<bool> release{false};
+    std::atomic<bool> started{false};
     rpc::CommandExecutor pool(/*threads=*/1, /*max_backlog=*/2);
+    ReleaseOnExit guard{release};
 
-    // Park the only worker; nothing drains while it is blocked.
-    REQUIRE(pool.TryPost([&release] {
+    // Park the only worker; nothing drains while it is blocked. Wait until it
+    // has the blocker: until then the blocker itself holds a backlog slot.
+    REQUIRE(pool.TryPost([&release, &started] {
+        started = true;
         while (!release.load()) std::this_thread::sleep_for(1ms);
     }));
-    std::this_thread::sleep_for(20ms);  // let the worker pick the blocker up
+    auto picked_up = testing::RunInBackground([&started] {
+        while (!started.load()) std::this_thread::sleep_for(1ms);
+        return true;
+    });
+    REQUIRE(picked_up.WaitFor(5s));
 
     REQUIRE(pool.TryPost([] {}));
     REQUIRE(pool.TryPost([] {}));
@@ -75,6 +95,7 @@ TEST_CASE("one key cannot hold more than its share of the pool", "[command_execu
     std::atomic<bool> release{false};
     rpc::CommandExecutor pool(/*threads=*/4, /*max_backlog=*/16,
                               rpc::CommandExecutor::Options{.max_per_key = 2, .deadline = 0ms});
+    ReleaseOnExit guard{release};
     const auto blocker = [&release] {
         while (!release.load()) std::this_thread::sleep_for(1ms);
     };
@@ -96,6 +117,7 @@ TEST_CASE("a task past the deadline is answered and its worker replaced",
         rpc::CommandExecutor pool(
             /*threads=*/1, /*max_backlog=*/8,
             rpc::CommandExecutor::Options{.max_per_key = 2, .deadline = 40ms, .max_abandoned = 2});
+        ReleaseOnExit guard{release};
 
         REQUIRE(pool.TryPost(
             [&release] {
@@ -127,6 +149,7 @@ TEST_CASE("too many stuck threads make the pool refuse new work", "[command_exec
     rpc::CommandExecutor pool(
         /*threads=*/1, /*max_backlog=*/8,
         rpc::CommandExecutor::Options{.max_per_key = 8, .deadline = 40ms, .max_abandoned = 1});
+    ReleaseOnExit guard{release};
     const auto stuck = [&release] {
         while (!release.load()) std::this_thread::sleep_for(1ms);
     };
@@ -140,4 +163,48 @@ TEST_CASE("too many stuck threads make the pool refuse new work", "[command_exec
 
     CHECK_FALSE(pool.TryPost([] {}, "s"));  // one thread stuck == the cap
     release = true;
+}
+
+TEST_CASE("work admitted before the cap does not grow the pool past it",
+          "[command_executor]") {
+    // max_abandoned bounded only admission: tasks already queued could time
+    // out one after another, each spawning a replacement, so the pool grew
+    // past the cap. Two stuck tasks with a cap of one: the first is
+    // replaced, the second is not, and the third waits for a stuck thread
+    // to come back instead of running on a third thread.
+    std::atomic<bool> release{false};
+    std::atomic<int> timeouts{0};
+    std::atomic<int> started{0};
+    std::atomic<bool> third_ran{false};
+    rpc::CommandExecutor pool(
+        /*threads=*/1, /*max_backlog=*/8,
+        rpc::CommandExecutor::Options{.max_per_key = 8, .deadline = 40ms, .max_abandoned = 1});
+    ReleaseOnExit guard{release};
+    const auto stuck = [&release, &started] {
+        ++started;
+        while (!release.load()) std::this_thread::sleep_for(1ms);
+    };
+    const auto count = [&timeouts] { ++timeouts; };
+
+    REQUIRE(pool.TryPost(stuck, "s", count));
+    REQUIRE(pool.TryPost(stuck, "s", count));
+    REQUIRE(pool.TryPost([&third_ran] { third_ran = true; }, "s"));
+
+    auto both_timed_out = testing::RunInBackground([&timeouts] {
+        while (timeouts.load() < 2) std::this_thread::sleep_for(1ms);
+        return true;
+    });
+    REQUIRE(both_timed_out.WaitFor(5s));
+    // Several watchdog ticks: an over-cap replacement would have run it.
+    std::this_thread::sleep_for(200ms);
+    CHECK(started.load() == 2);
+    CHECK_FALSE(third_ran.load());
+
+    // A stuck thread coming back rejoins the pool and drains the queue.
+    release = true;
+    auto drained = testing::RunInBackground([&third_ran] {
+        while (!third_ran.load()) std::this_thread::sleep_for(1ms);
+        return true;
+    });
+    CHECK(drained.WaitFor(5s));
 }

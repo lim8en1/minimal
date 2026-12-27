@@ -12,7 +12,7 @@ CommandExecutor::CommandExecutor(std::size_t threads, std::size_t max_backlog)
     : CommandExecutor(threads, max_backlog, Options{}) {}
 
 CommandExecutor::CommandExecutor(std::size_t threads, std::size_t max_backlog, Options options)
-    : options_(options), max_backlog_(max_backlog) {
+    : options_(options), max_backlog_(max_backlog), threads_(threads) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (std::size_t i = 0; i < threads; ++i) SpawnWorkerLocked();
@@ -29,8 +29,8 @@ CommandExecutor::~CommandExecutor() {
     watchdog_cv_.notify_all();
     if (watchdog_.joinable()) watchdog_.join();
     // The watchdog is gone, so no worker is spawned from here on. A stuck task
-    // still blocks this join -- the pre-existing shutdown contract (see the
-    // header): tasks must be able to finish.
+    // still blocks this join, unbounded -- the shutdown contract (see the
+    // header): tasks borrow registries, so they must finish before those die.
     std::list<std::thread> workers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -106,22 +106,24 @@ void CommandExecutor::WorkerMain() {
         } catch (...) {
             common::DefaultLogger().warn("command pool task threw a non-standard exception");
         }
-        bool replaced = false;
+        bool surplus = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            replaced = slot->timed_out;
-            if (replaced) {
-                // The watchdog already released the key and spawned this
-                // thread's replacement; this one just stops being "stuck".
+            if (slot->timed_out) {
+                // The watchdog already released the key (and maybe spawned a
+                // replacement); this one just stops being "stuck". It rejoins
+                // the pool unless the pool is at strength without it -- a
+                // timeout past the replacement cap spawned nobody.
                 --abandoned_;
+                surplus = workers_.size() > threads_ + abandoned_;
             } else {
                 ReleaseKeyLocked(slot->key);
             }
             running_.erase(slot);
-            if (replaced) {
-                // Its replacement already runs; hand this thread's handle to
-                // the watchdog to join, or every timeout would leave one
-                // unjoined (stack and all) until shutdown.
+            if (surplus) {
+                // Hand this thread's handle to the watchdog to join, or every
+                // timeout would leave one unjoined (stack and all) until
+                // shutdown.
                 const auto self = std::this_thread::get_id();
                 for (auto it = workers_.begin(); it != workers_.end(); ++it) {
                     if (it->get_id() == self) {
@@ -131,7 +133,7 @@ void CommandExecutor::WorkerMain() {
                 }
             }
         }
-        if (replaced) return;
+        if (surplus) return;
     }
 }
 
@@ -155,7 +157,12 @@ void CommandExecutor::WatchdogMain() {
             running.timed_out = true;
             ++abandoned_;
             ReleaseKeyLocked(running.key);
-            SpawnWorkerLocked();  // capacity returns while the stuck thread finishes
+            // Capacity returns while the stuck thread finishes -- up to the
+            // cap: admission checks it only for new work, and already-queued
+            // work timing out one task after another must not grow the pool
+            // past it. Without a replacement the queue waits for a stuck
+            // thread to come back.
+            if (workers_.size() < threads_ + options_.max_abandoned) SpawnWorkerLocked();
             if (running.on_timeout) notify.push_back(std::move(running.on_timeout));
         }
         if (notify.empty()) continue;

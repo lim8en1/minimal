@@ -21,9 +21,13 @@
 //     `max_per_key` queued+running tasks, so it cannot occupy every worker.
 //   - A deadline: a task running past it is declared timed out -- its
 //     `on_timeout` answers the client, a replacement worker restores the pool's
-//     capacity, and the stuck thread is left to finish (then exits). At most
-//     `max_abandoned` threads may be stuck at once; beyond that TryPost refuses.
-//     The late task may still emit its own result after the timeout answer.
+//     capacity, and the stuck thread is left to finish (then rejoins the pool,
+//     or exits if the pool is back at strength). At most `max_abandoned`
+//     replacements exist at once: work admitted before the cap was reached can
+//     still time out, but past the cap it waits for a stuck thread to return
+//     rather than growing the pool. With `max_abandoned` threads stuck,
+//     TryPost refuses. The late task may still emit its own result after the
+//     timeout answer.
 //
 // Read-only commands must still never run on the gRPC reader thread itself --
 // this pool exists so they can run somewhere that is allowed to take a moment
@@ -55,9 +59,13 @@ public:
 
     CommandExecutor(std::size_t threads, std::size_t max_backlog);
     CommandExecutor(std::size_t threads, std::size_t max_backlog, Options options);
-    // Joins every worker. Callers must guarantee no task can outlive what it
-    // borrows -- which is why this runs in SessionServiceImpl's destructor,
-    // before the registries a command borrows are torn down.
+    // Joins every worker, stuck ones included, with no bound. Callers must
+    // guarantee no task can outlive what it borrows -- which is why this runs
+    // in SessionServiceImpl's destructor, before the registries a command
+    // borrows are torn down. The cost: a task that never returns (a wedged
+    // plugin command) hangs shutdown here, past Server::Wait()'s grace.
+    // Detaching it instead would leave it running on registries being
+    // destroyed; a wedged command is the plugin's bug to fix.
     ~CommandExecutor();
 
     CommandExecutor(const CommandExecutor&) = delete;
@@ -94,6 +102,7 @@ private:
     std::condition_variable cv_;
     std::deque<Item> items_;
     std::size_t max_backlog_;
+    std::size_t threads_;        // the pool's strength, stuck threads aside
     std::size_t abandoned_ = 0;  // stuck threads not yet finished
     std::unordered_map<std::string, std::size_t> per_key_;
     bool stopping_ = false;
