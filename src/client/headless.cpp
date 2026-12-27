@@ -320,7 +320,15 @@ void ApplyLaunchLinks(SessionClient& client, const std::string& target,
         } catch (const std::exception&) {
         }
     }
-    if (env_target != target) {
+    // Both sides in one form: a socket path reached two ways (a "." or a
+    // doubled slash) is still the same server.
+    const auto normal = [](const std::string& value) {
+        constexpr std::string_view kScheme = "unix://";
+        if (value.rfind(kScheme, 0) != 0) return value;
+        return std::string(kScheme) +
+               std::filesystem::path(value.substr(kScheme.size())).lexically_normal().string();
+    };
+    if (env_target.empty() || normal(env_target) != normal(target)) {
         std::fprintf(stderr,
                      "minimal: not linking this run to the session that started it: that one "
                      "ran on another server (%s)\n",

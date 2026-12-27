@@ -164,7 +164,7 @@ std::string UsageText() {
            "      --group REF           join a run group: new:NAME[@DIR] creates one,\n"
            "                              NAME, NAME@DIR or its id joins one (default:\n"
            "                              MINIMAL_GROUP_ID); with --resume, the session's\n"
-           "                              own group\n"
+           "                              own group (one in no group joins it)\n"
            "      --signals LIST        comma-separated signal subscriptions for this\n"
            "                              session: 'channel/signal', 'channel' (extended\n"
            "                              channels), or 'sessions' (agent-to-agent)\n"
@@ -332,7 +332,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.error = "--parent needs a session id";
                 return parsed;
             }
-            parsed.headless.parent_session_id = *value;
+            parsed.headless.parent_session_id = common::ScrubUtf8(*value);
         } else if (name == "--group") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -341,10 +341,15 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.error = "--group needs a group: new:NAME, NAME, NAME@DIR or its id";
                 return parsed;
             }
+            if (value->back() == '@') {
+                parsed.action = ParsedArgs::Action::Error;
+                parsed.error = "--group '" + std::string(*value) + "' names no directory after '@'";
+                return parsed;
+            }
             // Resolved here, before --workdir moves the process, like
             // --prompt-file: a relative DIR is relative to where minimal
-            // started.
-            parsed.headless.group = ResolveGroupRefPath(*value);
+            // started. Scrubbed like -p: it is a proto3 string.
+            parsed.headless.group = ResolveGroupRefPath(common::ScrubUtf8(*value));
         } else if (name == "--retention") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -353,7 +358,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 parsed.error = "--retention needs a class name";
                 return parsed;
             }
-            parsed.headless.retention_class = *value;
+            parsed.headless.retention_class = common::ScrubUtf8(*value);
         } else if (name == "--workdir") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -532,10 +537,10 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         return parsed;
     }
     if (!parsed.headless.resume_session_id.empty()) {
-        if (!parsed.headless.parent_session_id.empty()) {
+        if (!parsed.headless.parent_session_id.empty() || parsed.headless.no_parent) {
             parsed.action = ParsedArgs::Action::Error;
-            parsed.error = "--parent cannot be combined with --resume: a resumed session keeps "
-                           "the launch link it was created with";
+            parsed.error = "--parent/--no-parent cannot be combined with --resume: a resumed "
+                           "session keeps the launch link it was created with";
             return parsed;
         }
         if (!parsed.headless.retention_class.empty()) {

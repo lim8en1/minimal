@@ -72,8 +72,10 @@ struct HeadlessOptions {
     bool no_parent = false;
     // --group: "new:<name>[@<path>]", "<name>", "<name>@<path>" or a ULID;
     // paths already resolved (tilde, symlinks, relative to where minimal
-    // started). Overrides MINIMAL_GROUP_ID. Allowed with --resume (the
-    // session's own group: a no-op).
+    // started). Overrides MINIMAL_GROUP_ID. Allowed with --resume: the
+    // session's own group is a no-op, a session in no group joins it (its
+    // class follows the group's only when it was the origin default), any
+    // other group is refused.
     std::string group;
     // --retention CLASS: a retention class name; creation only.
     std::string retention_class;

@@ -140,7 +140,7 @@ int TuiApp::Connect() {
         if (found.status.error_code() == grpc::StatusCode::NOT_FOUND) {
             std::fprintf(stderr, "no such session: %s\n",
                          args_.headless.resume_session_id.c_str());
-            std::fprintf(stderr, "list stored sessions with: minimal --list-sessions\n");
+            std::fprintf(stderr, "list stored sessions with: minimal sessions list\n");
             return kUnavailable;
         }
         if (!found.status.ok()) {

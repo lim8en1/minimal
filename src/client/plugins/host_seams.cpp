@@ -66,6 +66,7 @@ public:
             page.messages.push_back(stored);
         }
         page.has_more = response.has_more();
+        page.pruned = response.pruned();
         for (const auto& compaction : response.compactions()) {
             page.compactions.push_back(compaction);
         }
@@ -125,6 +126,8 @@ public:
         options.before_id = query.before_id;
         options.roots_only = query.roots_only;
         options.group_id = query.group_id;
+        // A group's members come from any project (SessionQuery's contract).
+        if (!query.group_id.empty()) options.include_all_dirs = true;
         auto result = client_->ListSessions(options);
         if (!result.status.ok()) {
             if (error != nullptr) *error = result.status.error_message();

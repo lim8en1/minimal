@@ -2082,7 +2082,7 @@ std::pair<std::string, std::string> GroupLineFrom(const ClientRun& run) {
 
 }  // namespace
 
-TEST_CASE("a run started by a session's process links to it and joins its group",
+TEST_CASE("a run given a session's MINIMAL_* environment links to it and joins its group",
           "[headless][sessions][e2e]") {
     HeadlessFixture fixture;
     ScriptOk(fixture, 6);
@@ -2135,10 +2135,16 @@ TEST_CASE("a run started by a session's process links to it and joins its group"
         REQUIRE(run.exit_code == 0);
         CHECK(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id ==
               std::optional<std::string>(other));
+        session::NewGroup request;
+        request.name = "env-group";
+        request.project_root = Work(fixture);
+        const auto env_group = fixture.db->CreateGroup(request);
         run = RunClient(fixture, {"-p", "go", "--no-parent"}, 30s, {}, {},
-                        {server, "MINIMAL_SESSION_ID=" + launcher});
+                        {server, "MINIMAL_SESSION_ID=" + launcher,
+                         "MINIMAL_GROUP_ID=" + env_group.group_id});
         REQUIRE(run.exit_code == 0);
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id);
+        CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->group_id);
         CHECK(fixture.db->GetSession(SessionIdFrom(run))->retention_class ==
               std::optional<std::string>("default"));
     }
@@ -2154,6 +2160,12 @@ TEST_CASE("a run started by a session's process links to it and joins its group"
         REQUIRE(run.exit_code == 0);
         CHECK(run.err.find("not linking this run") != std::string::npos);
         CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->launched_by_session_id);
+        // An unknown group, the same: a notice, no membership.
+        run = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+                        {server, "MINIMAL_GROUP_ID=01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
+        REQUIRE(run.exit_code == 0);
+        CHECK(run.err.find("not joining group") != std::string::npos);
+        CHECK_FALSE(fixture.db->GetSession(SessionIdFrom(run))->group_id);
     }
     SECTION("an unknown explicit --parent is a usage error") {
         const auto run = RunClient(fixture, {"-p", "go", "--parent", "01ZZZZZZZZZZZZZZZZZZZZZZZZ"});
@@ -2225,8 +2237,10 @@ TEST_CASE("`minimal group create|rename` print exactly '<ulid> <name>' or one JS
     CHECK(fixture.db->GetGroup(id)->status == "partial");
     run = RunClient(fixture, {id, "--status", "done"}, 30s, {}, {}, {}, {"group", "finish"});
     CHECK(run.exit_code == 64);
+    const auto groups_before = fixture.db->ListGroups(std::nullopt, true).size();
     run = RunClient(fixture, {"--retention", "forever"}, 30s, {}, {}, {}, {"group", "create"});
     CHECK(run.exit_code == 64);
+    CHECK(fixture.db->ListGroups(std::nullopt, true).size() == groups_before);
 }
 
 TEST_CASE("`minimal group add` joins sessions all or nothing", "[headless][groups][e2e]") {
@@ -2287,4 +2301,71 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     run = RunClient(fixture, {run_id, "keep"}, 30s, {}, {}, {}, {"sessions", "retention"});
     CHECK(run.exit_code == 0);
     CHECK(fixture.db->GetSession(run_id)->retention_class == std::optional<std::string>("keep"));
+}
+
+TEST_CASE("`minimal sessions delete` and `group delete` say what goes before they delete",
+          "[headless][sessions][e2e]") {
+    HeadlessFixture fixture;
+    ScriptOk(fixture, 1);
+    fixture.Start();
+    const std::string launcher = MakeLauncher(fixture);
+    const std::string server = "MINIMAL_SERVER=" + fixture.socket.string();
+    const auto launched = RunClient(fixture, {"-p", "go"}, 30s, {}, {},
+                                    {server, "MINIMAL_SESSION_ID=" + launcher});
+    REQUIRE(launched.exit_code == 0);
+    const std::string run_id = SessionIdFrom(launched);
+    fixture.sessions->Terminate(launcher);
+    fixture.sessions->Terminate(run_id);
+
+    auto run = RunClient(fixture, {launcher}, 30s, {}, {}, {}, {"sessions", "delete"});
+    CHECK(run.exit_code == 64);
+    CHECK(run.err.find("1 run(s) it launched") != std::string::npos);
+    CHECK(fixture.db->SessionExists(launcher));
+    run = RunClient(fixture, {launcher, "--yes"}, 30s, {}, {}, {}, {"sessions", "delete"});
+    CHECK(run.exit_code == 0);
+    CHECK_FALSE(fixture.db->SessionExists(launcher));
+    CHECK_FALSE(fixture.db->SessionExists(run_id));
+
+    session::NewGroup request;
+    request.name = "batch";
+    request.project_root = Work(fixture);
+    const auto group = fixture.db->CreateGroup(request);
+    const std::string member = MakeLauncher(fixture);
+    std::vector<std::string> refusals;
+    REQUIRE(fixture.db->AddToGroup(group.group_id, {member}, refusals));
+    fixture.sessions->Terminate(member);
+    run = RunClient(fixture, {"batch"}, 30s, {}, {}, {}, {"group", "delete"});
+    CHECK(run.exit_code == 64);
+    CHECK(fixture.db->SessionExists(member));
+    run = RunClient(fixture, {"batch", "--yes"}, 30s, {}, {}, {}, {"group", "delete"});
+    CHECK(run.exit_code == 0);
+    CHECK_FALSE(fixture.db->SessionExists(member));
+}
+
+TEST_CASE("a malformed `minimal sessions|group` exits 64 without dialling a server",
+          "[headless][sessions][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    // A socket nothing listens on, and no autospawn: reaching for a server
+    // would exit 69. Usage is decided first.
+    const std::vector<std::vector<std::string>> malformed = {
+        {"sessions", "show"},
+        {"sessions", "retention", "only-one"},
+        {"sessions", "prune", "--older-than", "soon"},
+        {"sessions", "prune", "--class", "keep"},
+        {"sessions", "list", "-x"},
+        {"group", "finish", "g", "--status", "done"},
+        {"group", "rename", "g"},
+        {"group", "add", "g"},
+        {"group", "show", "g@"},
+        {"group", "create", "--name="},
+    };
+    for (const auto& words : malformed) {
+        std::vector<std::string> leading(words.begin(), words.begin() + 2);
+        std::vector<std::string> rest(words.begin() + 2, words.end());
+        rest.insert(rest.begin(), {"--server", (fixture.dir / "nobody.sock").string()});
+        INFO(words[0] + " " + words[1]);
+        const auto run = RunClient(fixture, rest, 30s, {}, {}, {}, leading);
+        CHECK(run.exit_code == 64);
+    }
 }

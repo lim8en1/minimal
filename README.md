@@ -129,7 +129,7 @@ minimal sessions list [--all-dirs] [--json]     # top level; runs fold under the
 minimal sessions show "$id"                     # links, retention, last outcome, children
 minimal sessions retention "$id" keep           # how long it is kept (a class name)
 minimal sessions prune --dry-run                # what retention would purge now
-minimal sessions delete "$id"                   # with its subagents and launched runs
+minimal sessions delete "$id" --yes             # with its subagents and launched runs
 g=$(minimal group create --tool review | cut -d' ' -f1)   # prints "<id> <name>"
 minimal -p "plan it" --group "$g"               # or --group new:NAME to create one
 minimal group rename "$g" review-main
