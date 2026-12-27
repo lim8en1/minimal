@@ -193,6 +193,59 @@ TEST_CASE("a bundled entry this build no longer ships is retired; user entries s
     CHECK(SerializePluginConfig(config).find("gone.so") == std::string::npos);
 }
 
+TEST_CASE("retire_missing_bundled: false keeps a missing bundled plugin's entry",
+          "[plugin_discovery]") {
+    // Several builds sharing one config dir (an installed server and a
+    // build-tree one) ship different plugin sets: each would retire the
+    // other's entries, and a plugin the user disabled would come back on.
+    const Layout layout({"alpha.so"});
+    auto config = ParsePluginConfig(R"({"retire_missing_bundled": false, "plugins": [
+      {"file": "alpha.so", "provenance": "bundled", "enabled": true},
+      {"file": "elsewhere.so", "provenance": "bundled", "enabled": false}
+    ]})");
+    REQUIRE(config.problems.empty());
+    CHECK_FALSE(config.retire_missing_bundled);
+    (void)plugins::DiscoverPlugins(layout.bundled, {}, config);
+    CHECK(config.retired.empty());
+    REQUIRE(config.plugins.size() == 2);
+    CHECK(config.plugins[1].file == "elsewhere.so");
+    CHECK(config.plugins[1].enabled == false);
+
+    // Written back as the file said it.
+    const auto saved = nlohmann::json::parse(SerializePluginConfig(config));
+    CHECK(saved.at("retire_missing_bundled") == false);
+}
+
+TEST_CASE("retire_missing_bundled is written back explicitly, true unless set false",
+          "[plugin_config]") {
+    // A file without the key (every file written before it existed) gets it,
+    // so the switch is visible where its effect is.
+    const auto without = ParsePluginConfig(R"({"plugins": []})");
+    REQUIRE(without.problems.empty());
+    CHECK(without.retire_missing_bundled);
+    CHECK(nlohmann::json::parse(SerializePluginConfig(without)).at("retire_missing_bundled") ==
+          true);
+    // A fresh config (no file yet) likewise.
+    CHECK(nlohmann::json::parse(SerializePluginConfig(PluginConfig{}))
+              .at("retire_missing_bundled") == true);
+    // It is modelled, not an unknown key carried through.
+    CHECK_FALSE(ParsePluginConfig(R"({"retire_missing_bundled": true})")
+                    .preserved.contains("retire_missing_bundled"));
+}
+
+TEST_CASE("a non-boolean retire_missing_bundled is a problem naming the key, and retires "
+          "nothing",
+          "[plugin_config]") {
+    const Layout layout({"alpha.so"});
+    auto config = ParsePluginConfig(R"({"retire_missing_bundled": "no", "plugins": [
+      {"file": "gone.so", "provenance": "bundled", "enabled": false}]})");
+    REQUIRE(config.problems.size() == 1);
+    CHECK(config.problems[0].find("plugins.json: retire_missing_bundled: must be true or false") !=
+          std::string::npos);
+    (void)plugins::DiscoverPlugins(layout.bundled, {}, config);
+    CHECK(config.retired.empty());
+}
+
 TEST_CASE("no bundled entry is retired when the bundled dir is missing or empty",
           "[plugin_discovery][invariant]") {
     // "Nothing found" there is not "nothing ships": dropping every entry

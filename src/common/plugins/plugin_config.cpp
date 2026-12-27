@@ -12,6 +12,9 @@ namespace {
 
 constexpr const char* kBundled = "bundled";
 constexpr const char* kUser = "user";
+// Top-level: whether discovery retires missing bundled entries
+// (PluginConfigFile::retire_missing_bundled).
+constexpr const char* kRetireMissingBundled = "retire_missing_bundled";
 
 bool IsPluginFile(const std::filesystem::path& path) {
     const auto ext = path.extension().string();
@@ -134,10 +137,22 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
         }
     }
 
+    if (const auto it = parsed.find(kRetireMissingBundled); it != parsed.end()) {
+        if (it->is_boolean()) {
+            config.retire_missing_bundled = it->get<bool>();
+        } else {
+            config.problems.push_back(label + ": " + kRetireMissingBundled +
+                                      ": must be true or false");
+            // Unreadable is not permission: no entry is retired on a guess
+            // (and with a problem the file is not rewritten either).
+            config.retire_missing_bundled = false;
+        }
+    }
+
     // Anything this parser does not model is kept verbatim, so serializing back
     // does not silently delete it. See PluginConfigFile::preserved.
     for (const auto& [key, value] : parsed.items()) {
-        if (key == "plugins" || key == "aliases") continue;
+        if (key == "plugins" || key == "aliases" || key == kRetireMissingBundled) continue;
         config.preserved[key] = value;
     }
     return config;
@@ -165,6 +180,9 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config) {
         for (const auto& [key, surface] : config.aliases) aliases[key] = surface;
         out["aliases"] = std::move(aliases);
     }
+    // Always written, the default included: a setting nobody can see is one
+    // nobody knows to turn off.
+    out[kRetireMissingBundled] = config.retire_missing_bundled;
     return out.dump(2) + "\n";
 }
 
@@ -225,11 +243,12 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
     // not "nothing ships", and dropping every entry then would re-enable,
     // once the dir is back, every plugin the user had turned off. User
     // entries, and entries naming no provenance, are never touched: those
-    // are the user's to remove.
+    // are the user's to remove. A file saying "retire_missing_bundled":
+    // false keeps every entry (several builds sharing one config dir).
     const bool any_bundled = std::any_of(found.begin(), found.end(), [](const Found& item) {
         return item.provenance == PluginProvenance::Bundled;
     });
-    if (bundled_complete && any_bundled) {
+    if (config.retire_missing_bundled && bundled_complete && any_bundled) {
         const auto retired = [&](const PluginConfigFile::Entry& entry) {
             return entry.provenance == PluginProvenance::Bundled &&
                    std::none_of(found.begin(), found.end(), [&](const Found& item) {

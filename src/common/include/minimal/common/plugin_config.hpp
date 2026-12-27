@@ -63,6 +63,15 @@ struct PluginConfigFile {
     // does not delete the user's notes there (see `preserved`).
     nlohmann::json alias_comments = nlohmann::json::object();
 
+    // "retire_missing_bundled": whether discovery drops a bundled entry whose
+    // file the bundled dir no longer holds (`retired` below). Always written
+    // back, true unless the file said false, so the switch is in plain sight
+    // in every file the hosts write. false is for several builds sharing one
+    // config dir (an installed server and a build-tree one) whose plugin sets
+    // differ: each would otherwise retire the other's entries, and a plugin
+    // the user disabled would come back enabled with its recreated entry.
+    bool retire_missing_bundled = true;
+
     // EVERY OTHER TOP-LEVEL KEY, carried through untouched. The file is rewritten
     // on every start (discovery persists what it found), and the serializer
     // rebuilds the document from these fields -- anything it did not know about
@@ -95,8 +104,8 @@ struct PluginConfigFile {
     std::vector<BrokenEntry> broken;
     // Filled by discovery: the files of bundled entries it dropped because
     // the bundled plugin dir no longer ships them (a plugin removed in an
-    // upgrade). The host says so when it writes the file back -- once, since
-    // the entries are gone after that.
+    // upgrade), unless retire_missing_bundled is false. The host says so when
+    // it writes the file back -- once, since the entries are gone after that.
     std::vector<std::string> retired;
 };
 
@@ -131,7 +140,8 @@ std::string SerializePluginConfigFile(const PluginConfigFile& config);
 // returns one candidate per file, bundled first, each carrying its
 // format.config_dir/<stem>.json. Drops a bundled entry whose file the bundled
 // dir no longer holds (config.retired), when that dir was scanned whole and
-// holds any plugin; user entries are never dropped. Never throws on a
+// holds any plugin and the file does not opt out (retire_missing_bundled);
+// user entries are never dropped. Never throws on a
 // filesystem error: a mid-scan failure just ends that scan early.
 std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path& bundled_dir,
                                                      const std::filesystem::path& user_dir,

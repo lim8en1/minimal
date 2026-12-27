@@ -237,7 +237,13 @@ build does not produce (and any stale `.disabled-by-default` marker), and
 every build does the same in the build tree's `plugins/`
 (`cmake/PruneBundledPlugins.cmake`). The user plugin dir (`<config>/plugins/`)
 is never touched. On the next start, the server drops such a plugin's
-`plugins.json` entry and says so once; entries for user plugins stay.
+`plugins.json` entry and says so once (the client likewise in
+`client-plugins.json`); entries for user plugins stay. Both files carry
+`"retire_missing_bundled": true`, written on every rewrite. When several
+builds share one config dir — an installed server and a build-tree one with
+different plugin sets — set it to `false` in each file: each build would
+otherwise drop the other's entries, and a plugin you disabled would come
+back enabled. Deleting the stale modules is not affected.
 
 One-time cleanup on a machine that ran an install of a tree older than the
 `minimal/runtime` split: `cmake --install` never uninstalls, so the libraries
