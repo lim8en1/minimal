@@ -14,9 +14,9 @@ namespace minimal::mcp {
 //                                 "restart_cooldown_ms": 30000}}
 //
 // An absent key keeps the McpLimits default.
-// Throws on an invalid value (max_list_pages < 1, a negative timeout or
-// cooldown) -- a bundled plugin's registration failure, fatal at startup,
-// like core's own settings errors were.
+// Throws on an invalid value (max_list_pages outside 1..kMaxListPagesCeiling,
+// a negative timeout or cooldown) -- a bundled plugin's registration failure,
+// fatal at startup, like core's own settings errors were.
 McpLimits ParseMcpLimits(const nlohmann::json& config);
 
 }  // namespace minimal::mcp

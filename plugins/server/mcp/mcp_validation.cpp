@@ -60,8 +60,9 @@ bool UrlLooksWellFormed(const std::string& url) {
 std::vector<std::string> ValidateMcpConfig(const config::McpsConfig& servers,
                                            const config::ChannelsConfig& channels) {
     std::vector<std::string> out;
-    for (const auto& error : servers.errors) out.push_back("mcps.json: " + error);
-    for (const auto& error : channels.errors) out.push_back("channels.json: " + error);
+    // Verbatim: the parser's errors already start with their file's name.
+    for (const auto& error : servers.errors) out.push_back(error);
+    for (const auto& error : channels.errors) out.push_back(error);
     for (const auto& entry : servers.entries) {
         if (!entry.enabled) continue;  // a disabled entry is not going to spawn
         // The connect refuses it too, in the same words; said here, at

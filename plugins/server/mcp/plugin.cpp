@@ -77,7 +77,9 @@ Config LoadOrEmpty(const PluginRegistrationContext& context, const char* file, L
     try {
         return load(minimal::common::ConfigDir() / file);
     } catch (const std::exception& e) {
-        Warn(context, std::string(file) + ": " + e.what() + "; nothing from it is configured");
+        // The loader's message already names the file (config_reader.hpp's
+        // verbatim rule): no second prefix.
+        Warn(context, std::string(e.what()) + "; nothing from it is configured");
         return Config{};
     }
 }

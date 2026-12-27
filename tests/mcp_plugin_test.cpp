@@ -101,6 +101,19 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
     CHECK(Mentions(warnings, "also an mcps.json server name"));
 }
 
+TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",
+          "[mcp_plugin]") {
+    // Regression: "mcps.json: mcps.json: ..." -- the parser already labels.
+    const auto servers = config::ParseMcpsConfig(nlohmann::json::array({42}));
+    const auto channels = config::ParseChannelsConfig(nlohmann::json{{"ci", 7}});
+    const auto warnings = mcp::ValidateMcpConfig(servers, channels);
+    REQUIRE(warnings.size() == 2);
+    CHECK(warnings[0].rfind("mcps.json: ", 0) == 0);
+    CHECK(warnings[0].find("mcps.json: mcps.json") == std::string::npos);
+    CHECK(warnings[1].rfind("channels.json: ", 0) == 0);
+    CHECK(warnings[1].find("channels.json: channels.json") == std::string::npos);
+}
+
 TEST_CASE("ParseMcpLimits: plugin config over defaults", "[mcp_plugin]") {
     const auto defaults = mcp::ParseMcpLimits(nlohmann::json::object());
     CHECK(defaults.connect.count() == 10000);
@@ -111,6 +124,10 @@ TEST_CASE("ParseMcpLimits: plugin config over defaults", "[mcp_plugin]") {
     CHECK(from_config.connect.count() == 10000);  // untouched keys keep the default
 
     CHECK_THROWS(mcp::ParseMcpLimits({{"max_list_pages", 0}}));
+    // Bounded like the other limits: a huge cap is no cap.
+    CHECK(mcp::ParseMcpLimits({{"max_list_pages", mcp::kMaxListPagesCeiling}}).max_list_pages ==
+          mcp::kMaxListPagesCeiling);
+    CHECK_THROWS(mcp::ParseMcpLimits({{"max_list_pages", mcp::kMaxListPagesCeiling + 1}}));
     CHECK_THROWS(mcp::ParseMcpLimits({{"restart_cooldown_ms", -1}}));
     CHECK_THROWS(mcp::ParseMcpLimits({{"connect_timeout_ms", "soon"}}));
 }
