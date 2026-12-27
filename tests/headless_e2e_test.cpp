@@ -1854,6 +1854,42 @@ TEST_CASE("minimal -p --output-format result prints the result even when a later
     CHECK(fixture.provider_attempts->load() == 2 + agent::kMaxFailedTurnRewakes);
 }
 
+TEST_CASE("minimal -p: a failure the wake turn then recovers from exits 0 with the result",
+          "[headless][background][failed_turn]") {
+    // `failure` was latched across turns: a run that stayed for detached
+    // work and whose wake turn delivered the result still exited 7 for the
+    // first turn's reported failure. The latest structured outcome wins.
+    HeadlessFixture fixture;
+    fixture.loop_config.max_retries = 0;
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    auto fail = std::make_unique<testing::FakeTool>("report_failure", "reported");
+    fail->set_turn_failure("the build is still running");
+    fixture.tools.Register(std::move(fail));
+    auto submit = std::make_unique<testing::FakeTool>("submit_result", "submitted");
+    submit->set_turn_result({{"ok", true}});
+    fixture.tools.Register(std::move(submit));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand},
+                  {"report_failure", tools::PermissionMode::AlwaysAllow},
+                  {"submit_result", tools::PermissionMode::AlwaysAllow}}});
+    const std::vector<llm::StreamEvent> tool_round = {
+        llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+        llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}};
+    llm::ChatResponse first = testing::ToolUseResponse(
+        "call-1", "bash", {{"command", "sleep 1; echo finished"}, {"detach", true}});
+    first.content.push_back(llm::ToolUseBlock{"call-2", "report_failure", nlohmann::json::object()});
+    fixture.Script(first, tool_round);
+    fixture.Script(testing::ToolUseResponse("call-3", "submit_result", {{"ok", true}}), tool_round);
+    fixture.attach_guard = 1s;
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "result"});
+    CHECK(run.exit_code == 0);
+    CHECK(nlohmann::json::parse(run.out, nullptr, false) == nlohmann::json{{"ok", true}});
+    CHECK(fixture.provider_attempts->load() == 2);
+}
+
 TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
           "[headless][background]") {
     // Ctrl-C while the run waits on detached work: the session is terminated
