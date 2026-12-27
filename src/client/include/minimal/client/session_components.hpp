@@ -10,12 +10,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "minimal/client/session_types.hpp"
@@ -24,8 +26,12 @@
 
 namespace minimal::client {
 
-// The three modal requests a session can be parked on. Mutually exclusive:
-// setting one drops the others, and every site that ends one ends all.
+// The modal requests a session can be parked on, shown one at a time:
+// presented FIFO, whatever their kind. A request arriving while another is
+// shown waits its turn -- it used to drop the one shown, which nothing then
+// answered, and a worker parked on it waited forever (concurrent prompts are
+// allowed: a parallel-safe tool can prompt from the pool). The same request
+// id arriving again (a replay after reattach) replaces its entry in place.
 class PendingPrompts {
 public:
     void SetPermission(PendingPermission request);
@@ -35,16 +41,24 @@ public:
     // Clears whichever pending request has `request_id`; true when one did.
     bool ClearFor(std::string_view request_id);
     void ClearAll();
-    bool Any() const { return permission_ || confirmation_ || plugin_prompt_; }
+    bool Any() const { return !queue_.empty(); }
 
-    const std::optional<PendingPermission>& permission() const { return permission_; }
-    const std::optional<PendingConfirmation>& confirmation() const { return confirmation_; }
-    const std::optional<PendingPluginPrompt>& plugin_prompt() const { return plugin_prompt_; }
+    // The request shown now, under its kind's accessor (the others nullopt).
+    std::optional<PendingPermission> permission() const;
+    std::optional<PendingConfirmation> confirmation() const;
+    std::optional<PendingPluginPrompt> plugin_prompt() const;
 
 private:
-    std::optional<PendingPermission> permission_;
-    std::optional<PendingConfirmation> confirmation_;
-    std::optional<PendingPluginPrompt> plugin_prompt_;
+    using Request = std::variant<PendingPermission, PendingConfirmation, PendingPluginPrompt>;
+    void Push(Request request);
+    template <typename T>
+    std::optional<T> Front() const {
+        if (queue_.empty()) return std::nullopt;
+        const T* front = std::get_if<T>(&queue_.front());
+        return front != nullptr ? std::optional<T>(*front) : std::nullopt;
+    }
+
+    std::deque<Request> queue_;
 };
 
 // The session's tool rows (the running-tools panel's data), keyed by

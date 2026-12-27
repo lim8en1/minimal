@@ -344,7 +344,7 @@ TEST_CASE("an error clears a pending desired permission mode", "[session_state][
     CHECK(state.TakeSnapshot().desired_permission_mode.empty());
 }
 
-TEST_CASE("permission/confirmation requests set Waiting and are mutually exclusive",
+TEST_CASE("permission/confirmation requests set Waiting and are shown one at a time",
           "[session_state]") {
     SessionState state("s-1");
 
@@ -363,19 +363,18 @@ TEST_CASE("permission/confirmation requests set Waiting and are mutually exclusi
     cp->request_id = "conf-1";
     state.SetConfirmationRequest(std::move(cp));
     {
-        // A confirmation supersedes an unanswered permission prompt, and vice versa.
-        auto snap = state.TakeSnapshot();
-        REQUIRE_FALSE(snap.pending_permission.has_value());
-        REQUIRE(snap.pending_confirmation.has_value());
-    }
-
-    auto pp2 = std::make_unique<PendingPermission>();
-    pp2->request_id = "perm-2";
-    state.SetPermissionRequest(std::move(pp2));
-    {
+        // A second request waits behind the one shown: dropping the shown
+        // one left a worker parked on a prompt nothing would answer.
         auto snap = state.TakeSnapshot();
         REQUIRE(snap.pending_permission.has_value());
         REQUIRE_FALSE(snap.pending_confirmation.has_value());
+    }
+
+    state.ClearPendingFor("perm-1");
+    {
+        auto snap = state.TakeSnapshot();
+        REQUIRE_FALSE(snap.pending_permission.has_value());
+        REQUIRE(snap.pending_confirmation.has_value());
     }
 }
 
@@ -405,7 +404,7 @@ TEST_CASE("ClearPendingFor only clears the matching request id", "[session_state
     REQUIRE_FALSE(state.TakeSnapshot().pending_permission.has_value());
 }
 
-TEST_CASE("a plugin prompt sets Waiting, supersedes the other pending modals, and is superseded by them",
+TEST_CASE("a plugin prompt sets Waiting and queues with the other pending modals",
           "[session_state]") {
     SessionState state("s-1");
 
@@ -427,19 +426,12 @@ TEST_CASE("a plugin prompt sets Waiting, supersedes the other pending modals, an
     auto pp = std::make_unique<PendingPermission>();
     pp->request_id = "perm-1";
     state.SetPermissionRequest(std::move(pp));
-    REQUIRE_FALSE(state.TakeSnapshot().pending_prompt.has_value());
-
-    auto ask2 = std::make_unique<PendingPluginPrompt>();
-    ask2->request_id = "ask-2";
-    state.SetPluginPrompt(std::move(ask2));
-    REQUIRE_FALSE(state.TakeSnapshot().pending_permission.has_value());
     REQUIRE(state.TakeSnapshot().pending_prompt.has_value());
+    REQUIRE_FALSE(state.TakeSnapshot().pending_permission.has_value());
 
-    auto cp = std::make_unique<PendingConfirmation>();
-    cp->request_id = "conf-1";
-    state.SetConfirmationRequest(std::move(cp));
+    state.ClearPendingFor("ask-1");
     REQUIRE_FALSE(state.TakeSnapshot().pending_prompt.has_value());
-    REQUIRE(state.TakeSnapshot().pending_confirmation.has_value());
+    REQUIRE(state.TakeSnapshot().pending_permission.has_value());
 }
 
 TEST_CASE("ClearPendingFor matches an ask by request id and MaybeGoIdle resets Waiting",

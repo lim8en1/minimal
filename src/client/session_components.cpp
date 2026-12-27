@@ -71,42 +71,47 @@ std::string PublishToolOutput(const ToolExecutionState& row, std::size_t cap) {
 
 // --- PendingPrompts ------------------------------------------------------------
 
-void PendingPrompts::SetPermission(PendingPermission request) {
-    ClearAll();
-    permission_ = std::move(request);
+void PendingPrompts::Push(Request request) {
+    const auto id_of = [](const Request& entry) -> const std::string& {
+        return std::visit([](const auto& r) -> const std::string& { return r.request_id; }, entry);
+    };
+    const std::string& id = id_of(request);
+    for (auto& entry : queue_) {
+        if (id_of(entry) == id) {
+            entry = std::move(request);
+            return;
+        }
+    }
+    queue_.push_back(std::move(request));
 }
 
-void PendingPrompts::SetConfirmation(PendingConfirmation request) {
-    ClearAll();
-    confirmation_ = std::move(request);
-}
+void PendingPrompts::SetPermission(PendingPermission request) { Push(std::move(request)); }
 
-void PendingPrompts::SetPluginPrompt(PendingPluginPrompt request) {
-    ClearAll();
-    plugin_prompt_ = std::move(request);
-}
+void PendingPrompts::SetConfirmation(PendingConfirmation request) { Push(std::move(request)); }
+
+void PendingPrompts::SetPluginPrompt(PendingPluginPrompt request) { Push(std::move(request)); }
 
 bool PendingPrompts::ClearFor(std::string_view request_id) {
-    bool cleared = false;
-    if (permission_ && permission_->request_id == request_id) {
-        permission_.reset();
-        cleared = true;
-    }
-    if (confirmation_ && confirmation_->request_id == request_id) {
-        confirmation_.reset();
-        cleared = true;
-    }
-    if (plugin_prompt_ && plugin_prompt_->request_id == request_id) {
-        plugin_prompt_.reset();
-        cleared = true;
-    }
-    return cleared;
+    const auto before = queue_.size();
+    std::erase_if(queue_, [request_id](const Request& entry) {
+        return std::visit([request_id](const auto& r) { return r.request_id == request_id; },
+                          entry);
+    });
+    return queue_.size() != before;
 }
 
-void PendingPrompts::ClearAll() {
-    permission_.reset();
-    confirmation_.reset();
-    plugin_prompt_.reset();
+void PendingPrompts::ClearAll() { queue_.clear(); }
+
+std::optional<PendingPermission> PendingPrompts::permission() const {
+    return Front<PendingPermission>();
+}
+
+std::optional<PendingConfirmation> PendingPrompts::confirmation() const {
+    return Front<PendingConfirmation>();
+}
+
+std::optional<PendingPluginPrompt> PendingPrompts::plugin_prompt() const {
+    return Front<PendingPluginPrompt>();
 }
 
 // --- ToolRunTracker --------------------------------------------------------------
