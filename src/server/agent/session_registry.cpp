@@ -55,8 +55,12 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
                                                      [this] { ReapOnce(); });
+    // Always: /retention and the re-announcement work with the shipped
+    // classes even where nothing sweeps (a registry without Options.retention).
+    retention_access_ = std::make_unique<RetentionAccess>(
+        db_, options.retention.value_or(config::RetentionSettings{}),
+        [this](const std::string& root_id) { AnnounceRetention(root_id); });
     if (options.retention) {
-        retention_access_ = std::make_unique<RetentionAccess>(db_, *options.retention);
         RetentionSweeper::Registry hooks;
         hooks.is_live = [this](const std::string& id) { return Find(id) != nullptr; };
         hooks.try_reserve = [this](const std::vector<std::string>& ids) {
@@ -66,6 +70,19 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
         sweeper_ = std::make_unique<RetentionSweeper>(db_, *options.retention, std::move(hooks),
                                                       logger_, options.retention_sweep_interval);
         sweeper_->Start();
+    }
+}
+
+void SessionRegistry::AnnounceRetention(const std::string& root_id) {
+    std::vector<std::string> ids;
+    try {
+        ids = db_.SubtreeIds(root_id, /*include_launched=*/false);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: announcing its retention failed: {}", root_id, e.what());
+        return;
+    }
+    for (const auto& id : ids) {
+        if (const auto session = Find(id)) session->AnnounceRetention();
     }
 }
 
@@ -251,15 +268,26 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     const std::string session_id = params.session_id;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (closed_) throw std::runtime_error(kRegistryClosed);
-        if (removing_.count(session_id) != 0) {
-            throw SessionAlreadyOpen("session '" + session_id +
-                                     "' is being pruned or deleted; try again in a moment");
+        // A ReleaseForResume handoff: the id is already reserved for THIS
+        // resume -- claimed here, it carries on as the construction's own.
+        const bool handed_over = resume_handoff_.erase(session_id) != 0;
+        if (closed_) {
+            if (handed_over) {
+                reserved_.erase(session_id);
+                reservations_cv_.notify_all();
+            }
+            throw std::runtime_error(kRegistryClosed);
         }
-        if (sessions_.count(session_id) || reserved_.count(session_id)) {
-            throw SessionAlreadyOpen("session '" + session_id + "' is already open");
+        if (!handed_over) {
+            if (removing_.count(session_id) != 0) {
+                throw SessionAlreadyOpen("session '" + session_id +
+                                         "' is being pruned or deleted; try again in a moment");
+            }
+            if (sessions_.count(session_id) || reserved_.count(session_id)) {
+                throw SessionAlreadyOpen("session '" + session_id + "' is already open");
+            }
+            reserved_.insert(session_id);
         }
-        reserved_.insert(session_id);
     }
     struct ReleaseReservation {
         SessionRegistry& registry;
@@ -272,6 +300,17 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
             registry.reservations_cv_.notify_all();
         }
     } guard{*this, session_id};
+
+    // A resume of a row the retention sweeper purged after the caller read
+    // it: the reservation above now excludes the sweeper, so this check is
+    // final. Without it the session would start over an empty transcript.
+    if (params.resume) {
+        const auto row = db_.GetSession(session_id);
+        if (row && row->pruned_at_unix_ms) {
+            throw std::runtime_error("session " + session_id +
+                                     "'s transcript was pruned; only its run record is left");
+        }
+    }
 
     // Read before params is moved from.
     SignalRouter* signal_router = params.signal_router;
@@ -658,15 +697,17 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
         reserved_.erase(session->info().session_id);
         reservations_cv_.notify_all();
     };
+    // A session leaving the registry may be the last thing keeping its
+    // class-0 transcript (or a finished group's) from expiring -- whether or
+    // not its teardown threw.
     try {
         session->Terminate();
     } catch (...) {
         release();
+        if (sweeper_ != nullptr) sweeper_->Wake();
         throw;
     }
     release();
-    // A session leaving the registry may be the last thing keeping its
-    // class-0 transcript (or a finished group's) from expiring.
     if (sweeper_ != nullptr) sweeper_->Wake();
 }
 
@@ -688,10 +729,28 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
         idle_marks_.erase(session_id);
         if (signal_router_ != nullptr) signal_router_->Unsubscribe(session_id);
         reserved_.insert(session_id);
+        resume_handoff_.insert(session_id);
     }
     logger_.info("session {}: detached and idle; closing it for resume", session_id);
-    TerminateReserved(session);
+    // Not TerminateReserved: the reservation is the resume's now (see the
+    // header), and no sweep is woken for a session about to reopen.
+    try {
+        session->Terminate();
+    } catch (...) {
+        CancelResumeHandoff(session_id);
+        throw;
+    }
     return true;
+}
+
+void SessionRegistry::CancelResumeHandoff(const std::string& session_id) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (resume_handoff_.erase(session_id) == 0) return;
+        reserved_.erase(session_id);
+    }
+    reservations_cv_.notify_all();
+    if (sweeper_ != nullptr) sweeper_->Wake();
 }
 
 void SessionRegistry::TerminateAll() {

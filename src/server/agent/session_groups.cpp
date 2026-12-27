@@ -115,8 +115,13 @@ std::optional<session::GroupRecord> ResolveGroupRef(const session::SessionDataba
     }
     if (LooksLikeUlid(ref)) {
         auto group = db.GetGroup(std::string(ref));
-        if (!group) error = "no group with id " + std::string(ref);
-        return group;
+        if (group) return group;
+        // Upper-case letters never appear in a name, but an all-digit
+        // 26-character name looks like an id: try it as a name too.
+        if (ref.find_first_not_of("0123456789") != std::string_view::npos) {
+            error = "no group with id " + std::string(ref);
+            return std::nullopt;
+        }
     }
     const auto [name, project] = SplitQualified(ref, current_project);
     if (!IsGroupSlug(name)) {
@@ -124,7 +129,10 @@ std::optional<session::GroupRecord> ResolveGroupRef(const session::SessionDataba
         return std::nullopt;
     }
     if (project.empty()) {
-        error = "group '" + std::string(ref) + "': the path after '@' must be absolute";
+        error = ref.find('@') != std::string_view::npos
+                    ? "group '" + std::string(ref) + "': the path after '@' must be absolute"
+                    : "group '" + std::string(ref) + "': no project to look it up in; name one "
+                      "as " + std::string(ref) + "@<dir>";
         return std::nullopt;
     }
     auto group = db.FindGroup(project, name);
