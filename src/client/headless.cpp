@@ -613,7 +613,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             if (!options.jsonl) {
                 std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
             }
-            child_attaches.emplace_back([&client, child_id, jsonl = options.jsonl] {
+            child_attaches.emplace_back([&client, &interrupted, child_id, jsonl = options.jsonl] {
                 const auto status = client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
                     if (jsonl) {
                         PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
@@ -629,8 +629,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 });
                 // Said, not dropped: an attach that failed loses the child's
                 // events (jsonl) and, unattended, the child itself (the
-                // server's initial-attach guard ends it).
-                if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED) {
+                // server's initial-attach guard ends it). Not after a Ctrl-C:
+                // the terminate ends the child too, and its attach with it.
+                if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED &&
+                    !interrupted.load(std::memory_order_acquire)) {
                     std::fprintf(stderr, "warning: could not follow subagent %s: %s\n",
                                  child_id.c_str(), status.error_message().c_str());
                 }
@@ -715,7 +717,8 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             // short window for that rather than dropping a cancel that raced
             // the turn's start.
             for (std::chrono::milliseconds waited{0};
-                 !turn_handle_ready.load(std::memory_order_acquire) && waited < kHeadlessCancelWait;
+                 !turn_handle_ready.load(std::memory_order_acquire) &&
+                 !run_over.load(std::memory_order_acquire) && waited < kHeadlessCancelWait;
                  waited += kHeadlessCancelPoll) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
             }
