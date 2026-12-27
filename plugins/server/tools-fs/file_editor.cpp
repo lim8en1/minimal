@@ -60,6 +60,13 @@ LoadedFile LoadWholeFile(const std::filesystem::path& path, std::int64_t max_byt
             return loaded;
         }
     }
+    // The loop also ends on a read ERROR (EIO): badbit, not EOF. What was
+    // read is then a prefix, and an edit would write it back as the file.
+    if (in.bad() || !in.eof()) {
+        loaded.content.clear();
+        loaded.error = "cannot read: " + path.string();
+        return loaded;
+    }
     loaded.ok = true;
     return loaded;
 }
