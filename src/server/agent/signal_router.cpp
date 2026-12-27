@@ -49,9 +49,10 @@ std::map<std::string, std::string> SanitizeMeta(const std::map<std::string, std:
 // so content containing a literal "</signal>" followed by a forged
 // "<signal source=\"...\">" produced a second, well-formed frame the model
 // could not distinguish from a real one. Escaping every '<' removes the
-// ability to open ANY tag from within the body, which is the same guarantee
-// the attribute escaping gives attributes. '&' is escaped too, so the escaping
-// is reversible: otherwise content that already spells "&lt;signal" reads
+// ability to open ANY tag from within the body -- the body's counterpart of
+// the attribute escaping, which keeps a value inside its quotes (a '<' there
+// is quoted text, not structure). '&' is escaped too, so the escaping is
+// reversible: otherwise content that already spells "&lt;signal" reads
 // exactly like an escaped tag.
 std::string EscapeContent(const std::string& content) {
     std::string out;

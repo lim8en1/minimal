@@ -30,8 +30,10 @@ public:
     // a trailing '/' so a client can descend without a stat round-trip -- the
     // same convention bash completion uses.
     //
-    // A prefix naming no readable directory yields an empty list. A bad prefix
-    // is a normal state while typing, not an error; there is no error channel.
+    // A prefix naming no readable directory yields an empty list, and so does
+    // a directory that fails mid-listing (never a partial list, which would
+    // look complete). A bad prefix is a normal state while typing, not an
+    // error; there is no error channel.
     virtual std::vector<std::string> Suggest(std::string_view prefix,
                                              const std::filesystem::path& project_root,
                                              int limit) const = 0;

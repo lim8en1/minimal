@@ -444,10 +444,12 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
 
     agent::SessionMetadataChanged partial_name;
     partial_name.name = "new name";
+    partial_name.paused = true;
     partial_name.partial = true;
     const auto partial_out = trip(partial_name).session_metadata();
     CHECK(partial_out.session_id() == session_id);
     CHECK(partial_out.name() == "new name");
+    CHECK(partial_out.paused());  // authoritative on every emission, partial or not
     CHECK(partial_out.agent_preset().empty());
     CHECK(partial_out.context_window_tokens() == 0);
 

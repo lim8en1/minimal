@@ -156,8 +156,9 @@ TEST_CASE("a DB-backed session gone from the registry still titles and reads",
 TEST_CASE("a stored session's project-local preset resolves against its own project",
           "[session_support]") {
     // The DB fallback resolved the stored preset with an empty project root,
-    // so a project-local preset was "unknown" and the title was skipped (or a
-    // global preset of the same name stood in).
+    // so a project-local preset was "unknown" and the title was skipped. (The
+    // model asserted below is settings.default_model either way: a primary
+    // session's preset does not choose its model.)
     SupportFixture fixture;
     const auto project = fixture.dir.path() / "project";
     fixture.Write("project/.minimal/agents/local.md",
