@@ -129,6 +129,11 @@ std::string SignalFooter(int sig, const BashSettings& settings, common::Logger& 
 // footers so both speak the unit of the `timeout` input (seconds).
 std::string FormatDuration(std::int64_t ms);
 
+// A measured span (time elapsed, time left) as the model reads it: rounded
+// to whole seconds. A measurement is almost never whole seconds, so
+// FormatDuration's ms fallback -- meant for deadlines -- read "1798765 ms".
+std::string FormatSpan(std::int64_t ms);
+
 // Group kill / pgid tracking: the sidecar core's one implementation (and one
 // sweep, shared with every other spawning plugin).
 inline void KillProcessGroup(pid_t pid) { return minimal::sidecar::KillProcessGroup(pid); }

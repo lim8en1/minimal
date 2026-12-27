@@ -171,4 +171,9 @@ std::string FormatDuration(std::int64_t ms) {
                                : std::to_string(ms) + " ms";
 }
 
+std::string FormatSpan(std::int64_t ms) {
+    const auto seconds = std::chrono::round<std::chrono::seconds>(std::chrono::milliseconds(ms));
+    return seconds.count() > 0 ? std::to_string(seconds.count()) + " s" : "under 1 s";
+}
+
 }  // namespace minimal::tools_bash
