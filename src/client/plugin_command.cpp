@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/cli_args.hpp"
+#include "minimal/client/policy.hpp"
 #include "minimal/client/server_spawn.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -52,7 +53,7 @@ std::optional<nlohmann::json> CallRunningServer(const std::string& method,
     no_spawn.enabled = false;
     if (!EnsureServerRunning(target, no_spawn)) return std::nullopt;
     SessionClient client(target);
-    if (!client.WaitForConnected(std::chrono::seconds(2))) return std::nullopt;
+    if (!client.WaitForConnected(kChannelConnectTimeout)) return std::nullopt;
     // A server of another build may not even have the method, or may apply
     // it differently: edit the file, which the next server start reads.
     const auto info = client.GetServerInfo();
