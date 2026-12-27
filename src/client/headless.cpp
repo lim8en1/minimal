@@ -562,6 +562,11 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // Ctrl-C ended the run: the session's end that follows is ours, and the
     // outcome is a cancel, whatever the last turn reported.
     std::atomic<bool> interrupted{false};
+    // A turn is running (TurnStartedEvent seen, its TurnCompletedEvent not
+    // yet): a Ctrl-C lets it report its end before terminating the session.
+    std::atomic<bool> turn_running{false};
+    // The run is over: nothing more will arrive for a cancel to wait on.
+    std::atomic<bool> run_over{false};
 
     // Shared by the ordinary turn path (RunTurn, below) and a command whose
     // CommandResult carries submitted_turn (right below): both need to print
@@ -571,9 +576,19 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     const auto on_turn_event = [&](const minimal::v1::ServerEvent& event) {
         PrintTurnEvent(event, options.jsonl, options.result_only, text_output);
         outcome.Observe(event);
+        if (event.has_turn_started()) turn_running.store(true, std::memory_order_release);
+        if (event.has_turn_completed() || event.has_session_ended()) {
+            turn_running.store(false, std::memory_order_release);
+        }
 
         if (event.has_background_task() || event.has_subagent_started()) saw_detached = true;
-        if (event.has_turn_completed() && !saw_detached) return false;  // nothing can wake it
+        // Nothing can wake it -- unless a Ctrl-C is ending the session: the
+        // stream stays open for that Terminate, and the SessionEndedEvent
+        // it brings ends the read.
+        if (event.has_turn_completed() && !saw_detached &&
+            !interrupted.load(std::memory_order_acquire)) {
+            return false;
+        }
         if (event.has_session_idle()) return false;
         if (event.has_resync_required() && !options.jsonl) {
             // Drop-oldest lost events on this stream. The run still ends on
@@ -599,7 +614,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 std::fprintf(stderr, "\n[subagent %s started]\n", child_id.c_str());
             }
             child_attaches.emplace_back([&client, child_id, jsonl = options.jsonl] {
-                client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
+                const auto status = client.Attach(child_id, [jsonl](const minimal::v1::ServerEvent& child_event) {
                     if (jsonl) {
                         PrintJsonLine(minimal::client::ServerEventToJsonLine(child_event));
                     }
@@ -612,6 +627,13 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     return !(child_event.has_turn_completed() ||
                              child_event.has_session_ended());
                 });
+                // Said, not dropped: an attach that failed loses the child's
+                // events (jsonl) and, unattended, the child itself (the
+                // server's initial-attach guard ends it).
+                if (!status.ok() && status.error_code() != grpc::StatusCode::CANCELLED) {
+                    std::fprintf(stderr, "warning: could not follow subagent %s: %s\n",
+                                 child_id.c_str(), status.error_message().c_str());
+                }
             });
         }
         return true;
@@ -677,13 +699,18 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     std::thread cancel_watcher;
     if (cancel_wired) {
         InstallCancelHandlers();
-        cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted] {
+        cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted,
+                                      &turn_running, &run_over] {
             char byte = 0;
             ssize_t n;
             do {
                 n = read(g_cancel_pipe[0], &byte, 1);
             } while (n == -1 && errno == EINTR);
             if (n != 1 || byte != 'c') return;
+            // A second signal kills instead of deferring -- from now, not
+            // after the waits below: nothing reads the pipe again, so a
+            // second Ctrl-C inside them was swallowed.
+            RestoreDefaultHandlers();
             // The run publishes the handle before its first event; allow a
             // short window for that rather than dropping a cancel that raced
             // the turn's start.
@@ -692,19 +719,24 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                  waited += kHeadlessCancelPoll) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
             }
-            if (turn_handle_ready.load(std::memory_order_acquire)) {
-                // Cancel the running turn, then end the session: detached
-                // work it still runs dies with it (SIGTERM first), rather
-                // than keeping this process waiting for results nobody
-                // wants. Terminate, not a bare close: closing the stream only
-                // detaches, and the session would run on unobserved.
-                interrupted.store(true, std::memory_order_release);
-                turn_handle->Cancel();
-                turn_handle->Terminate();
+            if (!turn_handle_ready.load(std::memory_order_acquire)) return;   // nothing to cancel
+            // Cancel the running turn, then end the session: detached work
+            // it still runs dies with it (SIGTERM first), rather than keeping
+            // this process waiting for results nobody wants. Terminate, not a
+            // bare close: closing the stream only detaches, and the session
+            // would run on unobserved.
+            interrupted.store(true, std::memory_order_release);
+            turn_handle->Cancel();
+            // Terminate half-closes the stream, and events past that are not
+            // delivered: terminating at once cost the cancelled turn its
+            // TurnCompletedEvent, the jsonl stream's record of how it ended.
+            for (std::chrono::milliseconds waited{0};
+                 turn_running.load(std::memory_order_acquire) &&
+                 !run_over.load(std::memory_order_acquire) && waited < kHeadlessCancelSettleWait;
+                 waited += kHeadlessCancelPoll) {
+                std::this_thread::sleep_for(kHeadlessCancelPoll);
             }
-            // Cancelled, or no handle ever arrived (nothing to cancel). Either
-            // way a second signal kills instead of deferring.
-            RestoreDefaultHandlers();
+            turn_handle->Terminate();
         });
     }
     const auto publish_turn_handle =
@@ -718,6 +750,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // abandon, and a late signal should kill, not defer.
     const auto unwire = [&] {
         if (!cancel_wired) return;
+        run_over.store(true, std::memory_order_release);
         const char wake = 'q';
         const ssize_t ignored = write(g_cancel_pipe[1], &wake, 1);
         (void)ignored;

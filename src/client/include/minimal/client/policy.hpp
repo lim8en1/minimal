@@ -143,6 +143,10 @@ inline constexpr std::chrono::milliseconds kUiTick{50};
 // the turn's start), and the poll inside that wait.
 inline constexpr std::chrono::milliseconds kHeadlessCancelWait = std::chrono::seconds(5);
 inline constexpr std::chrono::milliseconds kHeadlessCancelPoll{5};
+// Headless: how long a Ctrl-C lets the cancelled turn report its end
+// (TurnCompletedEvent, the jsonl stream's last word on it) before the
+// session is terminated. A cancel the server honours lands in a round trip.
+inline constexpr std::chrono::milliseconds kHeadlessCancelSettleWait = std::chrono::seconds(5);
 // A plugin's write to the terminal (an OSC 52 copy) waits at most this long
 // IN TOTAL for a full, non-blocking tty to drain before giving up: far past
 // any terminal that is reading, short enough that one that never will (a

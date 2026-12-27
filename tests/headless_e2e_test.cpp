@@ -1917,6 +1917,39 @@ TEST_CASE("an interrupted minimal -p ends its session and exits cancelled",
     CHECK(fixture.background_tasks.CountRunning(session_id) == 0);
 }
 
+TEST_CASE("an interrupted jsonl run still reports how its turn ended",
+          "[headless][background]") {
+    // Ctrl-C sent Cancel and Terminate back to back. Terminate half-closes
+    // the stream and nothing after it is delivered, so the cancelled turn's
+    // TurnCompletedEvent never made the jsonl stream. The run now lets the
+    // turn report its end before terminating.
+    HeadlessFixture fixture;
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand}}});
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "sleep 60"}}),
+                   {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                    llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.Script(testing::TextResponse("never"), TextStream("never", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"-p", "go", "--output-format", "jsonl"}, 60s,
+                               [](pid_t pid, const std::filesystem::path& out) {
+                                   REQUIRE(WaitForOutput(out, "\"tool_execution\"", 30s));
+                                   kill(pid, SIGINT);
+                               });
+    CHECK(run.exit_code == 4);
+    bool completed = false;
+    std::istringstream lines(run.out);
+    for (std::string line; std::getline(lines, line);) {
+        const auto event = nlohmann::json::parse(line, nullptr, false);
+        if (event.is_object() && event.value("type", "") == "turn_completed") completed = true;
+    }
+    CHECK(completed);
+    CHECK(fixture.sessions->size() == 0);   // still terminated, not merely detached
+}
+
 TEST_CASE("an interrupted minimal -p /command ends its session and exits cancelled",
           "[headless][background][command]") {
     // The command path ran without the cancel wiring: Ctrl-C killed the
