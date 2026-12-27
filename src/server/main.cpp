@@ -179,8 +179,10 @@ static int RunServer(int argc, char** argv) {
     // preset registry, then exit -- 0 when the server would serve, 1 when not.
     bool check_only = false;
     // --migrate-config [--dry-run]: rewrite the config dir from the category
-    // permission model to the per-plugin one (startup/config_migration.hpp),
-    // after plugin load -- the plugins' specs are what it migrates onto.
+    // permission model to the per-plugin one, and from the shapes earlier
+    // releases read (opencode's among them) to the native ones
+    // (startup/config_migration.hpp), after plugin load -- the plugins' specs
+    // are what it migrates onto.
     bool migrate_config = false;
     bool dry_run = false;
     for (int i = 1; i < argc; ++i) {
