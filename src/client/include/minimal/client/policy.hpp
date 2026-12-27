@@ -160,6 +160,10 @@ inline constexpr std::size_t kHighlightCacheCap = 64;
 
 // @-mention suggestions: this many per query.
 inline constexpr int kMentionSuggestionCount = 20;
+// An @-mention query with no answer this long is asked again: its job is
+// droppable, and an evicted one never answers. Past any queue wait a live
+// worker gives the RPC's own deadline (kSuggestPathsDeadline).
+inline constexpr std::chrono::seconds kMentionQueryRetryAfter{2};
 // Prompt history: entries kept (far past what arrow-up recall is used for),
 // and the persisted file's cap (a pasted log must not make every submit
 // rewrite megabytes).

@@ -2319,6 +2319,32 @@ TEST_CASE("MakeMentionSuggestor: a bare @ queries the root listing, and tabs "
     CHECK((*a_answer)[0] == "src/");
 }
 
+TEST_CASE("a command-catalog fetch survives a full RPC queue", "[app_state][rpc_queue]") {
+    // RequestListCommands submitted droppable, and its completion is the
+    // only thing that clears the catalog slot's in-flight flag: evicted
+    // behind a slow worker, that scope's command list never refreshed again.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    app.RunOnRpcQueue([released] { released.wait(); });   // holds the worker
+
+    std::promise<void> listed;
+    app.RequestListCommands("", (fixture.dir / "work").string(),
+                            [&listed](std::optional<v1::ListCommandsResponse>) {
+                                listed.set_value();
+                            });
+    // Enough droppable work to evict everything droppable twice over.
+    for (std::size_t i = 0; i < 2 * minimal::client::kRpcQueueCapacity; ++i) {
+        app.RunOnRpcQueue([] {}, /*must_run=*/false);
+    }
+    release.set_value();
+    CHECK(listed.get_future().wait_for(kWaitTimeout) == std::future_status::ready);
+}
+
 TEST_CASE("MakeMentionSuggestor: no project root answers empty instead of waiting forever",
           "[app_state][mention]") {
     // A sessionless tab with no project root returned "still in flight"

@@ -293,8 +293,8 @@ ftxui::Component MakePerTabPromptEditor(PerTabPromptEditors& tabs,
 
 // --- MentionQuerySlots -------------------------------------------------------
 
-std::optional<std::vector<std::string>> MentionQuerySlots::Poll(const std::string& tab,
-                                                                const std::string& prefix) {
+MentionQuerySlots::Polled MentionQuerySlots::Poll(const std::string& tab,
+                                                 const std::string& prefix, Clock::time_point now) {
     std::lock_guard lock(mtx_);
     Slot& slot = slots_[tab];
     if (slot.prefix == prefix) {
@@ -305,9 +305,12 @@ std::optional<std::vector<std::string>> MentionQuerySlots::Poll(const std::strin
             // result).
             slot.ready = false;
             slot.in_flight = false;
-            return std::move(slot.result);
+            return {Polled::Kind::kAnswer, std::move(slot.result)};
         }
-        if (slot.in_flight) return std::nullopt;   // still waiting; poll again next frame
+        // Still waiting -- unless the job was evicted unrun (the queue drops
+        // the oldest droppable job when full), which nothing reports: past
+        // the bound the query is asked again.
+        if (slot.in_flight && now - slot.armed_at < kMentionQueryRetryAfter) return {};
     }
     // A new (tab, prefix) pair: arm it. Whatever was in flight for this tab
     // under a different prefix is superseded -- its completion, if it arrives
@@ -317,9 +320,10 @@ std::optional<std::vector<std::string>> MentionQuerySlots::Poll(const std::strin
     // same way: ready/result are overwritten here.
     slot.prefix = prefix;
     slot.in_flight = true;
+    slot.armed_at = now;
     slot.ready = false;
     slot.result.clear();
-    return std::nullopt;
+    return {Polled::Kind::kSubmit, {}};
 }
 
 void MentionQuerySlots::Complete(const std::string& tab, const std::string& prefix,
@@ -330,7 +334,10 @@ void MentionQuerySlots::Complete(const std::string& tab, const std::string& pref
     // A different prefix: the worker's answer is for a query the user has
     // already moved past -- the staleness drop the shared-slot design could
     // not make per-tab, which is what let one tab's answer poison another's.
-    if (it == slots_.end() || it->second.prefix != prefix) return;
+    // Not in flight: the answer was already consumed (a retried query's
+    // second answer, or a duplicate); setting `ready` again would hand the
+    // editor an answer it already used.
+    if (it == slots_.end() || it->second.prefix != prefix || !it->second.in_flight) return;
     it->second.result = std::move(paths);
     it->second.ready = true;
     it->second.in_flight = false;
@@ -359,12 +366,12 @@ MentionSuggestor MakeMentionSuggestor(
         const std::string sid = app->FocusedSessionId();
 
         // Per-tab slot, keyed by the tab id the scope used to embed. The
-        // slot handoff (nullopt = armed-and-waiting) comes FIRST: the
-        // subscription is what makes a later Complete() deliverable, so it
-        // must be registered before the RPC can answer, whatever the
-        // submission path below does.
-        auto armed = slots.Poll(tab, prefix);
-        if (armed.has_value()) return armed;   // consume the resolved answer
+        // slot handoff comes FIRST: arming is what makes a later Complete()
+        // deliverable, so it must happen before the RPC can answer, whatever
+        // the submission path below does. Only an armed slot submits.
+        auto polled = slots.Poll(tab, prefix);
+        if (polled.kind == MentionQuerySlots::Polled::Kind::kAnswer) return std::move(polled.answer);
+        if (polled.kind == MentionQuerySlots::Polled::Kind::kWaiting) return std::nullopt;
 
         // Submission. Empty prefix INCLUDED: a bare `@` is a live query whose
         // empty prefix asks the server for the project-root listing (the
@@ -391,7 +398,9 @@ MentionSuggestor MakeMentionSuggestor(
                 // can be asked, so the answer is empty, NOW. "Still in
                 // flight" (nullopt) was forever: the editor kept its query
                 // pending and the redraw pump posted a frame every tick for
-                // as long as the caret sat in the @-token.
+                // as long as the caret sat in the @-token. The slot armed
+                // above asked nothing, so it is dropped with the answer.
+                slots.Forget(tab);
                 return std::vector<std::string>{};
             }
             app->RequestSuggestPathsForRoot(root, prefix, kMentionSuggestionCount, [&slots, tab, prefix](
