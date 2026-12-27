@@ -266,6 +266,10 @@ public:
                 const std::vector<std::string>& assistant_text,
                 const std::vector<std::string>& assistant_thinking,
                 const std::function<bool(const std::string&)>& tool_done);
+    // A provider retry: drops what the failed attempt streamed -- the
+    // current turn's text and thinking segments after its last tool marker
+    // -- so the retried reply does not append onto it.
+    void DiscardAttempt();
     // Retires the turns up to `turn_seq`, keeping a newer turn's material.
     void ClearIfTurn(std::uint64_t turn_seq);
     // Drops all live material (not the turn identity).

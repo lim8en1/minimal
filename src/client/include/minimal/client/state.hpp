@@ -403,6 +403,10 @@ public:
     // A NoticeEvent: information on the notice line, nothing else. Unlike
     // OnError it ends no turn and leaves the session's state alone.
     void OnNotice(const std::string& message);
+    // A NoticeEvent carrying ProviderRetry: the same notice, and what the
+    // failed attempt streamed is discarded -- the retried reply replaces it
+    // rather than appending onto it.
+    void OnRetryNotice(const std::string& message);
 
     // Mid-turn usage (message_start/message_delta). Keeps {tokens} live
     // during a turn; OnTurnCompleted's final tally replaces it when that
@@ -1591,5 +1595,12 @@ private:
     // AttachTab.
     void WireOnClosed(SessionClient::Stream& stream, const std::string& session_id);
 };
+
+// An ErrorEvent as the notice line shows it: the message, its taxonomy
+// (category, HTTP status) when the server stated one, and "[non-retryable]"
+// only for a categorized failure -- a session error (a hook's rejection, a
+// full backlog) carries no category, and tagging it called every one of
+// them a provider failure not worth retrying.
+std::string ErrorEventText(const v1::ErrorEvent& error);
 
 }  // namespace minimal::client

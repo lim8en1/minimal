@@ -2904,3 +2904,53 @@ TEST_CASE("terminal stream ends sweep tool rows nothing will finish",
         CHECK(state.TakeSnapshot().tools.empty());
     }
 }
+
+TEST_CASE("a provider retry discards what the failed attempt streamed", "[session_state]") {
+    // A NoticeEvent with ProviderRetry was a plain notice: the failed
+    // attempt's partial text stayed live and the retried reply's deltas
+    // appended onto it until the turn ended.
+    SessionState state("s-1");
+    state.AppendStreamingText("before the tool");
+    state.FinalizeStreamingText();
+    v1::ToolExecutionEvent started;
+    started.set_tool_use_id("call-1");
+    started.set_tool_name("bash");
+    started.set_started(true);
+    state.OnToolStarted(started);
+    state.AppendStreamingThinking("hmm");
+    state.AppendStreamingText("half an ans");
+
+    state.OnRetryNotice("retrying in 2s (overloaded)");
+    state.AppendStreamingText("the answer");
+
+    const auto snap = state.TakeSnapshot();
+    std::vector<std::string> texts;
+    for (const auto& segment : snap.live_segments) {
+        if (segment.kind == minimal::client::LiveTurnSegment::Kind::Text) {
+            REQUIRE(segment.text_view != nullptr);
+            texts.push_back(*segment.text_view);
+        }
+        CHECK(segment.kind != minimal::client::LiveTurnSegment::Kind::Thinking);
+    }
+    CHECK(texts == std::vector<std::string>{"before the tool", "the answer"});
+    CHECK(state.FlatStreamingText() == "before the tool\n\nthe answer");
+    REQUIRE(snap.latest_notice.has_value());
+    CHECK(snap.latest_notice->message == "retrying in 2s (overloaded)");
+}
+
+TEST_CASE("an error's [non-retryable] tag is for categorized failures only", "[session_state]") {
+    // Every session error (a hook's rejection, a full backlog, a refused
+    // rewind) reaches the client uncategorized with is_retryable=false, and
+    // each one read as a provider failure not worth retrying.
+    v1::ErrorEvent session_error;
+    session_error.set_message("rejected by hook");
+    CHECK(minimal::client::ErrorEventText(session_error) == "rejected by hook");
+
+    v1::ErrorEvent provider_error;
+    provider_error.set_message("bad key");
+    provider_error.set_category(v1::LLM_ERROR_CATEGORY_AUTH_ERROR);
+    provider_error.set_http_status(401);
+    CHECK(minimal::client::ErrorEventText(provider_error) == "bad key (auth, HTTP 401) [non-retryable]");
+    provider_error.set_is_retryable(true);
+    CHECK(minimal::client::ErrorEventText(provider_error) == "bad key (auth, HTTP 401)");
+}
