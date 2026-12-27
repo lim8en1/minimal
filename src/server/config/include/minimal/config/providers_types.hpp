@@ -46,7 +46,7 @@ using common::SplitModelRef;
 //   "variants": ["low", "medium", "xhigh"]     -- effort names; the parameters
 //                                                 are derived per backend kind
 //                                                 (see VariantParametersFor)
-//   "variants": {                              -- full opencode-style bodies
+//   "variants": {                              -- full variant bodies
 //     "deep": { "parameters": { "reasoning": {"effort": "high"} },
 //               "max_tokens": 16384 }
 //   }
@@ -176,7 +176,7 @@ struct ProviderEntry {
     // which `variants` alone (empty either way) cannot say. ResolvedModel::
     // variants_declared is the same distinction for static models.
     bool variants_declared = false;
-    // Model-picker filters (opencode compat). whitelist keeps ONLY the listed
+    // Model-picker filters. whitelist keeps ONLY the listed
     // model ids; blacklist removes the listed ones from whatever remains.
     // Resolution is unaffected: a blacklisted model is still addressable by
     // an explicit <provider>/<model>, it just does not appear in the picker.

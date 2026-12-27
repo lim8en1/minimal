@@ -99,7 +99,7 @@
           "variants": ["low", "medium", "xhigh"]
         },
         "z-ai/glm-5.3-flash2": {
-          "//3": "The map form (opencode-style passthrough): a named variant body -- parameters verbatim, plus optional variant-scoped max_tokens / context_window_tokens. Unknown keys inside a body are a parse error.",
+          "//3": "The map form: a named variant body -- parameters verbatim, plus optional variant-scoped max_tokens / context_window_tokens. Unknown keys inside a body are a parse error.",
           "context_window_tokens": 1310720,
           "variants": {
             "deep": {

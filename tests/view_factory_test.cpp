@@ -1,5 +1,5 @@
 // Headless FTXUI view-factory tests: the tier where track E's crashes lived.
-// Track R1a (see .opencode/plans/track-r-remediation.md): every view factory is
+// Track R1a: every view factory is
 // constructed from plain data, event-driven, and rendered to text with no
 // terminal -- testing WIRING AND LIFETIME, not visuals (ARCHITECTURE.md's
 // "FTXUI render output isn't unit-tested" excludes aesthetics, not this).

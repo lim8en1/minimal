@@ -21,13 +21,14 @@ constexpr std::string_view kAppId = "app_id";
 
 // OpenRouter app attribution (options.app_id: true). Every request on the
 // entry -- chat and /models discovery alike -- carries the project's
-// identity, so usage is credited to it on OpenRouter's app leaderboard: the
-// same opt-in opencode bakes into its openrouter provider. HTTP-Referer is
-// the app's identity (without it no app page exists); X-OpenRouter-Title
-// names it and X-OpenRouter-Categories files it in the marketplace. An
-// explicit "headers" entry of the same name wins (the file's
-// native-keys-always-win rule), so an operator can rebrand or point the
-// referer elsewhere without losing the rest.
+// identity, so usage is credited to it on OpenRouter's app leaderboard.
+// HTTP-Referer is the app's identity (without it no app page exists);
+// X-OpenRouter-Title names it and X-OpenRouter-Categories files it in the
+// marketplace. An explicit "headers" entry of the same name -- or of one of
+// its aliases in Synthesized below (X-Title for the title), matched
+// case-insensitively -- wins (the file's native-keys-always-win rule), so an
+// operator can rebrand or point the referer elsewhere without losing the
+// rest.
 //
 // Categories: the terminal client is a cli-agent, and the harness is
 // general-purpose rather than coding-only, so personal-agent. Two is

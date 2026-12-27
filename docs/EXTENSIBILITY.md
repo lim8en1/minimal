@@ -529,7 +529,7 @@ Track order: **J → K → L → M → N**. K preceded L so the new `register_se
 
 ## 7. Deferred ideas (recorded, not scheduled)
 
-Carried over from the completed opencode-compatibility effort's deferral table; none is scheduled. Permission glob-pattern rules and per-turn model/agent overrides have since **landed** (the `allow`/`ask`/`deny` keys of a plugin's permission slice, CONFIGURATION.md "Permissions"; command frontmatter `agent:`/`model:`), as has session forking (`ForkSession`).
+Ideas recorded along the way; none is scheduled. Permission glob-pattern rules and per-turn model/agent overrides have since **landed** (the `allow`/`ask`/`deny` keys of a plugin's permission slice, CONFIGURATION.md "Permissions"; command frontmatter `agent:`/`model:`), as has session forking (`ForkSession`).
 
 | Item | Note |
 |---|---|
@@ -543,4 +543,3 @@ Carried over from the completed opencode-compatibility effort's deferral table; 
 | Models.dev-style catalog plugin | fits `ModelCatalogRegistry` (§2.6); a local-first design may prefer `discover: true` |
 | Provider breadth & OAuth | beyond the two bundled chat providers; named secrets (`secrets.json`, plugin secret sources) cover static keys only |
 | ACP/IDE/SDK surfaces | an editor-protocol endpoint over the same gRPC core; not planned |
-| Plugin compatibility | opencode plugins are TS/Bun, minimal's are native C++ shared libraries — no bridge by construction (a sidecar or MCP shim would be the only path) |
