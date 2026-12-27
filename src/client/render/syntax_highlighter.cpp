@@ -378,15 +378,22 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
     }
     parser_cache_->AdoptTree(tree_key, tree, std::string(code), new_end_point);
 
-    std::vector<HighlightSpan> spans;
+    // The previous call's spans for the unchanged prefix. They are spliced
+    // into the walk's list below, not put ahead of it: a node that straddles
+    // skip_before (an open string or template the edit extended) is an
+    // ANCESTOR of cached spans, and ApplySpanOverrides' reverse paint needs
+    // every ancestor before its descendants -- appended after them, the
+    // ancestor's colour won over theirs, and the bad list was cached.
+    std::vector<HighlightSpan> cached_prefix;
     if (skip_before > 0) {
         if (const std::vector<HighlightSpan>* cached = parser_cache_->LastSpans(tree_key);
             cached != nullptr) {
             for (const HighlightSpan& s : *cached) {
-                if (s.end_byte <= skip_before) spans.push_back(s);
+                if (s.end_byte <= skip_before) cached_prefix.push_back(s);
             }
         }
     }
+    std::vector<HighlightSpan> spans;
 
     // parent_type_stack.back() is the type of the CURRENT cursor node's
     // parent (empty at the root) -- tracked alongside the cursor's own
@@ -402,9 +409,9 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
             const TSNode node = ts_tree_cursor_current_node(&cursor);
             if (skip_before > 0 && ts_node_end_byte(node) <= skip_before) {
                 // Entirely within the region ts_tree_get_changed_ranges says
-                // is unchanged; its spans are already in `spans` from the
-                // cache above. Don't descend into it, don't re-append it --
-                // just treat it as a leaf for traversal purposes.
+                // is unchanged; its spans are in `cached_prefix` above.
+                // Don't descend into it, don't re-append it -- just treat it
+                // as a leaf for traversal purposes.
                 descend = false;
             } else {
                 HighlightCategory category = categorize(ts_node_type(node));
@@ -454,6 +461,17 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
         }
     }
     ts_tree_cursor_delete(&cursor);
+    if (!cached_prefix.empty()) {
+        // The walk visits the straddling nodes (each contains skip_before,
+        // so they nest: one ancestor chain) before any node starting at or
+        // after skip_before. The cached prefix goes between the two, which
+        // is where a full walk's preorder puts it.
+        const auto after_chain =
+            std::find_if(spans.begin(), spans.end(), [skip_before](const HighlightSpan& span) {
+                return span.start_byte >= skip_before;
+            });
+        spans.insert(after_chain, cached_prefix.begin(), cached_prefix.end());
+    }
     parser_cache_->AdoptSpans(tree_key, spans);
     // `tree` stays owned by the parser cache: it is the incremental base for
     // this block's next (likely grown) reparse, and a completed block never
