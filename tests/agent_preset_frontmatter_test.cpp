@@ -217,6 +217,9 @@ TEST_CASE("ParseAgentPresetFrontmatter: disable, hidden, color and steps decode"
     CHECK(*preset.steps == 12);
 
     CHECK_THROWS_AS(Parse("---\nname: a\nhidden: yes-please\n---\nb\n"), std::runtime_error);
+    // A quoted "true" is a string, not the flag: named, never taken.
+    CHECK_THROWS_AS(Parse("---\nname: a\nhidden: \"true\"\n---\nb\n"), std::runtime_error);
+    CHECK_THROWS_AS(Parse("---\nname: a\ndisable: 'false'\n---\nb\n"), std::runtime_error);
     CHECK_THROWS_AS(Parse("---\nname: a\nsteps: -3\n---\nb\n"), std::runtime_error);
 }
 

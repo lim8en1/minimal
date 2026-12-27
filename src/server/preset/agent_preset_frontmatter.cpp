@@ -47,7 +47,9 @@ std::string OptionalString(const YAML::Node& node, const std::string& key, std::
 std::optional<bool> OptionalBool(const YAML::Node& node, const std::string& key) {
     const YAML::Node value = node[key];
     if (!value) return std::nullopt;
-    if (value.IsScalar()) {
+    // yaml-cpp tags a quoted scalar "!" (a plain one "?"): without the tag
+    // check, as<std::string>() reads "true" the same either way.
+    if (value.IsScalar() && value.Tag() != "!") {
         const std::string text = value.as<std::string>();
         if (text == "true") return true;
         if (text == "false") return false;
