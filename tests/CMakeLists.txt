@@ -765,6 +765,14 @@ add_test(NAME deploy_user_plugin
                  -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/deploy_user_plugin_work
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/deploy_user_plugin_test.cmake")
 
+# And for the prune of bundled plugins a build no longer ships
+# (cmake/PruneBundledPlugins.cmake).
+add_test(NAME prune_bundled_plugins
+         COMMAND "${CMAKE_COMMAND}"
+                 -DPRUNE_SCRIPT=${CMAKE_SOURCE_DIR}/cmake/PruneBundledPlugins.cmake
+                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/prune_bundled_plugins_work
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/prune_bundled_plugins_test.cmake")
+
 # Layering of src/server/<module>: an include from a module that may not depend
 # on its target fails here (scripts/check_module_deps.py has the layer table).
 find_package(Python3 COMPONENTS Interpreter QUIET)

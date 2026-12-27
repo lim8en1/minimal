@@ -12,7 +12,7 @@ not binary-compatible: rebuild them with the harness.
 
 ## Bundled server plugins (`plugins/server/`)
 
-Installed to `<libdir>/minimal/plugins/server/`. All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
+Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled plugins a release no longer ships, and the server then drops their `plugins.json` entries (BUILD.md, "What gets installed"). All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
 
 | Plugin | Provides |
 |---|---|

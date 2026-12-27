@@ -90,16 +90,19 @@ namespace {
 // Skipping the write when nothing changed is the other half: discovery usually
 // finds exactly what the file already says, so the common case now touches
 // nothing at all.
-void WriteConfigIfChanged(const std::filesystem::path& path, const std::string& contents,
+// Returns whether the file now holds `contents` (written, or already so).
+bool WriteConfigIfChanged(const std::filesystem::path& path, const std::string& contents,
                           const std::string& previous) {
-    if (contents == previous) return;
+    if (contents == previous) return true;
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
     const auto outcome = minimal::common::write_file(path, contents);
     if (!outcome.ok) {
         std::fprintf(stderr, "warning: could not update %s: %s\n", path.c_str(),
                      outcome.error.c_str());
+        return false;
     }
+    return true;
 }
 
 // The self-pipe behind SIGINT/SIGTERM (see main): the handler writes a byte,
@@ -341,8 +344,18 @@ static int RunServer(int argc, char** argv) {
     // Skipped on any problem: writing a degraded default back would erase the
     // user's actual config.
     if (plugin_config_problems.empty()) {
-        WriteConfigIfChanged(plugins_json, minimal::plugins::SerializePluginConfig(plugin_config),
-                             plugins_json_before);
+        const bool written = WriteConfigIfChanged(
+            plugins_json, minimal::plugins::SerializePluginConfig(plugin_config),
+            plugins_json_before);
+        // Said once, and only when written: the entries are gone from the
+        // file after this write, and still there when it failed.
+        if (written) {
+            for (const auto& file : plugin_config.retired) {
+                std::printf("  note: plugins.json: dropped the entry for bundled plugin %s, "
+                            "which this release no longer ships\n",
+                            file.c_str());
+            }
+        }
     }
 
     // Per-plugin persistent KV storage. DECLARED BEFORE every registry that can

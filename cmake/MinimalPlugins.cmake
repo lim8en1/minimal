@@ -117,6 +117,12 @@ function(minimal_add_plugin name)
     # exact state the ABI-tag guard then refuses at load (fatally, server
     # startup).
     set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_PLUGIN_TARGETS "${name}")
+    # What this build ships, per kind, for the prune of the ones it no
+    # longer does (cmake/PruneBundledPlugins.cmake, plugins/CMakeLists.txt).
+    set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_SERVER_PLUGINS "${name}")
+    if(map_DISABLED_BY_DEFAULT)
+        set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_SERVER_DISABLED "${name}")
+    endif()
 
     if(APPLE)
         set_target_properties(${name} PROPERTIES
@@ -151,6 +157,7 @@ function(minimal_add_client_plugin name)
 
     # Same aggregate membership as the server twin above (see it).
     set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_PLUGIN_TARGETS "${name}")
+    set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_CLIENT_PLUGINS "${name}")
 
     if(APPLE)
         set_target_properties(${name} PROPERTIES

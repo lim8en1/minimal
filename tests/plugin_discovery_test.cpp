@@ -7,6 +7,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <vector>
 
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "temp_dir.hpp"
@@ -165,6 +167,49 @@ TEST_CASE("a broken entry naming no provenance enables neither side of a shared 
     REQUIRE(candidates.size() == 2);
     CHECK_FALSE(candidates[0].enabled);
     CHECK_FALSE(candidates[1].enabled);
+}
+
+TEST_CASE("a bundled entry this build no longer ships is retired; user entries stay",
+          "[plugin_discovery]") {
+    // An upgrade that removes a bundled plugin (opencode-compat.so) left its
+    // entry in plugins.json for good. Discovery drops it and names it, so the
+    // host says so once, on the write that removes it.
+    const Layout layout({"alpha.so"});
+    auto config = ParsePluginConfig(R"({"plugins": [
+      {"file": "alpha.so", "provenance": "bundled", "enabled": true},
+      {"file": "gone.so", "provenance": "bundled", "enabled": false},
+      {"file": "mine.so", "provenance": "user", "enabled": true},
+      {"file": "loose.so", "enabled": true}
+    ]})");
+    REQUIRE(config.problems.empty());
+    const auto candidates = plugins::DiscoverPlugins(layout.bundled, {}, config);
+    REQUIRE(candidates.size() == 1);
+    CHECK(config.retired == std::vector<std::string>{"gone.so"});
+    std::vector<std::string> kept;
+    for (const auto& entry : config.plugins) kept.push_back(entry.file);
+    // The user's own entries -- and one naming no provenance -- are theirs to
+    // remove, file or no file.
+    CHECK(kept == std::vector<std::string>{"alpha.so", "mine.so", "loose.so"});
+    CHECK(SerializePluginConfig(config).find("gone.so") == std::string::npos);
+}
+
+TEST_CASE("no bundled entry is retired when the bundled dir is missing or empty",
+          "[plugin_discovery][invariant]") {
+    // "Nothing found" there is not "nothing ships": dropping every entry
+    // would re-enable, once the dir is back, each plugin the user turned off.
+    const auto text = R"({"plugins": [
+      {"file": "alpha.so", "provenance": "bundled", "enabled": false}]})";
+    TempDir root;
+    auto missing = ParsePluginConfig(text);
+    (void)plugins::DiscoverPlugins(root.path() / "no-such-dir", {}, missing);
+    CHECK(missing.retired.empty());
+    CHECK(missing.plugins.size() == 1);
+
+    const Layout empty(std::initializer_list<const char*>{});
+    auto none = ParsePluginConfig(text);
+    (void)plugins::DiscoverPlugins(empty.bundled, {}, none);
+    CHECK(none.retired.empty());
+    CHECK(none.plugins.size() == 1);
 }
 
 TEST_CASE("serialization round-trips entries, aliases and unmodelled keys", "[plugin_config]") {
