@@ -6,6 +6,8 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <cctype>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -115,6 +117,13 @@ TEST_CASE("v12 -> v13 keeps every row and message and backfills top-level rows a
     CHECK_FALSE(root->pruned_at_unix_ms);
     CHECK_FALSE(root->launched_by_session_id);
     CHECK_FALSE(root->group_id);
+    CHECK(root->origin.empty());
+    CHECK(root->last_stop_reason.empty());
+    CHECK(root->last_failure.empty());
+    CHECK(root->last_result_json.empty());
+    CHECK(root->turn_count == 0);
+    CHECK(root->updated_at_unix_ms == 5);  // untouched by the migration
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM groups;") == "0");
     // A subagent follows its root: no class of its own.
     const auto child = db.GetSession(child_id);
     REQUIRE(child);
@@ -213,7 +222,13 @@ TEST_CASE("a purge marks first, is idempotent, and a half-done one is found agai
 
         // Step 1 only: what a crash right after the mark leaves.
         const auto marked = db.MarkPruned({root_id});
-        CHECK(marked.size() == 2);  // root + its subagent, never the launched run
+        REQUIRE(marked.size() == 2);  // root + its subagent, never the launched run
+        std::set<std::string> marked_ids;
+        for (const auto& target : marked) {
+            marked_ids.insert(target.session_id);
+            CHECK(target.project_root == "/p");
+        }
+        CHECK(marked_ids == std::set<std::string>{root_id, sub_id});
         CHECK(db.GetSession(root_id)->pruned_at_unix_ms);
         CHECK(db.GetSession(sub_id)->pruned_at_unix_ms);
         CHECK_FALSE(db.GetSession(run_id)->pruned_at_unix_ms);
@@ -274,8 +289,10 @@ TEST_CASE("delete cascades over the launch edge, and a launcher-less delete sets
 
     SECTION("include_launched takes the runs, recursively") {
         CHECK(db.DeleteSession(launcher.session_id));
+        CHECK_FALSE(db.SessionExists(launcher.session_id));
         CHECK_FALSE(db.SessionExists(run.session_id));
         CHECK_FALSE(db.SessionExists(grandchild.session_id));
+        CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
     }
     SECTION("without it the runs stay, unlinked") {
         CHECK(db.DeleteSession(launcher.session_id, /*include_launched=*/false));
@@ -293,6 +310,8 @@ TEST_CASE("an unknown launch link or group is refused at creation", "[session][r
     CHECK_THROWS_WITH(db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
                                        Links("headless", "runs", std::string("01NOPE"))),
                       Catch::Matchers::ContainsSubstring("launching session not found"));
+    // Refused, not half-written.
+    CHECK(db.ListSessions({}).empty());
     CHECK_THROWS_WITH(
         db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
                          Links("headless", "runs", std::nullopt, std::string("01NOPE"))),
@@ -404,7 +423,19 @@ TEST_CASE("retention: SetRetention changes a root's class, never a subagent's, a
 
     const auto fork = db.ForkSession(root.session_id, "", std::nullopt);
     CHECK(fork.retention_class == std::optional<std::string>("keep"));
-    CHECK(db.GetSession(fork.session_id)->origin == "fork");
+    const auto stored_fork = db.GetSession(fork.session_id);
+    CHECK(stored_fork->origin == "fork");
+    CHECK(stored_fork->retention_class == std::optional<std::string>("keep"));
+    CHECK(stored_fork->retention_source == "default");
+    // A kept fork is never a candidate.
+    for (const auto& candidate : db.ListRetentionCandidates()) {
+        CHECK(candidate.session_id != fork.session_id);
+    }
+
+    // A run record takes no new class.
+    db.MarkPruned({root.session_id});
+    CHECK_FALSE(db.SetRetention(root.session_id, "keep", "user"));
+    CHECK(db.GetSession(root.session_id)->retention_class == std::optional<std::string>("runs"));
 }
 
 TEST_CASE("groups: rename keeps the ULID and applies the collision rule", "[session][groups]") {
@@ -518,11 +549,13 @@ TEST_CASE("a failed COMMIT in a chunked delete or purge rolls back, leaving the 
             " BEGIN INSERT INTO blocker VALUES ('no-such-session'); END;");
 
     SECTION("delete") {
-        CHECK_THROWS(db.DeleteSession(doomed.session_id));
+        CHECK_THROWS_WITH(db.DeleteSession(doomed.session_id),
+                          Catch::Matchers::ContainsSubstring("commit delete chunk"));
     }
     SECTION("purge") {
         db.MarkPruned({doomed.session_id});
-        CHECK_THROWS(db.PurgeTranscripts({doomed.session_id}));
+        CHECK_THROWS_WITH(db.PurgeTranscripts({doomed.session_id}),
+                          Catch::Matchers::ContainsSubstring("commit delete chunk"));
     }
     // The raw connection can take the write lock only if the store released
     // it; then the store's own transactions work again.
@@ -530,4 +563,153 @@ TEST_CASE("a failed COMMIT in a chunked delete or purge rolls back, leaving the 
     CHECK_NOTHROW(db.AppendMessage(bystander.session_id, Text("still writable")));
     CHECK(db.GetSession(doomed.session_id)->message_count == 1);
     CHECK(db.DeleteSession(doomed.session_id));
+}
+
+TEST_CASE("retention candidates: the classes that expire, a group's keep members, nothing else",
+          "[session][retention]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "batch";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    const auto runs = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                       Links("headless", "runs"));
+    const auto kept = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                       Links("interactive", "keep"));
+    const auto kept_member = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                              Links("headless", "keep", std::nullopt,
+                                                    group.group_id));
+    (void)db.CreateSession("", runs.session_id, "/p", "explore", std::nullopt,
+                           Links("subagent", std::nullopt));
+    const auto pruned = db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                         Links("headless", "runs"));
+    db.AppendMessage(runs.session_id, Text("one"));
+    db.MarkPruned({pruned.session_id});
+
+    const auto by_id = [](const std::vector<RetentionCandidate>& list) {
+        std::map<std::string, RetentionCandidate> out;
+        for (const auto& c : list) out[c.session_id] = c;
+        return out;
+    };
+    const auto candidates = by_id(db.ListRetentionCandidates());
+    // runs (expires) and the keep group member (a group goes as a unit) --
+    // never a plain keep row, a subagent or a run record.
+    REQUIRE(candidates.size() == 2);
+    REQUIRE(candidates.count(runs.session_id) == 1);
+    REQUIRE(candidates.count(kept_member.session_id) == 1);
+    const auto& c = candidates.at(runs.session_id);
+    CHECK(c.project_root == "/p");
+    CHECK(c.agent_preset == "node");
+    CHECK(c.retention_class == std::optional<std::string>("runs"));
+    CHECK_FALSE(c.group_id);
+    CHECK(c.message_count == 1);
+    CHECK(c.created_at_unix_ms > 0);
+    CHECK(c.updated_at_unix_ms >= c.created_at_unix_ms);
+    CHECK(candidates.at(kept_member.session_id).group_id ==
+          std::optional<std::string>(group.group_id));
+
+    const auto with_keep = by_id(db.ListRetentionCandidates(/*include_keep=*/true));
+    CHECK(with_keep.size() == 3);
+    CHECK(with_keep.count(kept.session_id) == 1);
+    CHECK(with_keep.count(pruned.session_id) == 0);
+}
+
+TEST_CASE("a half-done purge is found by its rows, discarded ones included",
+          "[session][purge][retention][regression]") {
+    // message_count tracks the ACTIVE transcript: a run record left holding
+    // only a rewound-away tail read as finished, its rows on disk forever.
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto row = db.CreateSession("", std::nullopt, "/p", "build", std::nullopt,
+                                      Links("headless", "scratch"));
+    for (const char* text : {"a", "b", "c"}) db.AppendMessage(row.session_id, Text(text));
+    db.SetDiscardedAfter(row.session_id, 0);  // every row discarded
+    REQUIRE(db.GetSession(row.session_id)->message_count == 0);
+    db.MarkPruned({row.session_id});
+    const auto unfinished = db.UnfinishedPurges();
+    REQUIRE(unfinished.size() == 1);
+    CHECK(unfinished[0].session_id == row.session_id);
+    db.PurgeTranscripts({row.session_id});
+    CHECK(db.UnfinishedPurges().empty());
+    CHECK(RawScalar(db.path(), "SELECT COUNT(*) FROM messages;") == "0");
+}
+
+TEST_CASE("roots_only never hides a run whose launcher or group is not listed",
+          "[session][listing][retention][regression]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto launcher = db.CreateSession("lead", std::nullopt, "/a", "build");
+    const auto run = db.CreateSession("node", std::nullopt, "/a", "node", std::nullopt,
+                                      Links("headless", "runs", launcher.session_id));
+    NewGroup request;
+    request.name = "gone";
+    request.project_root = "/a";
+    const auto group = db.CreateGroup(request);
+    const auto member = db.CreateSession("m", std::nullopt, "/a", "node", std::nullopt,
+                                         Links("headless", "runs", std::nullopt, group.group_id));
+    ListSessionsFilter roots;
+    roots.project_root = "/a";
+    roots.roots_only = true;
+    CHECK(Ids(db.ListSessions(roots)) == std::set<std::string>{launcher.session_id});
+
+    // The launcher became a (hidden) run record; the group was deleted.
+    db.MarkPruned({launcher.session_id});
+    db.MarkGroupDeleted(group.group_id);
+    CHECK(Ids(db.ListSessions(roots)) ==
+          std::set<std::string>{run.session_id, member.session_id});
+    // With run records shown, the launcher is listed and the run folds again.
+    roots.include_pruned = true;
+    CHECK(Ids(db.ListSessions(roots)) ==
+          std::set<std::string>{launcher.session_id, member.session_id});
+}
+
+TEST_CASE("DeleteSessions counts a subagent its root's cascade took",
+          "[session][delete][regression]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    const auto root = db.CreateSession("", std::nullopt, "/p", "build");
+    const auto sub = db.CreateSession("", root.session_id, "/p", "explore");
+    CHECK(db.DeleteSessions({root.session_id, sub.session_id, "01UNKNOWN"}) == 2);
+    CHECK_FALSE(db.SessionExists(sub.session_id));
+}
+
+TEST_CASE("a deleted group takes no members and no changes; the tombstone can be lifted",
+          "[session][groups][regression]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "review";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    const auto loner = db.CreateSession("", std::nullopt, "/p", "build");
+
+    CHECK(db.MarkGroupDeleted(group.group_id));
+    const auto first_mark = db.GetGroup(group.group_id)->deleted_at_unix_ms;
+    CHECK(db.MarkGroupDeleted(group.group_id));  // idempotent: the first time stands
+    CHECK(db.GetGroup(group.group_id)->deleted_at_unix_ms == first_mark);
+
+    CHECK_THROWS_WITH(db.CreateSession("", std::nullopt, "/p", "node", std::nullopt,
+                                       Links("headless", "runs", std::nullopt, group.group_id)),
+                      Catch::Matchers::ContainsSubstring("group not found"));
+    std::vector<std::string> refusals{"stale entry"};
+    CHECK_FALSE(db.AddToGroup(group.group_id, {loner.session_id}, refusals));
+    REQUIRE(refusals.size() == 1);  // replaced, not appended to
+    CHECK(refusals[0].find("deleted") != std::string::npos);
+    CHECK_FALSE(db.GetSession(loner.session_id)->group_id);
+    CHECK_FALSE(db.FinishGroup(group.group_id, "ok", ""));
+    CHECK_FALSE(db.SetGroupRetention(group.group_id, "keep"));
+    CHECK_FALSE(db.RenameGroup(group.group_id, "other"));
+    CHECK(db.GetGroup(group.group_id)->status == "running");
+
+    CHECK(db.UnmarkGroupDeleted(group.group_id));
+    CHECK(db.AddToGroup(group.group_id, {loner.session_id}, refusals));
+    CHECK(refusals.empty());
+
+    // DeleteEmptyGroup removes only a group nothing references.
+    CHECK_FALSE(db.DeleteEmptyGroup(group.group_id));
+    request.name = "empty";
+    const auto empty = db.CreateGroup(request);
+    CHECK(db.DeleteEmptyGroup(empty.group_id));
+    CHECK_FALSE(db.GetGroup(empty.group_id));
 }

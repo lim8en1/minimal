@@ -63,8 +63,10 @@ inline constexpr std::string_view kMessagesPageAfterSql =
 //
 // The v13 filters (?6..?9) are filters, never the seek: roots_only hides a
 // launched run or group member that folds under its launcher or group IN ITS
-// OWN PROJECT (one from another project stays listed, labelled -- its
-// launcher or group is not in this list to fold under); ?7 lists the
+// OWN PROJECT -- and only while that launcher or group is itself listed (a
+// launcher that is a hidden run record, a deleted group: the run stays at the
+// top level rather than vanish with it). One from another project stays
+// listed, labelled; ?7 lists the
 // children of a session over either edge (subagents and launched runs); ?8 a
 // group's members; ?9 admits run records (pruned rows).
 inline constexpr std::string_view kSessionsPageSql =
@@ -75,7 +77,8 @@ inline constexpr std::string_view kSessionsPageSql =
     " s.retention_source, s.pruned_at, s.last_stop_reason, s.last_failure, s.turn_count,"
     " g.name, g.project_root,"
     " (SELECT COUNT(*) FROM sessions c WHERE c.parent_session_id = s.id)"
-    " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id)"
+    " + (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
+    " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id)"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id"
     " WHERE (?1 IS NULL OR s.project_root = ?1) AND (?2 OR s.parent_session_id IS NULL)"
     " AND s.updated_at <= COALESCE(?3, 9223372036854775807)"
@@ -83,8 +86,10 @@ inline constexpr std::string_view kSessionsPageSql =
     "      OR (?4 IS NOT NULL AND s.updated_at = ?3 AND s.id > ?4))"
     " AND (?6 = 0"
     "      OR ((s.launched_by_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions l"
-    "           WHERE l.id = s.launched_by_session_id AND l.project_root = s.project_root))"
-    "      AND (s.group_id IS NULL OR g.project_root != s.project_root)))"
+    "           WHERE l.id = s.launched_by_session_id AND l.project_root = s.project_root"
+    "           AND (?9 OR l.pruned_at IS NULL)))"
+    "      AND (s.group_id IS NULL OR g.project_root != s.project_root"
+    "           OR g.deleted_at IS NOT NULL)))"
     " AND (?7 IS NULL OR s.parent_session_id = ?7 OR s.launched_by_session_id = ?7)"
     " AND (?8 IS NULL OR s.group_id = ?8)"
     " AND (?9 OR s.pruned_at IS NULL)"
@@ -162,8 +167,11 @@ struct SessionSummary {
     std::string last_failure;
     std::string last_result_json;
     int turn_count = 0;
-    // Children over either edge: subagents plus launched runs. List rows only.
+    // Children over either edge: subagents plus launched runs, and the
+    // launched runs alone (what a delete takes beyond the session's own
+    // subagents, which a confirmation names).
     int child_count = 0;
+    int launched_count = 0;
 };
 
 // v13: what CreateSession records beyond the classic columns. Defaults are a
@@ -188,8 +196,8 @@ struct GroupRecord {
     std::string tool;
     std::string idempotency_key;  // "" = none
     std::optional<std::string> launched_by_session_id;
-    // Stored: running | ok | failed. "done" is DERIVED (every member ended),
-    // by a reader that knows liveness -- the store does not.
+    // running (until finished), ok | partial | failed (`group finish`), or
+    // done (the sweeper closed an abandoned group: outcome unknown).
     std::string status;
     std::string output_path;
     std::optional<std::string> retention_class;
@@ -426,8 +434,10 @@ public:
     // theirs, recursively -- the delete set is SubtreeIds(id, true).
     bool DeleteSession(const std::string& session_id, bool include_launched = true);
 
-    // Exactly these rows, their messages and compactions -- no traversal. For
-    // a caller that computed (and reserved) the set itself. Returns how many
+    // These rows, their messages and compactions -- no traversal of its own,
+    // for a caller that computed (and reserved) the set itself. The schema's
+    // parent cascade still takes a listed row's subagents with it, so the set
+    // should be whole subtrees (SubtreeIds). Returns how many of the listed
     // rows existed.
     std::size_t DeleteSessions(const std::vector<std::string>& session_ids);
 
@@ -439,12 +449,14 @@ public:
     // --- v13: retention, run records, groups ---------------------------------
 
     // Sets a top-level row's class and its source ("user", "group", ...).
-    // False for an unknown id or a subagent row (which follows its root).
+    // False for an unknown id, a subagent row (which follows its root) or a
+    // run record (nothing left to keep).
     bool SetRetention(const std::string& session_id, const std::string& retention_class,
                       std::string_view source);
 
-    // The turn's outcome onto the row (the run record's content). result_json
-    // beyond kRunRecordResultCapBytes is not kept. No updated_at touch: the
+    // The turn's outcome onto the row (the run record's content). A
+    // result_json beyond kRunRecordResultCapBytes is dropped whole -- cutting
+    // it would store invalid JSON. No updated_at touch: the
     // turn's own appends already moved it.
     void RecordOutcome(const std::string& session_id, std::string_view stop_reason,
                        std::string_view failure, std::string_view result_json);
@@ -463,8 +475,9 @@ public:
     // Step 2: the transcript rows (messages, compactions) of marked sessions,
     // in chunked sub-transactions. Idempotent.
     void PurgeTranscripts(const std::vector<std::string>& session_ids);
-    // Marked rows that still hold transcript rows: a purge a crash left
-    // half-done. The sweeper's startup pass finishes them.
+    // Marked rows that still hold transcript rows -- any message, discarded
+    // or not, or a compaction: a purge a crash left half-done. The sweeper's
+    // passes finish them.
     std::vector<PurgeTarget> UnfinishedPurges() const;
 
     // Groups. CreateGroup is idempotent by key: an existing group with the
@@ -485,6 +498,9 @@ public:
     // Marks the group deleted (its row stays as the record). Its members are
     // the caller's to delete first -- it holds the reservations.
     bool MarkGroupDeleted(const std::string& group_id);
+    // Undoes a MarkGroupDeleted whose delete was refused (a member is live):
+    // the group goes on as it was.
+    bool UnmarkGroupDeleted(const std::string& group_id);
     // A new public name, with CreateGroup's collision rule (another group of
     // that name in the home project: "-" + the ULID's tail). The ULID never
     // changes. Returns the stored name; nullopt for an unknown id.
@@ -493,7 +509,7 @@ public:
     // Joins existing ROOT sessions to the group, all or nothing: every id is
     // validated first (exists, top-level, not in another group); any refusal
     // leaves everything untouched and is described in `refusals` (one line
-    // per id). A session already in this group is a no-op. A joining session
+    // per id; the vector is replaced). A deleted group takes no members. A session already in this group is a no-op. A joining session
     // whose class came from the origin default adopts the group's class (when
     // the group has one), recorded as source "group"; a class a flag, preset
     // or user set stays.

@@ -469,6 +469,7 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     out.set_retention_source(summary.retention_source);
     out.set_pruned_at_unix_ms(summary.pruned_at_unix_ms.value_or(0));
     out.set_child_count(summary.child_count);
+    out.set_launched_count(summary.launched_count);
     auto* outcome = out.mutable_outcome();
     outcome->set_stop_reason(summary.last_stop_reason);
     outcome->set_failure(Clean(summary.last_failure));
