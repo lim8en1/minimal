@@ -46,11 +46,12 @@ class PromptBroker {
 public:
     virtual ~PromptBroker() = default;
 
-    // BLOCKS. Safe only on the session worker thread (or a tool-pool thread
-    // in a parallel round) -- the same contract RequestConfirmation has, for
-    // the same reason: the call parks on PendingRequests until a client
-    // answers, the turn is cancelled, the session terminates, or the
-    // unattended timeout elapses.
+    // BLOCKS. Safe only on the session worker thread -- the same contract
+    // RequestConfirmation has, for the same reason: the call parks on
+    // PendingRequests until a client answers, the turn is cancelled, the
+    // session terminates, or the unattended timeout elapses. Never from a
+    // tool-pool thread: pool tasks must not block on PendingRequests
+    // (tool_pool.hpp), so a tool that prompts declares parallel_safe() false.
     virtual PromptResult Prompt(const PromptRequest& request) = 0;
 };
 
