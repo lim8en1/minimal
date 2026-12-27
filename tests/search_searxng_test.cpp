@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@
 
 #include "loopback_http_server.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
@@ -148,6 +150,20 @@ TEST_CASE("searxng: the key as Bearer, or user:password as padded Basic", "[sear
     } catch (const std::exception& error) {
         CHECK(std::string(error.what()).find("nocolon") == std::string::npos);
     }
+
+    // A bearer token a header cannot carry: refused naming the setting,
+    // unechoed. Basic's user:password is base64, so a space there is fine.
+    for (const std::string bad : {std::string("tok\r\nX-Evil: 1"), std::string("tok en"),
+                                  std::string("tok\x7f")}) {
+        try {
+            (void)Built({{"auth", "bearer"}}, bad);
+            FAIL("expected a refusal");
+        } catch (const std::runtime_error& error) {
+            CHECK(std::string(error.what()) ==
+                  "search.api_key: the key holds whitespace or a control character");
+        }
+    }
+    CHECK(header("alice:s3 cret", "basic") == "Basic YWxpY2U6czMgY3JldA==");
 }
 
 TEST_CASE("searxng: options.auth is bearer or basic, and nothing else is an option",
@@ -183,17 +199,23 @@ TEST_CASE("searxng: an error status is classified, and the body never echoed",
     CHECK(error(502).message == "HTTP 502");
     CHECK(error(404).kind == SearchErrorKind::kBadRequest);
 
-    // An HTML error page with a 200: not JSON, and not quoted either.
+    // An HTML error page with a 200: not JSON, and not quoted either -- the
+    // byte offset stands in for the text nlohmann would quote.
     const auto html = Backend().ParseResponse(200, {}, "<html>SECRET PAGE</html>");
     REQUIRE(std::holds_alternative<SearchError>(html));
     CHECK(std::get<SearchError>(html).kind == SearchErrorKind::kShape);
-    CHECK(std::get<SearchError>(html).message.find("SECRET") == std::string::npos);
+    CHECK(std::get<SearchError>(html).message == "HTTP 200 response was not JSON (at byte 1)");
+    const auto truncated = Backend().ParseResponse(206, {}, R"({"results": [)");
+    REQUIRE(std::holds_alternative<SearchError>(truncated));
+    CHECK_THAT(std::get<SearchError>(truncated).message,
+               Catch::Matchers::StartsWith("HTTP 206 response was not JSON (at byte "));
 
     // Nested past the parser's depth bound: a shape error, never a parse.
     const std::string deep = std::string(100000, '[') + std::string(100000, ']');
     const auto nested = Backend().ParseResponse(200, {}, deep);
     REQUIRE(std::holds_alternative<SearchError>(nested));
     CHECK(std::get<SearchError>(nested).kind == SearchErrorKind::kShape);
+    CHECK(std::get<SearchError>(nested).message == "HTTP 200 response was not JSON (nested too deeply)");
 }
 
 // --- end to end, through web_search --------------------------------------------------
@@ -225,7 +247,9 @@ TEST_CASE("web_search over searxng: a row with a wrong-typed field degrades, not
             ]})");
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("Good") != std::string::npos);
-    CHECK(result.content_text.find("example.com/bad") != std::string::npos);
+    // The null-snippet row, kept: its URL line ends there (".../badtitle"
+    // would match a bare "example.com/bad" too).
+    CHECK(result.content_text.find("2. Bad\nhttps://example.com/bad\n\n") != std::string::npos);
     CHECK(result.content_text.find("example.com/badtitle") != std::string::npos);
 }
 
@@ -234,8 +258,8 @@ TEST_CASE("web_search over searxng: an unexpected shape is a clear tool error",
     const auto result = SearchAgainst(R"({"unexpected": true})");
     CHECK(result.is_error);
     CHECK(result.content_text ==
-          "web_search: the search API's answer was not understood (searxng: response has no "
-          "\"results\" array -- expected {\"results\": [{\"title\",\"url\",\"snippet\"}, ...]})");
+          "web_search: the search API's answer was not understood (searxng: HTTP 200 response has "
+          "no \"results\" array -- expected {\"results\": [{\"title\",\"url\",\"snippet\"}, ...]})");
 }
 
 TEST_CASE("web_search over searxng: unresponsive engines are named alongside the results",
@@ -405,7 +429,8 @@ private:
 
 // What the live case runs against, from the same variables a SearXNG env
 // file (and `/secret import`) uses; nullopt unless all three are set and
-// non-empty. `basic` is user:password, handed to tools-web by env reference.
+// hold more than whitespace. `basic` is user:password, handed to tools-web
+// by env reference.
 struct LiveSearxng {
     std::string api_url;  // <SEARXNG_URL>/search?format=json
     std::string basic;
@@ -416,10 +441,16 @@ std::optional<LiveSearxng> LiveSearxngFromEnv() {
         const char* value = std::getenv(name);
         return std::string(value != nullptr ? value : "");
     };
+    // An exported blank (" ", a stray newline) is no credential: the case
+    // would send it to the real instance and fail instead of skipping.
+    const auto blank = [](const std::string& value) {
+        return std::all_of(value.begin(), value.end(),
+                           [](char c) { return common::IsAsciiSpace(c); });
+    };
     std::string url = get("SEARXNG_URL");
     const std::string user = get("SEARXNG_USER");
     const std::string password = get("SEARXNG_PASSWORD");
-    if (url.empty() || user.empty() || password.empty()) return std::nullopt;
+    if (blank(url) || blank(user) || blank(password)) return std::nullopt;
     while (!url.empty() && url.back() == '/') url.pop_back();
     // SearXNG picks its output by `format`; the URL may already be /search.
     if (!url.ends_with("/search")) url += "/search";
@@ -439,10 +470,11 @@ TEST_CASE("the live SearXNG case runs only with SEARXNG_URL, SEARXNG_USER and SE
         ScopedEnv password(kPassword, nullptr);
         CHECK_FALSE(LiveSearxngFromEnv().has_value());
     }
-    // Any one missing or empty: skipped. An exported empty variable is no
-    // credential, and the case would fail instead of skipping.
+    // Any one missing, empty or blank: skipped. An exported empty or
+    // whitespace-only variable is no credential, and the case would fail
+    // instead of skipping.
     for (const char* absent : {kUrl, kUser, kPassword}) {
-        for (const char* value : {static_cast<const char*>(nullptr), ""}) {
+        for (const char* value : {static_cast<const char*>(nullptr), "", " ", "\t\n"}) {
             CAPTURE(absent, value == nullptr);
             ScopedEnv url(kUrl, "https://searx.example.com");
             ScopedEnv user(kUser, "fakeuser");
