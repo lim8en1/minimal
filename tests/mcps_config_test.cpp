@@ -3,6 +3,7 @@
 #include <fstream>
 
 #include "minimal/mcp/mcps_config.hpp"
+#include "temp_dir.hpp"
 
 using namespace minimal::config;
 
@@ -195,22 +196,23 @@ TEST_CASE("LoadMcpsConfig: missing file is the normal empty state, not an error"
     CHECK(config.errors.empty());
 }
 
+// Each case writes into its own TempDir: ctest runs the cases as parallel
+// processes, and a shared fixed path let one overwrite the other's file.
 TEST_CASE("LoadMcpsConfig: a present but malformed file throws", "[mcps_config]") {
-    const auto path = std::filesystem::temp_directory_path() / "minimal_mcps_config_test.json";
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "mcps.json";
     { std::ofstream(path) << "{ not json"; }
 
     CHECK_THROWS_AS(LoadMcpsConfig(path), std::runtime_error);
-    std::filesystem::remove(path);
 }
 
 TEST_CASE("LoadMcpsConfig: reads and parses a real file", "[mcps_config]") {
-    const auto path = std::filesystem::temp_directory_path() / "minimal_mcps_config_test.json";
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "mcps.json";
     { std::ofstream(path) << nlohmann::json::array({StdioEntry(), HttpEntry()}).dump(); }
 
     auto config = LoadMcpsConfig(path);
     REQUIRE(config.entries.size() == 2);
     CHECK(config.Find("github") != nullptr);
     CHECK(config.Find("remote") != nullptr);
-
-    std::filesystem::remove(path);
 }
