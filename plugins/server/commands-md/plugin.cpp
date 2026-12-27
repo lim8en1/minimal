@@ -89,15 +89,11 @@ void minimal_plugin_register_project_commands(
 void minimal_plugin_describe_project_content(
     const std::filesystem::path& project_root,
     std::vector<minimal::config::ProjectContentCount>& out) {
-    std::size_t count = 0;
-    std::error_code ec;
-    for (const auto& dir : ProjectCommandDirs(project_root)) {
-        for (std::filesystem::directory_iterator it(dir.path, ec), end; !ec && it != end;
-             it.increment(ec)) {
-            if (it->path().extension() == ".md") ++count;
-        }
-        ec.clear();
-    }
+    // What a /trust-directory grant would enable, counted by LoadCommands'
+    // own rules: a raw *.md count claimed dotfiles, directories and shadowed
+    // stems too.
+    const std::size_t count =
+        minimal::commands_md::CountCommandFiles(ProjectCommandDirs(project_root));
     out.push_back({"command", "commands", count});
 }
 

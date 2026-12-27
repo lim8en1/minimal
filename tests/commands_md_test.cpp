@@ -714,6 +714,37 @@ TEST_CASE("LoadCommands: the nearest directory wins a stem collision and malform
     CHECK(Find(commands, "broken") == nullptr);        // malformed in the farther dir: skipped
 }
 
+TEST_CASE("LoadCommands: an entry that cannot be stat'ed is skipped, not thrown",
+          "[commands_md]") {
+    // Regression: the throwing is_regular_file() let one ELOOP entry escape
+    // both registration hooks -- the whole plugin rolled back at startup.
+    testing::TempDir dir;
+    std::ofstream(dir.path() / "good.md") << "---\ndescription: ok\n---\nGood.\n";
+    std::filesystem::create_symlink("loop.md", dir.path() / "loop.md");
+
+    std::vector<std::unique_ptr<commands::Command>> commands;
+    REQUIRE_NOTHROW(commands = LoadCommands({{dir.path(), true}}));
+    CHECK(Find(commands, "good") != nullptr);
+    CHECK(commands.size() == 1);
+}
+
+TEST_CASE("CountCommandFiles counts what LoadCommands would offer", "[commands_md]") {
+    // The trust prompt's count: a raw *.md count also claimed dotfiles,
+    // directories and stems a nearer directory shadows.
+    testing::TempDir project;
+    testing::TempDir parent;
+    std::ofstream(project.path() / "a.md") << "A.\n";
+    std::ofstream(project.path() / ".hidden.md") << "H.\n";
+    std::filesystem::create_directories(project.path() / "dir.md");
+    std::ofstream(project.path() / "notes.txt") << "N.\n";
+    std::ofstream(parent.path() / "a.md") << "shadowed\n";
+    std::ofstream(parent.path() / "b.md") << "B.\n";
+
+    const std::vector<CommandDir> dirs{{project.path(), false}, {parent.path(), false}};
+    CHECK(CountCommandFiles(dirs) == 2);   // a (nearest), b
+    CHECK(LoadCommands(dirs).size() == 2);
+}
+
 // Project-vs-global lookup (commands::FindEffective / ProjectMayShadow),
 // exercised against real registries.
 namespace {
