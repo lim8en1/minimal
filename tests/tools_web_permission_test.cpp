@@ -187,3 +187,35 @@ TEST_CASE("host model: claims only its own tools; a bad slice names itself",
     }
     CHECK_THROWS(web.models.Bind({{"tools-web", {{"hostz", {}}}}}, nullptr, true));
 }
+
+TEST_CASE("host model: the brief folds an untrusted preset glob against the operator's best match",
+          "[tools_web][hosts]") {
+    // Regression: the fold looked up only the operator's SAME glob, so a
+    // preset `api.example.com`=allow under an operator `*.example.com`=deny
+    // was described as allowed while Resolve denies it.
+    Web web;
+    const nlohmann::json op = {{"default", "allow"}, {"hosts", {{"*.example.com", "deny"}}}};
+    const nlohmann::json preset = {{"hosts", {{"api.example.com", "allow"}}}};
+    CHECK(web.Explain(op, preset, "web_fetch", Url("https://api.example.com/"), /*trusted=*/false)
+              .mode == PermissionMode::AlwaysDeny);
+    const auto model = tools_web::MakeHostPermissionModel(tools_web::WebSettings{});
+    CHECK(tools::RenderModelRules(
+              model->DescribeForModel(model->BuildLayer(op, preset, false).get())) ==
+          "web_fetch and web_search, by host: `*`=allow, `*.example.com`=deny, "
+          "`api.example.com`=deny");
+}
+
+TEST_CASE("host model: `//` keys are comments; other unknown keys are refused",
+          "[tools_web][hosts]") {
+    Web web;
+    const nlohmann::json commented = {{"// why", "docs only"},
+                                      {"default", "deny"},
+                                      {"hosts", {{"// note", "x"}, {"x.org", "allow"}}}};
+    CHECK(web.Explain(commented, nullptr, "web_fetch", Url("https://x.org/")).mode ==
+          PermissionMode::AlwaysAllow);
+    CHECK(web.Explain(commented, nullptr, "web_fetch", Url("https://y.org/")).mode ==
+          PermissionMode::AlwaysDeny);
+    // `_`/`$` keys used to be skipped silently: a typo'd rule read as absent.
+    CHECK_THROWS(web.models.Bind({{"tools-web", {{"_default", "deny"}}}}, nullptr, true));
+    CHECK_THROWS(web.models.Bind({{"tools-web", {{"$hosts", {}}}}}, nullptr, true));
+}

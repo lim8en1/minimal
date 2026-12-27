@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "minimal/common/config_reader.hpp"
 #include "minimal/tools/pattern_match.hpp"
 #include "permission.hpp"
 #include "url_policy.hpp"
@@ -56,11 +57,15 @@ void ParseSlice(const nlohmann::json& slice, const char* where, bool from_preset
                 throw std::runtime_error(std::string(where) + ".hosts must be {glob: mode}");
             }
             for (const auto& [glob, mode] : value.items()) {
+                if (config::IsCommentKey(glob)) continue;  // no host glob starts with "//"
                 if (glob.empty()) throw std::runtime_error(std::string(where) + ": empty host glob");
                 rules[Lower(glob)] = Rule{
                     ParseMode(mode, std::string(where) + ".hosts[\"" + glob + "\"]"), from_preset};
             }
-        } else if (!key.empty() && key[0] != '_' && key[0] != '$') {
+        } else if (!config::IsCommentKey(key)) {
+            // Every config file's comment convention ("//..."); anything else
+            // unknown is a typo, and a typo'd rule silently ignored is less
+            // protection than written.
             throw std::runtime_error(std::string(where) + ": unknown key '" + key + "'");
         }
     }
@@ -205,13 +210,15 @@ public:
                                       : default_mode.value_or(kDefaultHostMode);
         };
         // An untrusted preset only narrows (Resolve's clamp): each entry is
-        // folded with the operator's own answer for the same glob.
-        const PermissionMode global_fallback = fallback_of(l.global_rules, l.global_default);
+        // folded with the operator's answer for the hosts it names -- the
+        // operator's BEST match for the glob, as Resolve's Decide picks it,
+        // not only an operator rule spelled the same way: a preset
+        // `api.example.com` under an operator `*.example.com`=deny is denied
+        // at the gate, and the brief must not say otherwise.
         const auto fold = [&](const std::string& glob, PermissionMode mode) {
             if (!l.clamp) return mode;
-            const auto global = l.global_rules.find(glob);
             return tools::most_restrictive(
-                mode, global != l.global_rules.end() ? global->second.mode : global_fallback);
+                mode, Decide(l.global_rules, l.global_default, false, glob).mode);
         };
         tools::ModelRules out;
         out.scope = "web_fetch and web_search, by host";
