@@ -118,11 +118,13 @@ grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& 
     }
     sessions_.ReleaseRemoval(ids);
     for (const auto& target : spills) {
+        if (target.project_root.empty()) continue;
+        // Already under the project root; best-effort, like the sweeper's:
+        // the rows are gone either way, a leftover directory is logged.
+        const auto dir = tools::ToolOutputDir(target.project_root, target.session_id);
         std::error_code ec;
-        std::filesystem::remove_all(std::filesystem::path(target.project_root) /
-                                        tools::ToolOutputDir(target.project_root,
-                                                             target.session_id),
-                                    ec);
+        std::filesystem::remove_all(dir, ec);
+        if (ec) logger_.warn("delete: could not remove {}: {}", dir.string(), ec.message());
     }
     return grpc::Status::OK;
 }
@@ -169,27 +171,16 @@ grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext* context,
                                     "session " + root->session_id +
                                         " is a run record already; its transcript is gone");
             }
-            db_.SetRetention(root->session_id, request->retention_class(), "user");
-            // Every attached tab of the root and its live subagents shows the
-            // class: re-announce it.
-            for (const auto& id : db_.SubtreeIds(root->session_id, /*include_launched=*/false)) {
-                const auto session = sessions_.Find(id);
-                if (session == nullptr) continue;
-                v1::ServerEvent event;
-                event.set_session_id(id);
-                auto* metadata = event.mutable_session_metadata();
-                const auto info = session->info_snapshot();
-                const auto preset = session->preset_snapshot();
-                metadata->set_session_id(id);
-                metadata->set_name(info.name);
-                metadata->set_agent_preset(info.agent_preset);
-                metadata->set_model(preset.model_ref.str());
-                metadata->set_permission_mode(config::ToString(session->run_mode()));
-                metadata->set_context_window_tokens(preset.context_window_tokens.value_or(0));
-                metadata->set_paused(session->paused());
-                FillRetention(id, *metadata);
-                StreamAttachment::TransportOf(*session).queue().Publish(std::move(event));
+            // Refused in SQL too: a purge landing since the read above must
+            // not be answered with a class change on a run record.
+            if (!db_.SetRetention(root->session_id, request->retention_class(), "user")) {
+                return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                    "session " + root->session_id +
+                                        " is a run record already, or was deleted");
             }
+            // Every attached tab of the root and its live subagents shows the
+            // class -- the same announcement /retention makes.
+            sessions_.AnnounceRetention(root->session_id);
         }
         const auto fresh = db_.GetSession(root->session_id);
         if (!fresh) return grpc::Status(grpc::StatusCode::NOT_FOUND, "the session was deleted");
@@ -229,7 +220,7 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext* context,
             return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
                                 "project_root is required unless include_all_dirs is set");
         }
-        prune.project_root = request->project_root();
+        prune.project_root = agent::CanonicalProjectPath(request->project_root());
     }
     prune.records = request->records();
     prune.unbounded = true;
@@ -301,8 +292,18 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
         const std::string fallback = request->tool().empty() ? "group" : request->tool();
         // A keyed retry gets its first group back unchanged (the store looks
         // the key up before it considers the name).
-        const auto group = agent::CreateGroupFromSpec(db_, "new:" + request->name() + "@" + project,
-                                                      project, fallback, base, error, &created);
+        std::optional<session::GroupRecord> group;
+        try {
+            group = agent::CreateGroupFromSpec(db_, "new:" + request->name() + "@" + project,
+                                               project, fallback, base, error, &created);
+        } catch (const std::runtime_error& e) {
+            // The launcher deleted between the check above and the insert.
+            if (std::string_view(e.what()).find("launching session not found") !=
+                std::string_view::npos) {
+                return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, e.what());
+            }
+            throw;
+        }
         if (!group) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
         *response->mutable_group() = Describe(*group);
         response->set_created(created);
@@ -335,7 +336,9 @@ grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext* context,
             return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
                                 "project_root is required unless include_all_dirs is set");
         }
-        project = request->project_root();
+        // The form groups are stored in (CreateGroup's), so a trailing slash
+        // or a "." component still finds them.
+        project = agent::CanonicalProjectPath(request->project_root());
     }
     try {
         for (const auto& group : db_.ListGroups(project, request->include_deleted())) {
@@ -409,8 +412,19 @@ grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext* context,
     if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     session::GroupRecord group;
     if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
+    // Tombstone FIRST: from here no session can join (CreateSession and
+    // AddToGroup refuse a deleted group under the store's lock), so the
+    // member set read next is final -- a member joining between a snapshot
+    // and the tombstone used to survive as a member of a deleted group. A
+    // refusal below (a live member) lifts the tombstone again; a store
+    // failure part-way leaves the group marked deleted, and deleting it
+    // again finishes the job.
+    const bool already_deleted = group.deleted_at_unix_ms.has_value();
     std::vector<std::string> ids;
     try {
+        if (!already_deleted && !db_.MarkGroupDeleted(group.group_id)) {
+            return grpc::Status(grpc::StatusCode::NOT_FOUND, "the group vanished");
+        }
         session::ListSessionsFilter members;
         members.group_id = group.group_id;
         members.include_pruned = true;
@@ -423,11 +437,16 @@ grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext* context,
     } catch (const std::exception& e) {
         return Internal(e);
     }
-    if (auto status = DeleteReserved(ids); !status.ok()) return status;
-    try {
-        db_.MarkGroupDeleted(group.group_id);
-    } catch (const std::exception& e) {
-        return Internal(e);
+    if (auto status = DeleteReserved(ids); !status.ok()) {
+        if (!already_deleted && status.error_code() == grpc::StatusCode::FAILED_PRECONDITION) {
+            try {
+                db_.UnmarkGroupDeleted(group.group_id);
+            } catch (const std::exception& e) {
+                logger_.warn("DeleteGroup({}): restoring the refused group failed: {}",
+                             group.group_id, e.what());
+            }
+        }
+        return status;
     }
     for (const auto& id : ids) response->add_deleted_session_ids(id);
     return grpc::Status::OK;
