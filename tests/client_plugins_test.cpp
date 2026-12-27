@@ -1637,3 +1637,19 @@ TEST_CASE("session-export registers its shell method; a methods-only load runs n
     CHECK(registries.views.empty());
 }
 
+
+TEST_CASE("a client plugin whose config file could not be read is refused before it is opened",
+          "[client_plugins]") {
+    // Rejected before dlopen (which runs the module's static initializers),
+    // and reported as what happened -- no registration code ran. The file
+    // need not even exist: it is never opened.
+    PluginCandidate candidate{std::filesystem::path("/nonexistent/never-opened.so"),
+                              Provenance::User, /*enabled=*/true, nlohmann::json::object()};
+    candidate.config_error = "client-plugins.d/never-opened.json: invalid JSON";
+    ClientRegistries registries;
+    ClientPluginLoader loader(registries, {});
+    const auto records = loader.LoadAll({candidate});
+    REQUIRE(records.size() == 1);
+    CHECK(records.front().status == LoadStatus::ConfigRefused);
+    CHECK(records.front().error.find("never-opened.json") != std::string::npos);
+}
