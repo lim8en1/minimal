@@ -223,6 +223,29 @@ TEST_CASE("a directory mention lists a bounded tree", "[mention_expansion]") {
     CHECK(text.ends_with("</file-tree>"));
 }
 
+TEST_CASE("a directory mention never descends a link that leaves the project",
+          "[mention_expansion]") {
+    // The listing goes to the provider: entry names under a directory
+    // outside the project are material from outside it, however they were
+    // reached. An in-project link is still followed.
+    TempDir dir;
+    TempDir elsewhere;
+    WriteFile(dir, "src/main.cpp", "x");
+    WriteFile(dir, "lib/inner.cpp", "y");
+    WriteFile(elsewhere, "private-name.txt", "z");
+    std::filesystem::create_directory_symlink(elsewhere.path(), dir.path() / "src" / "out");
+    std::filesystem::create_directory_symlink(dir.path() / "lib", dir.path() / "src" / "in");
+
+    const auto message = agent::ExpandMentions("see @src", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    const auto text = BlockText(message, 1);
+    CHECK(text.find("src/main.cpp\n") != std::string::npos);
+    CHECK(text.find("src/out/\n") != std::string::npos);  // the link's own name is in-project
+    CHECK(text.find("private-name.txt") == std::string::npos);
+    CHECK(text.find("src/in/inner.cpp\n") != std::string::npos);
+}
+
 TEST_CASE("directory mention spellings that name the same directory list identically",
           "[mention_expansion]") {
     TempDir dir;
