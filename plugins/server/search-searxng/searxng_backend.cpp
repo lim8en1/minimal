@@ -1,6 +1,6 @@
 #include "searxng_backend.hpp"
 
-#include <cctype>
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -23,6 +23,7 @@ using tools_web::SearchResults;
 using tools_web::SearchRow;
 
 constexpr int kHttpPaymentRequired = 402;  // NOLINT(readability-magic-numbers): RFC 9110
+constexpr unsigned char kAsciiDelete = 0x7F;  // NOLINT(readability-magic-numbers): ASCII DEL
 
 // A field of one result row as a string, or `fallback` when it is absent or
 // of another type: one malformed row (a null "snippet") must not fail the
@@ -74,7 +75,12 @@ std::string PercentEncode(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (const unsigned char c : text) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+        // ASCII by hand: std::isalnum follows the locale, under which a byte
+        // >= 0x80 may count as a letter and go out unencoded.
+        const bool unreserved = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                                (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.' ||
+                                c == '~';
+        if (unreserved) {
             out += static_cast<char>(c);
         } else {
             out += '%';
@@ -152,6 +158,15 @@ public:
             }
             request.headers.push_back({"Authorization", "Basic " + Base64(endpoint.key)});
         } else if (!endpoint.key.empty()) {
+            // A header value cannot carry one; refused here, naming the
+            // setting, not by the HTTP client against the URL. (Basic's
+            // user:password is base64: any byte goes.)
+            if (std::any_of(endpoint.key.begin(), endpoint.key.end(), [](unsigned char c) {
+                    return c <= ' ' || c == kAsciiDelete;
+                })) {
+                throw std::runtime_error(
+                    "search.api_key: the key holds whitespace or a control character");
+            }
             request.headers.push_back({"Authorization", "Bearer " + endpoint.key});
         }
         return request;
@@ -160,25 +175,28 @@ public:
     SearchOutcome ParseResponse(int status, const std::vector<net::HttpHeader>& /*headers*/,
                                 std::string_view body) const override {
         if (!common::IsSuccessStatus(status)) return Failed(status);
+        // The status leads: a 200 HTML page and a 204 are different faults.
+        const std::string http = "HTTP " + std::to_string(status);
         // Depth first: the body is remote-authored, and the parser recurses
         // once per level.
         if (!llm::JsonDepthWithinLimit(body)) {
-            return SearchError{SearchErrorKind::kShape, "response was not JSON (nested too deeply)"};
+            return SearchError{SearchErrorKind::kShape,
+                               http + " response was not JSON (nested too deeply)"};
         }
         nlohmann::json parsed;
         try {
             parsed = nlohmann::json::parse(body);
         } catch (const nlohmann::json::parse_error& error) {
             // Not error.what(): it quotes the bytes it choked on.
-            return SearchError{SearchErrorKind::kShape,
-                               "response was not JSON (at byte " + std::to_string(error.byte) + ")"};
+            return SearchError{SearchErrorKind::kShape, http + " response was not JSON (at byte " +
+                                                            std::to_string(error.byte) + ")"};
         } catch (const nlohmann::json::exception&) {
-            return SearchError{SearchErrorKind::kShape, "response was not JSON"};
+            return SearchError{SearchErrorKind::kShape, http + " response was not JSON"};
         }
         if (!parsed.is_object() || !parsed.contains("results") || !parsed.at("results").is_array()) {
             return SearchError{SearchErrorKind::kShape,
-                               "response has no \"results\" array -- expected "
-                               "{\"results\": [{\"title\",\"url\",\"snippet\"}, ...]}"};
+                               http + " response has no \"results\" array -- expected "
+                                      "{\"results\": [{\"title\",\"url\",\"snippet\"}, ...]}"};
         }
         SearchResults results;
         for (const auto& row : parsed.at("results")) {
