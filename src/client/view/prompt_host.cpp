@@ -18,19 +18,22 @@ namespace {
 
 // What of a submitted line the history may keep. A /-command whose
 // arguments may carry a credential (CommandCatalogEntry::sensitive_args) is
-// kept as its bare name, and so is any /-command with arguments while the
-// catalog is not known yet: the history is persisted in plaintext.
+// kept as its bare name, and so is any /-command the catalog does not list:
+// the history is persisted in plaintext. Fail closed: until the server's
+// list lands the catalog holds only the client's own entries, so a
+// `/secret set <name> <value>` typed then reads as unknown -- and keeping
+// an unknown command's arguments wrote that value to disk.
 std::string HistoryLine(const std::string& line, const CommandCatalogSource& catalog) {
     if (line.empty() || line.front() != '/') return line;
     const auto end = line.find_first_of(" \t\n");
     if (end == std::string::npos) return line;
     const std::string name = line.substr(1, end - 1);
     const auto entries = catalog != nullptr ? catalog() : nullptr;
-    if (entries == nullptr || entries->empty()) return "/" + name;
+    if (entries == nullptr) return "/" + name;
     for (const auto& entry : *entries) {
         if (entry.name == name) return entry.sensitive_args ? "/" + name : line;
     }
-    return line;
+    return "/" + name;
 }
 
 // Plugin code on every key and every pump tick: a throw is logged and the
