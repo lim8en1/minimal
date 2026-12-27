@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
+#include <sqlite3.h>
 
 #include "commands_core_fixture.hpp"
 #include "cost_command.hpp"
@@ -454,6 +455,42 @@ TEST_CASE("rate resolution is config > fetched sources in list order > bundled",
     RateTable dropped(sources, &harness.storage);
     dropped.RefreshFetched();
     CHECK(!dropped.Resolve("only-openrouter"));
+}
+
+TEST_CASE("a storage error on refresh keeps the previous prices instead of throwing",
+          "[cost_tracker][rates_refresh]") {
+    // Regression: RefreshFetched let a SQLite error escape -- out of the
+    // registration hook (a Fatal for the bundled plugin) and out of the
+    // refresh worker's thread body (std::terminate).
+    Harness harness;
+    harness.store.SetFetchedRates("openrouter",
+                                  FetchedRates{"t", 42, {{"m", Rate{20.0, 20.0}}}});
+    RateSources sources;
+    sources.fetched_sources = {"openrouter"};
+    RateTable table(sources, &harness.storage);
+    table.RefreshFetched();
+    REQUIRE(table.Resolve("m"));
+    // The startup gate reads the headers this parse already produced.
+    const auto headers = table.FetchedHeaders({"openrouter"});
+    REQUIRE(headers);
+    REQUIRE(headers->size() == 1);
+    REQUIRE(headers->front());
+    CHECK(headers->front()->fetched_at_unix == 42);
+    CHECK(headers->front()->models.empty());
+    CHECK_FALSE(table.FetchedHeaders({"litellm"}));
+
+    // Break the store under the open connection: every read now fails.
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open((harness.dir.path() / "plugin_storage.db").c_str(), &raw) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw, "DROP TABLE plugin_kv;", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    REQUIRE_THROWS(harness.storage.Get("cost-tracker", "rates/fetched/openrouter"));
+
+    REQUIRE_NOTHROW(table.RefreshFetched());
+    REQUIRE(table.Resolve("m"));
+    CHECK(table.Resolve("m")->input_per_mtok == 20.0);
+    REQUIRE(table.FetchedHeaders({"openrouter"}));
+    CHECK(table.FetchedHeaders({"openrouter"})->front()->fetched_at_unix == 42);
 }
 
 TEST_CASE("the store round-trips history and pins the parent", "[cost_tracker]") {

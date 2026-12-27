@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 
+#include "minimal/common/logger.hpp"
+
 namespace minimal::cost_tracker {
 namespace {
 
@@ -294,6 +296,7 @@ RateTable::RateTable(RateSources sources, plugins::PluginStorage* storage)
       config_(ParseRateTable(sources.config_rates)),
       fetched_sources_(std::move(sources.fetched_sources)),
       fetched_(fetched_sources_.size()),
+      fetched_headers_(fetched_sources_.size()),
       storage_(storage) {}
 
 void RateTable::SetConfigRates(const nlohmann::json& config_rates) {
@@ -310,22 +313,51 @@ std::uint64_t RateTable::generation() const {
 
 void RateTable::RefreshFetched() {
     std::vector<std::map<std::string, Rate>> fetched(fetched_sources_.size());
+    std::vector<std::optional<FetchedRates>> headers(fetched_sources_.size());
+    std::vector<bool> unread(fetched_sources_.size(), false);
     if (storage_ != nullptr) {
         // Namespace is this plugin's own, so the blobs are unreachable from
         // outside; the keys are the ones the rates fetch writes. Each tier
         // decodes independently: one corrupt snapshot must not lose the others.
         for (std::size_t i = 0; i < fetched_sources_.size(); ++i) {
-            const auto blob =
-                storage_->Get(kStorageNamespace, FetchedRatesKey(fetched_sources_[i]));
+            std::optional<std::string> blob;
+            try {
+                blob = storage_->Get(kStorageNamespace, FetchedRatesKey(fetched_sources_[i]));
+            } catch (const std::exception& error) {
+                common::DefaultLogger().warn(
+                    "cost-tracker: reading the cached {} prices failed; keeping the previous "
+                    "ones: {}",
+                    fetched_sources_[i], error.what());
+                unread[i] = true;
+                continue;
+            }
             if (!blob) continue;
-            if (auto rates = FetchedFromJson(*blob)) fetched[i] = std::move(rates->models);
+            if (auto rates = FetchedFromJson(*blob)) {
+                fetched[i] = std::move(rates->models);
+                rates->models.clear();
+                headers[i] = std::move(rates);
+            }
         }
     }
     {
         const std::lock_guard<std::mutex> lock(mu_);
+        for (std::size_t i = 0; i < unread.size(); ++i) {
+            if (!unread[i]) continue;
+            fetched[i] = std::move(fetched_[i]);
+            headers[i] = std::move(fetched_headers_[i]);
+        }
         fetched_ = std::move(fetched);
+        fetched_headers_ = std::move(headers);
+        fetched_read_ = true;
         ++generation_;
     }
+}
+
+std::optional<std::vector<std::optional<FetchedRates>>> RateTable::FetchedHeaders(
+    const std::vector<std::string>& names) const {
+    const std::lock_guard<std::mutex> lock(mu_);
+    if (!fetched_read_ || names != fetched_sources_) return std::nullopt;
+    return fetched_headers_;
 }
 
 std::optional<Rate> RateTable::Resolve(const std::string& model) const {

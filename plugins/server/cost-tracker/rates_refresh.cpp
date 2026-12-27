@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <string>
+#include <system_error>
 
 #include "minimal/common/logger.hpp"
 #include "rates_fetch.hpp"
@@ -43,9 +44,23 @@ void RatesRefresher::MaybeStart() {
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("cost-tracker: pruning cached prices failed: {}", error.what());
     }
+    // The headers registration's RefreshFetched already parsed, when the
+    // table's tiers are these sources; otherwise read here. A snapshot that
+    // cannot be read counts as absent: the gate errs toward fetching.
     std::vector<std::optional<FetchedRates>> snapshots;
-    for (const auto& source : settings_.rate_sources) {
-        snapshots.push_back(store_.GetFetchedRates(source.name));
+    if (auto headers = rates_.FetchedHeaders(configured)) {
+        snapshots = std::move(*headers);
+    } else {
+        for (const auto& source : settings_.rate_sources) {
+            try {
+                snapshots.push_back(store_.GetFetchedRates(source.name));
+            } catch (const std::exception& error) {
+                common::DefaultLogger().warn(
+                    "cost-tracker: reading the cached {} prices failed: {}", source.name,
+                    error.what());
+                snapshots.emplace_back();
+            }
+        }
     }
     if (!RefreshRatesDue(snapshots, settings_)) {
         // Said, not silent: a skipped refresh must not read like one that
@@ -64,7 +79,15 @@ void RatesRefresher::MaybeStart() {
     }
     bool expected = false;
     if (!started_.compare_exchange_strong(expected, true)) return;
-    worker_ = std::thread([this] { Run(); });
+    try {
+        worker_ = std::thread([this] { Run(); });
+    } catch (const std::system_error& error) {
+        // Out of threads: the refresh is a convenience, never a reason the
+        // plugin fails to register. The prices stay as cached.
+        started_ = false;
+        common::DefaultLogger().warn("cost-tracker: startup rates refresh not started: {}",
+                                     error.what());
+    }
 }
 
 void RatesRefresher::Run() {
@@ -72,8 +95,17 @@ void RatesRefresher::Run() {
     // previous snapshot staying in force on failure. A failed refresh is a
     // log line, never an error surfaced anywhere -- the auto path has no
     // caller to answer.
-    const auto outcome =
-        FetchAndUpdateRates(settings_, store_, rates_, [this] { return stopping_.load(); });
+    // Nothing may escape a thread body (std::terminate takes the server
+    // down): a storage or allocation failure is the same log line as a
+    // failed download.
+    RatesFetchOutcome outcome;
+    try {
+        outcome = FetchAndUpdateRates(settings_, store_, rates_,
+                                      [this] { return stopping_.load(); });
+    } catch (const std::exception& error) {
+        outcome = RatesFetchOutcome{};
+        outcome.error = error.what();
+    }
     if (stopping_) return;   // shutting down: nothing to report
     if (outcome.ok) {
         std::string per_source;
