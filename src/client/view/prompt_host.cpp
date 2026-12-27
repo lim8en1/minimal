@@ -1,6 +1,7 @@
 #include "minimal/client/view/prompt_host.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <filesystem>
 #include <system_error>
@@ -25,8 +26,13 @@ namespace {
 // an unknown command's arguments wrote that value to disk.
 std::string HistoryLine(const std::string& line, const CommandCatalogSource& catalog) {
     if (line.empty() || line.front() != '/') return line;
-    const auto end = line.find_first_of(" \t\n");
-    if (end == std::string::npos) return line;
+    // The command splitter's separator (SplitCommand: std::isspace), or a
+    // \v or \r after the name kept the whole line.
+    const auto end = static_cast<std::size_t>(
+        std::find_if(line.begin(), line.end(),
+                     [](unsigned char c) { return std::isspace(c) != 0; }) -
+        line.begin());
+    if (end == line.size()) return line;
     const std::string name = line.substr(1, end - 1);
     const auto entries = catalog != nullptr ? catalog() : nullptr;
     if (entries == nullptr) return "/" + name;

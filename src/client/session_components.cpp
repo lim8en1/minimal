@@ -18,8 +18,9 @@ namespace {
 constexpr std::string_view kStreamingTruncationMarker =
     "\n··· live text truncated -- the full text is in the transcript ···\n";
 
-// How a delivered signal's user row opens (the server's WrapSignal frame).
-constexpr std::string_view kSignalFrameOpening = "<signal ";
+// How a delivered signal's user row opens (the server's WrapSignal frame
+// always names its source first).
+constexpr std::string_view kSignalFrameOpening = "<signal source=\"";
 
 // Appends to a capped flat accumulation: truncate once, append the marker,
 // drop further deltas (appending past the cap would make it decorative).
@@ -790,11 +791,15 @@ void LiveTurnBuffer::DiscardAttempt() {
             thinking.append(segment.text);
         }
     }
-    text_ = std::move(text);
-    text_truncated_ = text_.size() > kLiveTextCapBytes;
+    // Through the capped append: the cap's marker invariant holds after a
+    // rebuild as after any delta.
+    text_.clear();
+    text_truncated_ = false;
+    AppendFlatCapped(text_, text_truncated_, text);
     if (thinking_turn_seq_ == turn_seq_) {
-        thinking_ = std::move(thinking);
-        thinking_truncated_ = thinking_.size() > kLiveTextCapBytes;
+        thinking_.clear();
+        thinking_truncated_ = false;
+        AppendFlatCapped(thinking_, thinking_truncated_, thinking);
     }
 }
 

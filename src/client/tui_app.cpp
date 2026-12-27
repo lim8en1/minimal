@@ -808,6 +808,9 @@ void TuiApp::Shutdown() {
             std::fprintf(stderr, "minimal: waiting for a pending request to finish...\n");
         }
         app_->StopRpcQueue();
+        // The catalog predicate reaches into this TuiApp's cache, which can
+        // unwind before `app_` does.
+        app_->SetCommandListed(nullptr);
         // A trust answer still queued was discarded with the queue: record it
         // now rather than lose it (AnswerTrust).
         if (pending_trust_decide_ && !pending_trust_decide_->claimed->exchange(true)) {
@@ -916,7 +919,7 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
         // claimant does too, so neither half can go through here alone.
         refuse("cannot turn " + info->name + " off: " + info->required +
                " -- the TUI would not start without it. To replace it, in client-plugins.json "
-               "set \"enabled\": false for \"" + id +
+               "set \"enabled\": false for the " + info->provenance + " entry \"" + info->file +
                "\" and true for your replacement, then restart");
         return;
     }
@@ -936,7 +939,12 @@ void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
                (file.problems.empty() ? std::string() : ": " + file.problems.front()));
         return;
     }
-    const auto& target = env_.client_plugin_entries.at(id);
+    const auto entry = env_.client_plugin_entries.find(id);
+    if (entry == env_.client_plugin_entries.end()) {
+        refuse("no client plugin '" + id + "'");
+        return;
+    }
+    const auto& target = entry->second;
     bool found = false;
     for (auto& entry : file.plugins) {
         if (entry.file != target.file ||

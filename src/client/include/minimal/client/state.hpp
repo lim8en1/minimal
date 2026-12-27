@@ -766,7 +766,7 @@ private:
     // events. Folded into Snapshot::turn_in_flight.
     std::set<std::string> commands_in_flight_;
 
-    // Pending modals (mutually exclusive).
+    // Pending modals, queued and shown one at a time (PendingPrompts).
     PendingPrompts prompts_;
 
     // Tool executions (parallel dispatch; keyed by tool_use_id, not
@@ -1084,11 +1084,12 @@ public:
     // transcript seq numbers are never surfaced in the UI. Scans the tab's
     // current scrollback window backward for the n-th (1 = most recent)
     // TEXT-BEARING ROLE_USER message and returns its seq, or nullopt if
-    // fewer than n user turns are present in the loaded window. Text-bearing
-    // (any non-empty TextBlock) is the SERVER's own IsRewindTarget predicate
-    // (agent/session.cpp): counting bare User rows here as well would let
-    // /rewind N target an injected subagent completion -- a position the
-    // user cannot re-enter as a prompt -- and be refused server-side.
+    // fewer than n user turns are present in the loaded window. A user turn
+    // is the SERVER's IsRewindTarget predicate, mirrored: a User row whose
+    // first non-empty TextBlock is not a server-written notice
+    // (IsServerWrittenUserText). Counting bare User rows, or those notices,
+    // would let /rewind N target an injected subagent completion or a task's
+    // result -- positions the user never typed, refused server-side.
     std::optional<int64_t> FindRewindTargetSeq(const std::string& session_id, int n);
 
     // Asynchronously re-fetches the scrollback window for a tab and applies
