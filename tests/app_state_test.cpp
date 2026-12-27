@@ -1824,6 +1824,44 @@ TEST_CASE("a sessioned /agent selection converges at the next turn start, not be
     CHECK(app.GetDetails(tab).desired_agent_preset == "alt");
 }
 
+TEST_CASE("a staged /agent the server cannot run is dropped with a notice, not sent",
+          "[app_state][desired]") {
+    // Convergence applies a staged pick through commands-core's /agent; a
+    // server whose catalog does not list it (the plugin disabled) answered
+    // every turn's attempt with an unknown-command error. Interim rule: no
+    // listed command, no send -- the pick is dropped and said so.
+    ClientFixture fixture;
+    fixture.Write("agents/alt.md",
+                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
+    fixture.ScriptTwo("first reply", "second reply");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    std::vector<std::string> asked;
+    app.SetCommandListed([&asked](const std::string&, const std::string& name) {
+        asked.push_back(name);
+        return name != "agent";
+    });
+    const auto tab = app.OpenTab(fixture.Options("unlisted"));
+    app.SubmitChatTurn(tab, "first");
+    REQUIRE(WaitForSession(app, tab));
+    REQUIRE(WaitForAttached(app, tab));
+    REQUIRE(app.StageAgentPreset(tab, "alt"));
+
+    app.SubmitChatTurn(tab, "second");
+    CHECK(asked == std::vector<std::string>{"agent"});
+    const auto details = app.GetDetails(tab);
+    CHECK(details.desired_agent_preset.empty());   // dropped, not pending forever
+    REQUIRE(details.latest_notice.has_value());
+    CHECK(details.latest_notice->is_error);
+    CHECK(details.latest_notice->message.find("/agent") != std::string::npos);
+    // The turn itself still runs, on the preset already in force.
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return !s.turn_in_flight && s.turns_ended >= 2;
+    }));
+    CHECK(app.GetDetails(tab).agent_preset == "main");
+}
+
 // THE STARTUP-FLOW REGRESSION: a fresh client has ZERO tabs; a bare /agent
 // (or /model) opens its picker before any tab exists, and the selection must
 // land on the tab the first message will create -- not be silently dropped
