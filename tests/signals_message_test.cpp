@@ -365,3 +365,15 @@ TEST_CASE("message_session: \"parent\" reaches the session that spawned the call
     CHECK(orphan.is_error);
     CHECK(HasLine(orphan.content_text, "no parent"));
 }
+
+TEST_CASE("search_sessions: the stored scan asks for root sessions only",
+          "[signals][search_sessions][retention]") {
+    // Launched runs and group members fold under their launcher; a review's
+    // nodes must not fill the scan window (the store side of this is
+    // session_support_test's roots-only case).
+    DirectoryFixture f;
+    (void)f.Search({{"active", false}});
+    CHECK(f.support.last_query.roots_only);
+    (void)f.Search(nlohmann::json::object());
+    CHECK_FALSE(f.support.last_query.roots_only);
+}
