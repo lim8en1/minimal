@@ -8,12 +8,14 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 #include <vector>
 
 #include "minimal/commands/command_context.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/store/file_lock.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -26,6 +28,7 @@
 #include "minimal/common/env.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "dotenv.hpp"
 #include "policy.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_spec.hpp"
@@ -877,15 +880,34 @@ private:
                     " KiB, too large for a credential file");
             default: return CommandResult::Error(file.error);
         }
+        // JSON when it opens like JSON, so a broken export is told where it
+        // broke; anything else is read as dotenv (KEY=VALUE lines) into the
+        // flat object of strings the importers read. No JSON value that
+        // opens otherwise (a bare string, a number) is a credential file.
+        std::string_view body = file.contents;
+        if (body.starts_with(common::kUtf8Bom)) body.remove_prefix(common::kUtf8Bom.size());
+        const auto first = body.find_first_not_of(" \t\r\n");
+        const bool json_like = first != std::string_view::npos &&
+                               (body[first] == '{' || body[first] == '[');
         nlohmann::json document;
-        if (!llm::JsonDepthWithinLimit(file.contents)) {
-            return CommandResult::Error(shown + " is not valid JSON (nested too deeply)");
-        }
-        try {
-            document = nlohmann::json::parse(file.contents);
-        } catch (const nlohmann::json::parse_error& parse_error) {
-            return CommandResult::Error(shown + " is not valid JSON (at byte " +
-                                        std::to_string(parse_error.byte) + ")");
+        if (json_like) {
+            if (!llm::JsonDepthWithinLimit(file.contents)) {
+                return CommandResult::Error(shown + " is not valid JSON (nested too deeply)");
+            }
+            try {
+                document = nlohmann::json::parse(file.contents);
+            } catch (const nlohmann::json::parse_error& parse_error) {
+                return CommandResult::Error(shown + " is not valid JSON (at byte " +
+                                            std::to_string(parse_error.byte) + ")");
+            }
+        } else {
+            std::string dotenv_error;  // a line number and a key, never a value
+            auto parsed = ParseDotenv(file.contents, dotenv_error);
+            if (!parsed) {
+                return CommandResult::Error(shown + " is neither JSON nor dotenv (" +
+                                            dotenv_error + ")");
+            }
+            document = std::move(*parsed);
         }
 
         const auto importers = Importers();

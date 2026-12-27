@@ -37,6 +37,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     command_catalog_test.cpp
     command_router_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/commands-core/core_commands.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/commands-core/dotenv.cpp"
+    dotenv_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/server/commands-md/commands_md.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/commands-md/commands_md_parse.cpp"
     commands_md_test.cpp
