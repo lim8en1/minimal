@@ -467,6 +467,19 @@ SubscribeOutcome SessionClient::PluginSubscribe(
         if (registry->shutting_down) return SubscribeOutcome::kCancelled;
         registry->active.insert(&context);
     }
+    // Whatever way this call leaves -- including a throwing on_payload --
+    // `context` dies with this frame, so it leaves the registry first:
+    // CancelSubscriptions would otherwise TryCancel freed memory. Declared
+    // after `context` and before `reader`: it runs after the reader is gone
+    // and before the context is.
+    struct Unregister {
+        const std::shared_ptr<SubscribeRegistry>& registry;
+        grpc::ClientContext* context;
+        ~Unregister() {
+            std::lock_guard lk(registry->mtx);
+            registry->active.erase(context);
+        }
+    } unregister{registry, &context};
     v1::PluginCallRequest request;
     request.set_plugin_name(plugin_name);
     request.set_method(method);
@@ -477,19 +490,11 @@ SubscribeOutcome SessionClient::PluginSubscribe(
         if (on_payload && !on_payload(response.payload())) {
             context.TryCancel();
             const grpc::Status cancel_status = reader->Finish();
-            {
-                std::lock_guard lk(registry->mtx);
-                registry->active.erase(&context);
-            }
             if (status != nullptr) *status = cancel_status;
             return SubscribeOutcome::kCancelled;
         }
     }
     const grpc::Status final_status = reader->Finish();
-    {
-        std::lock_guard lk(registry->mtx);
-        registry->active.erase(&context);
-    }
     if (status != nullptr) *status = final_status;
     return final_status.ok() ? SubscribeOutcome::kEnded : SubscribeOutcome::kError;
 }
@@ -991,6 +996,11 @@ void SessionClient::Stream::Detach(EndSessionMode mode) {
         }
         context_.TryCancel();
         if (bidi_) SetStatus(bidi_->Finish());
+        // The cancelled call never named the session, and the server reads
+        // that as no request at all: "close anyway" would leave the session
+        // running. TERMINATE goes out on a fresh call, as for a TERMINATE the
+        // graceful path below could not prove delivered.
+        if (mode == EndSessionMode::kTerminate && !session_id_.empty()) TerminateOnFreshCall();
         return;
     }
 
