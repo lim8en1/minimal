@@ -842,6 +842,25 @@ TEST_CASE("a dangling alias warns", "[sanity_check][aliases]") {
     CHECK(hits[0]->message.find("no-such-plugin.tool") != std::string::npos);
 }
 
+TEST_CASE("an alias into a reserved tool namespace is fatal", "[sanity_check][name_collisions]") {
+    // Names under a reserved prefix are a tool group's: the plain tool list
+    // never offers them, so the renamed tool would silently vanish.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.tool_registry.SetAttribution("mcp");
+    REQUIRE(f.tool_registry.ReserveNamespace("mcp__"));
+    f.tool_registry.ClearAttribution();
+    f.RegisterTool("tools-bash", "bash");
+
+    const auto results = RunChecks(f, {}, {{"tools-bash.bash", "mcp__bash"}});
+    const auto hits = ByCheck(results, "name_collisions");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Fatal);
+    CHECK(hits[0]->message.find("tools-bash.bash") != std::string::npos);
+    CHECK(hits[0]->message.find("plugin 'mcp'") != std::string::npos);
+}
+
 // --- naming model ------------------------------------------------------------------------
 
 TEST_CASE("a preset tools entry that matches no registered tool warns",

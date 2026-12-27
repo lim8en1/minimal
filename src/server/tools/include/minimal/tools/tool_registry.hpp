@@ -48,6 +48,7 @@ public:
     // and core built-in has registered, before any session exists: resolves each
     // aliased tool's surface name (its plugins.json alias, else its original)
     // and re-keys it in the map, wrapping it so spec() advertises the surface.
+    // A shadowed duplicate whose name the aliases vacated takes that name.
     // A tool whose surface is already taken stays shadowed -- ResolveRegistrationNames()
     // reports that as a fatal collision and the process exits before serving, so
     // which object holds the slot is moot. Late registrations after this call

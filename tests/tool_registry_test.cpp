@@ -208,3 +208,63 @@ TEST_CASE("RemoveByAttribution keeps the names of the plugins registered before 
     CHECK(registry.PluginOf("c_tool") == "c");
     CHECK(registry.Find("b_tool") == nullptr);
 }
+
+TEST_CASE("ApplyAliases serves every tool of an alias chain", "[tool_registry]") {
+    // p.a moves to b while q.b moves to c: placed one at a time, p.a found b
+    // still occupied and was parked for good, although no final surface
+    // collides and so nothing reported it.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("p");
+    registry.Register(std::make_unique<FakeTool>("a", "from p"));
+    registry.SetAttribution("q");
+    registry.Register(std::make_unique<FakeTool>("b", "from q"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"p.a", "b"}, {"q.b", "c"}});
+
+    tools::ToolContext ctx(common::DefaultLogger());
+    const auto b = registry.Find("b");
+    const auto c = registry.Find("c");
+    REQUIRE(b != nullptr);
+    REQUIRE(c != nullptr);
+    CHECK(b->execute(nlohmann::json::object(), ctx).content_text == "from p");
+    CHECK(c->execute(nlohmann::json::object(), ctx).content_text == "from q");
+    CHECK(registry.Find("a") == nullptr);
+}
+
+TEST_CASE("ApplyAliases serves the duplicate left on a name the others moved off",
+          "[tool_registry]") {
+    // a registered `shared` first, so b's copy was parked. With a's copy
+    // aliased away, name resolution keys b's bare and reports no collision:
+    // b's tool has to answer to `shared`.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("a");
+    registry.Register(std::make_unique<FakeTool>("shared", "from a"));
+    registry.SetAttribution("b");
+    registry.Register(std::make_unique<FakeTool>("shared", "from b"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"a.shared", "a_shared"}});
+
+    tools::ToolContext ctx(common::DefaultLogger());
+    const auto shared = registry.Find("shared");
+    const auto moved = registry.Find("a_shared");
+    REQUIRE(shared != nullptr);
+    REQUIRE(moved != nullptr);
+    CHECK(shared->execute(nlohmann::json::object(), ctx).content_text == "from b");
+    CHECK(moved->execute(nlohmann::json::object(), ctx).content_text == "from a");
+}
+
+TEST_CASE("PluginOf gives a bare key to the claimant that holds it", "[tool_registry][plugins]") {
+    // a's copy of the contested name moved away and answers to "a.shared";
+    // the bare "shared" is b's, though a registered the name first.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("a");
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.SetAttribution("b");
+    registry.Register(std::make_unique<FakeTool>("shared"));
+    registry.ClearAttribution();
+    registry.ApplyAliases({{"a.shared", "a_shared"}});
+    registry.SetPermissionKeys({{"a_shared", "a.shared"}, {"shared", "shared"}});
+
+    CHECK(registry.PluginOf("shared") == "b");
+    CHECK(registry.PluginOf("a.shared") == "a");
+}
