@@ -57,6 +57,29 @@ std::string Join(const std::vector<std::string>& items) {
     return out;
 }
 
+// The code a python_exec prompt approves, shown in full up to a bound: the
+// summary's first line hides everything after it, and the operator consents
+// to what runs, not to its opening line. Past the bound it says how much it
+// left out, so a truncated preview never reads as the whole program.
+std::string CodePreview(const std::string& code) {
+    const std::string bounded = common::TruncateUtf8Bytes(code, kPermissionCodePreviewBytes);
+    std::string out;
+    std::size_t shown = 0;  // bytes of `code` the preview covers
+    std::size_t lines = 0;
+    while (shown < bounded.size() && lines < kPermissionCodePreviewLines) {
+        const auto newline = bounded.find('\n', shown);
+        const auto end = newline == std::string::npos ? bounded.size() : newline;
+        out.append(bounded, shown, end - shown);
+        out += '\n';
+        ++lines;
+        shown = newline == std::string::npos ? end : end + 1;
+    }
+    if (shown < code.size()) {
+        out += "… " + std::to_string(code.size() - shown) + " more bytes of code not shown\n";
+    }
+    return out;
+}
+
 // The one-time advisory for declared entries that were NOT installed because
 // the shared venv already carries a different spec for the same name.
 std::string ConflictNotice(const std::vector<std::string>& conflicts,
@@ -181,19 +204,38 @@ public:
     PermissionDisclosure Disclose(const nlohmann::json& input,
                                   const tools::ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
-        disclosure.summary =
-            "python_exec: " + FirstLine(StringField(input, "code"), agent::kPermissionPreviewChars);
+        const auto code = StringField(input, "code");
+        disclosure.summary = "python_exec: " + FirstLine(code, agent::kPermissionPreviewChars);
+        disclosure.preview = CodePreview(code);
         // The interpreter the invocation would run in, resolved without I/O
         // side effects beyond an exists() probe -- the same lower-bound rule
         // as bash's disclosure: it names what will run.
-        // A live interpreter runs its own binary; otherwise the one a spawn
-        // would start (the venv's python whenever the plan wants the venv).
+        // A live interpreter runs its own binary -- unless clean=true, which
+        // erases it before execute() spawns the plan's (the venv's python
+        // whenever the plan wants the venv): a grant held for the old binary
+        // must not cover a different one.
+        const auto plan = MakeEnvPlan(ctx.project_root, ParseSlice(ctx.tool_config), S());
+        std::shared_ptr<Interpreter> interp;
+        if (!BoolField(input, "clean")) interp = store_.Find(ctx.session_id);
         std::string binary;
-        if (const auto interp = store_.Find(ctx.session_id); interp && interp->alive()) {
+        // What the call may pip-install into the shared venv first: the
+        // operator approves that too, and a preset's declared packages are
+        // otherwise invisible at the prompt.
+        std::vector<std::string> installs;
+        if (interp && interp->alive()) {
             binary = interp->config().python_path;
+            if (!interp->config().venv.empty()) {
+                installs = ClassifyDiff(plan.declared, interp->Declared()).additive;
+            } else if (plan.wants_venv) {
+                installs = plan.declared;
+            }
         } else {
-            const auto slice = ParseSlice(ctx.tool_config);
-            binary = ResolveInterpreterBinary(MakeEnvPlan(ctx.project_root, slice, S()));
+            binary = ResolveInterpreterBinary(plan);
+            if (plan.wants_venv) installs = plan.declared;
+        }
+        if (!installs.empty()) {
+            disclosure.preview += "[installs into the project venv if missing: " + Join(installs) +
+                                  "]\n";
         }
         disclosure.grants.push_back({"python_exec:" + binary, binary + " *"});
         disclosure.complete = true;
@@ -463,6 +505,20 @@ public:
     const tools::ToolSpec& spec() const override { return spec_; }
     std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
+
+    // The base disclosure is the bare tool name, which hides the one thing
+    // the operator is choosing between: a recoverable SIGINT or the end of
+    // the interpreter and all its state. No grants: each call asks.
+    PermissionDisclosure Disclose(const nlohmann::json& input,
+                                  const tools::ToolContext& ctx) const override {
+        (void)ctx;
+        PermissionDisclosure disclosure;
+        disclosure.summary =
+            BoolField(input, "kill")
+                ? "python_interrupt: KILL the interpreter (all its state is lost)"
+                : "python_interrupt: SIGINT the running request (the interpreter survives)";
+        return disclosure;
+    }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const bool kill = BoolField(input, "kill");
@@ -803,6 +859,24 @@ public:
     const tools::ToolSpec& spec() const override { return spec_; }
     std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
+
+    // The text is what the running code reads as input -- an answer to its
+    // prompt, possibly a command it acts on -- so the operator sees it
+    // before approving. No grants: each call asks.
+    PermissionDisclosure Disclose(const nlohmann::json& input,
+                                  const tools::ToolContext& ctx) const override {
+        (void)ctx;
+        PermissionDisclosure disclosure;
+        const auto text = StringField(input, "text");
+        disclosure.summary =
+            "python_input: " + FirstLine(text, agent::kPermissionPreviewChars);
+        disclosure.preview = common::TruncateUtf8Bytes(text, kPermissionInputPreviewBytes);
+        if (disclosure.preview.size() < text.size()) {
+            disclosure.preview += "\n… " + std::to_string(text.size() - disclosure.preview.size()) +
+                                  " more bytes not shown";
+        }
+        return disclosure;
+    }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const auto it = input.find("text");

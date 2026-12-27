@@ -253,8 +253,8 @@ several clients serve its toolset). Its `"permissions"` member takes
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
 `agents/<name>.md` frontmatter under `tool_config.python`
-(`packages`: list of pip specs, `requirements`: list of project-relative
-requirements paths), delivered to the tools per invocation. See
+(`packages`: list of pip specs, none starting with `-`; `requirements`: list
+of project-relative requirements paths), delivered to the tools per invocation. See
 [agents/](#agents-and-prompts) and the `tools-python` description below.
 
 ### `tools_view.*`

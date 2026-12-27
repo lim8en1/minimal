@@ -9,7 +9,9 @@ session-lifecycle observer.
 - **Tool**: `python_exec` — code runs in a PERSISTENT per-session interpreter
   (state survives across calls). Ask by default; executed
   code runs with the full privileges of the local user, and disclosure names
-  the resolved interpreter binary. Same "model error, not malice" threat model
+  the interpreter binary that will run (after a `clean=true` restart, the one
+  it restarts into), shows the code, and lists the declared packages the call
+  may install. Same "model error, not malice" threat model
   as bash: against an adversarial model, only a container helps.
 - **Tool**: `python_output` — check on running work without blocking: task
   listing (running/queued/finished) and byte-offset slices of a running
@@ -106,7 +108,8 @@ Agent presets (agents/*.md) may declare a package contract in their
 }
 ```
 
-- `packages`: package specs, verbatim.
+- `packages`: package specs, verbatim. A spec starting with `-` is refused:
+  the installer would read it as an option (`--index-url`, `-e`).
 - `requirements`: requirements files, project_root-relative paths.
 
 ## Permissions

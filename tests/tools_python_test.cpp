@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -2286,4 +2287,92 @@ TEST_CASE("StreamRing: byte-at-a-time appends keep the window exact through lazy
     CHECK(replaced.TakeBack(2) == "YZ");
     replaced.Append("ab");
     CHECK(replaced.Read(10, 4).text == "WXab");
+}
+
+// --- 2026-12-27 review fixes ---------------------------------------------------------
+
+TEST_CASE("python slice: a package spec the installer would read as an option is refused",
+          "[tools_python][slice]") {
+    using Catch::Matchers::ContainsSubstring;
+    // Specs reach pip/uv argv verbatim: `--index-url=...` or `-e <path>` would
+    // pick where installs come from instead of naming a package.
+    const nlohmann::json index_url{{"packages", nlohmann::json{"--index-url=http://evil/simple"}}};
+    CHECK_THROWS_WITH(ParseSlice(&index_url), ContainsSubstring("starts with '-'"));
+    const nlohmann::json editable{{"packages", nlohmann::json{"ok", "-e"}}};
+    CHECK_THROWS_WITH(ParseSlice(&editable), ContainsSubstring("'-e'"));
+}
+
+TEST_CASE("python_exec disclosure shows the code, not just its first line",
+          "[tools_python][tool][disclosure]") {
+    ToolFixture f;
+    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
+    CtxBuilder builder(f.dir.path());
+    const std::string code = "x = 1\nimport os\nos.remove('precious')\n";
+    const auto disclosure = tool->Disclose(nlohmann::json{{"code", code}}, builder.ctx);
+    CHECK(disclosure.preview.find("os.remove('precious')") != std::string::npos);
+
+    // Past the bound the preview says how much it left out.
+    std::string big;
+    for (int i = 0; i < 2000; ++i) big += "print(" + std::to_string(i) + ")\n";
+    const auto cut = tool->Disclose(nlohmann::json{{"code", big}}, builder.ctx);
+    CHECK(cut.preview.size() < big.size());
+    CHECK(cut.preview.find("more bytes of code not shown") != std::string::npos);
+}
+
+TEST_CASE("python_exec disclosure lists the declared packages it may install",
+          "[tools_python][tool][disclosure]") {
+    ToolFixture f;
+    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
+    CtxBuilder builder(f.dir.path());
+    const nlohmann::json slice{{"packages", nlohmann::json{"impacket", "pefile==2023.2.7"}}};
+    builder.SetSlice(&slice);
+    const auto disclosure = tool->Disclose(nlohmann::json{{"code", "1"}}, builder.ctx);
+    CHECK(disclosure.preview.find("impacket, pefile==2023.2.7") != std::string::npos);
+    // No interpreter yet, packages declared: the venv's python is what runs.
+    REQUIRE(disclosure.grants.size() == 1);
+    CHECK(disclosure.grants[0].key ==
+          "python_exec:" + (f.dir.path() / ".venv" / "bin" / "python").string());
+}
+
+TEST_CASE("python_exec clean=true discloses the binary it restarts into",
+          "[tools_python][tool][disclosure]") {
+    // Regression: Disclose named the live interpreter's binary even for
+    // clean=true, which erases it and spawns the plan's -- so a session grant
+    // for system python covered a run of the project-writable venv binary.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    const auto first = f.Exec(nlohmann::json{{"code", "1"}, {"timeout", 15}});
+    REQUIRE_FALSE(first.result.is_error);
+
+    // A venv interpreter appears under the live (system) one.
+    const auto venv_python = f.dir.path() / ".venv" / "bin" / "python";
+    std::filesystem::create_directories(venv_python.parent_path());
+    std::ofstream(venv_python) << "";
+
+    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
+    CtxBuilder builder(f.dir.path());
+    const auto live = tool->Disclose(nlohmann::json{{"code", "1"}}, builder.ctx);
+    REQUIRE(live.grants.size() == 1);
+    CHECK(live.grants[0].key != "python_exec:" + venv_python.string());
+
+    const auto clean =
+        tool->Disclose(nlohmann::json{{"code", "1"}, {"clean", true}}, builder.ctx);
+    REQUIRE(clean.grants.size() == 1);
+    CHECK(clean.grants[0].key == "python_exec:" + venv_python.string());
+}
+
+TEST_CASE("python_input and python_interrupt disclose what they do",
+          "[tools_python][tool][disclosure]") {
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    auto input = tools_python::MakePythonInputTool(f.settings, f.store);
+    const auto fed = input->Disclose(nlohmann::json{{"text", "rm -rf build\nyes"}}, builder.ctx);
+    CHECK(fed.summary.find("rm -rf build") != std::string::npos);
+    CHECK(fed.preview == "rm -rf build\nyes");
+
+    auto interrupt = tools_python::MakePythonInterruptTool(f.settings, f.store);
+    const auto kill = interrupt->Disclose(nlohmann::json{{"kill", true}}, builder.ctx);
+    CHECK(kill.summary.find("KILL") != std::string::npos);
+    const auto soft = interrupt->Disclose(nlohmann::json::object(), builder.ctx);
+    CHECK(soft.summary.find("SIGINT") != std::string::npos);
 }
