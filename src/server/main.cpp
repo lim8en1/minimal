@@ -552,7 +552,12 @@ static int RunServer(int argc, char** argv) {
                                           plugin_data_root);
     const auto records = loader.LoadAll(candidates);
     if (migrate_config) {
-        const auto report = minimal::startup::MigrateConfig(config_dir, permission_models, dry_run);
+        // The working directory's project is reported on, never rewritten.
+        std::error_code cwd_error;
+        const auto project_root = std::filesystem::current_path(cwd_error);
+        const auto report = minimal::startup::MigrateConfig(
+            config_dir, permission_models, dry_run,
+            cwd_error ? std::filesystem::path() : project_root);
         for (const auto& [path, text] : report.files) {
             std::printf("%s %s\n", dry_run ? "would write" : "wrote", path.c_str());
             if (dry_run) std::printf("%s\n", text.c_str());
