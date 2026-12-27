@@ -22,4 +22,19 @@ inline constexpr int kRowsPerLockedChunk = 500;
 // writes, without checkpointing on every append.
 inline constexpr int kCheckpointAppends = 200;
 
+// The largest structured turn result a run record keeps (last_result_json).
+// The record outlives the transcript a purge removes, so it must stay small:
+// a node's submit_result is a few KB; anything past this is cut, not stored.
+inline constexpr int kRunRecordResultCapBytes = 16 * 1024;
+
+// The longest group public name. Names are typed on command lines and shown
+// in one picker row beside a count and an output path; a slug past this is a
+// sentence, not a name.
+inline constexpr int kGroupNameMaxChars = 64;
+
+// How many trailing ULID characters disambiguate a colliding group name
+// (`review-main` -> `review-main-7k2q`): the ULID's random tail, so two
+// collisions in one project are vanishingly unlikely to collide again.
+inline constexpr int kGroupNameSuffixChars = 4;
+
 }  // namespace minimal::session
