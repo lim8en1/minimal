@@ -238,14 +238,16 @@ public:
 private:
     std::map<std::string, TSParser*> parsers_;
     std::unordered_map<std::string, RuleTable> tables_;
-    // One kept-alive tree per language, the base of the next incremental
-    // parse (see LastTree/AdoptTree above). Bounded by the language count.
+    // One kept-alive tree per (language, code block) key -- the base of the
+    // next incremental parse (see LastTree/AdoptTree above). Bounded by the
+    // languages times the most fences one rendered document has: `block_id`
+    // is a fence's ordinal within its document, so every document reuses
+    // the same few keys.
     std::unordered_map<std::string, TSTree*> trees_;
-    // The exact source `trees_[canonical]` was parsed from, and the point
-    // reached at its end -- see LastSource/LastEndPoint. Bounded the same way
-    // trees_ is (one entry per language); each entry is one code block's
-    // worth of text, freed the moment a different or completed block reuses
-    // the slot.
+    // The exact source `trees_[key]` was parsed from, and the point reached
+    // at its end -- see LastSource/LastEndPoint. Bounded the same way trees_
+    // is; each entry is one code block's worth of text, freed the moment a
+    // different or completed block reuses the slot.
     std::unordered_map<std::string, std::string> last_code_;
     std::unordered_map<std::string, TSPoint> last_point_;
     // See LastSpans/AdoptSpans -- one entry per tree cache slot, same lifetime

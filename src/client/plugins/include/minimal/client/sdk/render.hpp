@@ -354,8 +354,9 @@ struct MarkdownOptions {
 // carries the streaming semantics explicitly: complete-text render AND the
 // streaming lifecycle, whose debounce-and-finalize property ("partial input
 // cannot soundly parse"; Finalize() always reparses authoritatively) is the
-// IMPLEMENTER'S obligation, not the host's. Second registration warns and is
-// ignored; with none registered the core md4c adapter stands.
+// IMPLEMENTER'S obligation, not the host's. A second registration is a fatal
+// collision; with none registered, markdown shows as plain text (the host's
+// fallback engine).
 class MarkdownEngine {
 public:
     virtual ~MarkdownEngine() = default;
