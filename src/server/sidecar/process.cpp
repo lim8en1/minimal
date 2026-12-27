@@ -346,7 +346,7 @@ Launched Launch(const LaunchSpec& spec) {
     // here for every child whatever its caller built: one place, so no
     // spawner can forget them and none can forward a stale inherited copy.
     std::map<std::string, std::string> env = spec.env;
-    ApplyLaunchContext(env);
+    ApplyLaunchContext(env, spec.shared);
     std::vector<std::string> env_strings;
     env_strings.reserve(env.size());
     for (const auto& [key, value] : env) env_strings.push_back(key + "=" + value);

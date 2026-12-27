@@ -102,6 +102,10 @@ struct LaunchSpec {
     std::int64_t cpu_seconds = 0;  // 0 = unlimited; clamped to the host's hard cap by Launch()
                                    // (CpuBackstopSeconds sizes it from a deadline)
     std::int64_t file_size_bytes = kFileSizeBackstopBytes;  // RLIMIT_FSIZE backstop, 0 = unlimited; clamped likewise
+    // A process shared by every session (an MCP stdio server): it is told the
+    // server (MINIMAL_SERVER) but no session or group, whichever session's
+    // thread happens to start it -- see launch_context.hpp.
+    bool shared = false;
 };
 
 // The parent-side handles of a launched process. All fds are O_CLOEXEC and

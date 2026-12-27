@@ -926,9 +926,17 @@ TEST_CASE("A cancel in the same slice as a handoff wins", "[sidecar][process][ha
     CHECK_FALSE(outcome.handed_off);
 }
 
+namespace {
+// The process-global identity, reset however the test ends.
+struct ScopedServerIdentity {
+    explicit ScopedServerIdentity(std::string path) { SetServerIdentity(std::move(path)); }
+    ~ScopedServerIdentity() { SetServerIdentity(""); }
+};
+}  // namespace
+
 TEST_CASE("Launch tells every child its server, session and group -- and drops stale copies",
           "[sidecar][process][launch_context]") {
-    SetServerIdentity("/tmp/minimal-test.sock");
+    const ScopedServerIdentity identity("/tmp/minimal-test.sock");
     const char* script =
         "echo \"server=${MINIMAL_SERVER-unset} session=${MINIMAL_SESSION_ID-unset} "
         "group=${MINIMAL_GROUP_ID-unset}\"";
@@ -965,5 +973,17 @@ TEST_CASE("Launch tells every child its server, session and group -- and drops s
         }
         CHECK(CurrentLaunchContext().session_id == "01SESSION");
     }
-    SetServerIdentity("");
+    SECTION("a shared process (an MCP server) is never one session's, whatever thread starts it") {
+        const ScopedLaunchContext scope({"01SESSION", "01GROUP"});
+        LaunchSpec spec = SimpleSpec(script);
+        spec.shared = true;
+        auto launched = Launch(spec);
+        REQUIRE(launched.ok);
+        std::vector<PipeSink> sinks(1);
+        sinks[0].mode = PipeSink::Mode::kCapped;
+        sinks[0].cap = 4096;
+        const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), {}, {});
+        CHECK(outcome.sinks[0].text ==
+              "server=/tmp/minimal-test.sock session=unset group=unset\n");
+    }
 }
