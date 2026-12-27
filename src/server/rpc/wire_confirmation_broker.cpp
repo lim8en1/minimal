@@ -8,7 +8,8 @@ WireConfirmationBroker::WireConfirmationBroker(std::string session_id,
                                                EventBroadcaster& queue,
                                                PendingRequests& pending,
                                                std::chrono::milliseconds unattended_timeout)
-    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "confirm-") {}
+    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "confirm-",
+              /*turn_scoped=*/false) {}
 
 commands::ConfirmationResponse WireConfirmationBroker::RequestConfirmation(
     const commands::ConfirmationRequest& request) {

@@ -72,10 +72,17 @@ bool PendingRequests::Registration::Abandoned() const {
 PendingRequests::Registration PendingRequests::Register(std::string request_id,
                                                          std::optional<v1::ServerEvent> prompt,
                                                          std::size_t expected_kind,
-                                                         const std::function<void()>& publish) {
+                                                         const std::function<void()>& publish,
+                                                         bool turn_scoped) {
     std::uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Refused, not registered: a null owner is the moved-from state, which
+        // already reads as abandoned everywhere. Shutdown first -- the
+        // predicate may borrow a session that is being destroyed.
+        if (turn_scoped && !shutdown_ && turn_cancelled_ && turn_cancelled_()) {
+            return Registration(nullptr, std::move(request_id), epoch_);
+        }
         Slot& slot = slots_[request_id];  // default-constructs an empty slot
         slot.prompt = std::move(prompt);
         slot.expected_kind = expected_kind;
@@ -91,6 +98,11 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
         }
     }
     return Registration(this, std::move(request_id), epoch);
+}
+
+void PendingRequests::BindTurnCancelled(std::function<bool()> is_cancelled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    turn_cancelled_ = std::move(is_cancelled);
 }
 
 std::vector<v1::ServerEvent> PendingRequests::OpenPrompts() const {

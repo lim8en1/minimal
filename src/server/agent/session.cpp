@@ -122,18 +122,18 @@ Session::Session(SessionParams params, AgentPreset preset,
       desired_run_mode_(params_.run_mode_override.value_or(preset_.run_mode)) {
     // An advised checker was composed before this Session existed. The
     // producer shares the cancel HOLDER between the checker and these params;
-    // the Session's only job is to keep the flag and fire it on Cancel/
-    // Terminate. The predicate the advisor polls is the holder's own -- it
-    // reads the shared atomic and captures nothing owned by this object --
-    // because the advise thread is DETACHED on budget expiry and keeps
-    // polling after this Session is destroyed. An earlier draft installed
-    // `[this] { return IsCancelled(); }`: the shared_ptr kept the holder
-    // alive, not the Session, so every post-teardown poll was a
-    // use-after-free. The worker starts at the end of this constructor, so
-    // there is no window in which an advisor sees a pre-Session flag.
-    if (params_.advisor_cancel_source) {
-        advisor_cancel_flag_ = params_.advisor_cancel_source->cancelled;
-    }
+    // the Session's only job is to keep it and move it on Cancel/Terminate
+    // and at every pop. The probe the advisor polls is the holder's own -- it
+    // captures nothing owned by this object -- because the advise thread is
+    // DETACHED on budget expiry and keeps polling after this Session is
+    // destroyed (see AdvisorCancelSource).
+    advisor_cancel_source_ = params_.advisor_cancel_source;
+    // A tool's prompt on a cancelled turn is refused at registration, under
+    // the lock CancelPending takes: Cancel moves cancel_gen_ first, so a
+    // Cancel landing after a caller's own cancel check is never missed. The
+    // transport reads this only until ShutdownPending, which Terminate (and
+    // so the destructor) runs first.
+    transport_->BindTurnCancelled([this] { return IsCancelled(); });
 
     // Seeded from what the client asked for. THE REGISTRY already applied it to
     // the preset before construction, but applying is not the same as
@@ -928,10 +928,9 @@ void Session::BackgroundTools() {
 void Session::Cancel() {
     // The advisor's abandoned thread: a slow Advise polling past this cancel
     // observes it and returns per its contract, instead of polling a stale
-    // "never cancelled" forever.
-    if (advisor_cancel_flag_) {
-        advisor_cancel_flag_->store(true, std::memory_order_release);
-    }
+    // "never cancelled" forever. Before the generation below, so an advise
+    // check never reads its turn cancelled when IsCancelled does not.
+    if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
     // Bump the generation: every turn popped BEFORE this point observes a
     // cancelled() that is now true; a turn popped after records the new
     // generation as its base and runs uncancelled. One mechanism, no
@@ -1056,11 +1055,9 @@ void Session::FireOnTurnFinishedOnce(const TurnResult& result, std::string_view 
 void Session::Terminate() {
     // Same fire the advisor's Cancel gets: an Advise still running at teardown
     // must see the session is going away, and a DETACHED advise thread polling
-    // after this function returns must read a live flag, not a destroyed
+    // after this function returns must read live state, not a destroyed
     // Session.
-    if (advisor_cancel_flag_) {
-        advisor_cancel_flag_->store(true, std::memory_order_release);
-    }
+    if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
     if (terminated_.exchange(true, std::memory_order_acq_rel)) {
         // Already terminating. Still join, so that a second caller does not
         // return while the worker is alive -- the destructor relies on it.
@@ -1310,16 +1307,14 @@ void Session::WorkerMain() {
             // member comment for why the generation exists at all.
             turn_cancel_base_.store(cancel_gen_.load(std::memory_order_acquire),
                                     std::memory_order_relaxed);
-            // The advisor flag is TURN-SCOPED like the generation above: a
-            // cancel that landed during a previous turn must not make every
-            // later Advise abstain forever. Reset at pop -- the same
-            // pop-to-clear window the generation mechanism exists to close
-            // cannot bite here, because a stale reader is an ALREADY-ABANDONED
-            // advise thread whose poll result is discarded either way, and it
-            // polls a live shared atomic regardless.
-            if (advisor_cancel_flag_) {
-                advisor_cancel_flag_->store(false, std::memory_order_release);
-            }
+            // The advisor's cancel is TURN-SCOPED like the generation above:
+            // a cancel that landed during a previous turn must not make every
+            // later Advise abstain. Each check's probe keeps the turn base it
+            // began with, so an advise thread a cancel abandoned stays
+            // cancelled past this. After the snapshot above: a Cancel landing
+            // between the two can only be missed by the advisor (the
+            // registration guard still refuses the prompt), never invented.
+            if (advisor_cancel_source_) advisor_cancel_source_->BeginTurn();
             // The turn's cancellation token: the loop hands it to every
             // ToolContext, so a tool blocked on a condition variable (MCP)
             // wakes the moment Cancel or Terminate fires. Minted AFTER the

@@ -505,3 +505,19 @@ TEST_CASE("abandoned advisor threads stay counted until they exit",
     (void)checker.check(tools::PermissionRequest{});  // abandons a second thread
     CHECK(checker.in_flight_advisors() == 2);
 }
+
+TEST_CASE("a check's cancel probe is sticky for that check and fresh for the next turn",
+          "[permission_advisor][cancel]") {
+    tools::AdvisorCancelSource source;
+    const auto first_turn = source.CheckProbe();
+    CHECK_FALSE(first_turn());
+    source.Cancel();
+    CHECK(first_turn());
+    // A check that starts later in the same (cancelled) turn sees it too.
+    CHECK(source.CheckProbe()());
+
+    source.BeginTurn();
+    // The abandoned first-turn check stays cancelled; the new turn's is not.
+    CHECK(first_turn());
+    CHECK_FALSE(source.CheckProbe()());
+}

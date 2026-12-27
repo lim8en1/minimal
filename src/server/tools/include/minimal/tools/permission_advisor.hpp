@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -30,26 +31,62 @@ struct AdvisorContext {
 // params producer composes the advised checker BEFORE the Session exists, but
 // only the Session knows when its turn is cancelled or it is terminating. The
 // producer creates the source and hands the same shared_ptr to the checker and
-// to SessionParams; the Session sets the flag in Cancel()/Terminate().
+// to SessionParams; the Session calls Cancel() from Cancel()/Terminate() and
+// BeginTurn() when its worker pops a turn.
 //
-// The flag is also the LIFETIME story. When the budget expires or a cancel
-// abandons the wait, the advise thread is DETACHED and keeps running -- it may
-// call is_cancelled() long after the Session, the checker and the channels are
-// destroyed. The predicate therefore reads this shared atomic and captures
-// nothing else: the shared_ptr in the abandoned thread's task lambda keeps the
-// flag alive for exactly as long as any poller exists, and "session is gone"
-// degrades to whatever the flag last said (Cancel/Terminate set it true; a
-// session destroyed without either leaves it false, which is the harmless
-// direction -- the poll then costs the advisor nothing but its own contract).
-// An earlier draft installed `[this] { return IsCancelled(); }` here: the
-// shared_ptr kept the HOLDER alive, not the Session it pointed at, so every
-// poll after teardown was a use-after-free.
-struct AdvisorCancelSource {
-    std::shared_ptr<std::atomic<bool>> cancelled =
-        std::make_shared<std::atomic<bool>>(false);
-    std::function<bool()> is_cancelled = [flag = cancelled] {
-        return flag->load(std::memory_order_acquire);
+// A GENERATION, read per check. Each check takes CheckProbe() once, which
+// remembers the generation its turn began at and answers "cancelled" once the
+// generation moved past it -- for good, whatever turn comes next. A shared
+// flag cleared at every pop was not enough: a cancel-abandoned advise thread
+// polled it, the next turn's pop cleared it, and the abandoned thread ran on
+// as if uncancelled (holding a kMaxAbandonedAdvisors slot meanwhile). The
+// probe is sticky for its own check only, so a cancel never leaks into the
+// next turn's checks either.
+//
+// The shared state is also the LIFETIME story. When the budget expires or a
+// cancel abandons the wait, the advise thread is DETACHED and keeps running --
+// it may poll its probe long after the Session, the checker and the channels
+// are destroyed. The probe therefore captures this shared state and nothing
+// else: the abandoned thread's copy keeps it alive for exactly as long as any
+// poller exists, and "session is gone" degrades to what the generation last
+// said (Terminate moves it; a session destroyed without either leaves it, the
+// harmless direction -- the poll then costs the advisor nothing but its own
+// contract). An earlier draft installed `[this] { return IsCancelled(); }`:
+// the shared_ptr kept the HOLDER alive, not the Session it pointed at, so
+// every poll after teardown was a use-after-free.
+class AdvisorCancelSource {
+public:
+    AdvisorCancelSource() = default;
+    // A fixed predicate in place of the generation, for a caller that owns the
+    // cancel semantics itself (checker-level tests). Cancel/BeginTurn are then
+    // inert.
+    explicit AdvisorCancelSource(std::function<bool()> is_cancelled)
+        : fixed_(std::move(is_cancelled)) {}
+
+    // The Session's side. Cancel ends the current turn's checks (and, from
+    // Terminate, every later one: no turn begins after it); BeginTurn starts
+    // the next turn's checks uncancelled. Any thread.
+    void Cancel() { state_->generation.fetch_add(1, std::memory_order_acq_rel); }
+    void BeginTurn() {
+        state_->turn_base.store(state_->generation.load(std::memory_order_acquire),
+                                std::memory_order_release);
+    }
+
+    // The checker's side: the predicate ONE check polls, sticky once true.
+    std::function<bool()> CheckProbe() const {
+        if (fixed_) return fixed_;
+        return [state = state_, base = state_->turn_base.load(std::memory_order_acquire)] {
+            return state->generation.load(std::memory_order_acquire) != base;
+        };
+    }
+
+private:
+    struct State {
+        std::atomic<std::uint64_t> generation{0};
+        std::atomic<std::uint64_t> turn_base{0};
     };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+    std::function<bool()> fixed_;
 };
 
 // Answers an Ask automatically, or abstains. nullopt falls through to the
@@ -83,7 +120,7 @@ public:
                              std::unique_ptr<PermissionChecker> inner,
                              std::function<bool()> is_cancelled,
                              std::chrono::milliseconds timeout = config::kDefaultAdvisorTimeout);
-    // Shares the holder with the Session, whose Cancel/Terminate set the flag.
+    // Shares the holder with the Session, whose Cancel/Terminate move it.
     AdvisedPermissionChecker(std::shared_ptr<PermissionAdvisor> advisor,
                              std::unique_ptr<PermissionChecker> inner,
                              std::shared_ptr<AdvisorCancelSource> cancel_source,
@@ -116,8 +153,9 @@ public:
     }
 
 private:
-    // inner_->check, unless the turn is cancelled: then a denial.
-    PermissionResponse FallThrough(const PermissionRequest& request);
+    // inner_->check, unless this check's turn is cancelled: then a denial.
+    PermissionResponse FallThrough(const PermissionRequest& request,
+                                   const std::function<bool()>& is_cancelled);
 
     PermissionResponse CheckDirect(const PermissionRequest& request);
     PermissionResponse CheckWithTimeout(const PermissionRequest& request);

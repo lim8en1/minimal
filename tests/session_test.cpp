@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -1860,6 +1861,118 @@ TEST_CASE("session cancellation reaches an advisor through the shared cancel sou
     // The advisor abstained on cancellation; the inner checker denied; the turn
     // ENDED rather than wedging on a blocked advisor.
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+}
+
+TEST_CASE("a cancel landing just before a permission prompt registers never parks the turn",
+          "[session][cancel][permission]") {
+    // Regression (the cancel-check-to-registration window): Cancel lands after
+    // whatever cancel check preceded the prompt (the tool round's, an
+    // advisor's) and before the wire checker registers it. The prompt used to
+    // register in the post-cancel epoch and wait -- with no unattended
+    // timeout, forever -- for an answer to a turn that was over. Made
+    // deterministic by a checker that cancels the session itself, on the
+    // worker, immediately before the real wire checker runs.
+    struct CancelThenAsk : tools::PermissionChecker {
+        std::unique_ptr<tools::PermissionChecker> inner;
+        std::atomic<agent::Session*> session{nullptr};
+        tools::PermissionResponse check(const tools::PermissionRequest& request) override {
+            session.load()->Cancel();
+            return inner->check(request);
+        }
+    };
+    SessionFixture fixture;
+    fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
+    auto checker = std::make_unique<CancelThenAsk>();
+    auto* checker_ptr = checker.get();
+    {
+        // The production wire checker over the transport the session will use.
+        agent::SessionParams temp;
+        temp.session_id = "sess-window";
+        rpc::FinishSessionWiring(temp);
+        checker->inner = std::move(temp.permission_checker);
+        fixture.injected_transport = temp.transport;
+    }
+    fixture.injected_checker = std::move(checker);
+    fixture.Script(testing::ToolUseResponse("tu1", "slow"));
+    fixture.Script(testing::TextResponse("unreached"));
+    fixture.Start("sess-window");
+    checker_ptr->session = fixture.session.get();
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(30s));
+    for (const auto& event : fixture.DrainQueue()) CHECK_FALSE(event.has_permission_request());
+    CHECK(testing::Transport(*fixture.session).pending().pending_count() == 0);
+}
+
+TEST_CASE("an advise thread a cancel abandoned stays cancelled after the next turn begins",
+          "[session][advisor][cancel]") {
+    // Regression: the advisor's cancel was one shared flag the worker cleared
+    // at every pop, so an advise thread a cancel abandoned read "not
+    // cancelled" once the next turn began and ran on (holding one of the
+    // kMaxAbandonedAdvisors slots). Each check now polls its own probe.
+    struct Gated : tools::PermissionAdvisor {
+        std::optional<tools::PermissionResponse> Advise(const tools::PermissionRequest&,
+                                                        const tools::AdvisorContext& ctx) override {
+            entered.store(true, std::memory_order_release);
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait(lock, [this] { return released; });
+            observed.store(ctx.is_cancelled(), std::memory_order_release);
+            polled.store(true, std::memory_order_release);
+            return std::nullopt;
+        }
+        void Release() {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                released = true;
+            }
+            cv.notify_all();
+        }
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool released = false;
+        std::atomic<bool> entered{false};
+        std::atomic<bool> observed{false};
+        std::atomic<bool> polled{false};
+    };
+    auto advisor = std::make_shared<Gated>();
+    // The detached advise thread must never be left parked on the gate.
+    struct ReleaseOnExit {
+        Gated* advisor;
+        ~ReleaseOnExit() { advisor->Release(); }
+    } release_on_exit{advisor.get()};
+
+    SessionFixture fixture;
+    fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
+    fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
+    {
+        agent::SessionParams temp;
+        temp.session_id = "sess-abandon";
+        temp.selected_advisor = advisor;
+        // A budget far past the test: only the cancel abandons the wait.
+        temp.advisor_timeout = std::chrono::milliseconds{std::chrono::minutes{10}};
+        rpc::FinishSessionWiring(temp);
+        fixture.injected_checker = std::move(temp.permission_checker);
+        fixture.injected_cancel_source = temp.advisor_cancel_source;
+        fixture.injected_transport = temp.transport;
+    }
+    fixture.Script(testing::ToolUseResponse("tu1", "slow"));
+    fixture.Script(testing::TextResponse("after the denial"));
+    fixture.Script(testing::TextResponse("the next turn"));
+    fixture.Start("sess-abandon");
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return advisor->entered.load(); }));
+    fixture.session->Cancel();  // abandons the advise thread, still on the gate
+    REQUIRE(fixture.session->WaitForIdleForTesting(30s));
+
+    // The next turn pops (and begins the advisor's next turn) and completes.
+    REQUIRE(fixture.session->SubmitTurn("again"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(30s));
+
+    advisor->Release();
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return advisor->polled.load(); }));
+    CHECK(advisor->observed.load());
 }
 
 TEST_CASE("an injection on an idle session wakes the worker when the setting is on",

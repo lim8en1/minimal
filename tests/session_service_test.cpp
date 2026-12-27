@@ -1323,6 +1323,9 @@ public:
     bool Publish(const agent::SessionEvent& event) override { return inner_->Publish(event); }
     void CancelPending() override { inner_->CancelPending(); }
     void ShutdownPending() override { inner_->ShutdownPending(); }
+    void BindTurnCancelled(std::function<bool()> is_cancelled) override {
+        inner_->BindTurnCancelled(std::move(is_cancelled));
+    }
     void Close() override { inner_->Close(); }
 
 private:

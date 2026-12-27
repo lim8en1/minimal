@@ -9,7 +9,8 @@ namespace minimal::rpc {
 WirePluginPromptBroker::WirePluginPromptBroker(std::string session_id, EventBroadcaster& queue,
                                                PendingRequests& pending,
                                                std::chrono::milliseconds unattended_timeout)
-    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "prompt-") {}
+    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "prompt-",
+              /*turn_scoped=*/true) {}
 
 tools::PromptResult WirePluginPromptBroker::Prompt(const tools::PromptRequest& request) {
     const auto reply = prompt_.AskDetailed<PluginPromptAnswer>(

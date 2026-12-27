@@ -422,3 +422,62 @@ TEST_CASE("a publish that throws leaves no slot behind", "[pending_requests]") {
                                   [] { throw std::runtime_error("publish failed"); }));
     CHECK(pending.pending_count() == 0);
 }
+
+TEST_CASE("a turn-scoped prompt is refused once its turn is cancelled", "[pending_requests][cancel]") {
+    // Regression: the window between a caller's own cancel check and its
+    // registration. Session::Cancel moves its cancel generation, THEN retires
+    // the pending requests (CancelAll). A prompt registering in between used
+    // to take the post-cancel epoch and wait for an answer to a turn that was
+    // over -- forever, with no unattended timeout. Driven step by step here:
+    // `turn_cancelled` is the generation, CancelAll the retirement.
+    PendingRequests pending;
+    bool turn_cancelled = false;
+    pending.BindTurnCancelled([&turn_cancelled] { return turn_cancelled; });
+
+    SECTION("a cancel that lands before the registration refuses it") {
+        turn_cancelled = true;  // Cancel's first half; its CancelAll has not run
+        bool published = false;
+        auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
+                                              [&published] { published = true; },
+                                              /*turn_scoped=*/true);
+        CHECK_FALSE(published);
+        CHECK(pending.pending_count() == 0);
+        CHECK(registration.Abandoned());
+        CHECK_FALSE(registration.AwaitResponse().has_value());  // at once, never parked
+        pending.CancelAll();  // Cancel's second half finds nothing to retire
+    }
+
+    SECTION("a cancel that lands after the registration retires it") {
+        auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
+                                             {}, /*turn_scoped=*/true);
+        CHECK(pending.pending_count() == 1);
+        turn_cancelled = true;
+        pending.CancelAll();
+        CHECK(registration.Abandoned());
+        CHECK_FALSE(registration.AwaitResponse().has_value());
+    }
+
+    SECTION("a registration that is not turn-scoped is unaffected") {
+        // A command's confirmation: it may run off the worker, outside any turn.
+        turn_cancelled = true;
+        auto registration = pending.Register("confirm-1");
+        CHECK(pending.pending_count() == 1);
+        CHECK_FALSE(registration.Abandoned());
+        CHECK(pending.Resolve("confirm-1", ConfirmationAnswer{"yes"}));
+        CHECK(registration.AwaitResponse().has_value());
+    }
+
+    SECTION("after Shutdown the predicate is never asked") {
+        // The predicate may borrow a session that is being destroyed.
+        pending.Shutdown();
+        bool asked = false;
+        pending.BindTurnCancelled([&asked] {
+            asked = true;
+            return true;
+        });
+        auto registration = pending.Register("perm-1", std::nullopt, PendingRequests::kAnyKind,
+                                             {}, /*turn_scoped=*/true);
+        CHECK_FALSE(asked);
+        CHECK_FALSE(registration.AwaitResponse().has_value());
+    }
+}

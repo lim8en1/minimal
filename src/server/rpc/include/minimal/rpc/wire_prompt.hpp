@@ -36,14 +36,18 @@ class WirePrompt {
 public:
     // `id_prefix` ("perm-", "confirm-", "prompt-") is a diagnostic for logs only;
     // the typed answer narrowing is the safety mechanism. A zero
-    // `unattended_timeout` waits forever.
+    // `unattended_timeout` waits forever. `turn_scoped`: a question asked on
+    // behalf of the running turn, refused once it is cancelled (see
+    // PendingRequests::Register).
     WirePrompt(std::string session_id, EventBroadcaster& queue, PendingRequests& pending,
-               std::chrono::milliseconds unattended_timeout, std::string id_prefix)
+               std::chrono::milliseconds unattended_timeout, std::string id_prefix,
+               bool turn_scoped)
         : session_id_(std::move(session_id)),
           queue_(queue),
           pending_(pending),
           unattended_timeout_(unattended_timeout),
-          id_prefix_(std::move(id_prefix)) {}
+          id_prefix_(std::move(id_prefix)),
+          turn_scoped_(turn_scoped) {}
 
     // `build(event, request_id)` fills in the event's payload; the session id
     // is already set. Blocks until an answer, cancellation, termination or the
@@ -78,7 +82,7 @@ public:
         // subscriber gets the prompt; the first answer wins.
         auto registration = pending_.Register(
             request_id, event, PendingAnswer{std::in_place_type<Answer>}.index(),
-            [&] { queue_.Publish(std::move(event)); });
+            [&] { queue_.Publish(std::move(event)); }, turn_scoped_);
 
         // THE UNATTENDED BOUND counts only time with NO client attached: a user
         // who is attached but away from the keyboard is exactly who the prompt
@@ -134,6 +138,7 @@ private:
     PendingRequests& pending_;
     std::chrono::milliseconds unattended_timeout_;
     std::string id_prefix_;
+    bool turn_scoped_;
     std::atomic<std::uint64_t> next_id_{0};
 };
 

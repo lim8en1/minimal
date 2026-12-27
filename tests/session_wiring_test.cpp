@@ -98,6 +98,7 @@ TEST_CASE("FinishSessionWiring refuses a transport it cannot build prompts on",
         bool Publish(const agent::SessionEvent&) override { return true; }
         void CancelPending() override {}
         void ShutdownPending() override {}
+        void BindTurnCancelled(std::function<bool()>) override {}
         void Close() override {}
     };
     agent::SessionParams params;

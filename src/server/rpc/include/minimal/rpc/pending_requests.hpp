@@ -153,11 +153,31 @@ public:
     // the exception propagates (no Registration is returned): a subscriber it
     // already reached holds a prompt nothing will answer -- acceptable for
     // what can throw there (allocation failure), and the turn fails anyway.
+    //
+    // `turn_scoped` binds the slot to the running turn: when the predicate
+    // BindTurnCancelled installed says that turn is cancelled, nothing is
+    // registered or published and the Registration returned is already
+    // abandoned (AwaitResponse answers nullopt at once). The check runs under
+    // the lock CancelAll takes, and Session::Cancel moves its cancel
+    // generation before it calls CancelAll, so a Cancel landing between a
+    // caller's own cancel check and this call either finds the slot (and
+    // wakes it) or is seen here -- a prompt can never park on a turn that is
+    // already over. A tool's questions (permission, plugin prompt) are
+    // turn-scoped; a command's confirmation is not, since a command can run
+    // off the worker, outside any turn.
     static constexpr std::size_t kAnyKind = std::variant_npos;
     [[nodiscard]] Registration Register(std::string request_id,
                                         std::optional<v1::ServerEvent> prompt = std::nullopt,
                                         std::size_t expected_kind = kAnyKind,
-                                        const std::function<void()>& publish = {});
+                                        const std::function<void()>& publish = {},
+                                        bool turn_scoped = false);
+
+    // Installs the predicate turn-scoped registrations are checked against:
+    // whether the turn now running is cancelled. Bound once by the session
+    // before its worker starts. Called under this object's lock, only before
+    // Shutdown() -- which the session runs before it is destroyed, so the
+    // predicate may borrow the session. Must not call back into this object.
+    void BindTurnCancelled(std::function<bool()> is_cancelled);
 
     // The prompt events whose slots are still unanswered, in registration order.
     // Any thread.
@@ -221,6 +241,7 @@ private:
     std::uint64_t epoch_ = 0;
     std::uint64_t next_order_ = 0;
     bool shutdown_ = false;
+    std::function<bool()> turn_cancelled_;
 };
 
 }  // namespace minimal::rpc

@@ -131,8 +131,8 @@ struct SessionParams {
     // default itself any more.
     std::unique_ptr<tools::PermissionChecker> permission_checker;
     // Set only when permission_checker is an AdvisedPermissionChecker composed
-    // around this shared holder: Session installs its own cancel predicate into
-    // it in the constructor body, before the worker starts. Null otherwise.
+    // around this shared holder: Session moves it on Cancel/Terminate and at
+    // every turn's pop. Null otherwise.
     std::shared_ptr<tools::AdvisorCancelSource> advisor_cancel_source;
     // Where every SessionEvent Session emits goes, and how Cancel/Terminate
     // reach outstanding client prompts. rpc::EventTranslator in production
@@ -864,11 +864,11 @@ private:
     // Cancel/Terminate fire every live one, so a tool blocked on a condition
     // variable wakes immediately instead of polling. See tools/cancel_token.hpp.
     tools::CancelSource cancel_source_;
-    // The advisor cancel holder's flag, when an advisor is composed for this
-    // session: shared_ptr, so Cancel/Terminate can fire it and the DETACHED
-    // advise thread can still be polling the same atomic after this Session is
-    // destroyed. Null without an advisor. See AdvisorCancelSource.
-    std::shared_ptr<std::atomic<bool>> advisor_cancel_flag_;
+    // The advisor cancel holder, when an advisor is composed for this session:
+    // Cancel/Terminate move it, every pop begins a turn on it, and a DETACHED
+    // advise thread polls its own probe of the shared state after this
+    // Session is destroyed. Null without an advisor. See AdvisorCancelSource.
+    std::shared_ptr<tools::AdvisorCancelSource> advisor_cancel_source_;
     std::atomic<bool> terminated_{false};
     // Pause + "a continuation is owed" (see PauseGate). Reads are lock-free
     // (paused() from any thread, AgentLoop's mid-turn probe on the worker);

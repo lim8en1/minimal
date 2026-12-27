@@ -7,6 +7,8 @@
 // capture the transport may outlive the Session itself, and must then find
 // Publish refusing harmlessly rather than a dangling object.
 
+#include <functional>
+
 #include "minimal/agent/session_event.hpp"
 
 namespace minimal::agent {
@@ -27,6 +29,11 @@ public:
     virtual void CancelPending() = 0;
     // As CancelPending, and refuses every future prompt -- Terminate().
     virtual void ShutdownPending() = 0;
+    // Whether the turn now running is cancelled, bound once by the Session
+    // before its worker starts: a tool's prompt raised on a cancelled turn is
+    // refused instead of waiting for an answer nobody will give. Read only
+    // until ShutdownPending, so the predicate may borrow the Session.
+    virtual void BindTurnCancelled(std::function<bool()> is_cancelled) = 0;
     // Closes every client stream after the terminal event was published.
     virtual void Close() = 0;
 };

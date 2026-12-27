@@ -13,7 +13,8 @@ WirePermissionChecker::WirePermissionChecker(std::string session_id,
                                              EventBroadcaster& queue,
                                              PendingRequests& pending,
                                              std::chrono::milliseconds unattended_timeout)
-    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "perm-") {}
+    : prompt_(std::move(session_id), queue, pending, unattended_timeout, "perm-",
+              /*turn_scoped=*/true) {}
 
 tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRequest& request) {
     // No usable answer (cancelled, terminating, timed out, or the wrong kind

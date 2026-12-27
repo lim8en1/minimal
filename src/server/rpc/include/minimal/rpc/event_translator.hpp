@@ -9,6 +9,7 @@
 // captured by a detached watcher thread may outlive both the worker and the
 // Session itself, and must then publish into a closed broadcaster harmlessly.
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -30,6 +31,9 @@ public:
     }
     void CancelPending() override { transport_->pending.CancelAll(); }
     void ShutdownPending() override { transport_->pending.Shutdown(); }
+    void BindTurnCancelled(std::function<bool()> is_cancelled) override {
+        transport_->pending.BindTurnCancelled(std::move(is_cancelled));
+    }
     void Close() override { transport_->queue.CloseAll(); }
 
     EventBroadcaster& queue() const { return transport_->queue; }
