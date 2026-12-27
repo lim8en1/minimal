@@ -457,6 +457,38 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     out.set_message_count(summary.message_count);
     out.set_forked_from_session_id(summary.forked_from_session_id);
     out.set_model(Clean(summary.model.value_or("")));
+    out.set_launched_by_session_id(summary.launched_by_session_id.value_or(""));
+    out.set_origin(summary.origin);
+    out.set_retention_class(Clean(summary.retention_class.value_or("")));
+    out.set_retention_source(summary.retention_source);
+    out.set_pruned_at_unix_ms(summary.pruned_at_unix_ms.value_or(0));
+    out.set_child_count(summary.child_count);
+    auto* outcome = out.mutable_outcome();
+    outcome->set_stop_reason(summary.last_stop_reason);
+    outcome->set_failure(Clean(summary.last_failure));
+    outcome->set_result_json(Clean(summary.last_result_json));
+    outcome->set_turn_count(summary.turn_count);
+    out.set_group_id(summary.group_id.value_or(""));
+    out.set_group_name(Clean(summary.group_name));
+    out.set_group_project_root(Clean(summary.group_project_root));
+    return out;
+}
+
+v1::GroupSummary ToProto(const session::GroupRecord& group) {
+    v1::GroupSummary out;
+    out.set_group_id(group.group_id);
+    out.set_name(group.name);
+    out.set_project_root(Clean(group.project_root));
+    out.set_tool(Clean(group.tool));
+    out.set_status(group.status);
+    out.set_output_path(Clean(group.output_path));
+    out.set_retention_class(Clean(group.retention_class.value_or("")));
+    out.set_launched_by_session_id(group.launched_by_session_id.value_or(""));
+    out.set_created_at_unix_ms(group.created_at_unix_ms);
+    out.set_last_activity_unix_ms(group.last_activity_unix_ms);
+    out.set_member_count(group.member_count);
+    out.set_failed_count(group.failed_count);
+    out.set_deleted_at_unix_ms(group.deleted_at_unix_ms.value_or(0));
     return out;
 }
 

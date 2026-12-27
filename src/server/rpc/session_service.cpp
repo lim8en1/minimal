@@ -178,6 +178,10 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
     launch.max_steps = request->max_steps();
     launch.plugin_options.insert(request->plugin_options().begin(),
                                  request->plugin_options().end());
+    launch.origin = request->origin() == v1::SESSION_ORIGIN_HEADLESS ? "headless" : "interactive";
+    launch.launched_by_session_id = request->launched_by_session_id();
+    launch.retention_class = request->retention_class();
+    launch.group = request->group();
     // A remembered selection is a preference: when it no longer resolves, the
     // session starts without it -- the model dropped first, then the agent --
     // rather than leaving the user with a tab that cannot start. A failed
@@ -195,7 +199,7 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
     }
     for (std::size_t i = 0; i < attempts.size(); ++i) {
         try {
-            *response->mutable_session() = ToProto(agent::Launch(*launch_context_, attempts[i]));
+            *response->mutable_session() = Describe(agent::Launch(*launch_context_, attempts[i]));
             if (i > 0) {
                 logger_.warn("CreateSession: the remembered selection (agent '{}', model '{}') "
                              "did not resolve; started with agent '{}' and {}",
@@ -228,7 +232,7 @@ grpc::Status SessionServiceImpl::ForkSession(grpc::ServerContext* context,
     fork.agent_preset = request->agent_preset();
     fork.run_mode = FromProto(request->run_mode());
     try {
-        *response->mutable_session() = ToProto(agent::Fork(*launch_context_, fork));
+        *response->mutable_session() = Describe(agent::Fork(*launch_context_, fork));
     } catch (const agent::LaunchError& error) {
         return ToStatus(error);
     } catch (const std::exception& error) {
@@ -806,8 +810,13 @@ grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext* context,
     // sibling: a store fault (locked database, I/O error) must not leave the
     // handler via an exception (UB).
     bool exists = false;
+    bool pruned = false;
     try {
-        exists = db_.SessionExists(request->session_id());
+        // The row, not just its presence: a run record pages as empty BECAUSE
+        // it was pruned, and the client says so instead of showing nothing.
+        const auto row = db_.GetSession(request->session_id());
+        exists = row.has_value();
+        pruned = row && row->pruned_at_unix_ms.has_value();
     } catch (const std::exception& e) {
         logger_.warn("GetMessages({}): existence check failed: {}", request->session_id(),
                      e.what());
@@ -819,6 +828,10 @@ grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext* context,
     }
 
     const int limit = ClampPageSize(request->limit(), ScrollbackPageSize());
+    if (pruned) {
+        response->set_pruned(true);
+        return grpc::Status::OK;
+    }
 
     try {
         if (request->has_after_seq() && request->has_before_seq()) {
@@ -891,11 +904,10 @@ grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext* context,
         return grpc::Status(grpc::StatusCode::NOT_FOUND,
                             "no such session: " + request->session_id());
     }
-    *response = ToProto(*stored);
     // Liveness from the registry, not the row -- the caller's attach-vs-resume
     // decision reads THIS flag, so it must answer the same question
-    // ListSessions' is_live does.
-    response->set_is_live(sessions_.Find(stored->session_id) != nullptr);
+    // ListSessions' is_live does (Describe fills both).
+    *response = Describe(*stored);
     return grpc::Status::OK;
 }
 
@@ -916,6 +928,18 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext* context,
         filter.project_root = request->project_root();
     }
     filter.include_subagents = request->include_subagents();
+    filter.roots_only = request->roots_only();
+    filter.include_pruned = request->include_pruned();
+    // Children and group members are listed across projects: a run launched
+    // into another repository, or a group member from one, is still theirs.
+    if (!request->children_of().empty()) {
+        filter.children_of = request->children_of();
+        filter.project_root.reset();
+    }
+    if (!request->group_id().empty()) {
+        filter.group_id = request->group_id();
+        filter.project_root.reset();
+    }
     filter.limit = ClampPageSize(request->limit(), ScrollbackPageSize());
     // Both halves or neither: the cursor is a (updated_at, id) pair because the
     // sort key is, and half a cursor would silently page from the wrong place.
@@ -929,14 +953,12 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext* context,
 
     try {
         for (const auto& summary : db_.ListSessions(filter)) {
-            auto* proto_summary = response->add_sessions();
-            *proto_summary = ToProto(summary);
-            // S5.4: from the live registry, not the stored row -- true iff a
-            // Session object for this id exists right now (attached or
+            // S5.4: is_live from the live registry, not the stored row -- true
+            // iff a Session object for this id exists right now (attached or
             // detached-but-running). One Find() per row; ListSessions pages
             // are bounded (ClampPageSize above), so this is not an unbounded
             // registry-mutex-under-lock scan.
-            proto_summary->set_is_live(sessions_.Find(summary.session_id) != nullptr);
+            *response->add_sessions() = Describe(summary);
         }
     } catch (const std::exception& e) {
         logger_.warn("ListSessions: {}", e.what());
@@ -1247,35 +1269,30 @@ grpc::Status SessionServiceImpl::RunSessionlessCommand(
 
 grpc::Status SessionServiceImpl::DeleteSession(grpc::ServerContext* context,
                                                const v1::DeleteSessionRequest* request,
-                                               v1::DeleteSessionResponse*) {
+                                               v1::DeleteSessionResponse* response) {
     if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
 
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
-    // A live session (attached OR detached -- S5) is a stream's subject:
-    // deleting the row under a Session that appends to it would turn every
-    // later write into a foreign-key error. Closing a tab only detaches now
-    // (S5.2); the client sends EndSession{TERMINATE} (or waits for the idle
-    // reaper to collect a quiescent detached session) before deleting.
-    if (sessions_.Find(request->session_id()) != nullptr) {
-        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
-                            "session '" + request->session_id() +
-                                "' is open; close it before deleting");
-    }
-    // Guarded: a store failure (locked database, I/O error) must not leave
-    // the handler via an exception (UB), the same rule every other call
-    // site in this file follows.
-    bool deleted = false;
+    // The whole set -- the session, its subagents, and (unless kept) the runs
+    // it launched, recursively -- is checked for liveness and reserved before
+    // anything is deleted (DeleteReserved). Checking only the root let a live
+    // child lose its rows under it, and left a gap a concurrent resume could
+    // slip through. Guarded: a store failure must not leave the handler via
+    // an exception (UB).
+    std::vector<std::string> ids;
     try {
-        deleted = db_.DeleteSession(request->session_id());
+        ids = db_.SubtreeIds(request->session_id(), !request->keep_launched());
     } catch (const std::exception& e) {
         return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
     }
-    if (!deleted) {
+    if (ids.empty()) {
         return grpc::Status(grpc::StatusCode::NOT_FOUND,
                             "no such session: " + request->session_id());
     }
+    if (auto status = DeleteReserved(ids); !status.ok()) return status;
+    for (const auto& id : ids) response->add_deleted_session_ids(id);
     return grpc::Status::OK;
 }
 
@@ -1302,6 +1319,7 @@ void SessionServiceImpl::EmitSessionMetadata(
     // every attach to a paused session read "running" -- the client applies
     // the field as stated, and proto3's default is false.
     metadata->set_paused(session.paused());
+    FillRetention(info.session_id, *metadata);
     // Targeted at the new subscriber only -- the streams already attached have
     // their metadata. Never blocks; a refusal means the stream went away mid-
     // attach, which the handler unwind below handles.

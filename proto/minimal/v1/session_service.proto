@@ -446,6 +446,16 @@ message SessionMetadataEvent {
   // The pause state (SetPausedEvent). Announced on change like the other
   // fields so every attached tab's status bar can render it.
   bool paused = 7;
+  // Retention (settings sessions.retention_classes): the class the session is
+  // stored under (a subagent reports its root's), why (flag | preset | group
+  // | default | user), and the class's duration in seconds: -1 = kept
+  // forever (keep, or a class the settings no longer define --
+  // retention_unknown), 0 = purged when the session ends. Re-announced when
+  // UpdateSession changes the class.
+  string retention_class = 8;
+  string retention_source = 9;
+  int64 retention_seconds = 10;
+  bool retention_unknown = 11;
 }
 // One turn reached a natural stop. The stream stays OPEN -- the client may send
 // another turn on it -- so this is not a stream terminator; it is the only thing
@@ -742,6 +752,9 @@ message GetMessagesResponse {
   // fetch also includes the compactions at after_seq itself (possibly
   // already held; clients dedupe).
   repeated CompactionEvent compactions = 3;
+  // The session is a run record: its transcript was purged (retention), so
+  // the page is empty for that reason, not because nothing was said.
+  bool pruned = 4;
 }
 
 // --- @-mention autocomplete (server-resolved so matching strategy can be
@@ -788,6 +801,150 @@ message SessionSummary {
   // The session's own model choice ("<provider>/<model>"); empty = it runs
   // settings.json default_model.
   string model = 11;
+
+  // --- session management (store v13) ---
+  // The session whose process launched this run (MINIMAL_SESSION_ID or
+  // --parent); empty otherwise. A launched run is an ordinary top-level
+  // session that lists fold under its launcher.
+  string launched_by_session_id = 12;
+  // interactive | headless | fork | subagent; empty for older rows.
+  string origin = 13;
+  // The retention class NAME (keep is built in); empty for a subagent,
+  // which follows its root. Durations live in the server's settings.
+  string retention_class = 14;
+  // flag | preset | group | default | user.
+  string retention_source = 15;
+  // When the transcript expires, computed from the class's CURRENT duration
+  // and the last activity; 0 = never (keep, unknown, or a subagent).
+  int64 expires_at_unix_ms = 16;
+  // The class names nothing the settings define: the session is kept, and a
+  // picker shows "?".
+  bool retention_unknown = 17;
+  // Set when the transcript was purged: this row is a run record now.
+  int64 pruned_at_unix_ms = 18;
+  // Children over either edge: subagents plus launched runs.
+  int32 child_count = 19;
+  RunOutcome outcome = 20;
+  // The run group, if any, with its public name and home project (a member
+  // listed outside its group's home is labelled "part of <name> (<home>)").
+  string group_id = 21;
+  string group_name = 22;
+  string group_project_root = 23;
+}
+
+// What a session's last turn came to: the run record's content, kept when a
+// retention purge removes the transcript.
+message RunOutcome {
+  // end_turn, max_tokens, cancelled, guarded, error, ... ("" = never ran).
+  string stop_reason = 1;
+  // Why the turn failed (a tool's report_failure, or the error), "" = it did
+  // not.
+  string failure = 2;
+  // The structured result a tool finished the turn with. GetSession only.
+  string result_json = 3;
+  int32 turn_count = 4;
+}
+
+// One run group: the sessions one tool invocation produced.
+message GroupSummary {
+  string group_id = 1;     // the ULID: stable, what MINIMAL_GROUP_ID carries
+  string name = 2;         // public, unique within project_root
+  string project_root = 3; // the home project
+  string tool = 4;
+  // running | ok | partial | failed | done (closed by the server after an
+  // abandoned run: outcome unknown).
+  string status = 5;
+  string output_path = 6;
+  string retention_class = 7;
+  string launched_by_session_id = 8;
+  int64 created_at_unix_ms = 9;
+  int64 last_activity_unix_ms = 10;
+  int32 member_count = 11;
+  int32 failed_count = 12;
+  int32 live_count = 13;
+  // Deleted: the members are gone, the row is the record.
+  int64 deleted_at_unix_ms = 14;
+}
+
+// A group by reference: its ULID, "name" (in project_root) or
+// "name@/abs/path".
+message GroupRef {
+  string ref = 1;
+  // The caller's project, for a bare name.
+  string project_root = 2;
+}
+
+message CreateGroupRequest {
+  // A slug; empty = "<tool or 'group'>-<date>". Taken in the project: the
+  // ULID's last characters are appended.
+  string name = 1;
+  string project_root = 2;
+  string tool = 3;
+  // Idempotency: a second create with the same key returns the first group.
+  string idempotency_key = 4;
+  // The group's class: members that name none (flag, preset) follow it.
+  string retention_class = 5;
+  string launched_by_session_id = 6;
+}
+
+message CreateGroupResponse {
+  GroupSummary group = 1;
+  bool created = 2;  // false: an existing group returned for the key
+}
+
+message ListGroupsRequest {
+  string project_root = 1;
+  bool include_all_dirs = 2;
+  bool include_deleted = 3;
+}
+
+message ListGroupsResponse {
+  repeated GroupSummary groups = 1;
+}
+
+// Changes to a group; unset fields are left alone.
+message UpdateGroupRequest {
+  GroupRef group = 1;
+  // `minimal group rename`: a new public name, same collision rule.
+  optional string name = 2;
+  // `minimal group finish`: ok | partial | failed.
+  optional string status = 3;
+  string output_path = 4;
+  // The class of the group and every member.
+  optional string retention_class = 5;
+  // `minimal group add`: root sessions joining, all or nothing.
+  repeated string add_session_ids = 6;
+}
+
+message DeleteGroupResponse {
+  repeated string deleted_session_ids = 1;
+}
+
+message UpdateSessionRequest {
+  string session_id = 1;
+  // A class name; on a subagent, its root's class is set.
+  optional string retention_class = 2;
+}
+
+// `minimal sessions prune`: the retention sweep, now, with overrides.
+message PruneSessionsRequest {
+  bool dry_run = 1;
+  // Expire anything idle this long, whatever its class (keep only when
+  // `classes` names it). 0 = each session's own class decides.
+  int64 older_than_seconds = 2;
+  repeated string classes = 3;
+  repeated string agent_presets = 4;
+  string project_root = 5;
+  bool include_all_dirs = 6;
+  // Delete run records (purged rows) instead of purging.
+  bool records = 7;
+}
+
+message PruneSessionsResponse {
+  repeated string purged_session_ids = 1;
+  repeated string deleted_session_ids = 2;
+  repeated string skipped_live_session_ids = 3;
+  repeated string closed_group_ids = 4;
 }
 
 message ListSessionsRequest {
@@ -811,6 +968,17 @@ message ListSessionsRequest {
   // boundary.
   optional int64 before_updated_at = 5;
   optional string before_id = 6;
+
+  // Fold launched runs and group members under their launcher or group in
+  // their own project (the picker's top level).
+  bool roots_only = 7;
+  // The children of this session over either edge (subagents and launched
+  // runs), across projects.
+  string children_of = 8;
+  // This group's members, across projects.
+  string group_id = 9;
+  // Run records (purged rows) too.
+  bool include_pruned = 10;
 }
 
 message ListSessionsResponse {
@@ -891,9 +1059,14 @@ message ListModelsResponse {
 // for a session whose stream is open -- the client closes the tab first.
 message DeleteSessionRequest {
   string session_id = 1;
+  // The runs this session launched go too, recursively, unless set. Refused
+  // when anything in the set is live.
+  bool keep_launched = 2;
 }
 
-message DeleteSessionResponse {}
+message DeleteSessionResponse {
+  repeated string deleted_session_ids = 1;
+}
 
 // Mirrors tools::PermissionRunMode. Client-supplied because it is a property of
 // the CLIENT, not of the config: the headless client has no human attached, so
@@ -954,6 +1127,27 @@ message CreateSessionRequest {
   // INVALID_ARGUMENT. Per stream like `signals`; a subagent inherits its
   // parent's.
   map<string, string> plugin_options = 10;
+
+  // --- session management (creation only, except `group`) ---
+  // The session whose process launched this one (MINIMAL_SESSION_ID or
+  // --parent). Unknown is INVALID_ARGUMENT.
+  string launched_by_session_id = 11;
+  // A retention class name (--retention); undefined is INVALID_ARGUMENT.
+  string retention_class = 12;
+  // A group: "new:<name>[@<path>]" creates one (its final public name is in
+  // the response), "<name>", "<name>@<path>" or a ULID joins one. On a
+  // resume: a no-op when already a member, INVALID_ARGUMENT when the session
+  // is in another group.
+  string group = 13;
+  SessionOrigin origin = 14;
+}
+
+// How a client starts sessions: picks the retention default
+// (settings sessions.retention_defaults) together with the launch link.
+enum SessionOrigin {
+  SESSION_ORIGIN_UNSPECIFIED = 0;  // interactive
+  SESSION_ORIGIN_INTERACTIVE = 1;
+  SESSION_ORIGIN_HEADLESS = 2;
 }
 
 message CreateSessionResponse {
@@ -1062,6 +1256,16 @@ service SessionService {
   rpc RunSessionlessCommand(RunSessionlessCommandRequest)
       returns (RunSessionlessCommandResponse);
   rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
+  // Session management: retention changes, the on-demand sweep, run groups.
+  rpc UpdateSession(UpdateSessionRequest) returns (SessionSummary);
+  rpc PruneSessions(PruneSessionsRequest) returns (PruneSessionsResponse);
+  rpc CreateGroup(CreateGroupRequest) returns (CreateGroupResponse);
+  rpc GetGroup(GroupRef) returns (GroupSummary);
+  rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse);
+  rpc UpdateGroup(UpdateGroupRequest) returns (GroupSummary);
+  // Deletes every member (and their subagents and launched runs); the group
+  // row stays as the record. Refused while anything in it is live.
+  rpc DeleteGroup(GroupRef) returns (DeleteGroupResponse);
 
   // Client presence heartbeat; see PingRequest above.
   rpc Ping(PingRequest) returns (PingResponse);

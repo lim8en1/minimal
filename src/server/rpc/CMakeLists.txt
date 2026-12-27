@@ -13,6 +13,7 @@ minimal_server_module(rpc
         stream_attachment.cpp
         session_event_tap.cpp
         session_service.cpp
+        session_admin.cpp
         server.cpp
         server_housekeeping.cpp
 )

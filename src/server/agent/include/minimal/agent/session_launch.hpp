@@ -78,6 +78,17 @@ struct LaunchRequest {
     // Per-run plugin options: plugin name -> a JSON object as text. Per
     // stream, like signals; validated against the round gates.
     std::map<std::string, std::string> plugin_options;
+
+    // --- creation only (a resume never changes them) ---
+    // How the client started it: "headless" for `minimal -p`, anything else
+    // is interactive. Picks the retention default together with the link.
+    std::string origin;
+    // The session whose process launched this run; must exist.
+    std::string launched_by_session_id;
+    // An explicit retention class (--retention); must be defined.
+    std::string retention_class;
+    // A group reference (session_groups.hpp), `new:` included; "" = none.
+    std::string group;
 };
 
 struct ForkRequest {

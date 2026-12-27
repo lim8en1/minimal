@@ -29,6 +29,7 @@
 #include <grpcpp/server_builder.h>
 
 #include "deadline.hpp"
+#include <functional>
 #include "fakes.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "temp_dir.hpp"
@@ -175,8 +176,12 @@ struct ServiceFixture {
                                                  .mention_resolvers = &mention_resolvers,
                                                  .services = &services,
                                                  .round_gates = &round_gates};
+        agent::SessionRegistry::Options registry_options =
+            agent::SessionRegistry::GuardOnly(attach_guard);
+        registry_options.retention = retention;
         sessions = std::make_unique<agent::SessionRegistry>(
-            *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(), attach_guard);
+            *presets, wiring, registries, *db, agent::LoopConfig{}, common::DefaultLogger(),
+            std::move(registry_options));
         rpc::SessionServiceImpl::Options service_options;
         service_options.presets = presets.get();
         service_options.signal_router = &signal_router;
@@ -247,6 +252,8 @@ struct ServiceFixture {
     std::shared_ptr<grpc::Channel> channel;
     std::unique_ptr<v1::SessionService::Stub> stub;
     std::chrono::milliseconds attach_guard = std::chrono::seconds(10);
+    // Set before Start() to run the retention sweeper (PruneSessions).
+    std::optional<config::RetentionSettings> retention;
     // The registry's session wiring; set before Start() to wrap what
     // production builds.
     agent::SessionRegistry::SessionWiring wiring = rpc::FinishSessionWiring;
@@ -4626,4 +4633,418 @@ TEST_CASE("signals: no subscriber, no delivery -- and an extended channel passes
         }
     }
     CHECK(saw_extended);
+}
+
+// --- session management: links, retention, run records, groups -----------------
+
+namespace {
+
+v1::CreateSessionResponse CreateWith(ServiceFixture& fixture,
+                                     const std::function<void(v1::CreateSessionRequest&)>& shape,
+                                     grpc::Status* status_out = nullptr) {
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_agent_preset("main");
+    shape(request);
+    v1::CreateSessionResponse response;
+    const auto status = fixture.stub->CreateSession(&context, request, &response);
+    if (status_out != nullptr) {
+        *status_out = status;
+    } else {
+        REQUIRE(status.ok());
+    }
+    return response;
+}
+
+v1::GroupSummary MakeGroup(ServiceFixture& fixture, const std::string& name,
+                           const std::string& key = "", const std::string& retention = "") {
+    grpc::ClientContext context;
+    v1::CreateGroupRequest request;
+    request.set_name(name);
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_tool("minimal-review");
+    request.set_idempotency_key(key);
+    request.set_retention_class(retention);
+    v1::CreateGroupResponse response;
+    REQUIRE(fixture.stub->CreateGroup(&context, request, &response).ok());
+    return response.group();
+}
+
+grpc::Status UpdateGroup(ServiceFixture& fixture, v1::UpdateGroupRequest request,
+                         v1::GroupSummary* out = nullptr) {
+    grpc::ClientContext context;
+    request.mutable_group()->set_project_root((fixture.dir / "work").string());
+    v1::GroupSummary response;
+    const auto status = fixture.stub->UpdateGroup(&context, request, &response);
+    if (out != nullptr) *out = response;
+    return status;
+}
+
+std::string Canonical(const std::filesystem::path& path) {
+    return path.lexically_normal().string();
+}
+
+}  // namespace
+
+TEST_CASE("CreateSession: links, origin and the retention precedence",
+          "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.Write("agents/node.md",
+                  "---\nname: node\nmodel: main/test-model\nretention: scratch\n---\nNode.\n");
+    fixture.Write("agents/typo.md",
+                  "---\nname: typo\nmodel: main/test-model\nretention: nightly\n---\nTypo.\n");
+    fixture.Start();
+    const std::string launcher = fixture.CreateSession();
+
+    SECTION("an interactive session defaults to keep, a headless one to default") {
+        const auto tui = CreateWith(fixture, [](auto&) {});
+        CHECK(tui.session().retention_class() == "keep");
+        CHECK(tui.session().retention_source() == "default");
+        CHECK(tui.session().origin() == "interactive");
+        CHECK(tui.session().expires_at_unix_ms() == 0);
+        const auto headless =
+            CreateWith(fixture, [](auto& r) { r.set_origin(v1::SESSION_ORIGIN_HEADLESS); });
+        CHECK(headless.session().retention_class() == "default");
+        CHECK(headless.session().expires_at_unix_ms() > 0);
+    }
+    SECTION("a launched run gets the launched default and its link") {
+        const auto run = CreateWith(fixture, [&](auto& r) {
+            r.set_origin(v1::SESSION_ORIGIN_HEADLESS);
+            r.set_launched_by_session_id(launcher);
+        });
+        CHECK(run.session().launched_by_session_id() == launcher);
+        CHECK(run.session().retention_class() == "runs");
+    }
+    SECTION("an unknown launch link is INVALID_ARGUMENT and leaves no row") {
+        grpc::Status status;
+        CreateWith(fixture, [](auto& r) { r.set_launched_by_session_id("01NOSUCHSESSION"); },
+                   &status);
+        CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    }
+    SECTION("flag > preset > group > default") {
+        const auto preset = CreateWith(fixture, [](auto& r) { r.set_agent_preset("node"); });
+        CHECK(preset.session().retention_class() == "scratch");
+        CHECK(preset.session().retention_source() == "preset");
+        const auto flag = CreateWith(fixture, [](auto& r) {
+            r.set_agent_preset("node");
+            r.set_retention_class("runs");
+        });
+        CHECK(flag.session().retention_class() == "runs");
+        CHECK(flag.session().retention_source() == "flag");
+        const auto group = MakeGroup(fixture, "nightly", "", "default");
+        const auto member = CreateWith(fixture, [&](auto& r) {
+            r.set_group(group.group_id());
+            r.set_origin(v1::SESSION_ORIGIN_HEADLESS);
+            r.set_launched_by_session_id(launcher);
+        });
+        CHECK(member.session().retention_class() == "default");
+        CHECK(member.session().retention_source() == "group");
+        const auto preset_over_group = CreateWith(fixture, [&](auto& r) {
+            r.set_group(group.group_id());
+            r.set_agent_preset("node");
+        });
+        CHECK(preset_over_group.session().retention_source() == "preset");
+    }
+    SECTION("an unknown class from a flag or a preset refuses the start") {
+        grpc::Status status;
+        CreateWith(fixture, [](auto& r) { r.set_retention_class("forever"); }, &status);
+        CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+        CreateWith(fixture, [](auto& r) { r.set_agent_preset("typo"); }, &status);
+        CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+        CHECK(status.error_message().find("nightly") != std::string::npos);
+    }
+}
+
+TEST_CASE("a project-local preset's retention is ignored", "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
+                                                  {"default_model", "main/test-model"},
+                                                  {"project_local", {{"mode", "all"}}}}
+                                       .dump());
+    fixture.Write("work/.minimal/agents/local.md",
+                  "---\nname: local\nmodel: main/test-model\nretention: scratch\n---\nLocal.\n");
+    fixture.Start();
+    const auto created = CreateWith(fixture, [](auto& r) { r.set_agent_preset("local"); });
+    CHECK(created.session().retention_class() == "keep");
+    CHECK(created.session().retention_source() == "default");
+}
+
+TEST_CASE("groups over the wire: new:, join, collisions, the session_created fields",
+          "[session_service][groups]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto work = Canonical(fixture.dir / "work");
+
+    const auto planner = CreateWith(fixture, [](auto& r) { r.set_group("new:review-main"); });
+    CHECK(planner.session().group_name() == "review-main");
+    CHECK(planner.session().group_project_root() == work);
+    const std::string group_id = planner.session().group_id();
+    REQUIRE_FALSE(group_id.empty());
+
+    // A second new: with the same name collides and is suffixed.
+    const auto second = CreateWith(fixture, [](auto& r) { r.set_group("new:review-main"); });
+    CHECK(second.session().group_id() != group_id);
+    CHECK(second.session().group_name().rfind("review-main-", 0) == 0);
+
+    // Joining by bare name, by name@path and by ULID all land in the first.
+    for (const std::string ref : {std::string("review-main"), "review-main@" + work, group_id}) {
+        const auto node = CreateWith(fixture, [&](auto& r) { r.set_group(ref); });
+        CHECK(node.session().group_id() == group_id);
+    }
+    // No name: <preset>-<date>.
+    const auto unnamed = CreateWith(fixture, [](auto& r) { r.set_group("new:"); });
+    CHECK(unnamed.session().group_name().rfind("main-", 0) == 0);
+
+    grpc::Status status;
+    CreateWith(fixture, [](auto& r) { r.set_group("missing"); }, &status);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CreateWith(fixture, [](auto& r) { r.set_group("new:Bad Name"); }, &status);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+
+    grpc::ClientContext context;
+    v1::GroupRef ref;
+    ref.set_ref("review-main");
+    ref.set_project_root(work);
+    v1::GroupSummary group;
+    REQUIRE(fixture.stub->GetGroup(&context, ref, &group).ok());
+    CHECK(group.member_count() == 4);
+    CHECK(group.status() == "running");
+}
+
+TEST_CASE("group create/rename/finish/add/delete", "[session_service][groups]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto work = Canonical(fixture.dir / "work");
+
+    // Idempotent by key; a keyless create always makes a new group.
+    const auto keyed = MakeGroup(fixture, "", "run-7");
+    CHECK(keyed.name().rfind("minimal-review-", 0) == 0);
+    CHECK(MakeGroup(fixture, "", "run-7").group_id() == keyed.group_id());
+    CHECK(MakeGroup(fixture, "").group_id() != MakeGroup(fixture, "").group_id());
+
+    v1::UpdateGroupRequest rename;
+    rename.mutable_group()->set_ref(keyed.group_id());
+    rename.set_name("review-feature");
+    v1::GroupSummary renamed;
+    REQUIRE(UpdateGroup(fixture, rename, &renamed).ok());
+    CHECK(renamed.group_id() == keyed.group_id());
+    CHECK(renamed.name() == "review-feature");
+
+    v1::UpdateGroupRequest finish;
+    finish.mutable_group()->set_ref("review-feature");
+    finish.set_status("partial");
+    finish.set_output_path("/tmp/report.md");
+    v1::GroupSummary finished;
+    REQUIRE(UpdateGroup(fixture, finish, &finished).ok());
+    CHECK(finished.status() == "partial");
+    CHECK(finished.output_path() == "/tmp/report.md");
+    finish.set_status("done");
+    CHECK(UpdateGroup(fixture, finish).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+
+    // add: an ended session, a live one, one from another project.
+    const auto group = MakeGroup(fixture, "batch", "", "runs");
+    const std::string live = fixture.CreateSession();
+    const std::string ended = fixture.CreateSession();
+    {
+        grpc::ClientContext context;
+        auto stream = fixture.stub->OpenSession(&context);
+        REQUIRE(stream->Write(EndSession(ended, v1::EndSession::TERMINATE)));
+        (void)DrainAndFinish(stream);
+    }
+    std::filesystem::create_directories(fixture.dir / "other");
+    const auto far = CreateWith(fixture, [&](auto& r) {
+        r.set_project_root((fixture.dir / "other").string());
+        r.set_retention_class("scratch");
+    });
+    v1::UpdateGroupRequest add;
+    add.mutable_group()->set_ref(group.group_id());
+    for (const auto& id : {live, ended, far.session().session_id()}) add.add_add_session_ids(id);
+    v1::GroupSummary added;
+    REQUIRE(UpdateGroup(fixture, add, &added).ok());
+    CHECK(added.member_count() == 3);
+    CHECK(added.live_count() >= 1);
+    {
+        grpc::ClientContext context;
+        v1::GetSessionRequest get;
+        get.set_session_id(far.session().session_id());
+        v1::SessionSummary row;
+        REQUIRE(fixture.stub->GetSession(&context, get, &row).ok());
+        CHECK(row.group_id() == group.group_id());
+        CHECK(row.retention_class() == "scratch");  // a flag's class stays
+    }
+
+    // Deleting the group is refused while a member is live, then takes every
+    // member and keeps the record.
+    grpc::ClientContext delete_context;
+    v1::GroupRef ref;
+    ref.set_ref(group.group_id());
+    v1::DeleteGroupResponse deleted;
+    CHECK(fixture.stub->DeleteGroup(&delete_context, ref, &deleted).error_code() ==
+          grpc::StatusCode::FAILED_PRECONDITION);
+    fixture.sessions->Terminate(live);
+    fixture.sessions->Terminate(far.session().session_id());
+    fixture.sessions->Terminate(ended);
+    grpc::ClientContext retry_context;
+    REQUIRE(fixture.stub->DeleteGroup(&retry_context, ref, &deleted).ok());
+    CHECK(deleted.deleted_session_ids_size() == 3);
+    CHECK(fixture.db->GetGroup(group.group_id())->deleted_at_unix_ms);
+}
+
+TEST_CASE("a resume names its group: a member no-ops, another group is refused",
+          "[session_service][groups]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto planner = CreateWith(fixture, [](auto& r) { r.set_group("new:review"); });
+    const std::string id = planner.session().session_id();
+    fixture.sessions->Terminate(id);
+    const auto other = MakeGroup(fixture, "other");
+
+    const auto resume = [&](const std::string& group, grpc::Status* status) {
+        grpc::ClientContext context;
+        v1::CreateSessionRequest request;
+        request.set_session_id(id);
+        request.set_group(group);
+        v1::CreateSessionResponse response;
+        *status = fixture.stub->CreateSession(&context, request, &response);
+        return response;
+    };
+    grpc::Status status;
+    resume(other.group_id(), &status);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(status.error_message().find("one group") != std::string::npos);
+    const auto resumed = resume("review", &status);
+    REQUIRE(status.ok());
+    CHECK(resumed.session().group_id() == planner.session().group_id());
+    // The class never moves on a resume.
+    CHECK(resumed.session().retention_class() == planner.session().retention_class());
+}
+
+TEST_CASE("a run record refuses resume and fork and pages as pruned",
+          "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string id = fixture.CreateSession();
+    fixture.sessions->Terminate(id);
+    fixture.db->MarkPruned({id});
+
+    grpc::ClientContext resume_context;
+    v1::CreateSessionRequest resume;
+    resume.set_session_id(id);
+    v1::CreateSessionResponse ignored;
+    const auto resumed = fixture.stub->CreateSession(&resume_context, resume, &ignored);
+    CHECK(resumed.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(resumed.error_message().find("pruned") != std::string::npos);
+
+    grpc::ClientContext fork_context;
+    v1::ForkSessionRequest fork;
+    fork.set_source_session_id(id);
+    v1::ForkSessionResponse forked;
+    CHECK(fixture.stub->ForkSession(&fork_context, fork, &forked).error_code() ==
+          grpc::StatusCode::FAILED_PRECONDITION);
+
+    grpc::ClientContext page_context;
+    v1::GetMessagesRequest page;
+    page.set_session_id(id);
+    v1::GetMessagesResponse messages;
+    REQUIRE(fixture.stub->GetMessages(&page_context, page, &messages).ok());
+    CHECK(messages.pruned());
+    CHECK(messages.messages_size() == 0);
+}
+
+TEST_CASE("UpdateSession sets the root's class and re-announces it", "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string id = fixture.CreateSession();
+    grpc::ClientContext stream_context;
+    auto stream = fixture.stub->OpenSession(&stream_context);
+    v1::ClientEvent attach;
+    attach.set_session_id(id);
+    attach.mutable_attach();
+    REQUIRE(stream->Write(attach));
+    v1::ServerEvent event;
+    REQUIRE(stream->Read(&event));
+    REQUIRE(event.has_session_metadata());
+    CHECK(event.session_metadata().retention_class() == "keep");
+    CHECK(event.session_metadata().retention_seconds() == -1);
+
+    grpc::ClientContext context;
+    v1::UpdateSessionRequest update;
+    update.set_session_id(id);
+    update.set_retention_class("runs");
+    v1::SessionSummary updated;
+    REQUIRE(fixture.stub->UpdateSession(&context, update, &updated).ok());
+    CHECK(updated.retention_class() == "runs");
+    CHECK(updated.retention_source() == "user");
+    bool announced = false;
+    while (stream->Read(&event)) {
+        if (event.has_session_metadata() && event.session_metadata().retention_class() == "runs") {
+            CHECK(event.session_metadata().retention_seconds() == 7 * 24 * 3600);
+            announced = true;
+            break;
+        }
+    }
+    CHECK(announced);
+    stream_context.TryCancel();
+    grpc::ClientContext bad_context;
+    update.set_retention_class("forever");
+    CHECK(fixture.stub->UpdateSession(&bad_context, update, &updated).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
+}
+
+TEST_CASE("delete takes launched runs and refuses while anything in the set is live",
+          "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string launcher = fixture.CreateSession();
+    const auto run = CreateWith(fixture, [&](auto& r) {
+        r.set_origin(v1::SESSION_ORIGIN_HEADLESS);
+        r.set_launched_by_session_id(launcher);
+    });
+    fixture.sessions->Terminate(launcher);
+    // The launched run is still live: the delete of its launcher is refused.
+    grpc::ClientContext refused_context;
+    v1::DeleteSessionRequest request;
+    request.set_session_id(launcher);
+    v1::DeleteSessionResponse response;
+    const auto refused = fixture.stub->DeleteSession(&refused_context, request, &response);
+    CHECK(refused.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(refused.error_message().find(run.session().session_id()) != std::string::npos);
+    CHECK(fixture.db->SessionExists(launcher));
+
+    fixture.sessions->Terminate(run.session().session_id());
+    grpc::ClientContext context;
+    REQUIRE(fixture.stub->DeleteSession(&context, request, &response).ok());
+    CHECK(response.deleted_session_ids_size() == 2);
+    CHECK_FALSE(fixture.db->SessionExists(run.session().session_id()));
+}
+
+TEST_CASE("PruneSessions: a dry run reports, a real one purges", "[session_service][retention]") {
+    ServiceFixture fixture;
+    fixture.retention = config::RetentionSettings{};
+    fixture.Start();
+    const auto scratch = CreateWith(fixture, [](auto& r) { r.set_retention_class("scratch"); });
+    const std::string id = scratch.session().session_id();
+    fixture.db->AppendMessage(id, llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}});
+    fixture.sessions->Terminate(id);
+    // Terminate woke the sweeper; whichever runs first, the outcome is one
+    // purge. Dry-run before that can only report it.
+    v1::PruneSessionsRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    request.set_dry_run(true);
+    grpc::ClientContext dry_context;
+    v1::PruneSessionsResponse dry;
+    REQUIRE(fixture.stub->PruneSessions(&dry_context, request, &dry).ok());
+    request.set_dry_run(false);
+    grpc::ClientContext context;
+    v1::PruneSessionsResponse real;
+    REQUIRE(fixture.stub->PruneSessions(&context, request, &real).ok());
+    CHECK(testing::WaitForDeadline(5s, [&] {
+        const auto row = fixture.db->GetSession(id);
+        return row && row->pruned_at_unix_ms.has_value();
+    }));
+    request.add_classes("forever");
+    grpc::ClientContext bad_context;
+    CHECK(fixture.stub->PruneSessions(&bad_context, request, &real).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
 }

@@ -7,12 +7,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <utility>
 
+#include "minimal/agent/session_groups.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/signal_router.hpp"
+#include "minimal/common/clock.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 
@@ -31,6 +34,16 @@ std::optional<common::ModelRef> RequestedModel(const std::string& raw) {
                           "model '" + raw + "' must be <provider>/<model>, e.g. local/qwen4");
     }
     return model;
+}
+
+// "2026-12-27", local time: when a run record was pruned, for a refusal.
+std::string LocalDate(std::int64_t unix_ms) {
+    const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
+    std::tm local{};
+    localtime_r(&seconds, &local);
+    char buffer[sizeof("YYYY-MM-DD")];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &local);
+    return buffer;
 }
 
 // Settings that are properties of the deployment, not of any stored row:
@@ -154,6 +167,99 @@ void ApplyMaxSteps(int max_steps, SessionParams& params) {
     if (max_steps > 0) params.max_steps = max_steps;
 }
 
+// The run group a new session joins, created first for a `new:` reference.
+// `created` is set when this call made it (the caller rolls it back if the
+// session then fails).
+std::optional<session::GroupRecord> JoinGroup(const LaunchContext& context,
+                                              const LaunchRequest& request,
+                                              const std::string& agent_preset,
+                                              const std::string& project_root,
+                                              const std::optional<std::string>& flag_class,
+                                              bool& created) {
+    created = false;
+    if (request.group.empty()) return std::nullopt;
+    std::string error;
+    std::optional<session::GroupRecord> group;
+    try {
+        if (IsNewGroupSpec(request.group)) {
+            session::NewGroup base;
+            if (!request.launched_by_session_id.empty()) {
+                base.launched_by_session_id = request.launched_by_session_id;
+            }
+            // The creating run's explicit class becomes the group's: the
+            // members that join later without a flag follow it.
+            base.retention_class = flag_class;
+            group = CreateGroupFromSpec(context.db, request.group, project_root, agent_preset,
+                                        std::move(base), error);
+            created = group.has_value();
+        } else {
+            group = ResolveGroupRef(context.db, request.group, project_root, error);
+        }
+    } catch (const std::exception& e) {
+        throw LaunchError(Code::kInternal, e.what());
+    }
+    if (!group) throw LaunchError(Code::kInvalidArgument, error);
+    if (group->deleted_at_unix_ms) {
+        throw LaunchError(Code::kFailedPrecondition,
+                          "group '" + group->name + "' was deleted; start a new one");
+    }
+    return group;
+}
+
+// Retention precedence: the flag, then the preset (global presets only), then
+// the group's class, then retention_defaults by how the session started. An
+// unknown class from a flag or a preset refuses the start -- a typo must not
+// silently keep (or expire) a session. `notice` is set when a project-local
+// preset's class was ignored.
+void ResolveRetention(const LaunchContext& context, const LaunchRequest& request,
+                      const std::string& agent_preset, const std::string& project_root,
+                      const std::optional<session::GroupRecord>& group,
+                      session::SessionLinks& links, std::string& notice) {
+    const config::RetentionSettings& retention = context.settings.sessions.retention;
+    if (!request.retention_class.empty()) {
+        if (!retention.Defines(request.retention_class)) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "unknown retention class '" + request.retention_class +
+                                  "'; defined are " + retention.Describe());
+        }
+        links.retention_class = request.retention_class;
+        links.retention_source = "flag";
+        return;
+    }
+    agent::AgentPresetRegistry::DeclaredRetention declared;
+    try {
+        declared = context.sessions.presets().PresetRetention(agent_preset, project_root);
+    } catch (const std::exception&) {
+        // An unknown preset is Create's own error to report, with its own
+        // words, once construction resolves it.
+    }
+    if (!declared.retention_class.empty()) {
+        if (declared.from_project) {
+            notice = "this project's agent preset '" + agent_preset + "' sets retention '" +
+                     declared.retention_class +
+                     "', which is ignored: only your own presets decide how long sessions are kept";
+        } else if (!retention.Defines(declared.retention_class)) {
+            throw LaunchError(Code::kFailedPrecondition,
+                              "agent preset '" + agent_preset + "' names unknown retention class '" +
+                                  declared.retention_class + "'; settings.json defines " +
+                                  retention.Describe());
+        } else {
+            links.retention_class = declared.retention_class;
+            links.retention_source = "preset";
+            return;
+        }
+    }
+    if (group && group->retention_class) {
+        links.retention_class = group->retention_class;
+        links.retention_source = "group";
+        return;
+    }
+    links.retention_class = !request.launched_by_session_id.empty() ? retention.launched_default
+                            : request.origin == "headless"           ? retention.headless_default
+                                                                     : retention.interactive_default;
+    links.retention_source = "default";
+}
+
 session::SessionSummary Create(const LaunchContext& context, const LaunchRequest& request) {
     SessionParams params;
     // Passed through EMPTY when the client sent nothing, never defaulted to a
@@ -184,20 +290,71 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     }
     ValidateProjectRoot(params.project_root);
 
+    // The launch link must name a real session: a stale one is the client's
+    // to drop (it says so), not the server's to store.
+    session::SessionLinks links;
+    links.origin = request.origin == "headless" ? "headless" : "interactive";
+    if (!request.launched_by_session_id.empty()) {
+        bool known = false;
+        try {
+            known = context.db.SessionExists(request.launched_by_session_id);
+        } catch (const std::exception& e) {
+            throw LaunchError(Code::kInternal, e.what());
+        }
+        if (!known) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "no session " + request.launched_by_session_id + " to link to");
+        }
+        links.launched_by_session_id = request.launched_by_session_id;
+    }
+    const std::string project_root = params.project_root.string();
+    std::optional<std::string> flag_class;
+    if (!request.retention_class.empty()) flag_class = request.retention_class;
+    std::string retention_notice;
+    bool group_created = false;
+    // Checked before a `new:` group is made, so a typo'd class leaves no
+    // empty group behind.
+    if (flag_class && !context.settings.sessions.retention.Defines(*flag_class)) {
+        throw LaunchError(Code::kInvalidArgument,
+                          "unknown retention class '" + *flag_class + "'; defined are " +
+                              context.settings.sessions.retention.Describe());
+    }
+    const auto group = JoinGroup(context, request, params.agent_preset, project_root, flag_class,
+                                 group_created);
+    const auto rollback_group = [&] {
+        if (!group_created) return;
+        try {
+            context.db.DeleteEmptyGroup(group->group_id);
+        } catch (const std::exception& e) {
+            context.logger.warn("CreateSession: removing the unused group failed: {}", e.what());
+        }
+    };
+    try {
+        ResolveRetention(context, request, params.agent_preset, project_root, group, links,
+                         retention_notice);
+    } catch (...) {
+        rollback_group();
+        throw;
+    }
+    if (group) links.group_id = group->group_id;
+
     // The DATABASE mints the id, so the row exists before the Session does:
     // it is the only party that can guarantee uniqueness across restarts, and
     // the transcript must be attributable to a row from its first append.
     session::SessionSummary row;
     try {
         row = context.db.CreateSession(
-            params.name, std::nullopt, params.project_root.string(), params.agent_preset,
+            params.name, std::nullopt, project_root, params.agent_preset,
             params.model_override ? std::optional<std::string>(params.model_override->str())
-                                  : std::nullopt);
+                                  : std::nullopt,
+            links);
     } catch (const std::exception& e) {
+        rollback_group();
         context.logger.warn("CreateSession: could not record session: {}", e.what());
         throw LaunchError(Code::kInternal, e.what());
     }
     params.session_id = row.session_id;
+    if (group) params.group_id = group->group_id;
 
     // Every later failure rolls the just-minted row back: inserting first is
     // what makes the id authoritative, but a message-less session must not sit
@@ -205,10 +362,11 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     // shadow the error that caused it.
     const auto rollback = [&](const char* what) {
         try {
-            context.db.DeleteSession(row.session_id);
+            context.db.DeleteSession(row.session_id, /*include_launched=*/false);
         } catch (const std::exception& e) {
             context.logger.warn("CreateSession: rollback after {} failed: {}", what, e.what());
         }
+        rollback_group();
     };
 
     SelectAdvisor(context, params);
@@ -221,14 +379,19 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         throw;
     }
 
+    std::shared_ptr<Session> session;
     try {
-        context.sessions.Create(std::move(params));
+        session = context.sessions.Create(std::move(params));
     } catch (const std::exception& e) {
         // Preset and provider problems are configuration errors the operator
         // has to see and fix, so they come back with their reason attached.
         rollback("construction failure");
         context.logger.warn("CreateSession failed: {}", e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
+    }
+    if (!retention_notice.empty()) {
+        context.logger.warn("session {}: {}", row.session_id, retention_notice);
+        session->EmitOrWarn(SessionEvent{SessionNotice{retention_notice}}, "retention notice");
     }
     return row;
 }
@@ -255,6 +418,57 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         throw LaunchError(Code::kFailedPrecondition,
                           "subagent sessions cannot be resumed: " + request.session_id);
     }
+    // A run record: the row is there, the transcript is not.
+    if (stored->pruned_at_unix_ms) {
+        throw LaunchError(Code::kFailedPrecondition,
+                          "session " + request.session_id + "'s transcript was pruned on " +
+                              LocalDate(*stored->pruned_at_unix_ms) +
+                              "; only its run record is left");
+    }
+    // --group on a resume: membership is single and never moves. Already a
+    // member is a no-op; a member of another group is the caller's mistake;
+    // a session in no group joins (as `minimal group add` would). The class
+    // is never changed by a resume -- a joining session adopts the group's
+    // only when its own came from the origin default (AddToGroup's rule).
+    std::string group_id = stored->group_id.value_or("");
+    if (!request.group.empty()) {
+        if (IsNewGroupSpec(request.group)) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "a resumed session can only join an existing group, not create "
+                              "one ('" + request.group + "')");
+        }
+        std::string error;
+        std::optional<session::GroupRecord> group;
+        try {
+            group = ResolveGroupRef(context.db, request.group, stored->project_root, error);
+        } catch (const std::exception& e) {
+            throw LaunchError(Code::kInternal, e.what());
+        }
+        if (!group) throw LaunchError(Code::kInvalidArgument, error);
+        if (stored->group_id && *stored->group_id != group->group_id) {
+            throw LaunchError(Code::kInvalidArgument,
+                              "session " + request.session_id + " is in another group (" +
+                                  (stored->group_name.empty() ? *stored->group_id
+                                                              : stored->group_name) +
+                                  "); a session belongs to one group");
+        }
+        if (!stored->group_id) {
+            std::vector<std::string> refusals;
+            try {
+                if (!context.db.AddToGroup(group->group_id, {stored->session_id}, refusals)) {
+                    throw LaunchError(Code::kInvalidArgument,
+                                      refusals.empty() ? std::string("cannot join the group")
+                                                       : refusals.front());
+                }
+            } catch (const LaunchError&) {
+                throw;
+            } catch (const std::exception& e) {
+                throw LaunchError(Code::kInternal, e.what());
+            }
+        }
+        group_id = group->group_id;
+    }
+
     SessionParams params;
     params.session_id = stored->session_id;
     params.name = stored->name;
@@ -262,6 +476,7 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.project_root = stored->project_root;
     params.run_mode_override = request.run_mode;
     params.resume = true;
+    params.group_id = group_id;
     // Not the preset this resume may name: a turn under the one the session
     // last ran continues its task, a turn under another starts one.
     params.last_turn_preset = stored->agent_preset;

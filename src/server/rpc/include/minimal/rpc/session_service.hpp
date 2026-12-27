@@ -128,6 +128,22 @@ public:
                                        v1::RunSessionlessCommandResponse*) override;
     grpc::Status DeleteSession(grpc::ServerContext*, const v1::DeleteSessionRequest*,
                                v1::DeleteSessionResponse*) override;
+    // Session management (session_admin.cpp): retention, the on-demand
+    // sweep, run groups.
+    grpc::Status UpdateSession(grpc::ServerContext*, const v1::UpdateSessionRequest*,
+                               v1::SessionSummary*) override;
+    grpc::Status PruneSessions(grpc::ServerContext*, const v1::PruneSessionsRequest*,
+                               v1::PruneSessionsResponse*) override;
+    grpc::Status CreateGroup(grpc::ServerContext*, const v1::CreateGroupRequest*,
+                             v1::CreateGroupResponse*) override;
+    grpc::Status GetGroup(grpc::ServerContext*, const v1::GroupRef*,
+                          v1::GroupSummary*) override;
+    grpc::Status ListGroups(grpc::ServerContext*, const v1::ListGroupsRequest*,
+                            v1::ListGroupsResponse*) override;
+    grpc::Status UpdateGroup(grpc::ServerContext*, const v1::UpdateGroupRequest*,
+                             v1::GroupSummary*) override;
+    grpc::Status DeleteGroup(grpc::ServerContext*, const v1::GroupRef*,
+                             v1::DeleteGroupResponse*) override;
     grpc::Status Ping(grpc::ServerContext*, const v1::PingRequest*,
                       v1::PingResponse*) override;
     grpc::Status GetServerInfo(grpc::ServerContext*, const v1::GetServerInfoRequest*,
@@ -215,6 +231,20 @@ private:
     // subscriber (the streams already attached have theirs), before the
     // client's first event is dispatched, so a tab has everything it renders
     // from the first frame.
+    // A stored row as the wire shows it: liveness, and the retention fields
+    // derived from the settings' CURRENT class durations.
+    v1::SessionSummary Describe(const session::SessionSummary& row) const;
+    v1::GroupSummary Describe(const session::GroupRecord& group) const;
+    // The retention fields of SessionMetadataEvent, from the session's root
+    // row (a subagent follows its root). Store failures leave them empty.
+    void FillRetention(const std::string& session_id, v1::SessionMetadataEvent& metadata) const;
+    // Deletes exactly `ids` -- refused (FAILED_PRECONDITION) while any is
+    // live; reserved for the duration, so no resume or fork races it -- and
+    // their tool-output spills.
+    grpc::Status DeleteReserved(const std::vector<std::string>& ids);
+    // A group reference resolved, or the status saying why not.
+    grpc::Status ResolveGroup(const v1::GroupRef& ref, session::GroupRecord& out) const;
+
     void EmitSessionMetadata(agent::Session& session,
                              const rpc::EventBroadcaster::Handle& subscriber);
 

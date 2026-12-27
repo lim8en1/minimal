@@ -107,6 +107,8 @@ v1::PermissionRequest ToProto(const tools::PermissionRequest& request);
 v1::StoredMessage ToProto(const session::StoredMessage& stored);
 v1::CompactionEvent ToProto(const session::CompactionRecord& record);
 v1::SessionSummary ToProto(const session::SessionSummary& summary);
+// Liveness (live_count) and the derived fields are the service's to fill.
+v1::GroupSummary ToProto(const session::GroupRecord& group);
 
 // CommandArgs: already structured on the wire, so this is a straight copy rather
 // than a parse. Splitting a command line is the CLIENT's job -- it is the side
