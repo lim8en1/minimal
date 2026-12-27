@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,8 +20,10 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
+#include "minimal/config/project_dirs.hpp"
 #include "minimal/tools/permission_spec.hpp"
 
 namespace minimal::startup {
@@ -685,10 +689,31 @@ tools::PermissionSpec FrozenMemorySpec() {
                       {"memory_forget", PermissionMode::AlwaysAllow}}};
 }
 
+// The preset keys of the category model: what the permission migration
+// rewrites a preset for.
+bool HasPermissionEraKey(const YAML::Node& node) {
+    if (!node || !node.IsMap()) return false;
+    return node["allowed_tools"] || node["permission_mode"] || node["permission"] ||
+           node["plugin_permissions"];
+}
+
+// Whether a preset backup is the permission migration's: it rewrites only
+// presets holding a permission-era key. The opencode migration backs up
+// presets that never had one. Unreadable counts: it cannot be ruled out.
+bool PermissionEraPreset(const std::filesystem::path& backup) {
+    try {
+        const auto parsed = config::parse_frontmatter_markdown(ReadText(backup));
+        return HasPermissionEraKey(parsed.frontmatter);
+    } catch (const std::exception&) {
+        return true;
+    }
+}
+
 // Whether an earlier --migrate-config run rewrote this config dir for the
 // permission model: it leaves a backup of every file it rewrote (Backup),
 // permissions.json's included. Not tools-web.json's: the search migration
-// backs that file up on a config the permission migration never touched.
+// backs that file up on a config the permission migration never touched. Nor
+// a preset's the opencode migration made (PermissionEraPreset).
 bool MigratedBefore(const std::filesystem::path& config_dir) {
     std::error_code ec;
     if (std::filesystem::exists(config_dir / ("permissions.json" + std::string(kBackupSuffix)), ec)) {
@@ -698,12 +723,716 @@ bool MigratedBefore(const std::filesystem::path& config_dir) {
     for (const char* dir : {"agents", "plugins.d"}) {
         for (auto it = std::filesystem::directory_iterator(config_dir / dir, ec);
              !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
-            if (it->path().extension() == kBackupSuffix && it->path().filename() != web_backup) {
-                return true;
+            if (it->path().extension() != kBackupSuffix || it->path().filename() == web_backup) {
+                continue;
             }
+            if (std::string_view(dir) == "agents" && !PermissionEraPreset(it->path())) continue;
+            return true;
         }
     }
     return false;
+}
+
+// --- Coming from opencode --------------------------------------------------------
+// What the removed opencode compatibility read at run time, carried over once:
+// opencode-shaped providers.json entries, settings.json's small_model, the
+// presets' top-level request parameters and the commands' opencode syntax.
+
+// opencode substitutes "{env:NAME}" and "{file:path}" anywhere in its config.
+// A whole-value "{env:NAME}" is core's "env:NAME"; any other use of either
+// form throws -- carried over verbatim it would go out as the key itself.
+std::string OpencodeKey(const std::string& key, const std::string& where) {
+    constexpr std::string_view kEnvOpen = "{env:";
+    if (key.size() > kEnvOpen.size() + 1 && key.rfind(kEnvOpen, 0) == 0 && key.back() == '}' &&
+        key.find('}') == key.size() - 1) {
+        return "env:" + key.substr(kEnvOpen.size(), key.size() - kEnvOpen.size() - 1);
+    }
+    if (key.find("{env:") != std::string::npos || key.find("{file:") != std::string::npos) {
+        throw std::runtime_error(where + ": options.apiKey uses an opencode substitution with no "
+                                 "equivalent here; only a whole-value {env:NAME} carries over "
+                                 "(store the key with /secret set and use \"api_key\": "
+                                 "\"secret:NAME\")");
+    }
+    return key;
+}
+
+// Rebuilds `object` with each key in `replace` swapped, in its place, for the
+// keys of its value (an empty object drops it). Order is what a reader of
+// the file sees, so a converted entry reads like the one it came from.
+Json ReplaceInPlace(const Json& object, const std::map<std::string, Json>& replace) {
+    Json out = Json::object();
+    for (const auto& [key, value] : object.items()) {
+        const auto it = replace.find(key);
+        if (it == replace.end()) {
+            out[key] = value;
+            continue;
+        }
+        for (const auto& [new_key, new_value] : it->second.items()) out[new_key] = new_value;
+    }
+    return out;
+}
+
+// One model's opencode keys:
+//   limit.context / limit.output -> context_window_tokens / max_tokens
+//   options                      -> parameters (native keys win per key)
+//   name                         -> dropped (the picker shows the ref id)
+// A native field already set wins, as it did at run time; what that drops is
+// noted. Returns whether it changed the model.
+bool MigrateOpencodeModel(Json& model, const std::string& at, std::vector<std::string>& notes) {
+    if (!model.is_object()) return false;
+    const auto fail = [&](const std::string& message) -> void {
+        throw std::runtime_error(at + ": " + message);
+    };
+    std::map<std::string, Json> replace;
+    if (const auto limit = model.find("limit"); limit != model.end()) {
+        if (!limit->is_object()) fail("\"limit\" is not an object");
+        Json fields = Json::object();
+        for (const auto& [key, value] : limit->items()) {
+            const char* native = key == "context" ? "context_window_tokens"
+                                 : key == "output" ? "max_tokens"
+                                                   : nullptr;
+            if (native == nullptr) {
+                notes.push_back(at + ": limit." + key + " was dropped -- no such limit here");
+                continue;
+            }
+            if (!value.is_number_integer()) fail("limit." + key + " is not an integer");
+            if (model.contains(native)) {
+                if (model.at(native) != value) {
+                    notes.push_back(at + ": limit." + key + " was dropped -- \"" + native +
+                                    "\" is set and always won");
+                }
+                continue;
+            }
+            fields[native] = value;
+        }
+        replace["limit"] = std::move(fields);
+    }
+    if (const auto options = model.find("options"); options != model.end()) {
+        if (!options->is_object()) {
+            notes.push_back(at + ": \"options\" was dropped -- not an object, it was never sent");
+            replace["options"] = Json::object();
+        } else if (const auto parameters = model.find("parameters"); parameters != model.end()) {
+            if (!parameters->is_object()) fail("\"parameters\" is not an object");
+            Json folded = *options;
+            for (const auto& [key, value] : parameters->items()) {
+                if (folded.contains(key) && folded.at(key) != value) {
+                    notes.push_back(at + ": options." + key + " was dropped -- parameters." +
+                                    key + " is set and always won");
+                }
+                folded[key] = value;
+            }
+            replace["parameters"] = Json{{"parameters", std::move(folded)}};
+            replace["options"] = Json::object();
+        } else {
+            replace["options"] = Json{{"parameters", *options}};
+        }
+    }
+    if (model.contains("name")) replace["name"] = Json::object();
+    if (replace.empty()) return false;
+    model = ReplaceInPlace(model, replace);
+    return true;
+}
+
+// The removed secret:opencode-compat:<name> namespace -- opencode's own
+// credential store, read per use -- is refused at bind now. A reference to it
+// becomes one to the operator's store, secret:<name>; the value never was in
+// a minimal file, so it is not carried, and each rewrite is noted with the
+// command that stores it.
+constexpr std::string_view kOpencodeSecretPrefix = "secret:opencode-compat:";
+
+// /secret set's rule for a name: non-empty, no ':' and no whitespace.
+bool ValidSecretName(const std::string& name) {
+    return !name.empty() && std::none_of(name.begin(), name.end(), [](unsigned char c) {
+        return c == ':' || std::isspace(c) != 0;
+    });
+}
+
+// `text` with every character a secret name may not hold replaced by '-'.
+std::string SecretNameFrom(const std::string& text) {
+    std::string out = text;
+    for (char& c : out) {
+        if (c == ':' || std::isspace(static_cast<unsigned char>(c)) != 0) c = '-';
+    }
+    return out;
+}
+
+// "host[:port]" of `url`, or "" when it names none.
+std::string HostOf(const std::string& url) {
+    std::string_view rest = url;
+    if (const auto scheme = rest.find("://"); scheme != std::string_view::npos) {
+        rest.remove_prefix(scheme + 3);
+    }
+    rest = rest.substr(0, rest.find_first_of("/?#"));
+    if (const auto at = rest.rfind('@'); at != std::string_view::npos) rest.remove_prefix(at + 1);
+    return std::string(rest);
+}
+
+// Rewrites every secret:opencode-compat:<name> string in `value` (an entry, a
+// plugin's settings) to secret:<name>, or to secret:<fallback> when <name> is
+// no valid secret name. Returns whether it rewrote any.
+bool RewriteOpencodeSecretRefs(Json& value, const std::string& where, const std::string& fallback,
+                               const std::string& host, std::vector<std::string>& notes) {
+    if (value.is_string()) {
+        const std::string text = value.get<std::string>();
+        if (text.rfind(kOpencodeSecretPrefix, 0) != 0) return false;
+        std::string name = text.substr(kOpencodeSecretPrefix.size());
+        if (!ValidSecretName(name)) name = fallback;
+        value = "secret:" + name;
+        notes.push_back(where + ": its key was opencode's -- store it once with /secret set " +
+                        name + " <key> --host " + (host.empty() ? "<api host>" : host) +
+                        " (the reference is secret:" + name + " now)");
+        return true;
+    }
+    bool changed = false;
+    if (value.is_object() || value.is_array()) {
+        for (auto& item : value) {
+            changed = RewriteOpencodeSecretRefs(item, where, fallback, host, notes) || changed;
+        }
+    }
+    return changed;
+}
+
+// opencode's provider block, mapped onto core's -- the mapping the
+// opencode-compat plugin applied on every load:
+//   npm "@ai-sdk/openai-compatible" -> backend "openai" (another package with
+//          no backend throws: the package does not select a wire shape here)
+//   options.baseURL / apiKey / headers -> url / api_key / headers, only on an
+//          opencode-shaped entry (one with npm, or without core's url): on a
+//          core entry "options" is the backend's own
+//   name, and each model's opencode keys (MigrateOpencodeModel) -> dropped/mapped
+//   secret:opencode-compat:<name>, anywhere in the entry -> secret:<name>
+//          (RewriteOpencodeSecretRefs; on a core entry too)
+// A native key already set wins, as it did. Returns whether it changed the entry.
+bool MigrateOpencodeEntry(Json& entry, const std::string& provider, const std::string& where,
+                          std::vector<std::string>& notes) {
+    if (!entry.is_object()) return false;
+    const auto fail = [&](const std::string& message) -> void {
+        throw std::runtime_error(where + ": " + message);
+    };
+    bool changed = false;
+    std::map<std::string, Json> replace;
+    if (const auto npm = entry.find("npm"); npm != entry.end()) {
+        Json backend = Json::object();
+        if (!entry.contains("backend")) {
+            if (*npm != "@ai-sdk/openai-compatible") {
+                fail("names npm " + npm->dump() + " and no \"backend\"; add one (the npm package "
+                     "does not select the wire shape here)");
+            }
+            backend["backend"] = "openai";
+        }
+        replace["npm"] = std::move(backend);
+    }
+    const bool opencode_shaped = entry.contains("npm") || !entry.contains("url");
+    if (const auto options = entry.find("options"); opencode_shaped && options != entry.end()) {
+        if (!options->is_object()) fail("\"options\" is not an object");
+        Json fields = Json::object();
+        const auto carry = [&](const std::string& key, const char* native, const Json& value) {
+            if (!entry.contains(native)) {
+                fields[native] = value;
+            } else if (entry.at(native) != value) {
+                notes.push_back(where + ": options." + key + " was dropped -- \"" + native +
+                                "\" is set and always won");
+            }
+        };
+        for (const auto& [key, value] : options->items()) {
+            if (key == "baseURL") {
+                if (!value.is_string()) fail("options.baseURL is not a string");
+                carry(key, "url", value);
+            } else if (key == "apiKey") {
+                if (!value.is_string()) fail("options.apiKey is not a string");
+                carry(key, "api_key", OpencodeKey(value.get<std::string>(), where));
+            } else if (key == "headers") {
+                if (!value.is_object()) fail("options.headers is not an object");
+                carry(key, "headers", value);
+            } else {
+                notes.push_back(where + ": options." + key +
+                                " was dropped -- opencode's, not a setting here");
+            }
+        }
+        replace["options"] = std::move(fields);
+    }
+    if (entry.contains("name")) replace["name"] = Json::object();
+    if (!replace.empty()) {
+        entry = ReplaceInPlace(entry, replace);
+        changed = true;
+    }
+    if (const auto models = entry.find("models"); models != entry.end() && models->is_object()) {
+        for (auto& [id, model] : models->items()) {
+            changed = MigrateOpencodeModel(model, where + " model '" + id + "'", notes) || changed;
+        }
+    }
+    if (changed) {
+        notes.push_back(where + ": converted from opencode's provider shape");
+        // opencode kept most keys in its own credential store, which nothing
+        // here reads: the entry needs one set the native way.
+        if (opencode_shaped && !entry.contains("api_key")) {
+            notes.push_back(where + ": has no api_key -- store the key once with /secret set "
+                            "<name> <key> --host <api host> and add \"api_key\": "
+                            "\"secret:<name>\"");
+        }
+    }
+    const auto url = entry.find("url");
+    const std::string host =
+        url != entry.end() && url->is_string() ? HostOf(url->get<std::string>()) : "";
+    changed = RewriteOpencodeSecretRefs(entry, where, "opencode-" + SecretNameFrom(provider), host,
+                                        notes) ||
+              changed;
+    return changed;
+}
+
+// settings.json's top-level small_model (the opencode name) is
+// memory.compaction_model. Throws when both are set to different models.
+// nullopt when there is nothing to move.
+std::optional<std::string> MigrateSmallModel(const Json& original) {
+    if (!original.is_object() || !original.contains("small_model")) return std::nullopt;
+    const auto fail = [](const std::string& message) -> void {
+        throw std::runtime_error("settings.json: " + message);
+    };
+    const Json& value = original.at("small_model");
+    if (!value.is_string()) fail("small_model is not a string");
+    Json doc = original;
+    doc.erase("small_model");
+    Json& memory = doc["memory"];
+    if (memory.is_null()) memory = Json::object();
+    if (!memory.is_object()) fail("\"memory\" is not an object");
+    if (const auto it = memory.find("compaction_model"); it != memory.end()) {
+        if (*it != value) {
+            fail("small_model and memory.compaction_model name different models; keep one");
+        }
+    } else {
+        memory["compaction_model"] = value;
+    }
+    return JsonText(doc);
+}
+
+// The provider parameters an opencode agent file wrote at the top level,
+// which presets accepted beside `parameters:`.
+constexpr std::string_view kTopLevelParameters[] = {"temperature", "top_p", "reasoningEffort"};
+
+bool IsTopLevelParameter(std::string_view key) {
+    return std::find(std::begin(kTopLevelParameters), std::end(kTopLevelParameters), key) !=
+           std::end(kTopLevelParameters);
+}
+
+// Moves a preset's top-level request parameters under `parameters:`, where
+// they would have landed: a `parameters:` key of the same name always won,
+// so that value stays and the top-level one is dropped with a note. Returns
+// whether it moved anything; throws when `parameters` is not a map.
+bool FoldTopLevelParameters(YAML::Node& node, const std::string& file,
+                            std::vector<std::string>& notes) {
+    if (!node || !node.IsMap()) return false;
+    std::vector<std::string> keys;
+    for (const auto& entry : node) {
+        const std::string key = entry.first.as<std::string>();
+        if (IsTopLevelParameter(key)) keys.push_back(key);
+    }
+    if (keys.empty()) return false;
+    // Looked up through a const handle: a non-const operator[] inserts the
+    // key it does not find.
+    const YAML::Node& lookup = node;
+    const YAML::Node parameters = lookup["parameters"];
+    if (parameters && !parameters.IsMap()) {
+        throw std::runtime_error(file + ": parameters is not a map, so " + keys.front() +
+                                 " cannot move under it");
+    }
+    YAML::Node folded(YAML::NodeType::Map);
+    for (const auto& key : keys) {
+        if (parameters && parameters[key]) {
+            notes.push_back(file + ": top-level " + key + " was dropped -- parameters." + key +
+                            " is set and always won");
+            continue;
+        }
+        folded[key] = lookup[key];
+        if (key == "reasoningEffort") {
+            notes.push_back(file + ": parameters.reasoningEffort is sent as written, as it was; "
+                            "an OpenAI-compatible backend reads reasoning_effort");
+        }
+    }
+    if (parameters) {
+        for (const auto& entry : parameters) folded[entry.first.as<std::string>()] = entry.second;
+    }
+    // Rebuilt rather than edited: `parameters` takes the first moved key's
+    // place when it was not there yet.
+    YAML::Node out(YAML::NodeType::Map);
+    bool placed = static_cast<bool>(parameters);
+    for (const auto& entry : node) {
+        const std::string key = entry.first.as<std::string>();
+        if (key == "parameters") {
+            out["parameters"] = folded;
+            continue;
+        }
+        if (IsTopLevelParameter(key)) {
+            if (!placed) {
+                out["parameters"] = folded;
+                placed = true;
+            }
+            continue;
+        }
+        out[key] = entry.second;
+    }
+    node = out;
+    return true;
+}
+
+// A frontmatter file rewritten from `node` and `body`, and a note when the
+// original's frontmatter had comments the emitter does not keep (they stay in
+// `original_at`, named in the note).
+std::string EmitFrontmatterFile(const YAML::Node& node, const std::string& body,
+                                const std::string& original, const std::string& file,
+                                const std::string& original_at, std::vector<std::string>& notes) {
+    YAML::Emitter emitter;
+    emitter << node;
+    const std::string head = original.substr(0, original.size() - body.size());
+    if (head.find("\n#") != std::string::npos || head.find(" #") != std::string::npos) {
+        notes.push_back(file + ": its frontmatter comments were not carried over (see " +
+                        original_at + ")");
+    }
+    return "---\n" + std::string(emitter.c_str()) + "\n---\n" + body;
+}
+
+// opencode's command syntax, which commands-md desugared at every load:
+//   $ARGUMENTS -> {args}, $1..$9 -> {1}..{9}   (whole tokens only)
+//   !`cmd`     -> a declared `sh` source {cmdN}, its script desugared too
+// Frozen copies of the desugarer, applied once.
+std::string DesugarPositionals(const std::string& text) {
+    const auto word_char = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+    };
+    constexpr std::string_view kArguments = "$ARGUMENTS";
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        if (text.compare(i, kArguments.size(), kArguments) == 0) {
+            const std::size_t after = i + kArguments.size();
+            if (after >= text.size() || !word_char(text[after])) {
+                out += "{args}";
+                i = after;
+                continue;
+            }
+        }
+        if (text[i] == '$' && i + 1 < text.size() && text[i + 1] >= '1' && text[i + 1] <= '9') {
+            const std::size_t after = i + 2;
+            if (after >= text.size() || !word_char(text[after])) {
+                out += '{';
+                out += text[i + 1];
+                out += '}';
+                i = after;
+                continue;
+            }
+        }
+        out += text[i++];
+    }
+    return out;
+}
+
+// A command file in opencode's syntax, rewritten in the native one; nullopt
+// when it has none. Only a file with !`cmd` gets its frontmatter re-emitted
+// (the sources are declared there); otherwise the frontmatter stays byte for
+// byte and only the body changes.
+std::optional<std::string> MigrateCommandText(const std::string& text, const std::string& file,
+                                              const std::string& original_at,
+                                              std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    YAML::Node node = YAML::Clone(parsed.frontmatter);
+    // Read through a const handle: a non-const operator[] inserts the key it
+    // does not find.
+    const YAML::Node& lookup = node;
+    if (node && !node.IsNull() && !node.IsMap()) {
+        throw std::runtime_error(file + ": the frontmatter is not a map");
+    }
+    std::set<std::string> taken;
+    if (node && node.IsMap()) {
+        for (const char* list : {"args", "optional"}) {
+            if (const YAML::Node names = lookup[list]; names && names.IsSequence()) {
+                for (const auto& name : names) taken.insert(name.as<std::string>());
+            }
+        }
+        if (const YAML::Node sources = lookup["sources"]; sources && sources.IsMap()) {
+            for (const auto& source : sources) taken.insert(source.first.as<std::string>());
+        }
+    }
+
+    std::vector<std::pair<std::string, std::string>> injected;  // name, script
+    std::string body;
+    int count = 0;
+    for (std::size_t i = 0; i < parsed.body.size();) {
+        if (parsed.body.compare(i, 2, "!`") == 0) {
+            const auto close = parsed.body.find('`', i + 2);
+            if (close != std::string::npos) {
+                std::string name;
+                do {
+                    name = "cmd" + std::to_string(++count);
+                } while (taken.count(name) != 0);
+                taken.insert(name);
+                injected.emplace_back(name,
+                                      DesugarPositionals(parsed.body.substr(i + 2, close - i - 2)));
+                body += "{" + name + "}";
+                i = close + 1;
+                continue;
+            }
+        }
+        body += parsed.body[i++];
+    }
+    body = DesugarPositionals(body);
+    // `subtask: true` asked opencode to run the command as a subagent, which
+    // never happened here; `subtask: false` asked nothing and stays.
+    const bool subtask = node && node.IsMap() && lookup["subtask"] &&
+                         lookup["subtask"].IsScalar() &&
+                         lookup["subtask"].as<std::string>() == "true";
+    if (body == parsed.body && !subtask) return std::nullopt;
+
+    if (injected.empty() && !subtask) {
+        return text.substr(0, text.size() - parsed.body.size()) + body;
+    }
+    if (!node || !node.IsMap()) node = YAML::Node(YAML::NodeType::Map);
+    if (subtask) {
+        node.remove("subtask");
+        notes.push_back(file + ": subtask was dropped -- it never ran as a subagent here");
+    }
+    if (!injected.empty()) {
+        YAML::Node sources = lookup["sources"] ? YAML::Clone(lookup["sources"])
+                                               : YAML::Node(YAML::NodeType::Map);
+        if (!sources.IsMap()) throw std::runtime_error(file + ": sources is not a map");
+        for (const auto& [name, script] : injected) sources[name]["sh"] = script;
+        node["sources"] = sources;
+    }
+    return EmitFrontmatterFile(node, body, text, file, original_at, notes);
+}
+
+// A preset with its top-level parameters moved under `parameters:`; nullopt
+// when it has none. Throws when the result would not load.
+std::optional<std::string> MigratePresetText(const std::string& text, const std::string& file,
+                                             const std::string& original_at,
+                                             std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    // A preset still holding a permission-era key is the permission half's:
+    // it moves these parameters as part of its own rewrite, and when that
+    // rewrite failed it has already said why -- a second error here would
+    // only restate it.
+    if (HasPermissionEraKey(parsed.frontmatter)) return std::nullopt;
+    YAML::Node node = YAML::Clone(parsed.frontmatter);
+    if (!FoldTopLevelParameters(node, file, notes)) return std::nullopt;
+    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, file, original_at, notes);
+    (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
+    return migrated;
+}
+
+// Rewrites `path` after the permission half, which may have rewritten it
+// already (under dry_run only in the report): `rewrite` gets what that half
+// wrote, and the report keeps one entry per file, holding what it ends up
+// as. `rewrite` returns nullopt for nothing to do and throws to refuse; its
+// notes join the report only with the file they describe.
+void RewriteAfterPermissions(
+    const std::filesystem::path& path, const std::string& label,
+    const std::function<std::optional<std::string>(const std::string&, std::vector<std::string>&)>&
+        rewrite,
+    bool dry_run, MigrationReport& report) {
+    const auto pending = std::find_if(report.files.begin(), report.files.end(),
+                                      [&](const auto& file) { return file.first == path; });
+    try {
+        const std::string text = pending != report.files.end() ? pending->second : ReadText(path);
+        std::vector<std::string> notes;
+        const auto migrated = rewrite(text, notes);
+        if (!migrated) return;
+        if (!dry_run) {
+            Backup(path);
+            WriteText(path, *migrated);
+        }
+        if (pending != report.files.end()) {
+            pending->second = *migrated;
+        } else {
+            report.files.emplace_back(path, *migrated);
+        }
+        report.notes.insert(report.notes.end(), notes.begin(), notes.end());
+    } catch (const std::exception& e) {
+        std::string error = std::string(e.what()) + " -- " + label;
+        if (pending == report.files.end()) {
+            error += " left unchanged";
+        } else {
+            error += std::string(dry_run ? " would keep" : " keeps") +
+                     " only the permission migration's rewrite (the original " +
+                     (dry_run ? "would be" : "is") + " saved as " + path.filename().string() +
+                     kBackupSuffix + ")";
+        }
+        report.errors.push_back(error);
+    }
+}
+
+std::string BackupName(const std::filesystem::path& path) {
+    return path.filename().string() + kBackupSuffix;
+}
+
+// The files directly in `dir` with `extension`, sorted; none when it is absent.
+std::vector<std::filesystem::path> FilesWithExtension(const std::filesystem::path& dir,
+                                                      std::string_view extension) {
+    std::vector<std::filesystem::path> out;
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(dir, ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (it->path().extension() == extension) out.push_back(it->path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::vector<std::filesystem::path> MarkdownFiles(const std::filesystem::path& dir) {
+    return FilesWithExtension(dir, ".md");
+}
+
+// What a project holds in opencode's shape: said, never rewritten -- a
+// project's files are its repository's, not the operator's config.
+void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
+                              std::vector<std::string>& notes) {
+    if (project_root.empty()) return;
+    // Named: dirs() is a reference into it, and a temporary would be gone
+    // before the loop body runs.
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        const auto local = common::ProjectLocalDir(dir);
+        const auto opencode_commands = dir / ".opencode" / "commands";
+        if (!MarkdownFiles(opencode_commands).empty()) {
+            notes.push_back(opencode_commands.string() + ": opencode's command directory is no "
+                            "longer read; move its files to " + (local / "commands").string() +
+                            " and write {args}, {1}..{9} and declared sources for $ARGUMENTS, "
+                            "$1..$9 and !`cmd` (project files are not rewritten)");
+        }
+        for (const auto& path : MarkdownFiles(local / "commands")) {
+            try {
+                std::vector<std::string> ignored;
+                if (MigrateCommandText(ReadText(path), path.string(), path.string(), ignored)) {
+                    notes.push_back(path.string() + ": uses opencode's command syntax ($ARGUMENTS, "
+                                    "$1..$9, !`cmd`, subtask), no longer read; rewrite it by "
+                                    "hand (project files are not rewritten)");
+                }
+            } catch (const std::exception&) {
+                // Unreadable here is commands-md's to report at load.
+            }
+        }
+        for (const auto& path : MarkdownFiles(local / "agents")) {
+            try {
+                const auto parsed = config::parse_frontmatter_markdown(ReadText(path));
+                const YAML::Node& node = parsed.frontmatter;
+                if (!node || !node.IsMap()) continue;
+                for (const auto& key : kTopLevelParameters) {
+                    if (node[std::string(key)]) {
+                        notes.push_back(path.string() + ": top-level " + std::string(key) +
+                                        " no longer loads; move it under parameters: (project "
+                                        "files are not rewritten)");
+                    }
+                }
+            } catch (const std::exception&) {
+                // Unreadable here is the preset registry's to report at load.
+            }
+        }
+    }
+}
+
+// The opencode half of MigrateConfig, after the permission half (whose
+// rewrites of settings.json and the presets it edits): settings.json's
+// small_model, the presets' top-level parameters, the commands' syntax, and
+// a report of the project's own opencode-shaped files.
+void MigrateOpencode(const std::filesystem::path& config_dir,
+                     const std::filesystem::path& project_root, bool dry_run,
+                     MigrationReport& report) {
+    std::error_code ec;
+    const auto settings_path = config_dir / "settings.json";
+    if (std::filesystem::exists(settings_path, ec)) {
+        RewriteAfterPermissions(
+            settings_path, "settings.json",
+            [](const std::string& text, std::vector<std::string>& notes) {
+                Json doc;
+                try {
+                    doc = text.find_first_not_of(" \t\r\n") == std::string::npos
+                              ? Json::object()
+                              : Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error("settings.json: " + std::string(e.what()));
+                }
+                auto migrated = MigrateSmallModel(doc);
+                if (migrated) {
+                    notes.push_back("settings.json: small_model is memory.compaction_model now");
+                }
+                return migrated;
+            },
+            dry_run, report);
+    }
+    // A plugin's settings naming the removed secret namespace (tools-web's
+    // search.api_key, cost-tracker's rate sources, ...): the same rewrite as
+    // providers.json's, on whatever the permission and search halves left.
+    for (const auto& path : FilesWithExtension(config_dir / "plugins.d", ".json")) {
+        const std::string file = "plugins.d/" + path.filename().string();
+        const std::string fallback = "opencode-" + SecretNameFrom(path.stem().string());
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text,
+                std::vector<std::string>& notes) -> std::optional<std::string> {
+                if (text.find(kOpencodeSecretPrefix) == std::string::npos) return std::nullopt;
+                Json doc;
+                try {
+                    doc = Json::parse(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error(file + ": " + e.what());
+                }
+                if (!RewriteOpencodeSecretRefs(doc, file, fallback, "", notes)) return std::nullopt;
+                return JsonText(doc);
+            },
+            dry_run, report);
+    }
+    for (const auto& path : MarkdownFiles(config_dir / "agents")) {
+        const std::string file = "agents/" + path.filename().string();
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                return MigratePresetText(text, file, BackupName(path), notes);
+            },
+            dry_run, report);
+    }
+    for (const auto& path : MarkdownFiles(config_dir / "commands")) {
+        const std::string file = "commands/" + path.filename().string();
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                return MigrateCommandText(text, file, BackupName(path), notes);
+            },
+            dry_run, report);
+    }
+    // opencode's command layout inside the config dir was never read here;
+    // its files become native commands beside the others. A command of that
+    // name already there wins: it is the one that has been running.
+    for (const auto& path : MarkdownFiles(config_dir / ".opencode" / "commands")) {
+        const std::string file = ".opencode/commands/" + path.filename().string();
+        const auto target = config_dir / "commands" / path.filename();
+        try {
+            const std::string text = ReadText(path);
+            std::vector<std::string> notes;
+            const std::string converted =
+                MigrateCommandText(text, file, file, notes).value_or(text);
+            if (std::filesystem::exists(target, ec)) {
+                // What the commands/ pass above made of it (under dry_run
+                // only in the report), else what is on disk: a run and its
+                // dry run must agree.
+                const auto pending =
+                    std::find_if(report.files.begin(), report.files.end(),
+                                 [&](const auto& written) { return written.first == target; });
+                const std::string current =
+                    pending != report.files.end() ? pending->second : ReadText(target);
+                if (current != converted) {
+                    report.notes.push_back(file + " was not converted: commands/" +
+                                           path.filename().string() +
+                                           " already exists; merge them by hand");
+                }
+                continue;
+            }
+            if (!dry_run) WriteText(target, converted);
+            report.files.emplace_back(target, converted);
+            report.notes.insert(report.notes.end(), notes.begin(), notes.end());
+            report.notes.push_back(file + " is converted to commands/" + path.filename().string() +
+                                   "; the original is not read and may be deleted");
+        } catch (const std::exception& e) {
+            report.errors.push_back(file + ": " + e.what() + " -- not converted");
+        }
+    }
+    NoteOpencodeProjectFiles(project_root, report.notes);
 }
 
 // --- providers.json --------------------------------------------------------------
@@ -818,6 +1547,8 @@ std::optional<std::string> MigrateProvidersJson(const Json& original,
     for (auto& [name, entry] : providers->items()) {
         if (!entry.is_object()) continue;
         const std::string where = "providers.json: provider '" + name + "'";
+        // First: it may supply the backend the platform keys below ask for.
+        changed = MigrateOpencodeEntry(entry, name, where, notes) || changed;
         bool has_old = false;
         for (const auto& [key, value] : entry.items()) has_old = has_old || is_old(key);
         if (!has_old) {
@@ -1430,6 +2161,12 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             }
             if (!tools_done && tools_node.size() > 0) out["tools"] = tools_node;
             if (!plugins_done && plugins_node.size() > 0) out["plugins"] = plugins_node;
+            // The opencode half leaves a preset with permission-era keys to
+            // this one (MigratePresetText), and the check below parses the
+            // preset as it now loads, where these are an error: moved here.
+            // Their notes join the report only with the rewrite.
+            std::vector<std::string> fold_notes;
+            FoldTopLevelParameters(out, file, fold_notes);
 
             YAML::Emitter emitter;
             emitter << out;
@@ -1449,6 +2186,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 report.notes.push_back(file + ": its frontmatter comments were not carried over "
                                        "(see " + path.filename().string() + kBackupSuffix + ")");
             }
+            report.notes.insert(report.notes.end(), fold_notes.begin(), fold_notes.end());
             writes.emplace_back(path, migrated);
         } catch (const std::exception& e) {
             report.errors.push_back(file + ": " + e.what() + " -- left unchanged");
@@ -1495,7 +2233,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
-                              const tools::PermissionModelRegistry& models, bool dry_run) {
+                              const tools::PermissionModelRegistry& models, bool dry_run,
+                              const std::filesystem::path& project_root) {
     MigrationReport report;
     std::error_code ec;
 
@@ -1571,6 +2310,11 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                            kBackupSuffix + "); its search section is unchanged"));
         }
     }
+
+    // --- coming from opencode ---------------------------------------------
+    // After the permission half: it may have rewritten settings.json and the
+    // presets, and this edits what it wrote.
+    MigrateOpencode(config_dir, project_root, dry_run, report);
     return report;
 }
 

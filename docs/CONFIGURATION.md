@@ -1684,6 +1684,69 @@ interrupt demonstrably landed.
 
 ---
 
+## Coming from opencode
+
+minimal reads only its own config shapes; nothing reads opencode's files at
+run time. Two one-time steps bring an opencode setup over:
+
+```sh
+minimal-server --migrate-config --dry-run   # shows what would change
+minimal-server --migrate-config
+```
+
+and the API keys opencode kept in its own credential store, re-entered once
+(in the TUI), each bound to the host it is sent to and named from the
+provider's entry:
+
+```
+/secret set anthropic <key> --host api.anthropic.com
+```
+
+with `"api_key": "secret:anthropic"` on that `providers.json` entry (see
+[Secrets](#secrets)). The migration notes every converted entry left without
+a key, and every reference to opencode's store it rewrote (below).
+
+`--migrate-config` rewrites files in the config dir in place, backing each up
+first as `<file>.pre-migrate` (a backup an earlier run left is kept: it is the
+original):
+
+- **`providers.json`**: an entry in opencode's shape becomes core's.
+  `npm: "@ai-sdk/openai-compatible"` → `backend: "openai"` (another package
+  needs `backend` set first); `options.baseURL` / `apiKey` / `headers` →
+  `url` / `api_key` / `headers` (in `options.apiKey`, a whole-value
+  `{env:NAME}` → `env:NAME`, and any other `{env:…}`/`{file:…}` is refused;
+  `baseURL` and `headers` are carried as written); `models.<id>.limit.context`
+  / `.output` → `context_window_tokens` / `max_tokens`; `models.<id>.options`
+  → `parameters`; display `name`s are dropped. A native key already set wins,
+  as it did at run time; what that drops is reported.
+- **`secret:opencode-compat:<name>`** (opencode's store, read live by the
+  removed plugin), anywhere in `providers.json` or a `plugins.d/*.json`, →
+  `secret:<name>` (`secret:opencode-<provider or plugin>` when `<name>` is no
+  valid secret name), noted with the `/secret set` that stores the key.
+- **`settings.json`**: `small_model` → `memory.compaction_model` (both set to
+  different models is refused).
+- **`agents/*.md`**: top-level `temperature`, `top_p` and `reasoningEffort` →
+  under `parameters:` (a `parameters:` key of the same name wins).
+  `reasoningEffort` is still sent as written; an OpenAI-compatible backend
+  reads `reasoning_effort`.
+- **`commands/*.md`**: `$ARGUMENTS` → `{args}`, `$1`..`$9` → `{1}`..`{9}`,
+  each `` !`cmd` `` → a declared `sh` source (`{cmd1}`, ...); `subtask:` is
+  dropped. Files in the config dir's `.opencode/commands/` are written,
+  converted, into `commands/` (new files, so no backup; the originals stay
+  and are no longer read). A `commands/<name>.md` already there is left
+  alone, noted when it differs.
+
+A project's own files are reported, never rewritten: run it from inside the
+project and it lists the `.minimal/agents/` presets and `.minimal/commands/`
+files still in opencode's shape, and any `.opencode/commands/` directory
+(no longer read: move its files to `.minimal/commands/`). Whatever cannot be
+carried over exactly is an error naming the entry, and this step leaves that
+file as it was -- or, when the permission migration (above) rewrote it in
+the same run, with only that rewrite (the error says so; the original is in
+`<file>.pre-migrate`).
+
+---
+
 ## Fatal vs warning at startup
 
 **Fatal:** `settings.json` / `providers.json` /

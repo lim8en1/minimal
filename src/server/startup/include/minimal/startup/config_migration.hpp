@@ -23,6 +23,16 @@
 // plugins gets "search.backend": "searxng", and its "search.auth" becomes
 // "search.options.auth".
 //
+// And what the removed opencode compatibility read at run time: an
+// opencode-shaped providers.json entry (npm, options.baseURL/apiKey/headers,
+// models.<id>.limit/options/name) becomes core's shape; settings.json's
+// small_model becomes memory.compaction_model; a preset's top-level
+// temperature/top_p/reasoningEffort move under `parameters:`; a command
+// file's $ARGUMENTS, $1..$9 and !`cmd` become {args}, {1}..{9} and declared
+// `sh` sources (commands/ in place; the config dir's .opencode/commands/
+// into commands/). A project's own files (`project_root` and its ancestors
+// up to the git root) are reported, never rewritten.
+//
 // Beta-only: deleted together with the category model's last users.
 
 #include <filesystem>
@@ -48,7 +58,9 @@ struct MigrationReport {
 // `<file>.pre-migrate`; permissions.json is renamed to
 // permissions.json.pre-migrate. `models` must hold every plugin's spec and
 // model (the server's, after plugin load). `dry_run`: write nothing.
+// `project_root` (empty: none) is only read, for the report.
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
-                              const tools::PermissionModelRegistry& models, bool dry_run);
+                              const tools::PermissionModelRegistry& models, bool dry_run,
+                              const std::filesystem::path& project_root = {});
 
 }  // namespace minimal::startup

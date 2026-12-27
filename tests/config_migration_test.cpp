@@ -29,8 +29,10 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/permission.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/config/frontmatter.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/config/settings_config.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/startup/config_migration.hpp"
@@ -493,13 +495,26 @@ TEST_CASE("memory's removed writes_prompt keeps its old answer and leaves the fi
     }
     SECTION("absent, migrated before, a rule already there: left as it is") {
         testing::TempDir config;
-        WriteFile(config.path() / "agents" / "x.md.pre-migrate", "---\nname: x\n---\n");
+        WriteFile(config.path() / "agents" / "x.md.pre-migrate",
+                  "---\nname: x\nallowed_tools: [read]\n---\n");
         WriteFile(config.path() / "plugins.d" / "memory.json",
                   R"({"permissions": {"memory_save": "allow", "memory_forget": "allow"}})");
         const auto report = startup::MigrateConfig(config.path(), all, false);
         REQUIRE(report.errors.empty());
         CHECK(report.files.empty());
         CHECK(modes(config) == both(PermissionMode::AlwaysAllow));
+    }
+    SECTION("absent, a permission-era preset backup: they keep asking") {
+        // The preset backup is the earlier run's trace when it holds a
+        // category-model key (MigratedBefore's PermissionEraPreset); one the
+        // opencode half made is not (its own regression test).
+        testing::TempDir config;
+        WriteFile(config.path() / "agents" / "x.md.pre-migrate",
+                  "---\nname: x\nallowed_tools: [read]\n---\n");
+        WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        REQUIRE(report.errors.empty());
+        CHECK(modes(config) == both(PermissionMode::Ask));
     }
     SECTION("absent, never migrated: a new config is not touched") {
         testing::TempDir config;
@@ -999,4 +1014,531 @@ TEST_CASE("providers.json and permissions.json fail independently",
         CHECK_FALSE(ReadJson(config.path() / "providers.json")
                         .at("providers").at("p").contains("model_info"));
     }
+}
+
+// --- coming from opencode ------------------------------------------------------------
+
+TEST_CASE("an opencode-shaped providers.json entry becomes core's, once",
+          "[config_migration][providers][opencode]") {
+    testing::TempDir config;
+    const auto path = config.path() / "providers.json";
+    WriteFile(path, R"json({
+      "providers": {
+        "local": {
+          "npm": "@ai-sdk/openai-compatible",
+          "name": "LM Studio (local)",
+          "options": {"baseURL": "http://127.0.0.1:1234/v1", "apiKey": "{env:LMSTUDIO_KEY}",
+                      "headers": {"X-Oven": "hot"}, "timeout": 30000},
+          "models": {
+            "qwen": {"name": "Qwen", "limit": {"context": 128000, "output": 65536},
+                     "options": {"provider": {"only": ["z-ai/fp8"]}, "temperature": 0.1},
+                     "parameters": {"temperature": 0.7}},
+            "bare": {"options": {"seed": 7}}
+          }
+        },
+        "gateway": {"backend": "openai", "url": "http://x/v1",
+                    "options": {"max_tokens_field": "max_completion_tokens"},
+                    "models": {"m": {}}},
+        "keyless": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://k/v1"},
+                    "models": {"m": {}}}
+      }
+    })json");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(AnyContains(report.notes, "provider 'local': converted from opencode's provider shape"));
+    CHECK(AnyContains(report.notes, "provider 'local': options.timeout was dropped"));
+    // Its key was in opencode's credential store, which nothing reads: said.
+    CHECK(AnyContains(report.notes, "provider 'keyless': has no api_key"));
+    CHECK_FALSE(AnyContains(report.notes, "provider 'local': has no api_key"));
+
+    // In place of what each came from; a native key already set won and wins.
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    CHECK(migrated.at("providers").at("local").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai",
+              "url": "http://127.0.0.1:1234/v1", "api_key": "env:LMSTUDIO_KEY",
+              "headers": {"X-Oven": "hot"},
+              "models": {
+                "qwen": {"context_window_tokens": 128000, "max_tokens": 65536,
+                         "parameters": {"provider": {"only": ["z-ai/fp8"]}, "temperature": 0.7}},
+                "bare": {"parameters": {"seed": 7}}}})").dump());
+    // A core entry's options are its backend's: not opencode's to convert.
+    CHECK(migrated.at("providers").at("gateway").at("options") ==
+          nlohmann::ordered_json{{"max_tokens_field", "max_completion_tokens"}});
+
+    // What it wrote is what core and provider-openai accept.
+    plugins::ServiceRegistry services;
+    services.Seal();
+    config::ProviderConfigExtensions extensions;
+    extensions.AddTranslator(std::make_shared<provider_openai::OpenAiEntryValidator>(&services));
+    CHECK_NOTHROW(config::ParseProvidersConfig(nlohmann::json::parse(migrated.dump()), {},
+                                               &extensions));
+
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("opencode provider entries that cannot carry over leave providers.json unchanged",
+          "[config_migration][providers][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* entry : {
+             // The npm package names no wire shape here, and no backend is set.
+             R"({"npm": "@ai-sdk/anthropic", "options": {"baseURL": "https://x/v1"}})",
+             // Substitutions with no equivalent: the key would go out verbatim.
+             R"({"backend": "openai", "options": {"baseURL": "http://x/v1",
+                 "apiKey": "{file:~/.key}"}})",
+             R"({"backend": "openai", "options": {"baseURL": "http://x/v1",
+                 "apiKey": "Bearer {env:X}"}})",
+             R"({"backend": "openai", "url": "http://x/v1",
+                 "models": {"m": {"limit": {"context": "big"}}}})",
+             // An empty {env:} names no variable.
+             R"({"backend": "openai", "options": {"baseURL": "http://x/v1", "apiKey": "{env:}"}})",
+             // Fields of the wrong type: refused, never guessed at.
+             R"({"backend": "openai", "options": {"baseURL": 5}})",
+             R"({"backend": "openai", "options": {"baseURL": "http://x/v1", "apiKey": 5}})",
+             R"({"backend": "openai", "options": "http://x/v1"})",
+             R"({"backend": "openai", "url": "http://x/v1",
+                 "models": {"m": {"options": {"seed": 1}, "parameters": "seed=1"}}})",
+         }) {
+        CAPTURE(entry);
+        testing::TempDir config;
+        const std::string text = std::string(R"({"providers": {"p": )") + entry + "}}";
+        WriteFile(config.path() / "providers.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "provider 'p'"));
+        CHECK(AnyContains(report.errors, "providers.json left unchanged"));
+        CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
+    }
+}
+
+TEST_CASE("settings.json's small_model becomes memory.compaction_model",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    testing::TempDir config;
+    const auto path = config.path() / "settings.json";
+    WriteFile(path, R"({"default_model": "main/big", "small_model": "main/fast",
+                        "memory": {"auto_compact": true}})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    CHECK(migrated.dump() ==
+          nlohmann::ordered_json::parse(R"({"default_model": "main/big",
+              "memory": {"auto_compact": true, "compaction_model": "main/fast"}})").dump());
+    CHECK_NOTHROW(config::ParseSettingsConfig(nlohmann::json::parse(migrated.dump())));
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+
+    // The same model under both names is one setting; two are a choice to make.
+    testing::TempDir same;
+    WriteFile(same.path() / "settings.json",
+              R"({"small_model": "a/b", "memory": {"compaction_model": "a/b"}})");
+    REQUIRE(startup::MigrateConfig(same.path(), models, false).errors.empty());
+    CHECK(ReadJson(same.path() / "settings.json") ==
+          nlohmann::json::parse(R"({"memory": {"compaction_model": "a/b"}})"));
+
+    testing::TempDir clash;
+    const std::string text = R"({"small_model": "a/b", "memory": {"compaction_model": "c/d"}})";
+    WriteFile(clash.path() / "settings.json", text);
+    const auto refused = startup::MigrateConfig(clash.path(), models, false);
+    CHECK(AnyContains(refused.errors, "name different models"));
+    CHECK(AnyContains(refused.errors, "settings.json left unchanged"));
+    CHECK(common::ReadFile(clash.path() / "settings.json").contents == text);
+}
+
+TEST_CASE("a preset's top-level request parameters move under parameters:",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "agents" / "writer.md";
+    WriteFile(path, "---\nname: writer\ntemperature: 0.9\ntop_p: 0.5\n"
+                    "parameters:\n  top_p: 0.8\n  seed: 7\ndescription: d\n---\nBody\n");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    CHECK(AnyContains(report.notes, "agents/writer.md: top-level top_p was dropped"));
+
+    const auto preset = agent::LoadAgentPresetFrontmatter(path);
+    CHECK(preset.extra_parameters ==
+          nlohmann::json{{"temperature", 0.9}, {"top_p", 0.8}, {"seed", 7}});
+    CHECK(preset.description == "d");
+    CHECK(preset.body == "Body\n");
+    CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+}
+
+TEST_CASE("a preset backup made for opencode's parameters is no permission migration trace",
+          "[config_migration][opencode][regression]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "agents" / "writer.md", "---\nname: writer\ntemperature: 0.9\n---\n");
+    WriteFile(config.path() / "plugins.d" / "memory.json", R"({"budget_tokens": 3000})");
+    REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+    REQUIRE(std::filesystem::exists(config.path() / "agents" / "writer.md.pre-migrate"));
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+    CHECK_FALSE(ReadJson(config.path() / "plugins.d" / "memory.json").contains("permissions"));
+}
+
+TEST_CASE("command files in opencode's syntax are rewritten in the native one",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto commands = config.path() / "commands";
+
+    // Positionals only: the frontmatter stays byte for byte.
+    const auto simple = commands / "fix.md";
+    WriteFile(simple, "---\ndescription: Fix it  # inline comment\n---\n"
+                      "Fix $1 because $ARGUMENTS; keep $10x and $ARGUMENTSX as they are.\n");
+    // A shell injection becomes a declared source, its own $1 desugared too,
+    // and skips a name already taken.
+    const auto shell = commands / "review.md";
+    WriteFile(shell, "---\nargs: [cmd1]\nsubtask: true\n---\n"
+                     "Review !`git diff $1` against {cmd1}.\n");
+    // Native already: untouched.
+    const auto native = commands / "native.md";
+    const std::string native_text = "---\nargs: [file]\n---\nRead {file}.\n";
+    WriteFile(native, native_text);
+    // opencode's layout in the config dir: converted beside the others.
+    WriteFile(config.path() / ".opencode" / "commands" / "hello.md", "Say hello to $1.\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(common::ReadFile(simple).contents ==
+          "---\ndescription: Fix it  # inline comment\n---\n"
+          "Fix {1} because {args}; keep $10x and $ARGUMENTSX as they are.\n");
+    CHECK(std::filesystem::exists(simple.string() + ".pre-migrate"));
+    CHECK(common::ReadFile(native).contents == native_text);
+    CHECK(common::ReadFile(commands / "hello.md").contents == "Say hello to {1}.\n");
+    CHECK(AnyContains(report.notes, "review.md: subtask was dropped"));
+
+    const auto parsed = config::parse_frontmatter_markdown(common::ReadFile(shell).contents);
+    CHECK(parsed.body == "Review {cmd2} against {cmd1}.\n");
+    CHECK_FALSE(parsed.frontmatter["subtask"].IsDefined());
+    REQUIRE(parsed.frontmatter["sources"]["cmd2"]["sh"].IsDefined());
+    CHECK(parsed.frontmatter["sources"]["cmd2"]["sh"].as<std::string>() == "git diff {1}");
+    CHECK(parsed.frontmatter["args"][0].as<std::string>() == "cmd1");
+
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a project's opencode-shaped files are reported, never rewritten",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir project;
+    const auto preset = project.path() / ".minimal" / "agents" / "local.md";
+    const std::string preset_text = "---\nname: local\ntop_p: 0.5\n---\n";
+    WriteFile(preset, preset_text);
+    const auto command = project.path() / ".minimal" / "commands" / "go.md";
+    WriteFile(command, "Go $ARGUMENTS\n");
+    WriteFile(project.path() / ".opencode" / "commands" / "old.md", "Old $1\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
+    CHECK(report.errors.empty());
+    CHECK(report.files.empty());
+    CHECK(AnyContains(report.notes, "local.md: top-level top_p no longer loads"));
+    CHECK(AnyContains(report.notes, "go.md: uses opencode's command syntax"));
+    CHECK(AnyContains(report.notes, "opencode's command directory is no longer read"));
+    CHECK(common::ReadFile(preset).contents == preset_text);
+    CHECK(common::ReadFile(command).contents == "Go $ARGUMENTS\n");
+    CHECK(common::ReadFile(project.path() / ".opencode" / "commands" / "old.md").contents ==
+          "Old $1\n");
+    // Nothing under the project was backed up either: nothing was written.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(project.path())) {
+        CAPTURE(entry.path().string());
+        CHECK(entry.path().extension() != ".pre-migrate");
+    }
+}
+
+TEST_CASE("a native key beside its opencode spelling wins, and what that drops is noted",
+          "[config_migration][providers][opencode]") {
+    testing::TempDir config;
+    const auto path = config.path() / "providers.json";
+    WriteFile(path, R"json({
+      "providers": {
+        "p": {
+          "npm": "@ai-sdk/openai-compatible",
+          "url": "http://native/v1", "api_key": "env:NATIVE_KEY", "headers": {"X-A": "native"},
+          "options": {"baseURL": "http://oc/v1", "apiKey": "oc-key", "headers": {"X-A": "oc"}},
+          "models": {
+            "m": {"context_window_tokens": 1000, "max_tokens": 100,
+                  "limit": {"context": 2000, "output": 200},
+                  "options": {"seed": 1, "temperature": 0.1},
+                  "parameters": {"temperature": 0.7}}
+          }
+        }
+      }
+    })json");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    for (const char* dropped : {"options.baseURL was dropped -- \"url\" is set",
+                                "options.apiKey was dropped -- \"api_key\" is set",
+                                "options.headers was dropped -- \"headers\" is set",
+                                "limit.context was dropped -- \"context_window_tokens\" is set",
+                                "limit.output was dropped -- \"max_tokens\" is set",
+                                "options.temperature was dropped -- parameters.temperature is set"}) {
+        CAPTURE(dropped);
+        CHECK(AnyContains(report.notes, dropped));
+    }
+    // A key only opencode's spelling had is carried; an equal one is no news.
+    CHECK_FALSE(AnyContains(report.notes, "options.seed"));
+    const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
+    CHECK(migrated.at("providers").at("p").dump() ==
+          nlohmann::ordered_json::parse(R"json({"backend": "openai",
+              "url": "http://native/v1", "api_key": "env:NATIVE_KEY",
+              "headers": {"X-A": "native"},
+              "models": {"m": {"context_window_tokens": 1000, "max_tokens": 100,
+                               "parameters": {"seed": 1, "temperature": 0.7}}}})json")
+              .dump());
+}
+
+TEST_CASE("a reference to opencode's secret store becomes one to the operator's",
+          "[config_migration][opencode]") {
+    // secret:opencode-compat:<name> named the removed plugin's live read of
+    // opencode's auth.json; the resolver now refuses it at bind, which would
+    // fail every startup. It becomes secret:<name>, with the command that
+    // stores the key.
+    testing::TempDir config;
+    const auto providers = config.path() / "providers.json";
+    WriteFile(providers, R"json({
+      "providers": {
+        "claude": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                   "api_key": "secret:opencode-compat:anthropic", "models": {"m": {}}},
+        "gw": {"backend": "openai", "url": "http://gw.example:8080/v1",
+               "api_key": "secret:opencode-compat:a b", "models": {"m": {}}},
+        "local": {"npm": "@ai-sdk/openai-compatible",
+                  "options": {"baseURL": "http://127.0.0.1:1234/v1",
+                              "apiKey": "secret:opencode-compat:lmstudio"},
+                  "models": {"m": {}}}
+      }
+    })json");
+    const auto web = config.path() / "plugins.d" / "tools-web.json";
+    WriteFile(web, R"json({"search": {"api_key": "secret:opencode-compat:brave"}})json");
+    const auto untouched = config.path() / "plugins.d" / "memory.json";
+    const std::string memory_text = R"json({"budget_tokens": 3000})json";
+    WriteFile(untouched, memory_text);
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    const auto doc = ReadJson(providers);
+    CHECK(doc.at("providers").at("claude").at("api_key") == "secret:anthropic");
+    // Not a valid secret name: the provider's, prefixed.
+    CHECK(doc.at("providers").at("gw").at("api_key") == "secret:opencode-gw");
+    CHECK(doc.at("providers").at("local").at("api_key") == "secret:lmstudio");
+    CHECK(AnyContains(report.notes, "provider 'claude': its key was opencode's -- store it once "
+                                    "with /secret set anthropic <key> --host api.anthropic.com"));
+    CHECK(AnyContains(report.notes, "/secret set opencode-gw <key> --host gw.example:8080"));
+    // Its key was referenced: not also told it has none.
+    CHECK_FALSE(AnyContains(report.notes, "provider 'local': has no api_key"));
+    CHECK(ReadJson(web).at("search").at("api_key") == "secret:brave");
+    CHECK(AnyContains(report.notes, "plugins.d/tools-web.json: its key was opencode's"));
+    // A plugin's settings without such a reference are not rewritten.
+    CHECK(common::ReadFile(untouched).contents == memory_text);
+
+    // What it wrote binds: no reference names the removed namespace.
+    CHECK(common::ReadFile(providers).contents.find("opencode-compat") == std::string::npos);
+    CHECK_NOTHROW(config::ParseProvidersConfig(ReadJson(providers)));
+
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a dry run of the opencode half reports every change and writes nothing",
+          "[config_migration][opencode]") {
+    testing::TempDir config;
+    std::map<std::filesystem::path, std::string> before;
+    const auto write = [&](const std::filesystem::path& relative, const std::string& text) {
+        WriteFile(config.path() / relative, text);
+        before[config.path() / relative] = text;
+    };
+    write("providers.json", R"json({"providers": {"local": {
+        "npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "http://k/v1"},
+        "models": {"m": {}}}}})json");
+    write("settings.json", R"json({"small_model": "local/m"})json");
+    write("agents/w.md", "---\nname: w\ntemperature: 0.9\n---\nBody\n");
+    write("commands/c.md", "C $1\n");
+    write(".opencode/commands/h.md", "Hello $1\n");
+    write("plugins.d/tools-web.json", R"json({"search": {"api_key": "secret:opencode-compat:x"}})json");
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(report.errors.empty());
+    std::set<std::filesystem::path> listed;
+    for (const auto& [path, text] : report.files) listed.insert(path);
+    for (const char* relative : {"providers.json", "settings.json", "agents/w.md", "commands/c.md",
+                                 "commands/h.md", "plugins.d/tools-web.json"}) {
+        CAPTURE(relative);
+        CHECK(listed.count(config.path() / relative) == 1);
+    }
+    CHECK(report.files.size() == listed.size());  // one entry per file
+    // Disk as it was: no rewrite, no backup, no new command.
+    for (const auto& [path, text] : before) {
+        CAPTURE(path.string());
+        CHECK(common::ReadFile(path).contents == text);
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(config.path())) {
+        CAPTURE(entry.path().string());
+        CHECK(entry.path().extension() != ".pre-migrate");
+    }
+    CHECK_FALSE(std::filesystem::exists(config.path() / "commands" / "h.md"));
+
+    // The real run writes what the dry run showed.
+    const auto real = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(real.errors.empty());
+    for (const auto& [path, text] : report.files) {
+        CAPTURE(path.string());
+        CHECK(common::ReadFile(path).contents == text);
+    }
+}
+
+TEST_CASE("a preset both halves migrate is rewritten once, from one backup",
+          "[config_migration][opencode]") {
+    // A category-model key and a top-level parameter in one preset: the
+    // permission half moves both (it validates the preset as it now loads),
+    // and the opencode half finds nothing left -- one report entry, one
+    // backup holding the original.
+    testing::TempDir config;
+    const auto path = config.path() / "agents" / "x.md";
+    const std::string original =
+        "---\nname: x\nallowed_tools: [read]\ntemperature: 0.5\n---\nBody\n";
+    WriteFile(path, original);
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+    CHECK(std::count_if(report.files.begin(), report.files.end(),
+                        [&](const auto& file) { return file.first == path; }) == 1);
+    CHECK(common::ReadFile(path.string() + ".pre-migrate").contents == original);
+    const auto preset = agent::LoadAgentPresetFrontmatter(path);
+    CHECK(preset.extra_parameters == nlohmann::json{{"temperature", 0.5}});
+    CHECK(std::find(preset.tools.begin(), preset.tools.end(), "read") != preset.tools.end());
+    CHECK(preset.body == "Body\n");
+
+    // Nothing left for either half in that preset on a re-run.
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(std::none_of(again.files.begin(), again.files.end(),
+                       [&](const auto& file) { return file.first == path; }));
+}
+
+TEST_CASE("a preset the permission half cannot migrate is reported once",
+          "[config_migration][opencode]") {
+    // Its permission rewrite fails (here, a malformed permission_mode); the
+    // opencode half leaves the preset to it rather than adding a second
+    // error for the same file.
+    testing::TempDir config;
+    const auto path = config.path() / "agents" / "x.md";
+    const std::string original =
+        "---\nname: x\nallowed_tools: [read]\npermission_mode: {read_only: sometimes}\n"
+        "top_p: 0.5\n---\n";
+    WriteFile(path, original);
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(std::count_if(report.errors.begin(), report.errors.end(), [](const std::string& error) {
+              return error.find("agents/x.md") != std::string::npos;
+          }) == 1);
+    CHECK_FALSE(AnyContains(report.notes, "agents/x.md: top-level"));
+    CHECK(common::ReadFile(path).contents == original);
+}
+
+TEST_CASE("opencode refusals in settings.json and presets leave the file as it was",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const char* text : {R"json({"small_model": 5})json",
+                             R"json({"small_model": "a/b", "memory": "fast"})json"}) {
+        CAPTURE(text);
+        testing::TempDir config;
+        WriteFile(config.path() / "settings.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "settings.json left unchanged"));
+        CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+    }
+
+    // A small_model alone: a memory section is made for it.
+    testing::TempDir alone;
+    WriteFile(alone.path() / "settings.json", R"json({"small_model": "a/b"})json");
+    REQUIRE(startup::MigrateConfig(alone.path(), models, false).errors.empty());
+    CHECK(ReadJson(alone.path() / "settings.json") ==
+          nlohmann::json::parse(R"json({"memory": {"compaction_model": "a/b"}})json"));
+
+    // parameters: that is not a map has nowhere to take a moved key.
+    testing::TempDir preset;
+    const std::string bad = "---\nname: p\ntemperature: 0.5\nparameters: [seed]\n---\n";
+    WriteFile(preset.path() / "agents" / "p.md", bad);
+    const auto refused = startup::MigrateConfig(preset.path(), models, false);
+    CHECK(AnyContains(refused.errors, "agents/p.md"));
+    CHECK(common::ReadFile(preset.path() / "agents" / "p.md").contents == bad);
+
+    // reasoningEffort moves as written, with a note on the backend's name.
+    testing::TempDir effort;
+    WriteFile(effort.path() / "agents" / "e.md", "---\nname: e\nreasoningEffort: high\n---\n");
+    const auto moved = startup::MigrateConfig(effort.path(), models, false);
+    REQUIRE(moved.errors.empty());
+    CHECK(AnyContains(moved.notes, "parameters.reasoningEffort is sent as written"));
+    CHECK(agent::LoadAgentPresetFrontmatter(effort.path() / "agents" / "e.md")
+              .extra_parameters == nlohmann::json{{"reasoningEffort", "high"}});
+}
+
+TEST_CASE("an opencode command file never replaces a commands/ file of its name",
+          "[config_migration][opencode]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto commands = config.path() / "commands";
+    const auto opencode = config.path() / ".opencode" / "commands";
+    // Different: the one that has been running stays, and the clash is said.
+    WriteFile(commands / "a.md", "Mine {1}\n");
+    WriteFile(opencode / "a.md", "Theirs $1\n");
+    // The same once converted: nothing to say.
+    WriteFile(commands / "b.md", "B {1}\n");
+    WriteFile(opencode / "b.md", "B $1\n");
+    // The same once BOTH are converted (commands/c.md is migrated in the same
+    // run): a dry run must say what the real run does -- nothing.
+    WriteFile(commands / "c.md", "C $1\n");
+    WriteFile(opencode / "c.md", "C $1\n");
+
+    for (const bool dry_run : {true, false}) {
+        CAPTURE(dry_run);
+        const auto report = startup::MigrateConfig(config.path(), models, dry_run);
+        REQUIRE(report.errors.empty());
+        CHECK(AnyContains(report.notes, ".opencode/commands/a.md was not converted: commands/a.md "
+                                        "already exists; merge them by hand"));
+        CHECK_FALSE(AnyContains(report.notes, "b.md was not converted"));
+        CHECK_FALSE(AnyContains(report.notes, "c.md was not converted"));
+        CHECK(common::ReadFile(commands / "a.md").contents == "Mine {1}\n");
+        CHECK(common::ReadFile(commands / "b.md").contents == "B {1}\n");
+    }
+    CHECK(common::ReadFile(commands / "c.md").contents == "C {1}\n");
+    CHECK(common::ReadFile(opencode / "a.md").contents == "Theirs $1\n");  // left in place
 }
