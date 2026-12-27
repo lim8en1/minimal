@@ -264,6 +264,10 @@ SocketState ProbeSocket(const std::filesystem::path& socket_path) {
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return SocketState::kUnknown;
     ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    // Non-blocking: against a live server whose accept backlog is full, a
+    // blocking connect waits (Linux) with no deadline at all. EAGAIN /
+    // EINPROGRESS then mean "something listens", for the handshake to judge.
+    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
     int rc = 0;
     do {
         rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
@@ -349,10 +353,10 @@ ServerBuildCheck CheckServerBuild(const grpc::Status& status, const v1::ServerIn
         message += "this client just started it from " + LocateServerBinary() +
                    ", which is that other build: rebuild or reinstall minimal-server" +
                    (overridden ? ", or point MINIMAL_SERVER_BIN at this build's" : "");
-        // A server older than GetServerInfo reports no pid, so the caller
-        // cannot stop the one it started: left running, it answers the next
-        // run too. Say how.
-        if (older && socket) {
+        // With no pid (a server older than GetServerInfo, or one that did
+        // not say) the caller cannot stop the one it started: left running,
+        // it answers the next run too. Say how.
+        if ((older || info.pid() <= 0) && socket) {
             message += "\nthen stop the server it started -- `" + StopBySocketCommand(*socket) +
                        "` -- or wait for its idle exit";
         }
@@ -407,6 +411,10 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     // (the lock) and our own (the poll): independent deadlines let a waited-on
     // lock plus a spawn take twice what the failure message names.
     const auto deadline = std::chrono::steady_clock::now() + options.startup_timeout;
+    const auto left_of = [](std::chrono::steady_clock::time_point until) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            until - std::chrono::steady_clock::now());
+    };
     const auto budget_text = [&options] {
         return std::to_string(
             std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
@@ -444,8 +452,18 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     }
     // Re-probed under the lock: whoever held it may have just brought the
     // server up. Free on the common no-race path: the raw connect answers
-    // ENOENT (or ECONNREFUSED for a stale socket file) at once.
-    if (ServerAnswers(target, *socket_path, kServerProbeTimeout)) return true;
+    // ENOENT (or ECONNREFUSED for a stale socket file) at once. Within what
+    // is left of the budget -- and nothing is spawned once it is spent: a
+    // server started after the failure was reported would outlive it.
+    if (ServerAnswers(target, *socket_path, std::clamp(left_of(deadline), kServerSpawnPollInterval,
+                                                       kServerProbeTimeout))) {
+        return true;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+        say("the other client's server start did not finish within " + budget_text() + "s; see " +
+            SpawnedServerLogPath());
+        return false;
+    }
 
     say("no server at " + target + "; starting " + binary);
     const std::string log_path = SpawnedServerLogPath();
@@ -471,13 +489,12 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     // deadline. The wait between polls is a poll() on the liveness pipe, so
     // an exit is noticed the moment it happens.
     for (;;) {
-        const auto now = std::chrono::steady_clock::now();
         if (const auto state = ProbeSocket(*socket_path);
             state == SocketState::kAccepting || state == SocketState::kUnknown) {
             // Bound (or not judgeable by a raw connect): one handshake, within
-            // what is left of the budget.
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-            if (Reachable(target, std::clamp(left, kServerSpawnPollInterval, kServerProbeTimeout))) {
+            // what is left of the budget -- none left, none tried.
+            const auto left = left_of(deadline);
+            if (left.count() > 0 && Reachable(target, std::min(left, kServerProbeTimeout))) {
                 return true;
             }
         }
