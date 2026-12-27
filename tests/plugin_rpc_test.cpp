@@ -20,6 +20,7 @@ public:
         if (method == "boom") throw std::runtime_error("handler exploded");
         if (method == "refuse") return Reply{false, "", "malformed request"};
         if (method == "odd") throw NotStd{};
+        if (method == "blank") throw std::runtime_error("");
         if (method == "mute") return Reply{false, "partial", ""};
         if (method == "chatty") return Reply{true, "data", "stray error"};
         return Reply{true, "echo:" + std::string(payload), ""};
@@ -99,12 +100,16 @@ TEST_CASE("a reply is normalized to the result contract", "[plugin_rpc]") {
     const auto mute = plugins::DispatchPluginCall(&r.services, "echo", "mute", "");
     CHECK(mute.outcome == RpcOutcome::kInvalid);
     CHECK(mute.payload.empty());
-    CHECK(mute.error.find("echo") != std::string::npos);
-    CHECK(mute.error.find("mute") != std::string::npos);
+    CHECK(mute.error == "plugin 'echo' refused 'mute' without a reason");
 
     // A success carries no error.
     const auto chatty = plugins::DispatchPluginCall(&r.services, "echo", "chatty", "");
     CHECK(chatty.outcome == RpcOutcome::kOk);
     CHECK(chatty.payload == "data");
     CHECK(chatty.error.empty());
+
+    // A throw with an empty what() is not reasonless either.
+    const auto blank = plugins::DispatchPluginCall(&r.services, "echo", "blank", "");
+    CHECK(blank.outcome == RpcOutcome::kInternal);
+    CHECK(blank.error == "plugin 'echo' handler threw");
 }

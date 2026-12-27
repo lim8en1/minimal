@@ -54,6 +54,9 @@ RpcCallResult DispatchPluginCall(const ServiceRegistry* services, std::string_vi
                                      error.what());
         result.outcome = RpcOutcome::kInternal;
         result.error = error.what();
+        if (result.error.empty()) {
+            result.error = "plugin '" + std::string(plugin_name) + "' handler threw";
+        }
         return result;
     } catch (...) {
         common::DefaultLogger().warn("plugin rpc {}/{} threw a non-standard exception",
