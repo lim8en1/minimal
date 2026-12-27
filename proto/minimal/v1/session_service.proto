@@ -158,6 +158,9 @@ message RewindRequest {
 // names the target; the mode decides what happens to it.
 message EndSession {
   enum Mode {
+    // Not a mode: the server refuses an EndSession without TERMINATE or
+    // DETACH (and any value it does not know) with INVALID_ARGUMENT, leaving
+    // the session running, rather than guess the destructive outcome.
     MODE_UNSPECIFIED = 0;
     // Stop the session now (the in-flight turn unwinds as cancelled). Same
     // outcome as the old v1 semantics for every stream close.

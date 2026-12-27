@@ -1277,6 +1277,40 @@ TEST_CASE("EndSession as the very first event on a stream still detaches",
     CHECK_FALSE(session->terminated());
 }
 
+TEST_CASE("an EndSession with an unset or unknown mode is refused, never read as TERMINATE",
+          "[session_service][S5]") {
+    // Regression (wire M22): the mode was tested `!= DETACH`, so an unset mode
+    // or one a newer client knows and this server does not stopped the
+    // session. Both positions are covered: the first event and a later one.
+    ServiceFixture fixture;
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+
+    constexpr int kUnknownMode = 7;  // no such EndSession::Mode value
+    for (const auto mode :
+         {v1::EndSession::MODE_UNSPECIFIED, static_cast<v1::EndSession::Mode>(kUnknownMode)}) {
+        for (const bool as_first_event : {true, false}) {
+            CAPTURE(static_cast<int>(mode), as_first_event);
+            grpc::ClientContext context;
+            auto stream = fixture.stub->OpenSession(&context);
+            if (!as_first_event) {
+                v1::ClientEvent attach;
+                attach.set_session_id(session_id);
+                attach.mutable_attach();
+                REQUIRE(stream->Write(attach));
+            }
+            REQUIRE(stream->Write(EndSession(session_id, mode)));
+            const auto status = DrainAndFinish(stream);
+            CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+            CHECK_FALSE(session->terminated());
+            CHECK(fixture.sessions->Find(session_id) == session);
+        }
+    }
+}
+
 namespace {
 
 // A transport the RPC layer cannot narrow to its EventTranslator, so every

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <optional>
 #include <set>
 #include <thread>
 #include <utility>
@@ -62,6 +63,26 @@ const agent::MentionResolver& DefaultMentionResolver() {
 // place, StreamAttachment::TransportOf.
 EventTranslator& Transport(agent::Session& session) {
     return StreamAttachment::TransportOf(session);
+}
+
+// Whether an EndSession stops the session: true for TERMINATE, false for
+// DETACH, nullopt for anything else. The mode is REQUIRED and closed, never
+// defaulted: a `!= DETACH` test sent MODE_UNSPECIFIED (a proto3 zero-value
+// slip) and any value a newer client knows and this server does not into
+// TERMINATE, stopping the session and destroying its in-flight turn. A bare
+// stream drop already detaches; the one destructive outcome must be spelled.
+std::optional<bool> TerminatesSession(const v1::EndSession& end) {
+    switch (end.mode()) {
+        case v1::EndSession::TERMINATE: return true;
+        case v1::EndSession::DETACH: return false;
+        default: return std::nullopt;
+    }
+}
+
+grpc::Status EndSessionModeRefused() {
+    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                        "end_session.mode must be TERMINATE or DETACH; refusing to guess the "
+                        "destructive default");
 }
 
 }  // namespace
@@ -693,20 +714,10 @@ grpc::Status SessionServiceImpl::OpenSession(
         // around it) and this stream would then sit reading for a session it
         // already asked to leave.
         if (first.has_end_session()) {
-            // The mode is REQUIRED, not defaulted: MODE_UNSPECIFIED fell
-            // through `!= DETACH` into TERMINATE, so a client that sent
-            // end_session{} without a mode (a proto3 zero-value slip) stopped
-            // the session and destroyed its in-flight turn. A bare stream
-            // drop already detaches; the one destructive outcome must be
-            // spelled.
-            if (first.end_session().mode() == v1::EndSession::MODE_UNSPECIFIED) {
-                return finish(
-                    /*terminate=*/false,
-                    grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-                                 "end_session.mode is required (TERMINATE or DETACH); refusing "
-                                 "to guess the destructive default"));
-            }
-            terminate_requested = first.end_session().mode() != v1::EndSession::DETACH;
+            // See TerminatesSession: an unset or unknown mode is refused.
+            const auto terminate = TerminatesSession(first.end_session());
+            if (!terminate) return finish(/*terminate=*/false, EndSessionModeRefused());
+            terminate_requested = *terminate;
         } else {
             Dispatch(first, *session);
 
@@ -717,15 +728,9 @@ grpc::Status SessionServiceImpl::OpenSession(
                     // stream's read loop, and only the handler knows how to
                     // unwind around it. TERMINATE stops the session; DETACH is
                     // the graceful form of a drop.
-                    if (event.end_session().mode() == v1::EndSession::MODE_UNSPECIFIED) {
-                        return finish(
-                            /*terminate=*/false,
-                            grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-                                         "end_session.mode is required (TERMINATE or DETACH); "
-                                         "refusing to guess the destructive default"));
-                    }
-                    terminate_requested =
-                        event.end_session().mode() != v1::EndSession::DETACH;
+                    const auto terminate = TerminatesSession(event.end_session());
+                    if (!terminate) return finish(/*terminate=*/false, EndSessionModeRefused());
+                    terminate_requested = *terminate;
                     break;
                 }
                 // The stream is bound to the session `first` named. A later
