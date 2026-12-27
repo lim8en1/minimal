@@ -125,9 +125,9 @@ WorkingHistory::TruncateResult WorkingHistory::TruncateAfter(std::int64_t target
     const std::int64_t signed_idx = target_seq - base + (head_is_summary_ ? 1 : 0);
     // A rewind to the transcript's very start leaves the working set empty.
     const std::size_t idx = static_cast<std::size_t>(std::max<std::int64_t>(signed_idx, 0));
-    // A target past the working set's end removes nothing (callers validate
-    // against the store, but an erase from past end() is UB, not a no-op).
-    if (idx > messages_.size()) return TruncateResult::kNothingToTruncate;
+    // A target at or past the working set's end removes nothing (callers
+    // validate against the store, but an erase from past end() is UB).
+    if (idx >= messages_.size()) return TruncateResult::kNothingToTruncate;
     messages_.erase(messages_.begin() + static_cast<long>(idx), messages_.end());
     Recount();
     if (messages_.empty()) {

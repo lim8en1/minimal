@@ -973,6 +973,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     } catch (const std::exception& error) {
         session_.logger.warn("session {}: messages injected during the turn were not stored: {}",
                              session_.session_id, error.what());
+    } catch (...) {
+        session_.logger.warn("session {}: messages injected during the turn were not stored",
+                             session_.session_id);
     }
 }
 
