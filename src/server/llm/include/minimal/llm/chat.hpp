@@ -113,12 +113,13 @@ struct ChatRequest {
     // resolved providers.json entry (temperature, top_p, reasoning_effort,
     // id_slot, ...). Structural fields above always win on serialize, so a
     // misconfigured `parameters` can tweak generation but never corrupt the
-    // conversation or tool-calling mechanics. A few keys are CONSUMED by the
-    // provider builders instead of passing through -- "cache_control" and
-    // "cache_ttl" steer prompt-cache breakpoint emission (provider-anthropic,
-    // and provider-openai's openrouter dialect) and a boolean "session_id"
-    // toggles the session-id emission described above -- and are dropped
-    // from the wire like any other structural key.
+    // conversation or tool-calling mechanics. A few keys are CONSUMED instead
+    // of passing through, by provider-anthropic and by provider-openai's
+    // openrouter dialect only -- "cache_control" and "cache_ttl" steer
+    // prompt-cache breakpoint emission and a boolean "session_id" toggles the
+    // session-id emission described above -- and are dropped from the wire
+    // like any other structural key. Any other openai entry sends them as-is
+    // (a startup warning says so).
     nlohmann::json parameters = nlohmann::json::object();
 };
 

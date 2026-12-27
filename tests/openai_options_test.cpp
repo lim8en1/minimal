@@ -8,11 +8,15 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 
 #include "loopback_http_server.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
@@ -309,4 +313,101 @@ TEST_CASE("a listing row cannot pick the dialect its model is read through",
         provider_openai::OpenAiModelCatalog(net::HttpClient{}, &dialects.services).List(plain);
     REQUIRE(models.size() == 1);
     CHECK_FALSE(models[0].metadata.contains("provider-openai.dialect"));
+    // The parse alone drops it too, whoever calls it.
+    const auto parsed = provider_openai::ParseModelList(
+        R"({"data":[{"id":"glm","provider-openai.dialect":"flag","model_info":{}}]})");
+    REQUIRE(parsed.size() == 1);
+    CHECK_FALSE(parsed[0].metadata.contains("provider-openai.dialect"));
+    CHECK(parsed[0].metadata.contains("model_info"));
+}
+
+namespace {
+
+class LineSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::vector<std::string> lines;
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        lines.emplace_back(msg.payload.data(), msg.payload.size());
+    }
+    void flush_() override {}
+};
+
+// The warning lines one parse logs.
+std::vector<std::string> WarningsOf(const nlohmann::json& doc, const plugins::ServiceRegistry* services) {
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    try {
+        (void)Parse(doc, services);
+    } catch (...) {
+        spdlog::set_default_logger(previous);
+        throw;
+    }
+    spdlog::set_default_logger(previous);
+    return sink->lines;
+}
+
+// Consumes what the openrouter dialect consumes.
+class ConsumingDialect final : public provider_openai::Dialect {
+public:
+    bool ConsumesParameter(std::string_view key, const nlohmann::json& value) const override {
+        return key == "cache_control" || key == "cache_ttl" ||
+               (key == "session_id" && value.is_boolean());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a dialect-less discovering entry is warned that its models may get no window",
+          "[openai_options]") {
+    Dialects dialects;
+    const auto discovering = WarningsOf(Entry({{"discover", true}}), &dialects.services);
+    REQUIRE(discovering.size() == 1);
+    CHECK_THAT(discovering[0], ContainsSubstring("provider 'local'") &&
+                                   ContainsSubstring("\"discover\": true with no \"dialect\"") &&
+                                   ContainsSubstring("set \"dialect\""));
+    // Not without discovery, not with a dialect, and not when the entry sets
+    // its own window.
+    CHECK(WarningsOf(Entry(nlohmann::json::object()), &dialects.services).empty());
+    CHECK(WarningsOf(Entry({{"discover", true}, {"dialect", "flag"}}), &dialects.services).empty());
+    CHECK(WarningsOf(Entry({{"discover", true}, {"context_window_tokens", 8192}}), &dialects.services)
+              .empty());
+}
+
+TEST_CASE("openrouter-dialect parameters on another dialect's entry are warned as sent as-is",
+          "[openai_options]") {
+    Dialects dialects;
+    const auto plain = WarningsOf(
+        Entry({{"parameters", {{"cache_control", true}, {"temperature", 0.2}}},
+               {"models", {{"glm", {{"parameters", {{"session_id", false}, {"cache_control", true}}}}}}}}),
+        &dialects.services);
+    REQUIRE(plain.size() == 1);  // once per entry, each key named once
+    CHECK_THAT(plain[0], ContainsSubstring("provider 'local'") &&
+                             ContainsSubstring("parameters cache_control, session_id are keys of "
+                                               "the openrouter dialect") &&
+                             ContainsSubstring("sent as-is"));
+    // A string session_id is a routing key every dialect passes through.
+    CHECK(WarningsOf(Entry({{"parameters", {{"session_id", "sticky"}}}}), &dialects.services).empty());
+
+    // A dialect that consumes them: nothing to say.
+    ConsumingDialect consuming;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.openrouter", &consuming);
+    services.Seal();
+    CHECK(WarningsOf(Entry({{"dialect", "openrouter"}, {"parameters", {{"cache_ttl", "1h"}}}}),
+                     &services)
+              .empty());
+}
+
+TEST_CASE("an option two loaded dialects own names both", "[openai_options]") {
+    KnobDialect first;
+    KnobDialect second;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.alpha", &first);
+    services.Provide("provider-openai.dialect.beta", &second);
+    services.Seal();
+    CHECK_THROWS_WITH(Parse(Entry({{"options", {{"knob", 1}}}}), &services),
+                      ContainsSubstring("options.knob: is an option of the alpha, beta dialects"));
 }

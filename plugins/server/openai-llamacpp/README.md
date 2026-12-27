@@ -23,8 +23,9 @@ It has no options.
   is absent, never guessed.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
-(a context overflow the loop's compaction recovery acts on) and the numeric
-`error.code` on every entry. So an entry without `"dialect": "llamacpp"`
+(a request error, not retried; the loop's compaction recovery acts on
+llama-server's message beside it, which names the context size) and the
+numeric `error.code` on every entry. So an entry without `"dialect": "llamacpp"`
 classifies them as before; what it does not get is the window above. An entry
 written before dialects existed that discovers its models should add
 `"dialect": "llamacpp"`, or compaction never fires on them.

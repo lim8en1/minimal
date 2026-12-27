@@ -218,10 +218,12 @@ std::optional<ext::provider_openai::ReasoningPiece> OpenRouterDialect::ReadReaso
     ext::provider_openai::ReasoningPiece piece;
     piece.data = *details;
     // OpenRouter's normalized field, else the spelling a proxy in front may
-    // use; present-but-null is no reasoning.
+    // use; present-but-null is no reasoning, and an empty one does not hide
+    // the other's text.
     for (const char* key : {"reasoning", "reasoning_content"}) {
         const auto it = message_or_delta.find(key);
-        if (it != message_or_delta.end() && it->is_string()) {
+        if (it != message_or_delta.end() && it->is_string() &&
+            !it->get_ref<const std::string&>().empty()) {
             piece.text = it->get<std::string>();
             break;
         }

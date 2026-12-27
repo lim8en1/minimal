@@ -30,16 +30,89 @@ bool Owns(const Dialect& dialect, const std::string& key) {
 // dialect owns it, the fix is selecting that dialect, so it says so.
 std::string UnknownOption(const plugins::ServiceRegistry* services, const Dialect& selected,
                           const std::string& key) {
+    std::vector<std::string> owners;
     for (const auto& name : AvailableDialects(services)) {
         const Dialect* other = FindDialect(services, name);
-        if (other != nullptr && other != &selected && Owns(*other, key)) {
-            return "options." + key + ": is an option of the " + name + " dialect; set "
-                   "\"dialect\": \"" + name + "\" to use it";
-        }
+        if (other != nullptr && other != &selected && Owns(*other, key)) owners.push_back(name);
+    }
+    if (owners.size() == 1) {
+        return "options." + key + ": is an option of the " + owners[0] + " dialect; set "
+               "\"dialect\": \"" + owners[0] + "\" to use it";
+    }
+    if (!owners.empty()) {
+        std::string named;
+        for (const auto& owner : owners) named += (named.empty() ? "" : ", ") + owner;
+        return "options." + key + ": is an option of the " + named + " dialects; set "
+               "\"dialect\" to the one this entry speaks";
     }
     std::string known = std::string(kMaxTokensField) + ", " + std::string(kReasoningReplay);
     for (const auto& own : selected.OptionKeys()) known += ", " + own;
     return "options." + key + ": unknown option (known for this entry: " + known + ")";
+}
+
+// The plain protocol's /models rows carry no window or cap; a dialect reads
+// them from its platform's listing. Without one, discovered models get a
+// window only from metadata enrichment or the entry's own default, and
+// compaction never fires on the rest -- by design, but silent, so it is said
+// once at startup. An entry that sets context_window_tokens has its answer.
+void WarnDiscoveryWithoutDialect(const json& entry, const std::string& where) {
+    const auto discover = entry.find("discover");
+    if (discover == entry.end() || !discover->is_boolean() || !discover->get<bool>()) return;
+    if (entry.contains("context_window_tokens")) return;
+    common::DefaultLogger().warn(
+        "{}: \"discover\": true with no \"dialect\": the plain protocol's model listing carries "
+        "no context window or output cap, so a discovered model has one only if metadata "
+        "enrichment knows it, and compaction never fires on the others; set \"dialect\" to the "
+        "platform behind the endpoint (llamacpp, vllm, litellm, ...) or a provider-level "
+        "\"context_window_tokens\"",
+        where);
+}
+
+// The parameters keys the openrouter dialect consumes. Before the dialect
+// split every openai entry consumed them, so a config written then may still
+// carry them on a plain entry. They pass through now (a gateway may want
+// them), but that change is said once per entry, naming each key.
+bool OpenRouterKey(std::string_view key, const json& value) {
+    return key == "cache_control" || key == "cache_ttl" ||
+           (key == "session_id" && value.is_boolean());
+}
+
+// Collects, into `keys`, the openrouter-dialect keys in a `parameters` object
+// that `dialect` does not consume.
+void CollectSentAsIs(const json* parameters, const Dialect& dialect, std::vector<std::string>& keys) {
+    if (parameters == nullptr || !parameters->is_object()) return;
+    for (const auto& [key, value] : parameters->items()) {
+        if (!OpenRouterKey(key, value) || dialect.ConsumesParameter(key, value)) continue;
+        if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+    }
+}
+
+// `parameters` of a node and of each of its object-form variants.
+void CollectFromNode(const json& node, const Dialect& dialect, std::vector<std::string>& keys) {
+    if (!node.is_object()) return;
+    if (const auto it = node.find("parameters"); it != node.end()) CollectSentAsIs(&*it, dialect, keys);
+    const auto variants = node.find("variants");
+    if (variants == node.end() || !variants->is_object()) return;
+    for (const auto& variant : *variants) {
+        if (variant.is_object() && variant.contains("parameters")) {
+            CollectSentAsIs(&variant.at("parameters"), dialect, keys);
+        }
+    }
+}
+
+void WarnOpenRouterParameters(const json& entry, const std::string& where, const Dialect& dialect) {
+    std::vector<std::string> keys;
+    CollectFromNode(entry, dialect, keys);
+    if (const auto models = entry.find("models"); models != entry.end() && models->is_object()) {
+        for (const auto& model : *models) CollectFromNode(model, dialect, keys);
+    }
+    if (keys.empty()) return;
+    std::string named;
+    for (const auto& key : keys) named += (named.empty() ? "" : ", ") + key;
+    common::DefaultLogger().warn(
+        "{}: parameters {} {} of the openrouter dialect, which this entry does not select; "
+        "sent as-is as top-level body fields",
+        where, named, keys.size() == 1 ? "is a key" : "are keys");
 }
 
 }  // namespace
@@ -61,6 +134,9 @@ void ValidateOpenAiEntry(const json& entry, const std::string& where,
     if (dialect == nullptr) {
         common::DefaultLogger().warn("{}: {}; it fails when used, and its options are not checked",
                                      where, MissingDialectMessage(services, name));
+    } else {
+        if (name.empty()) WarnDiscoveryWithoutDialect(entry, where);
+        WarnOpenRouterParameters(entry, where, *dialect);
     }
 
     const auto options = entry.find("options");

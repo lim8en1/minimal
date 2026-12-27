@@ -85,8 +85,12 @@ private:
     const Dialect& dialect_;
     std::string producer_;
     // Reasoning data that arrived while no thinking block was the last one:
-    // it joins the next one that opens, else the last one (Finalize).
+    // it joins the next one that opens, else the last one, else is a block of
+    // its own (Finalize).
     std::vector<nlohmann::json> pending_reasoning_data_;
+    // blocks_.size() when the first pending piece arrived: where a block of
+    // its own goes, after every block already streamed then.
+    std::size_t pending_reasoning_at_ = 0;
     bool message_started_ = false;
     bool finished_ = false;   // the message ended (finish_reason, [DONE] or a close) -- no further MessageDeltaEvent
     bool completed_ = false;  // finish_reason OR [DONE]: the stream owes nothing

@@ -133,6 +133,45 @@ TEST_CASE("AnthropicProvider: thinking is stamped with the request's model",
     CHECK(std::get<llm::ThinkingBlock>(response.content[0]).producer == "claude-opus-5");
 }
 
+TEST_CASE("AnthropicProvider: redacted thinking is stamped and keeps its data",
+          "[anthropic_provider]") {
+    const auto check_redacted = [](const llm::ChatResponse& response) {
+        REQUIRE_FALSE(response.content.empty());
+        REQUIRE(std::holds_alternative<llm::ThinkingBlock>(response.content[0]));
+        const auto& thinking = std::get<llm::ThinkingBlock>(response.content[0]);
+        CHECK(thinking.redacted_data == std::optional<std::string>("blob"));
+        CHECK(thinking.producer == "claude-opus-5");
+    };
+    SECTION("complete") {
+        LoopbackHttpServer server({HttpResponseOf(
+            200, "OK", "application/json",
+            R"({"id":"msg_1","type":"message","role":"assistant","model":"served",)"
+            R"("content":[{"type":"redacted_thinking","data":"blob"},)"
+            R"({"type":"text","text":"ok"}],"stop_reason":"end_turn",)"
+            R"("usage":{"input_tokens":1,"output_tokens":1}})")});
+        Request fixture;
+        fixture.request.model = "claude-opus-5";
+        check_redacted(ProviderFor(server).Complete(fixture.request));
+    }
+    SECTION("streamed") {
+        const auto frame = [](const char* json) { return Frame(nlohmann::json::parse(json)); };
+        const std::string body =
+            frame(R"({"type":"message_start","message":{"id":"msg_1","model":"served","usage":{"input_tokens":1}}})") +
+            frame(R"({"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"blob"}})") +
+            frame(R"({"type":"content_block_stop","index":0})") +
+            frame(R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})") +
+            frame(R"({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ok"}})") +
+            frame(R"({"type":"content_block_stop","index":1})") +
+            frame(R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})") +
+            frame(R"({"type":"message_stop"})");
+        LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+        Request fixture;
+        fixture.request.model = "claude-opus-5";
+        check_redacted(ProviderFor(server).StreamComplete(
+            fixture.request, [](const llm::StreamEvent&) { return true; }));
+    }
+}
+
 TEST_CASE("AnthropicProvider::StreamComplete: thinking is stamped, its signature kept, "
           "on a finished and a cancelled stream",
           "[anthropic_provider]") {

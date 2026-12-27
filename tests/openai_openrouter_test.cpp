@@ -277,6 +277,13 @@ TEST_CASE("openrouter: cache_control marks system and tail; the keys are consume
     default_ttl.request.parameters = {{"cache_control", true}};
     CHECK(nlohmann::json::parse(Body(default_ttl.request))["messages"][0]["content"][0]
               ["cache_control"] == nlohmann::json({{"type", "ephemeral"}}));
+
+    // The other accepted spelling goes out as written.
+    Fixture five(Hi());
+    five.request.system = "sys";
+    five.request.parameters = {{"cache_control", true}, {"cache_ttl", "5m"}};
+    CHECK(nlohmann::json::parse(Body(five.request))["messages"][0]["content"][0]["cache_control"] ==
+          nlohmann::json({{"type", "ephemeral"}, {"ttl", "5m"}}));
 }
 
 TEST_CASE("openrouter: a cache_ttl other than 5m/1h fails naming it, when caching is on",
@@ -334,6 +341,15 @@ TEST_CASE("openrouter: the reasoning spelling, streamed and not; null tolerated"
     const auto& thinking = std::get<llm::ThinkingBlock>(with_details.content[0]);
     CHECK(thinking.text == "beside details");
     CHECK(thinking.provider_data.has_value());
+    // An empty `reasoning` does not hide the other spelling's text.
+    const llm::ChatResponse empty_reasoning = provider_openai::ParseNonStreamingResponse(
+        nlohmann::json::parse(R"({"id": "c", "model": "m", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "reasoning": "", "reasoning_content": "kept",
+            "reasoning_details": [{"type": "reasoning.text", "text": "x", "index": 0}],
+            "content": "ok"}}]})"),
+        kDialect);
+    REQUIRE(empty_reasoning.content.size() == 2);
+    CHECK(std::get<llm::ThinkingBlock>(empty_reasoning.content[0]).text == "kept");
 }
 
 // --- errors -----------------------------------------------------------------------

@@ -29,8 +29,9 @@ It implements `minimal/ext/provider-openai/dialect.hpp` and Provides it as
   model level) marks the system prompt and the conversation's last message
   with Anthropic-style `cache_control` breakpoints, which is how
   Anthropic-model caching is reached through OpenRouter. `cache_ttl` is
-  `"5m"` (the default) or `"1h"`; any other value, of any type, fails the
-  request naming it. Both keys are consumed, never sent as body fields. Off by default:
+  `"5m"` (the default) or `"1h"`; with `cache_control` on, any other value,
+  of any type, fails the request naming it (with it off, `cache_ttl` is not
+  read). Both keys are consumed, never sent as body fields. Off by default:
   OpenRouter's other upstreams cache on their own.
 - **Reasoning** is read from OpenRouter's `reasoning` field (or
   `reasoning_content`, as on any entry), and its
