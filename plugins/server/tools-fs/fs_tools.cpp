@@ -1,6 +1,7 @@
 #include "fs_tools.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -82,10 +83,10 @@ nlohmann::json WriteDisplay(const nlohmann::json& input, const std::optional<std
 
 // `write` and `edit create` make the directories the file needs, so the model
 // never has to detour through bash just to `mkdir -p`. The path is already
-// confined (canonicalized inside the project root, no ".." surviving), so the
-// components are literal names and creation cannot escape the root. Core
-// write_file keeps its refusal -- this is a tool-layer behavior, not a
-// primitive one.
+// confined (canonicalized, no ".." surviving), so the directories are made
+// exactly where the permission check judged the file to be: in the project,
+// or at an outside path the operator approved. Core write_file keeps its
+// refusal -- this is a tool-layer behavior, not a primitive one.
 ToolResult CreateParents(const std::filesystem::path& absolute_path) {
     const auto parent = absolute_path.parent_path();
     if (parent.empty()) return ToolResult{false, ""};
@@ -152,9 +153,21 @@ std::string DisclosedPath(const ToolContext& ctx, const std::string& typed) {
 // the project, for this session. Blanket like a bash grant, and worded so.
 // Never offered -- so that call always prompts -- for a path outside the
 // project (an empty offer list can never satisfy the grant conjunction) or
-// inside .git/: a hook or config written there runs code on the next git
-// call, which is not "editing the project". The key embeds the canonical
-// root, so a grant copied to a subagent of the same project still applies.
+// inside a .git/: a hook or config written there runs code on the next git
+// call, which is not "editing the project". Any .git along the path -- a
+// nested repository's runs its hooks too -- and in any case, since a
+// case-insensitive file system (macOS by default) opens `.GIT/hooks` as
+// `.git/hooks`. The key embeds the canonical root, so a grant copied to a
+// subagent of the same project still applies.
+bool IsGitDirName(const std::filesystem::path& component) {
+    const std::string name = component.string();
+    static constexpr std::string_view kGit = ".git";
+    return name.size() == kGit.size() &&
+           std::equal(name.begin(), name.end(), kGit.begin(), [](char a, char b) {
+               return std::tolower(static_cast<unsigned char>(a)) == b;
+           });
+}
+
 std::optional<tools::GrantOffer> ProjectEditGrant(const ToolContext& ctx, const std::string& typed) {
     const ConfineResult resolved = tools::confine(ctx.project_root, typed, /*must_exist=*/false);
     if (!resolved.ok || resolved.outside_project_root) return std::nullopt;
@@ -162,9 +175,23 @@ std::optional<tools::GrantOffer> ProjectEditGrant(const ToolContext& ctx, const 
     const std::filesystem::path root = std::filesystem::weakly_canonical(ctx.project_root, ec);
     if (ec) return std::nullopt;
     const std::filesystem::path relative = resolved.absolute_path.lexically_relative(root);
-    if (relative.empty() || *relative.begin() == ".git") return std::nullopt;
+    if (relative.empty() || std::any_of(relative.begin(), relative.end(), IsGitDirName)) {
+        return std::nullopt;
+    }
     return tools::GrantOffer{"file_write:" + root.string(),
                              "edits to any file in " + root.string() + " (write, edit)"};
+}
+
+// edit create replaces an existing file whole, so its prompt must not say
+// "creates" then: the operator would approve a new file and lose an old one.
+// Checked where the call will land (confined, symlinks resolved); when that
+// cannot be told, both are named.
+std::string CreateNote(const ToolContext& ctx, const std::string& typed) {
+    const ConfineResult resolved = tools::confine(ctx.project_root, typed, /*must_exist=*/false);
+    std::error_code ec;
+    const bool exists = resolved.ok && std::filesystem::exists(resolved.absolute_path, ec);
+    if (!resolved.ok || ec) return " -- creates or overwrites this file";
+    return exists ? " -- overwrites this file" : " -- creates this file";
 }
 
 // THE MODEL-INPUT ALLOCATION CEILING for read windows, shared by read and
@@ -534,7 +561,7 @@ public:
             return disclosure;
         }
         std::string note;
-        if (command == "create") note = " -- creates this file";
+        if (command == "create") note = CreateNote(ctx, *path);
         else if (command == "str_replace") note = " -- replaces text in this file";
         else if (command == "insert") note = " -- inserts text into this file";
         disclosure.summary = "edit (" + command + "): " + DisclosedPath(ctx, *path) + note;

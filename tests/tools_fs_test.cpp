@@ -625,6 +625,12 @@ TEST_CASE("edit create's disclosure says it creates the file", "[tools_fs][edit]
     const auto disclosure = tool->Disclose({{"command", "create"}, {"path", "new.txt"}}, ctx);
     CHECK(disclosure.summary.find("new.txt") != std::string::npos);
     CHECK(disclosure.summary.find("creates this file") != std::string::npos);
+
+    // create replaces an existing file whole: the prompt says so.
+    f.Write("old.txt", "keep me");
+    const auto existing = tool->Disclose({{"command", "create"}, {"path", "old.txt"}}, ctx);
+    CHECK(existing.summary.find("overwrites this file") != std::string::npos);
+    CHECK(existing.summary.find("creates") == std::string::npos);
 }
 
 TEST_CASE("write and edit preview the change for the permission prompt",
@@ -675,6 +681,15 @@ TEST_CASE("write and edit offer one project-wide edit grant, never outside or in
     CHECK(write->Disclose({{"path", "/tmp/elsewhere.txt"}, {"content", "x"}}, ctx).grants.empty());
     CHECK(write->Disclose({{"path", ".git/hooks/pre-commit"}, {"content", "x"}}, ctx)
               .grants.empty());
+    // Any .git on the path (a nested repository runs its hooks too), in any
+    // case (a case-insensitive file system opens .GIT as .git).
+    for (const char* git : {"sub/.git/hooks/pre-commit", ".GIT/hooks/pre-commit",
+                            "vendor/lib/.Git/config", ".git"}) {
+        CAPTURE(git);
+        CHECK(write->Disclose({{"path", git}, {"content", "x"}}, ctx).grants.empty());
+    }
+    // A name that only contains .git is an ordinary file.
+    CHECK(write->Disclose({{"path", "docs/.gitignore"}, {"content", "x"}}, ctx).grants.size() == 1);
     // view is read-only: it never asks, so it offers nothing.
     CHECK(edit->Disclose({{"command", "view"}, {"path", "b.txt"}}, ctx).grants.empty());
 }
