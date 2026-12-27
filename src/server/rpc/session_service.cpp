@@ -828,19 +828,19 @@ grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext* context,
     }
 
     const int limit = ClampPageSize(request->limit(), ScrollbackPageSize());
+    if (request->has_after_seq() && request->has_before_seq()) {
+        // The two cursors page in opposite directions; honoring both has no
+        // coherent meaning, so name the misuse instead of silently picking
+        // one -- whatever the session is.
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "after_seq and before_seq are mutually exclusive");
+    }
     if (pruned) {
         response->set_pruned(true);
         return grpc::Status::OK;
     }
 
     try {
-        if (request->has_after_seq() && request->has_before_seq()) {
-            // The two cursors page in opposite directions; honoring both has
-            // no coherent meaning, so name the misuse instead of silently
-            // picking one.
-            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
-                                "after_seq and before_seq are mutually exclusive");
-        }
         // has_before_seq()/has_after_seq(), not value tests: the wire fields
         // are optional precisely so "page from the newest" and "page before
         // seq 0" stay distinguishable.
@@ -917,7 +917,10 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext* context,
     if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
 
     session::ListSessionsFilter filter;
-    if (!request->include_all_dirs()) {
+    // Children and group members are listed across projects, so neither
+    // needs a project.
+    const bool cross_project = !request->children_of().empty() || !request->group_id().empty();
+    if (!request->include_all_dirs() && !cross_project) {
         if (request->project_root().empty()) {
             // Without this the query would match sessions whose project_root is
             // literally "" -- an empty result that reads like "no sessions here"
