@@ -56,6 +56,7 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
                                                      [this] { ReapOnce(); });
     if (options.retention) {
+        retention_access_ = std::make_unique<RetentionAccess>(db_, *options.retention);
         RetentionSweeper::Registry hooks;
         hooks.is_live = [this](const std::string& id) { return Find(id) != nullptr; };
         hooks.try_reserve = [this](const std::vector<std::string>& ids) {
@@ -525,6 +526,7 @@ ResumeSeed SessionRegistry::LoadResumeSeed(const std::string& session_id,
 
 void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     params.environment.presets = &presets_;
+    params.environment.retention = retention_access_.get();
     params.environment.compaction_strategies = registries_.compaction_strategies;
     params.environment.tool_sources = registries_.tool_sources;
     params.environment.provider_resolver = &resolver_;

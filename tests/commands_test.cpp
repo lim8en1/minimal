@@ -1103,3 +1103,34 @@ TEST_CASE("/trust-directory explains modes where there is nothing to grant", "[c
         CHECK(fixture.Run("trust-directory").status == Status::kError);
     }
 }
+
+namespace {
+commands::CommandResult RunRetention(CommandFixture& fixture, std::vector<std::string> positional) {
+    commands::CommandArgs args;
+    args.positional = std::move(positional);
+    commands::CommandContext context(&fixture, fixture.registry_presets_for_test(),
+                                     fixture.confirmations, common::DefaultLogger());
+    return commands::Dispatch(fixture.registry, "retention", args, context, /*busy=*/false);
+}
+}  // namespace
+
+TEST_CASE("/retention shows the class and the classes; with one, sets it", "[commands][retention]") {
+    CommandFixture fixture;
+    auto result = RunRetention(fixture, {});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message.find("kept under 'keep' (kept forever; set by default)") !=
+          std::string::npos);
+    CHECK(result.message.find("runs  purged 7d after its last activity") != std::string::npos);
+    CHECK(result.message.find("scratch  purged when the session ends") != std::string::npos);
+
+    result = RunRetention(fixture, {"runs"});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(result.message.find("kept under 'runs'") != std::string::npos);
+    CHECK(result.message.find("set by user") != std::string::npos);
+    CHECK(fixture.retention.retention_class == "runs");
+
+    result = RunRetention(fixture, {"forever"});
+    CHECK(result.status == Status::kError);
+    CHECK(result.message.find("forever") != std::string::npos);
+    CHECK(fixture.retention.retention_class == "runs");
+}

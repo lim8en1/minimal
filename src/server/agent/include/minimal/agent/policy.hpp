@@ -166,6 +166,10 @@ inline constexpr std::size_t kRetentionMassExpiryLogThreshold = 20;
 // after the planner ended, and a night's batch can idle for hours.
 inline constexpr std::chrono::hours kAbandonedGroupIdle{24};
 
+// How far a subagent's parent chain is followed to the root its retention
+// lives on: past any spawn depth; only a malformed cycle reaches it.
+inline constexpr int kMaxRetentionRootHops = 64;
+
 // --- display -----------------------------------------------------------------
 
 // A session's default name (from its first turn): a tab label, not a summary.

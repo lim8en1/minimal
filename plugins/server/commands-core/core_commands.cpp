@@ -525,6 +525,63 @@ public:
     }
 };
 
+// /retention [CLASS]: how long this session's transcript is kept. Bare, it
+// names the class, where it came from and the classes there are; with a
+// class, it sets it (on a subagent tab: its root's -- a child's transcript
+// lives and goes with its root's). ReadOnly like /rename: it changes the
+// stored row, not the turn, so it runs beside one.
+class RetentionCommand : public HarnessCommand {
+public:
+    std::string_view Name() const override { return "retention"; }
+    std::string_view Summary() const override {
+        return "Show or set how long this session is kept";
+    }
+    std::string_view Usage() const override { return "/retention [class]"; }
+    bool ReadOnly() const override { return true; }
+
+    CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
+        auto& session = context.session();
+        if (args.positional.size() > 1) return CommandResult::Error("usage: /retention [class]");
+        if (args.positional.size() == 1) {
+            std::string error;
+            if (!session.SetRetention(args.positional[0], &error)) {
+                return CommandResult::Error("retention not changed: " + error);
+            }
+        }
+        const auto info = session.Retention();
+        if (!info) return CommandResult::Error("retention is not available for this session");
+        std::string text = "kept under '" + info->retention_class + "' (" +
+                           Describe(info->seconds, info->unknown) + "; set by " +
+                           (info->source.empty() ? std::string("default") : info->source) + ")";
+        if (args.positional.empty()) {
+            text += "\nclasses:";
+            for (const auto& entry : info->classes) {
+                text += "\n  " + entry.name + "  " + Describe(entry.seconds, false);
+            }
+            text += "\nchange it with /retention <class>";
+        }
+        return CommandResult::Ok(text);
+    }
+
+private:
+    static std::string Describe(std::int64_t seconds, bool unknown) {
+        if (unknown) return "not defined any more: kept until it is";
+        if (seconds < 0) return "kept forever";
+        if (seconds == 0) return "purged when the session ends";
+        return "purged " + Span(seconds) + " after its last activity";
+    }
+    static std::string Span(std::int64_t seconds) {
+        // NOLINTBEGIN(readability-magic-numbers) -- the calendar's units.
+        constexpr std::int64_t kMinute = 60;
+        constexpr std::int64_t kHour = 60 * kMinute;
+        constexpr std::int64_t kDay = 24 * kHour;
+        // NOLINTEND(readability-magic-numbers)
+        if (seconds % kDay == 0) return std::to_string(seconds / kDay) + "d";
+        if (seconds % kHour == 0) return std::to_string(seconds / kHour) + "h";
+        return std::to_string((seconds + kMinute - 1) / kMinute) + "m";
+    }
+};
+
 // Bare /subagents opens the client's subagent picker (display=View, view_hint
 // "subagents"), the same shape as /sessions: the command carries no data, the
 // client fetches the FOCUSED session's children over
@@ -1221,6 +1278,7 @@ std::vector<std::unique_ptr<Command>> MakeCoreCommands(
     out.push_back(std::make_unique<SessionsCommand>());
     out.push_back(std::make_unique<SubagentsCommand>());
     out.push_back(std::make_unique<RenameCommand>());
+    out.push_back(std::make_unique<RetentionCommand>());
     out.push_back(std::make_unique<SecretCommand>(services));
     out.push_back(std::make_unique<PermissionsCommand>());
     out.push_back(std::make_unique<TrustDirectoryCommand>());

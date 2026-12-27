@@ -65,6 +65,16 @@ struct SessionMetadataChanged {
     // a status bar's paused indicator survives /agent and run-mode changes.
     bool paused = false;
     bool partial = false;
+    // Set when the retention class changed (/retention): the wire event's
+    // retention fields. Absent on every other emission, which leaves the
+    // client's last-announced class standing.
+    struct Retention {
+        std::string retention_class;
+        std::string source;
+        std::int64_t seconds = -1;
+        bool unknown = false;
+    };
+    std::optional<Retention> retention;
 };
 
 // The session was terminated server-side. Must be emitted before the

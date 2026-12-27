@@ -70,6 +70,8 @@
 
 namespace minimal::agent {
 
+class RetentionAccess;
+
 class ProviderResolver;       // borrowed via SessionParams::provider_resolver
 class SignalRouter;           // borrowed via SessionParams::signal_router
 
@@ -79,6 +81,9 @@ class SignalRouter;           // borrowed via SessionParams::signal_router
 // what they do not exercise unset.
 struct SessionEnvironment {
     const AgentPresetRegistry* presets = nullptr;
+    // Retention for /retention (SessionControl::Retention). Null: the
+    // command says retention is not available.
+    const RetentionAccess* retention = nullptr;
     // Wired for every session, subagents included; a child's surface is
     // READ-ONLY -- the subagent guard (SessionServiceImpl::DispatchCommand
     // reader-side, Session::ExecuteCommand as defense in depth) refuses
@@ -574,6 +579,8 @@ public:
     // Thread-safe: SetName takes mutex_; a read-only command may call this
     // from the RPC pool.
     bool RenameSession(const std::string& name) override;
+    std::optional<RetentionInfo> Retention() const override;
+    bool SetRetention(const std::string& retention_class, std::string* error) override;
     // The cancel generation as of NOW, not the last popped turn's base: a
     // Cancel that ended an earlier turn must not read as cancelling this
     // command. `this` outlives the probe -- it is used only inside the
