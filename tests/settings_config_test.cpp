@@ -385,3 +385,18 @@ TEST_CASE("retention durations parse and format round-trip", "[settings_config][
     CHECK(FormatRetentionDuration(5400) == "90m");
     CHECK(FormatRetentionDuration(0) == "0");
 }
+
+TEST_CASE("retention durations: signs, overflow and rounding", "[settings_config][retention]") {
+    CHECK_FALSE(ParseRetentionDuration("-0d"));
+    CHECK_FALSE(ParseRetentionDuration("+1d"));
+    CHECK_FALSE(ParseRetentionDuration(" 1d"));
+    CHECK_FALSE(ParseRetentionDuration("1d "));
+    CHECK_FALSE(ParseRetentionDuration("99999999999999999w"));  // past int64 seconds
+    CHECK(ParseRetentionDuration("007d") == std::optional<std::int64_t>(7 * 86400));
+    CHECK(FormatRetentionDuration(30) == "1m");   // sub-minute rounds up, never "0"
+    CHECK(FormatRetentionDuration(3600 * 25) == "25h");
+    // A class named like a duration would be unusable from a preset.
+    CHECK_THROWS_WITH(ParseSettingsConfig(nlohmann::json::parse(
+                          R"({"sessions": {"retention_classes": {"7d": "7d"}}})")),
+                      Catch::Matchers::ContainsSubstring("not a duration"));
+}

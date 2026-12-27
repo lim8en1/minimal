@@ -401,7 +401,11 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
         result.steps = steps.as<int>();
     }
     result.retention = OptionalString(node, "retention");
-    if (!result.retention.empty() && !config::IsRetentionClassName(result.retention)) {
+    // A duration is refused even though "7d" is slug-shaped: a preset names a
+    // class, and a duration here is the mistake of writing one.
+    if (!result.retention.empty() &&
+        (!config::IsRetentionClassName(result.retention) ||
+         config::ParseRetentionDuration(result.retention))) {
         throw std::runtime_error("agent preset: retention must name a retention class (e.g. "
                                  "keep, runs), got '" + result.retention + "'");
     }

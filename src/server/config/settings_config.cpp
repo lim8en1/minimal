@@ -162,9 +162,10 @@ SessionSettings ParseSessions(Reader& root) {
             if (name == kRetentionKeep) {
                 classes->Fail(name, "\"keep\" is built in (kept forever) and cannot be redefined");
             }
-            if (!IsRetentionClassName(name)) {
+            if (!IsRetentionClassName(name) || ParseRetentionDuration(name)) {
                 classes->Fail(name, "a class name is lowercase letters, digits, '.', '_' and '-', "
-                                    "starting with a letter or digit");
+                                    "starting with a letter or digit, and not a duration "
+                                    "(a preset names it, so \"7d\" would read as one)");
             }
             const std::string text = classes->RequireString(name);
             const auto seconds = ParseRetentionDuration(text);
