@@ -41,9 +41,10 @@ TEST_CASE("model discovery lists a live OpenAI-shaped backend", "[model_catalog]
     for (const auto& model : models) {
         CHECK_FALSE(model.id.empty());
         // A llama.cpp router reports context_length, even for a model it has
-        // not loaded; the live server's window must arrive as a real number,
-        // never a guess -- the offline degrade rule (missing field -> nullopt)
-        // verified against a backend that has one.
+        // not loaded, so the window arrives as the server's number, never a
+        // guess. The value pinned is the live server's own: ornith-1.5-9b
+        // as launched there with --ctx-size 262144 --parallel 1; a server
+        // that runs it otherwise lists another number.
         if (model.id == "ornith-1.5-9b") {
             REQUIRE(model.context_window_tokens.has_value());
             CHECK(*model.context_window_tokens == 262144);

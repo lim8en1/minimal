@@ -26,12 +26,17 @@ It has no options.
      It is what one request may use.
   2. `meta.n_ctx`: the context a loaded model was started with. A
      single-model `llama-server` lists only `meta`, so this is its window.
+     Like `--ctx-size` it can be the total across `--parallel` slots, so
+     with more than one slot it may overstate what one request gets; the
+     row does not say how many slots there are. Declare
+     `context_window_tokens` on such an entry.
   3. `meta.n_ctx_train`: what the model was trained on. Only a last resort:
      a model trained on 131072 tokens and run with `--ctx-size 8192` still
      reports 131072 here, and a window 16 times too large makes compaction
      fire too late and requests overflow.
 
-  A missing, non-positive or fractional value is skipped for the next; with
+  A missing or non-positive value, or one that is not a JSON integer (any
+  float, `8192.0` included, or a string), is skipped for the next; with
   none left the window is absent, never guessed. An unloaded model on a
   router has no `meta`, so `context_length` is all it has.
 
