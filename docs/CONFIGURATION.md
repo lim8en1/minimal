@@ -502,9 +502,13 @@ one asking for two dialects or a `max_tokens_field` other than the two
 spellings, is reported and the file is left unchanged.
 
 The run does not add `"dialect": "vllm"` or `"llamacpp"`: a URL does not say
-which server answers it. An entry for a local server that discovers its
-models used to get each model's window from the listing; it now gets it only
-from its dialect, so add the one that matches the server:
+which server answers it, and the run does not ask it. An entry for a local
+server that discovers its models used to get each model's window from the
+listing; it now gets it only from its dialect. So an `openai` entry with
+`"discover": true`, no `dialect`, no provider-level `context_window_tokens` and
+a `url` on this machine (`localhost`, `127.x.x.x`, `[::1]`, `0.0.0.0`) is a
+note, whether or not the file is rewritten; the entry is left as it is. Add
+the dialect that matches the server:
 
 ```json
 "local": { "backend": "openai", "url": "http://localhost:8000/v1",

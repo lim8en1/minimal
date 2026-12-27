@@ -1437,17 +1437,65 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
 
 // --- providers.json --------------------------------------------------------------
 
+// The host `url` names, lowercased: past the scheme and any user info, short
+// of the port. An IPv6 literal comes without its brackets.
+std::string UrlHost(std::string_view url) {
+    if (const auto scheme = url.find("://"); scheme != std::string_view::npos) {
+        url.remove_prefix(scheme + 3);
+    }
+    url = url.substr(0, url.find_first_of("/?#"));
+    if (const auto at = url.rfind('@'); at != std::string_view::npos) url.remove_prefix(at + 1);
+    if (url.starts_with('[')) {
+        const auto close = url.find(']');
+        url = url.substr(1, close == std::string_view::npos ? close : close - 1);
+    } else {
+        url = url.substr(0, url.find(':'));
+    }
+    std::string host(url);
+    for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return host;
+}
+
 // Whether `url` names OpenRouter's host (openrouter.ai or a subdomain).
 bool IsOpenRouterUrl(const std::string& url) {
-    std::string_view rest = url;
-    if (const auto scheme = rest.find("://"); scheme != std::string_view::npos) {
-        rest.remove_prefix(scheme + 3);
-    }
-    rest = rest.substr(0, rest.find_first_of("/:?#"));
-    if (const auto at = rest.rfind('@'); at != std::string_view::npos) rest.remove_prefix(at + 1);
-    std::string host(rest);
-    for (char& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string host = UrlHost(url);
     return host == "openrouter.ai" || host.ends_with(".openrouter.ai");
+}
+
+// Whether `url` names this machine: localhost (or a name under it), the
+// IPv4 loopback block, ::1, or 0.0.0.0, which a local server logs as the
+// address it listens on and an operator copies from there.
+bool IsLocalUrl(const std::string& url) {
+    const std::string host = UrlHost(url);
+    return host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") ||
+           host == "::1" || host == "0.0.0.0";
+}
+
+// A local llama.cpp or vLLM server's entry that discovers its models used to
+// get each one's window from the listing, which core read for every openai
+// entry; now only the entry's dialect reads it, so without one compaction
+// never fires on them. The rewrite cannot add it: a URL does not say which
+// server answers, and the run probes nothing. So it is a note, whether or
+// not the file is rewritten, and the entry stays as it is. An entry with a
+// provider-level context_window_tokens has its answer, as at startup.
+void NoteLocalDiscoveryWithoutDialect(const Json& doc, std::vector<std::string>& notes) {
+    const auto providers = doc.find("providers");
+    if (providers == doc.end() || !providers->is_object()) return;
+    for (const auto& [name, entry] : providers->items()) {
+        if (!entry.is_object() || entry.value("backend", Json()) != "openai") continue;
+        if (entry.contains("dialect") || entry.contains("context_window_tokens")) continue;
+        if (entry.value("discover", Json()) != true) continue;
+        const auto url = entry.find("url");
+        if (url == entry.end() || !url->is_string() || !IsLocalUrl(url->get<std::string>())) {
+            continue;
+        }
+        notes.push_back("providers.json: provider '" + name + "': discovers its models from a "
+                        "local server with no \"dialect\" -- a discovered model's context "
+                        "window is read by the entry's dialect, so without one compaction never "
+                        "fires on them; add \"dialect\": \"llamacpp\" or \"vllm\", whichever "
+                        "server answers " + url->get<std::string>() + " (not added: the url "
+                        "does not say which)");
+    }
 }
 
 // What the openai backend did for every entry before its platform code moved
@@ -2254,7 +2302,8 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
             // Notes join the report only with the file they describe: a
             // later entry failing leaves the file, and them, unwritten.
             std::vector<std::string> notes;
-            if (auto text = MigrateProvidersJson(providers, notes)) {
+            const auto text = MigrateProvidersJson(providers, notes);
+            if (text) {
                 if (!dry_run) {
                     Backup(providers_path);
                     WriteText(providers_path, *text);
@@ -2262,6 +2311,9 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                 report.files.emplace_back(providers_path, *text);
                 report.notes.insert(report.notes.end(), notes.begin(), notes.end());
             }
+            // On what the file holds after the rewrite, which may have
+            // given an entry its dialect.
+            NoteLocalDiscoveryWithoutDialect(text ? Json::parse(*text) : providers, report.notes);
         } catch (const std::exception& e) {
             report.errors.push_back(std::string(e.what()) + " -- providers.json left unchanged");
         }
