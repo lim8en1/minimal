@@ -48,6 +48,12 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
         result.problem = "cancelled";
         return result;
     }
+    // A share of a spent budget (remaining() truncates the last sub-ms to 0)
+    // is no time at all -- never HttpClient's 0, which means uncapped.
+    if (timeout <= std::chrono::milliseconds::zero()) {
+        result.problem = "no time left to check";
+        return result;
+    }
     net::HttpRequest request;
     request.url = url;
     request.request_timeout = timeout;
