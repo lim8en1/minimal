@@ -6,7 +6,10 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <optional>
 #include <system_error>
 #include <utility>
 
@@ -20,20 +23,38 @@
 namespace minimal::rpc {
 namespace {
 
+using FileId = std::pair<std::uint64_t, std::uint64_t>;  // (st_dev, st_ino)
+
+std::optional<FileId> SocketIdAt(const std::filesystem::path& path) {
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return std::nullopt;
+    return FileId{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino)};
+}
+
+// Unlinks `path` only while it still names the socket `id`. POSIX has no
+// compare-and-unlink, so a replacement bound between the lstat and the unlink
+// can still be removed -- a window of two syscalls, where it used to be every
+// moment between a check and a remove done seconds apart (or no check at all).
+void RemoveIfStill(const std::filesystem::path& path, const FileId& id) {
+    if (SocketIdAt(path) == id) ::unlink(path.c_str());
+}
+
 // A socket file left behind by a crashed server would block every future bind.
 // Removing one is safe only when it IS a socket and nothing is listening on it,
 // which connect() answers definitively -- an existence check cannot, and would
 // happily delete a live server's socket out from under it. Anything else at
 // the path (nothing, a regular file someone left there) is not ours to delete:
-// the bind then fails and listening() reports it.
-bool SocketIsDead(const std::filesystem::path& path) {
+// the bind then fails and listening() reports it. Returns the dead socket's
+// identity, so the removal can make sure it is still that file: a second
+// server starting on the same stale socket may have replaced it meanwhile.
+std::optional<FileId> DeadSocketAt(const std::filesystem::path& path) {
     const std::string name = path.string();
-    if (name.size() + 1 > sizeof(sockaddr_un{}.sun_path)) return false;
-    struct stat st {};
-    if (::lstat(name.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
+    if (name.size() + 1 > sizeof(sockaddr_un{}.sun_path)) return std::nullopt;
+    const auto id = SocketIdAt(path);
+    if (!id) return std::nullopt;
 
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return false;
+    if (fd < 0) return std::nullopt;
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
@@ -44,8 +65,28 @@ bool SocketIsDead(const std::filesystem::path& path) {
     const int connect_errno = errno;
     ::close(fd);
 
-    if (connected) return false;                    // somebody is listening
-    return connect_errno == ECONNREFUSED || connect_errno == ENOENT;
+    // Listening: alive. ENOENT: the file the lstat saw is already gone --
+    // nothing to remove, and whatever replaced it is not known to be dead.
+    if (connected) return std::nullopt;
+    return connect_errno == ECONNREFUSED ? id : std::nullopt;
+}
+
+// Why the bind most likely failed: gRPC only reports that it did. Checked in
+// the order an operator would want to hear it.
+std::string DiagnoseBindFailure(const std::filesystem::path& path) {
+    if (path.string().size() + 1 > sizeof(sockaddr_un{}.sun_path)) {
+        return "the path is too long for a unix socket";
+    }
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) return "something that is not a socket is in the way";
+        return "a server is already listening there";
+    }
+    if (::access(path.parent_path().c_str(), W_OK | X_OK) != 0) {
+        return "cannot create it in " + path.parent_path().string() + ": " +
+               std::strerror(errno);
+    }
+    return "the bind failed (see the log)";
 }
 
 }  // namespace
@@ -60,7 +101,7 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
     std::error_code ec;
     std::filesystem::create_directories(socket_path_.parent_path(), ec);
 
-    if (SocketIsDead(socket_path_)) std::filesystem::remove(socket_path_, ec);
+    if (const auto dead = DeadSocketAt(socket_path_)) RemoveIfStill(socket_path_, *dead);
 
     grpc::ServerBuilder builder;
     // EXPLICIT message limits (common::kMaxWireMessageBytes, the client's
@@ -85,6 +126,7 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
                              &selected_port);
     builder.RegisterService(&service);
     server_ = builder.BuildAndStart();  // null when the socket could not be bound
+    if (server_ == nullptr) listen_problem_ = DiagnoseBindFailure(socket_path_);
     if (server_ != nullptr) {
         // The socket IS the access control boundary (the topology is local and
         // single-user -- see server.hpp), so force it owner-only regardless of
@@ -94,10 +136,7 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
             common::DefaultLogger().warn("could not restrict permissions on {}: {}",
                                          socket_path_.string(), std::strerror(errno));
         }
-        if (struct stat st {}; ::lstat(socket_path_.c_str(), &st) == 0) {
-            socket_id_ = {static_cast<std::uint64_t>(st.st_dev),
-                          static_cast<std::uint64_t>(st.st_ino)};
-        }
+        socket_id_ = SocketIdAt(socket_path_);
     }
 }
 
@@ -109,15 +148,8 @@ Server::~Server() {
     // same path meanwhile -- removing THAT would strand every later client.
     // Leaving our own behind would make the next start pay for a stale-socket
     // probe that this can just avoid.
-    if (server_ != nullptr && socket_id_) {
-        struct stat st {};
-        if (::lstat(socket_path_.c_str(), &st) == 0 &&
-            std::pair{static_cast<std::uint64_t>(st.st_dev),
-                      static_cast<std::uint64_t>(st.st_ino)} == *socket_id_) {
-            std::error_code ec;
-            std::filesystem::remove(socket_path_, ec);
-        }
-    }
+    // (RemoveIfStill's comment says what of the race is left.)
+    if (server_ != nullptr && socket_id_) RemoveIfStill(socket_path_, *socket_id_);
 }
 
 void Server::Wait() {

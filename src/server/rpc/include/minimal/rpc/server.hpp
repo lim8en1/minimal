@@ -48,9 +48,10 @@ public:
     Server& operator=(const Server&) = delete;
 
     // Null if the socket could not be bound. Reported rather than thrown so the
-    // caller can print a usable diagnostic (usually: another server is already
-    // running on this socket).
+    // caller can print a usable diagnostic: listen_problem() says what is in
+    // the way (a running server, a non-socket file, an unwritable directory).
     bool listening() const { return server_ != nullptr; }
+    const std::string& listen_problem() const { return listen_problem_; }
 
     const std::filesystem::path& socket_path() const { return socket_path_; }
     std::string target() const { return SocketTarget(socket_path_); }
@@ -74,6 +75,7 @@ private:
     // The bound socket file's (device, inode): ~Server removes the path only
     // while it still names this file, never a replacement server's.
     std::optional<std::pair<std::uint64_t, std::uint64_t>> socket_id_;
+    std::string listen_problem_;  // set when the bind failed
     std::unique_ptr<grpc::Server> server_;
     std::chrono::milliseconds shutdown_grace_;
     std::mutex mutex_;
