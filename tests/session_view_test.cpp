@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -44,7 +45,7 @@ public:
     }
 
     void RequestRedraw() override {}
-    void ShowView(const std::string&) override {}
+    void ShowView(const std::string& id) override { Record("show " + id); }
     void CloseView(const std::string& id) override { Record("close " + id); }
     void SetPanelVisible(const std::string&, bool) override {}
     void FocusPanel(const std::string&) override {}
@@ -87,6 +88,10 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         queries.push_back(query);
         v1::ListSessionsResponse response;
+        if (!query.group_id.empty()) {
+            for (const auto& member : members) *response.add_sessions() = member;
+            return response;
+        }
         int added = 0;
         for (const auto& s : stored) {
             if (query.before_updated_at && s.updated_at_unix_ms() >= *query.before_updated_at) continue;
@@ -101,6 +106,31 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         return std::vector<v1::SessionSummary>{Session("c1", "running child", 5, true, parent),
                                                Session("c2", "ended child", 4, false, parent)};
+    }
+    std::optional<v1::ListGroupsResponse> ListGroups(bool, std::string*) override {
+        v1::ListGroupsResponse response;
+        for (const auto& group : groups) *response.add_groups() = group;
+        return response;
+    }
+    std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string*) override {
+        v1::ListRetentionClassesResponse response;
+        for (const auto& [name, seconds] :
+             std::vector<std::pair<std::string, std::int64_t>>{{"keep", -1}, {"runs", 604800}}) {
+            auto* entry = response.add_classes();
+            entry->set_name(name);
+            entry->set_seconds(seconds);
+        }
+        return response;
+    }
+    std::optional<v1::SessionSummary> SetSessionRetention(const std::string& id,
+                                                          const std::string& cls,
+                                                          std::string*) override {
+        Record("retention " + id + " " + cls);
+        return v1::SessionSummary{};
+    }
+    bool SetGroupRetention(const std::string& id, const std::string& cls, std::string*) override {
+        Record("group retention " + id + " " + cls);
+        return true;
     }
     bool DeleteSession(const std::string& id, std::string* error) override {
         std::lock_guard<std::mutex> lock(mtx_);
@@ -129,9 +159,15 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         return log_;
     }
-    session_view::Seams seams() { return {this, this, &minimal_test::CoreWidgetKit(), this, this}; }
+    session_view::Seams seams() {
+        return {this, this, &minimal_test::CoreWidgetKit(), this, this, target};
+    }
 
     std::vector<v1::SessionSummary> stored;
+    std::vector<v1::GroupSummary> groups;
+    std::vector<v1::SessionSummary> members;
+    std::shared_ptr<session_view::ChildrenTarget> target =
+        std::make_shared<session_view::ChildrenTarget>();
     std::vector<SessionQuery> queries;
     std::string focused = "parent-1";
     bool refuse_delete = false;
@@ -350,4 +386,66 @@ TEST_CASE("the sessions view: under a filter the load-more hint says to clear it
     const std::string shown = frame();
     CHECK(shown.find("more below") == std::string::npos);
     CHECK(shown.find("clear the filter to load") != std::string::npos);
+}
+
+
+TEST_CASE("the sessions view: the top level only, groups first and unfolding to members",
+          "[session_view][groups]") {
+    FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_member_count(2);
+    group.set_status("running");
+    host.groups.push_back(group);
+    host.members = {Session("m1", "planner", 50), Session("m2", "node", 40)};
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("review-main · 2 sessions") != std::string::npos; }));
+    REQUIRE_FALSE(host.queries.empty());
+    CHECK(host.queries[0].roots_only);
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    (void)frame();  // a terminal renders between keys: the menu remembers the row
+    minimal_test::SendEvent(component, ftxui::Event::Return);     // unfolds, stays open
+    REQUIRE(Eventually([&] { return frame().find("planner") != std::string::npos; }));
+    CHECK(host.queries.back().group_id == "01GROUP");
+    const auto log = host.log();
+    CHECK(std::find(log.begin(), log.end(), "close sessions") == log.end());
+    // The cursor stayed on the group row through the rebuild.
+    minimal_test::SendEvent(component, ftxui::Event::ArrowLeft);  // folds again
+    REQUIRE(Eventually([&] { return frame().find("planner") == std::string::npos; }));
+}
+
+TEST_CASE("the sessions view: ctrl+k picks a class; → opens a row's children",
+          "[session_view][retention]") {
+    FakeHost host;
+    host.stored.front().set_child_count(2);
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 0 (+2)
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::ArrowRight);
+    CHECK(host.log().back() == "show subagents");
+    {
+        std::lock_guard<std::mutex> lock(host.target->mtx);
+        CHECK(host.target->session_id == "s0");
+    }
+
+    minimal_test::SendEvent(component, ftxui::Event::CtrlK);
+    REQUIRE(Eventually([&] { return frame().find("keep this session") != std::string::npos; }));
+    REQUIRE(Eventually([&] { return frame().find("runs") != std::string::npos; }));
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // runs
+    (void)frame();
+    minimal_test::SendEvent(component, ftxui::Event::Return);
+    CHECK(Eventually([&] {
+        const auto log = host.log();
+        return std::find(log.begin(), log.end(), "retention s0 runs") != log.end();
+    }));
 }
