@@ -2456,15 +2456,20 @@ void AppState::RequestSuggestPathsForRoot(const std::string& project_root,
 void AppState::RequestListCommands(
     const std::string& session_id, const std::string& project_root,
     std::function<void(std::optional<v1::ListCommandsResponse>)> on_result) {
-    rpc_queue_.Submit([this, session_id, project_root, on_result = std::move(on_result)] {
-        auto result = client_->ListCommands(project_root, session_id);
-        if (on_result) {
-            on_result(result.status.ok()
-                          ? std::optional<v1::ListCommandsResponse>(std::move(result.response))
-                          : std::nullopt);
-        }
-        BumpUiVersion();   // wake the pump so the next frame reads the new catalog
-    });
+    // must_run: the completion is the only thing that clears the catalog
+    // slot's in-flight latch (CommandCatalogCache); an evicted fetch froze
+    // that scope's command list for good.
+    rpc_queue_.Submit(
+        [this, session_id, project_root, on_result = std::move(on_result)] {
+            auto result = client_->ListCommands(project_root, session_id);
+            if (on_result) {
+                on_result(result.status.ok()
+                              ? std::optional<v1::ListCommandsResponse>(std::move(result.response))
+                              : std::nullopt);
+            }
+            BumpUiVersion();   // wake the pump so the next frame reads the new catalog
+        },
+        /*must_run=*/true);
 }
 
 bool AppState::AnswerPermission(const std::string& session_id, const std::string& request_id,

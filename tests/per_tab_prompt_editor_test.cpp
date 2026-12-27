@@ -5,10 +5,12 @@
 // as prompt_editor_test.cpp: two tabs, two states, one stable host component.
 
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
@@ -439,3 +441,48 @@ TEST_CASE("prompt history: a front trim moves FirstSeq, never renumbers",
     CHECK(hist.Entries().front() == "line 3");
 }
 
+
+TEST_CASE("MentionQuerySlots: only arming asks; a waiting frame does not resubmit",
+          "[prompt_editor][mention]") {
+    // Poll answered "nothing yet" both when it armed a slot and while one was
+    // in flight, and the suggestor submitted on every such answer: the
+    // editor polls each frame while its query is pending, so every frame
+    // queued another SuggestPaths RPC.
+    using Slots = minimal::client::MentionQuerySlots;
+    using Kind = Slots::Polled::Kind;
+    Slots slots;
+    const auto t0 = Slots::Clock::time_point{} + std::chrono::hours(1);
+    CHECK(slots.Poll("t1", "src", t0).kind == Kind::kSubmit);
+    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(16)).kind == Kind::kWaiting);
+    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(32)).kind == Kind::kWaiting);
+
+    slots.Complete("t1", "src", {"src/"});
+    const auto answer = slots.Poll("t1", "src", t0 + std::chrono::milliseconds(48));
+    REQUIRE(answer.kind == Kind::kAnswer);
+    CHECK(answer.answer == std::vector<std::string>{"src/"});
+
+    // A duplicate answer for the consumed query is dropped: it would hand the
+    // editor an answer it already used. The next poll asks afresh.
+    slots.Complete("t1", "src", {"stale/"});
+    CHECK(slots.Poll("t1", "src", t0 + std::chrono::milliseconds(64)).kind == Kind::kSubmit);
+}
+
+TEST_CASE("MentionQuerySlots: an unanswered query is asked again past the retry bound",
+          "[prompt_editor][mention]") {
+    // Suggestion jobs are droppable: a full RPC queue evicts the oldest, and
+    // an evicted job never calls Complete. Only that call cleared the slot,
+    // so the query stayed in flight for good and the @ list never opened.
+    using Slots = minimal::client::MentionQuerySlots;
+    using Kind = Slots::Polled::Kind;
+    Slots slots;
+    const auto t0 = Slots::Clock::time_point{} + std::chrono::hours(1);
+    REQUIRE(slots.Poll("t1", "", t0).kind == Kind::kSubmit);
+    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter / 2).kind ==
+          Kind::kWaiting);
+    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter).kind ==
+          Kind::kSubmit);
+    // Either job's answer, the retried one's or the slow original's, lands.
+    slots.Complete("t1", "", {"README.md"});
+    CHECK(slots.Poll("t1", "", t0 + minimal::client::kMentionQueryRetryAfter * 2).kind ==
+          Kind::kAnswer);
+}

@@ -62,10 +62,13 @@ public:
     // that resolve a latch -- a scrollback refresh (clears the refresh
     // machine's refresh_pending via its refresh_seq bump), an older-page
     // fetch (clears the load-older latch inside the job), an EnsureSession
-    // or sessionless command (resolves queued user actions) -- strand that
-    // latch forever when evicted: the setter already fired and the job was
-    // the only clearer. Keystroke-class jobs (@-mention suggestions) carry
-    // no latch and stay droppable (the default). A queue full of must-run
+    // or sessionless command (resolves queued user actions), a
+    // command-catalog fetch (clears its slot's in-flight flag) -- strand
+    // that latch forever when evicted: the setter already fired and the job
+    // was the only clearer. Keystroke-class jobs (@-mention suggestions)
+    // stay droppable (the default): their slot asks an unanswered query
+    // again (MentionQuerySlots), so an eviction costs a retry, not the
+    // list. A queue full of must-run
     // jobs cannot be evicted into; it is allowed to overrun capacity
     // rather than strand one -- bounded in practice by the handful of
     // per-tab latches that exist.

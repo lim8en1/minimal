@@ -6,6 +6,7 @@
 // PromptEditorHost::Mentions. The editor itself is a plugin (bundled:
 // prompt-editor).
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -141,14 +142,29 @@ using MentionSuggestor =
 // one mutex guards the map and every slot.
 class MentionQuerySlots {
 public:
-    // The first call for a (tab, prefix) arms the slot and returns nullopt;
-    // later calls with the SAME prefix return nullopt while in flight, then
-    // the answer once Complete ran. A DIFFERENT prefix supersedes (its late
-    // answer is dropped by Complete's guard) and arms anew.
-    std::optional<std::vector<std::string>> Poll(const std::string& tab,
-                                                 const std::string& prefix);
-    // The RPC worker's answer for `tab`'s most recent query: recorded only
-    // when the slot's prefix still matches.
+    using Clock = std::chrono::steady_clock;
+
+    struct Polled {
+        enum class Kind {
+            kSubmit,    // the slot was (re)armed: the caller asks the server now
+            kWaiting,   // an asked query is in flight: poll again next frame
+            kAnswer,    // `answer` is the query's result, handed out once
+        };
+        Kind kind = Kind::kWaiting;
+        std::vector<std::string> answer;
+    };
+
+    // The first call for a (tab, prefix) arms the slot and says kSubmit;
+    // later calls with the SAME prefix say kWaiting while in flight, then
+    // kAnswer once Complete ran. A DIFFERENT prefix supersedes (its late
+    // answer is dropped by Complete's guard) and arms anew. Only kSubmit
+    // asks for a request: every waiting frame resubmitting queued an RPC per
+    // frame. A query still unanswered kMentionQueryRetryAfter after it was
+    // armed re-arms: its job is droppable, and an evicted one never answers.
+    Polled Poll(const std::string& tab, const std::string& prefix, Clock::time_point now = Clock::now());
+    // The RPC worker's answer for `tab`'s query: recorded only while that
+    // query is still in flight under the same prefix -- a duplicate or late
+    // answer to one already consumed re-arms nothing.
     void Complete(const std::string& tab, const std::string& prefix,
                   std::vector<std::string> paths);
     // Tab close.
@@ -159,6 +175,7 @@ private:
         std::string prefix;
         bool in_flight = false;
         bool ready = false;
+        Clock::time_point armed_at{};
         std::vector<std::string> result;
     };
 
