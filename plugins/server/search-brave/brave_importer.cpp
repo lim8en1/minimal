@@ -73,7 +73,10 @@ std::optional<int> Digits(std::string_view text, std::size_t at, std::size_t cou
 
 // An ISO 8601 timestamp: "YYYY-MM-DD", optionally followed by "THH:MM[:SS[.f]]"
 // and "Z" or "+HH[:]MM"/"-HH[:]MM"; no zone is UTC. nullopt for anything else.
-std::optional<std::chrono::system_clock::time_point> ParseTimestamp(std::string_view text) {
+// In whole seconds on purpose: system_clock's own duration is nanoseconds on
+// libstdc++, whose int64 range ends in 2262 -- a far expiry (2999) converted
+// to it wrapped negative and read as long expired on Linux only.
+std::optional<std::chrono::sys_seconds> ParseTimestamp(std::string_view text) {
     const auto year = Digits(text, 0, 4);
     const auto month = Digits(text, 5, 2);
     const auto day = Digits(text, 8, 2);
@@ -176,7 +179,8 @@ public:
             const auto when = expires->is_string()
                                   ? ParseTimestamp(expires->get_ref<const std::string&>())
                                   : std::nullopt;
-            if (when && *when <= std::chrono::system_clock::now()) {
+            if (when && *when <= std::chrono::floor<std::chrono::seconds>(
+                                     std::chrono::system_clock::now())) {
                 // A parsed timestamp is date-shaped by construction: safe to show.
                 throw SecretImportError("this key expired at " +
                                         expires->get_ref<const std::string&>() +
