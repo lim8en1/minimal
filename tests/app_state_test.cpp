@@ -490,6 +490,29 @@ TEST_CASE("AttachTab resumes a session created out-of-band", "[app_state]") {
     CHECK(SessionIdOf(app, tab) == created.session_id);
 }
 
+TEST_CASE("an attach that lands after quit's teardown latched registers no tab",
+          "[app_state][teardown]") {
+    // OnSubagentSpawned checked the teardown latch once, before AttachTab's
+    // Attach RPC; a DetachAllTabs landing during that RPC snapshotted tabs_
+    // without the child, and AttachTab then registered a stream no teardown
+    // would ever detach. AttachTab re-checks the latch where it registers --
+    // reached here directly, the way the slow path reaches it.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    const auto created = fixture.client->CreateSession(fixture.Options("late child"));
+    REQUIRE(created.status.ok());
+
+    AppState app(fixture.client);
+    app.DetachAllTabs();
+    CHECK(app.AttachTab(created.session_id).empty());
+    CHECK(app.GetAllTabs().empty());
+    // The session was never attached by that stream, so it is still live
+    // server-side.
+    CHECK(fixture.sessions->Find(created.session_id) != nullptr);
+}
+
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {
     // AttachSubagent relies on AttachTab NOT auto-focusing (it only steals
     // focus for BLOCKING subagents, via its own explicit SetFocusedTab), so

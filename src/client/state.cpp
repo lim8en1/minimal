@@ -1286,7 +1286,17 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
     bool duplicate = false;
     {   // register under a lock, then drop it before starting the reader thread
         std::lock_guard lk(mtx_);
-        if (FindTabBySession(session_id) != nullptr) {
+        if (shutting_down_.load(std::memory_order_acquire)) {
+            // Quit's teardown latched while the Attach above was on the wire
+            // (OnSubagentSpawned's own check ran before it). The teardown
+            // latches, then snapshots tabs_ under this lock: seeing the latch
+            // here means that snapshot is taken or coming without this tab,
+            // so registering would leave a stream no teardown detaches, its
+            // reader dispatching into a dying AppState. Dropped like a
+            // duplicate: the naming event was never sent, so the session
+            // keeps running server-side and stays resumable.
+            duplicate = true;
+        } else if (FindTabBySession(session_id) != nullptr) {
             // A duplicate slipped through the race window (two concurrent
             // AttachTab calls -- requires the server to double-emit a
             // SubagentStartedEvent). Cancel the underlying call and drop it:
@@ -1385,16 +1395,26 @@ std::string AppState::ResumeTab(const std::string& session_id) {
     bool duplicate = false;
     {   // register under a lock, then drop it before starting the reader thread
         std::lock_guard lk(mtx_);
-        if (FindTabBySession(session_id) != nullptr) {
+        TabEntry* found = FindTabBySession(session_id);
+        if (found != nullptr && live && found->stream == nullptr && !found->info.view_only &&
+            found->pending_create.resume_session_id == session_id && !found->ensuring) {
+            // Two concurrent resumes of one id, and the one that registered
+            // first FAILED: its tab is the visible error placeholder below.
+            // Cancelling this live stream as a duplicate left that dead tab
+            // and the session detached on the server; the live stream takes
+            // the placeholder's place instead, on a fresh state.
+            found->stream = stream;
+            found->pending_create = {};
+            found->info.state = std::make_shared<SessionState>(session_id);
+            ApplyUiBounds(*found->info.state);
+            registered = found->info.tab_id;
+        } else if (found != nullptr) {
             // A duplicate slipped through the race window (two concurrent
             // ResumeTab calls): same rule as AttachTab's -- the naming event
             // was never sent (threads off), so cancelling the call cannot
             // disturb the session the winning caller is resuming.
             duplicate = true;
-            if (const TabEntry* found = FindTabBySession(session_id);
-                found != nullptr) {
-                registered = found->info.tab_id;
-            }
+            registered = found->info.tab_id;
         } else {
             TabEntry entry;
             entry.stream = live ? stream : nullptr;   // copy: `stream` is used below
