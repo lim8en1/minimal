@@ -88,6 +88,22 @@ TEST_CASE("host model: the most specific host glob wins", "[tools_web][hosts]") 
     CHECK(internal.mode == PermissionMode::AlwaysDeny);
     CHECK(internal.reason == "host db.internal matches `*.internal`=deny");
     CHECK(internal.model_reason == "a rule denies host `db.internal`");
+    // The brief's line: host globs, the config's `default` said as `*`.
+    const auto model = tools_web::MakeHostPermissionModel(tools_web::WebSettings{});
+    const auto line = [&](const nlohmann::json& op, const nlohmann::json& pr, bool trusted) {
+        return tools::RenderModelRules(
+            model->DescribeForModel(model->BuildLayer(op, pr, trusted).get()));
+    };
+    CHECK(line(global, nullptr, true) ==
+          "web_fetch and web_search, by host: `*`=ask, `*.example.com`=ask, "
+          "`*.internal`=deny, `api.example.com`=allow");
+    // An untrusted preset only narrows, in the brief as at the gate.
+    const nlohmann::json op = {{"default", "deny"}, {"hosts", {{"x.org", "deny"}}}};
+    const nlohmann::json widening = {{"default", "allow"}, {"hosts", {{"x.org", "ask"}}}};
+    CHECK(line(op, widening, false) ==
+          "web_fetch and web_search, by host: `*`=deny, `x.org`=deny");
+    CHECK(line(op, widening, true) ==
+          "web_fetch and web_search, by host: `*`=allow, `x.org`=ask");
     // Unmatched: the slice's default, else the plugin's.
     CHECK(web.Explain({{"default", "deny"}}, nullptr, "web_fetch", Url("https://x.org/")).mode ==
           PermissionMode::AlwaysDeny);

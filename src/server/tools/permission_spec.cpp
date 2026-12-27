@@ -329,10 +329,27 @@ std::string AllowOnlyText(const ModeRule& rule, const std::string& subjects) {
     return out;
 }
 
+// Said once, before the first model line: the `<subject>=<mode>` notation
+// is not self-evident next to the worded tool lines.
+constexpr const char* kModelRulesLegend =
+    "In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name matches "
+    "(`*` matches anything; the most specific name wins).\n";
+
 }  // namespace
 
+std::string RenderModelRules(const ModelRules& rules) {
+    std::string out = rules.scope.empty() ? std::string() : rules.scope + ": ";
+    for (std::size_t i = 0; i < rules.entries.size(); ++i) {
+        const ModelRuleEntry& entry = rules.entries[i];
+        if (i > 0) out += ", ";
+        out += entry.subject + "=" + std::string(mode_name(entry.mode));
+        if (!entry.note.empty()) out += " (" + entry.note + ")";
+    }
+    return out;
+}
+
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
-                              const std::vector<std::string>& model_lines, bool narrowed) {
+                              const std::vector<ModelRules>& models, bool narrowed) {
     std::string out =
         "No one can answer a permission prompt in this session, so every tool call is allowed "
         "or denied by the rules below. A denied call stays denied however it is rephrased: "
@@ -354,7 +371,10 @@ std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<
         if (rule.outside) out += "; outside the project: " + AllowOnlyText(*rule.outside, subjects);
         out += "\n";
     }
-    for (const auto& line : model_lines) out += "- " + line + " (ask counts as denied)\n";
+    if (!models.empty()) out += "\n" + std::string(kModelRulesLegend);
+    for (const auto& rules : models) {
+        out += "- " + RenderModelRules(rules) + " (ask counts as denied)\n";
+    }
     if (any_staged) {
         out += "\nA shell command is allowed only when every command in it matches an allowed "
                "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
@@ -397,7 +417,7 @@ std::optional<std::string> DeniedText(const ModeRule& rule, const std::string& s
 }  // namespace
 
 std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std::string>& keys,
-                           const std::vector<std::string>& model_lines, bool narrowed) {
+                           const std::vector<ModelRules>& models, bool narrowed) {
     std::string lines;
     bool any_staged = false;
     std::vector<std::string> sorted = keys;
@@ -418,14 +438,15 @@ std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std
         if (outside) lines += "outside the project: " + *outside;
         lines += "\n";
     }
-    // A model's line is its whole rule; only one that denies something
-    // belongs here (Describe lines use mode_name's words: `x=deny`).
+    // A model's line is its whole rule; only one with an entry the gate
+    // denies belongs here -- decided on the mode, not on how it is worded.
     std::vector<std::string> denying_models;
-    for (const auto& line : model_lines) {
-        if (line.find("=" + std::string(mode_name(PermissionMode::AlwaysDeny))) !=
-            std::string::npos) {
-            denying_models.push_back(line);
-        }
+    for (const auto& rules : models) {
+        const bool denies =
+            std::any_of(rules.entries.begin(), rules.entries.end(), [](const auto& entry) {
+                return entry.mode == PermissionMode::AlwaysDeny;
+            });
+        if (denies) denying_models.push_back(RenderModelRules(rules));
     }
     if (lines.empty() && denying_models.empty()) return {};
 
@@ -434,6 +455,9 @@ std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std
         "stays denied however it is rephrased. Work within them, or say what they keep you "
         "from doing. Calls not listed may run or be put to the user.\n\n";
     out += lines;
+    if (!denying_models.empty()) {
+        out += (lines.empty() ? "" : "\n") + std::string(kModelRulesLegend);
+    }
     for (const auto& line : denying_models) out += "- " + line + "\n";
     if (any_staged) {
         out += "\nShell rules are checked against each command in a pipeline or a `&&`, `||` "

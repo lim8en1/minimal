@@ -768,6 +768,7 @@ class PermissionModel {
                                        bool preset_trusted) const = 0;
     virtual PermissionAnswer Resolve(const PermissionQuery&) const = 0;              // {mode, why, model_why}
     virtual std::optional<PermissionAnswer> ResolveSubject(const SubjectQuery&) const;  // non-tool subjects
+    virtual ModelRules DescribeForModel(const void* layer) const;  // the permissions brief's entries: no config keys
     virtual nlohmann::json DescribeSlice() const;   // the slice's /config form field
 };
 ```

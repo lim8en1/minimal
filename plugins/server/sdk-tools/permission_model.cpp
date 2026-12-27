@@ -13,6 +13,7 @@
 
 #include <initializer_list>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -149,6 +150,45 @@ public:
         list(policy.operator_tools, "");
         list(policy.preset_toolsets, policy.preset_trusted ? "preset:" : "project-preset:");
         list(policy.preset_tools, policy.preset_trusted ? "preset:" : "project-preset:");
+        return out;
+    }
+
+    // What holds for each name either layer rules on -- Resolve's answer,
+    // not which layer gave it -- as tool globs the model calls.
+    tools::ModelRules DescribeForModel(const void* layer) const override {
+        if (layer == nullptr) return {};
+        const auto& policy = *static_cast<const Policy*>(layer);
+        const auto fold = [&policy](PermissionMode own, const PermissionMode* preset) {
+            return preset != nullptr && (policy.preset_trusted || *preset < own) ? *preset : own;
+        };
+        const std::string prefix(kPrefix);
+        tools::ModelRules out;
+        out.entries.push_back({"`" + prefix + "*`", policy.default_mode, {}});
+        std::set<std::string> toolsets;
+        for (const auto& [name, mode] : policy.operator_toolsets) toolsets.insert(name);
+        for (const auto& [name, mode] : policy.preset_toolsets) toolsets.insert(name);
+        for (const auto& toolset : toolsets) {
+            const auto* own = Find(policy.operator_toolsets, toolset);
+            out.entries.push_back({"`" + prefix + toolset + "__*`",
+                                   fold(own != nullptr ? *own : policy.default_mode,
+                                        Find(policy.preset_toolsets, toolset)),
+                                   {}});
+        }
+        std::set<std::string> keys;
+        for (const auto& [name, mode] : policy.operator_tools) keys.insert(name);
+        for (const auto& [name, mode] : policy.preset_tools) keys.insert(name);
+        for (const auto& key : keys) {
+            // A key naming no sdk__ tool (a typo) matches nothing at the
+            // gate: not the model's to read.
+            const std::string toolset = ToolsetOf(key);
+            if (toolset.empty()) continue;
+            const auto* own = Find(policy.operator_tools, key);
+            if (own == nullptr) own = Find(policy.operator_toolsets, toolset);
+            const auto* preset = Find(policy.preset_tools, key);
+            if (preset == nullptr) preset = Find(policy.preset_toolsets, toolset);
+            out.entries.push_back(
+                {"`" + key + "`", fold(own != nullptr ? *own : policy.default_mode, preset), {}});
+        }
         return out;
     }
 

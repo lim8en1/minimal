@@ -192,6 +192,37 @@ public:
         return out;
     }
 
+    // The same rules by host glob, without the config's `default` key: an
+    // unmatched host is `*`, which every host matches least specifically.
+    tools::ModelRules DescribeForModel(const void* layer) const override {
+        if (layer == nullptr) return {};
+        const auto& l = *static_cast<const HostLayer*>(layer);
+        // What an unmatched host gets: a `*` rule matches before the default.
+        const auto fallback_of = [](const std::map<std::string, Rule>& rules,
+                                    const std::optional<PermissionMode>& default_mode) {
+            const auto any = rules.find("*");
+            return any != rules.end() ? any->second.mode
+                                      : default_mode.value_or(kDefaultHostMode);
+        };
+        // An untrusted preset only narrows (Resolve's clamp): each entry is
+        // folded with the operator's own answer for the same glob.
+        const PermissionMode global_fallback = fallback_of(l.global_rules, l.global_default);
+        const auto fold = [&](const std::string& glob, PermissionMode mode) {
+            if (!l.clamp) return mode;
+            const auto global = l.global_rules.find(glob);
+            return tools::most_restrictive(
+                mode, global != l.global_rules.end() ? global->second.mode : global_fallback);
+        };
+        tools::ModelRules out;
+        out.scope = "web_fetch and web_search, by host";
+        out.entries.push_back({"`*`", fold("*", fallback_of(l.rules, l.default_mode)), {}});
+        for (const auto& [glob, rule] : l.rules) {
+            if (glob == "*") continue;  // said above
+            out.entries.push_back({"`" + glob + "`", fold(glob, rule.mode), {}});
+        }
+        return out;
+    }
+
 private:
     std::optional<std::string> HostFor(const tools::PermissionQuery& query) const {
         const std::string_view key = query.permission_key;

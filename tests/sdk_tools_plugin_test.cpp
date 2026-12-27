@@ -483,6 +483,27 @@ TEST_CASE("sdk-tools: an untrusted preset never widens the operator's answer", "
     CHECK_THROWS(model->BuildLayer(json{{"toolsets", "calc"}}, nullptr, true));
 }
 
+TEST_CASE("sdk-tools: the model's brief names tool globs, not config keys", "[sdk-tools]") {
+    const auto model = sdk_tools::MakePermissionModel();
+    const json operator_slice = {{"default", "deny"}, {"toolsets", {{"calc", "ask"}}}};
+    const json preset = {{"tools", {{"sdk__calc__add", "allow"}}}};
+    // Each name as Resolve answers it: the trusted preset's allow wins, an
+    // untrusted one cannot widen the toolset's ask.
+    const auto line = [&](const json& op, const json& pr, bool trusted) {
+        return tools::RenderModelRules(
+            model->DescribeForModel(model->BuildLayer(op, pr, trusted).get()));
+    };
+    CHECK(line(operator_slice, preset, true) ==
+          "`sdk__*`=deny, `sdk__calc__*`=ask, `sdk__calc__add`=allow");
+    const std::string untrusted = line(operator_slice, preset, false);
+    CHECK(untrusted == "`sdk__*`=deny, `sdk__calc__*`=ask, `sdk__calc__add`=ask");
+    CHECK(untrusted.find("preset") == std::string::npos);
+    CHECK(untrusted.find("default") == std::string::npos);
+    // A key naming no sdk__ tool matches nothing at the gate: left out.
+    CHECK(line(json{{"tools", {{"calc_add", "deny"}}}}, nullptr, true) ==
+          "`sdk__*`=" + std::string(tools::mode_name(sdk_tools::kDefaultToolsetMode)));
+}
+
 TEST_CASE("sdk-tools: ready is pushed before any tool is reachable", "[sdk-tools]") {
     // Finding 2: a call could be routed to the client before its token.
     tools::ToolRegistry registry;

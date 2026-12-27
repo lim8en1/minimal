@@ -15,7 +15,9 @@ them:
 
 - one line per tool the preset offers, with `ask` counted as denied, its
   allow and deny patterns, and its rule outside the project for path tools;
-- one line per permission model (tools-web, mcp, skills), its own summary;
+- one line per permission model (tools-web, mcp, skills, sdk-tools), its own
+  summary in the names the model calls (`` `mcp__gh__*`=deny ``, a host glob,
+  a skill name) -- never a config key, preset or plugin name;
 - where a shell tool is offered, how commands are matched: every part of a
   pipeline or list and every substitution must match an allow, a redirect
   into a file must also pass the shell's redirect rule (`bash_redirect`, its
