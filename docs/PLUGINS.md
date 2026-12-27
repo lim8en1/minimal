@@ -507,7 +507,12 @@ a known URL, or tell the user`. The operator gets the detail where they
 look: the server log (`ctx.logger`; for a config problem that fails every
 call the same way, once rather than per call) and the plugin's
 `minimal_plugin_check_config`, which names the field. `/`-command output
-and config-check messages are the operator's and may name anything.
+and config-check messages are the operator's and may name anything. Core
+keeps the same split: a permission denial tells the model the rule
+(``a rule denies `write` ``) while the prompt, the log and `/permissions`
+say where it is written (`PermissionAnswer::model_why` beside `why`), and
+`spawn_subagent` tells the parent what failed, never the preset file,
+`providers.json` or a guard's reason.
 
 **Client registration hooks** (`src/client/plugins/include/minimal/client/sdk/client_plugin_abi.h`),
 every one optional for a plugin to define. Additive: views, start views,
