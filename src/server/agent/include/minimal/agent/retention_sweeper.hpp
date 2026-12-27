@@ -94,8 +94,10 @@ public:
 
     const config::RetentionSettings& retention() const { return retention_; }
 
-    // Passes the thread has finished (the startup sweep is the first): what
-    // a caller waits on to know the background state has settled.
+    // Passes the thread has finished (the startup sweep is the first). At
+    // least 1 means the startup pass is over; a wake that arrived during a
+    // pass still starts another one right after, so "settled" holds only
+    // while nothing wakes the sweeper (no session leaves, no tick is due).
     std::uint64_t passes_completed() const { return passes_.load(std::memory_order_acquire); }
 
     // When `row` expires under its class, as a Unix ms timestamp; nullopt for

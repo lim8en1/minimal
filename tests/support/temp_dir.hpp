@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <random>
+#include <stdexcept>
 #include <string>
 
 namespace minimal::testing {
@@ -22,8 +23,10 @@ namespace minimal::testing {
 // with that pid would otherwise build its "fresh" directory inside the stale
 // one -- leftover files then fail any exact-listing assertion (observed
 // flaking in mention_resolver_test). The name therefore carries a random
-// component, and the constructor refuses to build on top of an existing
-// path rather than silently sharing it.
+// component, and the constructor never builds on top of an existing path:
+// it draws a new name instead, and gives up with an exception after a bounded
+// number of tries (a create_directory that keeps failing -- an unwritable
+// temp dir -- is not a collision, and must not spin forever).
 //
 // THE NAME MUST STAY SHORT: fixtures bind unix domain sockets under this
 // path, macOS rejects socket paths past 103 characters, and a spawned
@@ -37,7 +40,9 @@ public:
             std::random_device{}() ^
             static_cast<uint64_t>(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
-        for (;;) {
+        constexpr int kMaxAttempts = 64;
+        std::error_code last_error;
+        for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
             char suffix[9];
             std::snprintf(suffix, sizeof(suffix), "%08x",
                           static_cast<uint32_t>(rng()));
@@ -49,7 +54,11 @@ public:
                 std::filesystem::create_directory(path_, ec)) {
                 return;
             }
+            if (ec) last_error = ec;
         }
+        throw std::runtime_error("TempDir: could not create a directory under " +
+                                 std::filesystem::temp_directory_path().string() +
+                                 (last_error ? ": " + last_error.message() : std::string()));
     }
 
     ~TempDir() {
