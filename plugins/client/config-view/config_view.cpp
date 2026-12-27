@@ -149,7 +149,13 @@ std::string ServerLabel(const json& row) {
 }
 
 std::string ClientLabel(const plugins::ClientPluginInfo& plugin, bool in_file) {
-    std::string label = Padded(plugin.name) + OnOff(plugin.enabled, in_file, "at TUI restart");
+    // A bundled and a user plugin sharing a file have ids that say which;
+    // the label must too, or the two rows read the same.
+    const std::string name =
+        !plugin.file.empty() && plugin.id != plugin.file
+            ? plugin.name + " (" + plugin.provenance + ")"
+            : plugin.name;
+    std::string label = Padded(name) + OnOff(plugin.enabled, in_file, "at TUI restart");
     if (!plugin.error.empty()) label += "  · failed: " + plugin.error;
     if (const std::string provides = ProvidesSummary(plugin.provides); !provides.empty()) {
         label += "  · " + provides;
@@ -485,8 +491,9 @@ private:
             if (in_file && !plugin.required.empty()) {
                 client_outcome_ = "cannot turn " + plugin.name + " off: " + plugin.required +
                                   " -- the TUI would not start without it. To replace it, "
-                                  "in client-plugins.json set \"enabled\": false for \"" +
-                                  plugin.id + "\" and true for your replacement, then restart";
+                                  "in client-plugins.json set \"enabled\": false for the " +
+                                  plugin.provenance + " entry \"" + plugin.file +
+                                  "\" and true for your replacement, then restart";
             } else if (actions_ == nullptr) {
                 client_outcome_ = "this TUI does not offer plugin toggles";
             } else {

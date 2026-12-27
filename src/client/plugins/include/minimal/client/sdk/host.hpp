@@ -80,6 +80,10 @@ struct TabActivitySnapshot {
 struct ClientPluginInfo {
     std::string id;                // what SetClientPluginEnabled names: its file,
                                    // "<file> (bundled|user)" when two share it
+    // Its client-plugins.json entry: {"file": file, "provenance": provenance}
+    // ("bundled" or "user") -- what a hand edit names.
+    std::string file;
+    std::string provenance;
     std::string name;              // its own name; the file's stem when it never loaded
     bool enabled = false;          // on for this run
     bool enabled_in_file = false;  // client-plugins.json now: the next start's

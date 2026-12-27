@@ -100,6 +100,10 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
                 case PluginMethodOutcome::Kind::kNoPlugin:
                     break;   // the server's answer stands
             }
+            std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
+                         result.status.error_message().c_str());
+            if (!local.text.empty()) std::fprintf(stderr, "minimal: %s\n", local.text.c_str());
+            return FailureCode(result.status);
         }
         std::fprintf(stderr, "minimal: %s %s: %s\n", plugin.c_str(), method.c_str(),
                      result.status.error_message().c_str());

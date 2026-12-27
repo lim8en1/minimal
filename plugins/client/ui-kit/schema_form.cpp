@@ -648,7 +648,7 @@ private:
             (row->type == "json" || row->type == "object_list" || row->type == "object_map")) {
             if (row->holds_secret) {
                 armed_message_ = row->label +
-                                 " holds a secret: edit its items (Enter) -- the raw line would "
+                                 " holds a secret: edit its items below -- the raw line would "
                                  "show it";
                 return true;
             }
