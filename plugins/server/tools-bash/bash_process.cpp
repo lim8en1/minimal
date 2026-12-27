@@ -70,10 +70,15 @@ std::string WrapCommand(const std::string& command) {
     // which is exactly the state this trailer exists to capture correctly.
     // The path itself is resolved once (EnvProgram): hardcoding /usr/bin/env
     // dropped every cd/export on a host that keeps env elsewhere.
+    // `${__minimal_rc-2}`, not a bare `$__minimal_rc`: a command that ends
+    // mid-list (`false &&`, `true ||`) is a syntax error on its own, but the
+    // trailer completes it, the assignment never runs, and a bare `exit`
+    // returned the trailer's own 0. 2 is what sh exits with on the syntax
+    // error the command alone would have been.
     const bool trailing_backslash = !command.empty() && command.back() == '\\';
     return command + (trailing_backslash ? "\n\n" : "\n") +
            "__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() + "' -0; } >&" +
-           std::to_string(kStateFd) + "\nexit $__minimal_rc\n";
+           std::to_string(kStateFd) + "\nexit ${__minimal_rc-2}\n";
 }
 
 std::string ComposeResult(const std::string& output, const std::string& footer,
