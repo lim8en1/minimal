@@ -3,8 +3,9 @@
 // llama.cpp's llama-server behind provider-openai: what it reports beyond the
 // plain protocol.
 //
-//   catalog  /models rows carry the model's trained window as
-//            meta.n_ctx_train.
+//   catalog  /models rows carry the window a request may use as
+//            context_length (a router's, per slot), else meta.n_ctx (the
+//            loaded context), else meta.n_ctx_train (the trained one).
 //
 // Its errors need no dialect: exceed_context_size_error and the numeric code
 // are read by the host on every entry.

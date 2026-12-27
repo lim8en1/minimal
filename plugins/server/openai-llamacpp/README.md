@@ -18,9 +18,22 @@ It has no options.
 
 ## What it changes
 
-- **Model catalog.** Discovery reads `meta.n_ctx_train`, the model's trained
-  window, as its context window. A missing, non-positive or fractional value
-  is absent, never guessed.
+- **Model catalog.** Discovery reads each model's context window from the
+  first of these that is a positive integer:
+  1. `context_length`: a router-mode `llama-server` lists it for every model,
+     loaded or not, from the model's `--ctx-size`, already divided among its
+     `--parallel` slots (`--ctx-size 524288 --parallel 4` lists `131072`).
+     It is what one request may use.
+  2. `meta.n_ctx`: the context a loaded model was started with. A
+     single-model `llama-server` lists only `meta`, so this is its window.
+  3. `meta.n_ctx_train`: what the model was trained on. Only a last resort:
+     a model trained on 131072 tokens and run with `--ctx-size 8192` still
+     reports 131072 here, and a window 16 times too large makes compaction
+     fire too late and requests overflow.
+
+  A missing, non-positive or fractional value is skipped for the next; with
+  none left the window is absent, never guessed. An unloaded model on a
+  router has no `meta`, so `context_length` is all it has.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on
