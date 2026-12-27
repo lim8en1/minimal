@@ -722,7 +722,7 @@ TEST_CASE("providers.json: a local entry discovering with no dialect is a note, 
     for (const std::string url :
          {"http://localhost:8000/v1", "http://127.0.0.1:8080/v1", "http://[::1]:8000/v1",
           "http://0.0.0.0:8080/v1", "http://user:secret@LOCALHOST/v1",
-          "http://llama.localhost:8000/v1"}) {
+          "http://llama.localhost:8000/v1", "http://localhost.:8000/v1"}) {
         CAPTURE(url);
         testing::TempDir config;
         const std::string text =
@@ -736,6 +736,9 @@ TEST_CASE("providers.json: a local entry discovering with no dialect is a note, 
         CHECK(AnyContains(report.notes, "provider 'local': discovers its models from a local "
                                         "server with no \"dialect\""));
         CHECK(AnyContains(report.notes, "add \"dialect\": \"llamacpp\" or \"vllm\""));
+        // The server is named by host and port, never with its credentials.
+        CHECK_FALSE(AnyContains(report.notes, "secret"));
+        CHECK_FALSE(AnyContains(report.notes, "user:"));
         CHECK(common::ReadFile(config.path() / "providers.json").contents == text);
         CHECK_FALSE(std::filesystem::exists(config.path() / "providers.json.pre-migrate"));
     }
@@ -754,6 +757,8 @@ TEST_CASE("providers.json: no dialect note where the window has another source",
                     "discover": true},
       "in-path": {"backend": "openai", "url": "https://example.com/localhost/v1",
                   "discover": true},
+      "named-127": {"backend": "openai", "url": "http://127.example.com/v1",
+                    "discover": true},
       "static": {"backend": "openai", "url": "http://localhost:8000/v1",
                  "models": {"m": {"context_window_tokens": 8192}}},
       "declared": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
@@ -775,6 +780,7 @@ TEST_CASE("providers.json: no dialect note where the window has another source",
         // litellm's has its window.
         CHECK(dialect_notes == 1);
         CHECK(AnyContains(report.notes, "provider 'rewritten': discovers its models"));
+        CHECK(AnyContains(report.notes, "whichever server answers 127.0.0.1:8080 "));
     }
     const auto migrated = ReadJson(config.path() / "providers.json");
     CHECK(migrated.at("providers").at("became-litellm").at("dialect") == "litellm");

@@ -506,7 +506,8 @@ which server answers it, and the run does not ask it. An entry for a local
 server that discovers its models used to get each model's window from the
 listing; it now gets it only from its dialect. So an `openai` entry with
 `"discover": true`, no `dialect`, no provider-level `context_window_tokens` and
-a `url` on this machine (`localhost`, `127.x.x.x`, `[::1]`, `0.0.0.0`) is a
+a `url` on this machine (`localhost` or a name under it, `127.x.x.x`, `[::1]`,
+`0.0.0.0`) is a
 note, whether or not the file is rewritten; the entry is left as it is. Add
 the dialect that matches the server:
 
