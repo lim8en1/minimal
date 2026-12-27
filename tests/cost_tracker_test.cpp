@@ -1731,16 +1731,19 @@ TEST_CASE("the observer's rounds push live totals to the session and its ancesto
 TEST_CASE("a storage error building the index does not take the push thread down",
           "[cost_tracker][rpc]") {
     // Ancestor expansion ran outside the per-id try: the index's first build
-    // listing the store threw out of the hub's thread -- std::terminate.
+    // listing the store threw out of the hub's thread -- std::terminate. And
+    // the index marked itself built before that listing, so it stayed empty
+    // for good; it retries now.
     Harness harness;
-    {
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 1000, 0));
+    const auto exec = [&harness](const char* sql) {
         sqlite3* raw = nullptr;
         REQUIRE(sqlite3_open((harness.dir.path() / "plugin_storage.db").c_str(), &raw) ==
                 SQLITE_OK);
-        REQUIRE(sqlite3_exec(raw, "DROP TABLE plugin_kv;", nullptr, nullptr, nullptr) ==
-                SQLITE_OK);
+        REQUIRE(sqlite3_exec(raw, sql, nullptr, nullptr, nullptr) == SQLITE_OK);
         REQUIRE(sqlite3_close(raw) == SQLITE_OK);
-    }
+    };
+    exec("ALTER TABLE plugin_kv RENAME TO plugin_kv_hidden;");
     REQUIRE_THROWS(harness.store.SessionIds());  // the fault the index build meets
 
     TotalsHub hub(harness.index,
@@ -1751,8 +1754,14 @@ TEST_CASE("a storage error building the index does not take the push thread down
     hub.MarkDirty("s1");
     // The session is still pushed, and the thread lives on to push the next.
     CHECK(WaitUntil([&] { return sink->Totals("s1").has_value(); }, std::chrono::seconds(30)));
-    hub.MarkDirty("s2");
-    CHECK(WaitUntil([&] { return sink->Totals("s2").has_value(); }, std::chrono::seconds(30)));
+
+    // The store recovers: the next query builds the index, child -> root.
+    exec("ALTER TABLE plugin_kv_hidden RENAME TO plugin_kv;");
+    hub.MarkDirty("child");
+    CHECK(WaitUntil([&] { return sink->Totals("child").has_value(); },
+                    std::chrono::seconds(30)));
+    CHECK(WaitUntil([&] { return sink->Totals("root").has_value(); },
+                    std::chrono::seconds(30)));
     hub.Shutdown();
 }
 
