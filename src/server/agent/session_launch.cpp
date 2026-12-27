@@ -391,6 +391,10 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         rollback("construction failure");
         context.logger.warn("CreateSession failed: {}", e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
+    } catch (...) {
+        rollback("construction failure");
+        context.logger.warn("CreateSession failed: a non-standard exception");
+        throw LaunchError(Code::kInternal, "session construction threw a non-standard exception");
     }
     if (!retention_notice.empty()) {
         context.logger.warn("session {}: {}", row.session_id, retention_notice);
@@ -504,18 +508,25 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     ApplyMaxSteps(request.max_steps, params);
     ApplyPluginOptions(context, request.plugin_options, params);
 
-    // The preset and model this resume will run, resolved now: a refusal of
-    // either (a preset since deleted, a model it cannot name) must come
-    // before the release below, which closes the session it would reopen.
-    // Create resolves them again; the preset lookup is cached.
+    // The preset, model and provider this resume will run, resolved now: a
+    // refusal of any (a preset since deleted, a model it cannot name, a
+    // provider kind no plugin registers) must come before the release below,
+    // which closes the session it would reopen. Create resolves them again;
+    // the provider comes from the shared instance cache this fills, and the
+    // preset lookup is cached when no model override applies.
     try {
-        (void)context.sessions.resolver().ResolveModel(
+        ProviderResolver& resolver = context.sessions.resolver();
+        (void)resolver.Acquire(resolver.ResolveModel(
             context.sessions.presets().Resolve(params.agent_preset, params.project_root, nullptr,
                                                params.model_override),
-            params.model_override);
+            params.model_override));
     } catch (const std::exception& e) {
         context.logger.warn("resume of session {} refused: {}", stored->session_id, e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
+    } catch (...) {
+        context.logger.warn("resume of session {} refused: a non-standard exception",
+                            stored->session_id);
+        throw LaunchError(Code::kInternal, "resolving the session threw a non-standard exception");
     }
 
     // Two live Sessions on one transcript would interleave appends. An open
@@ -548,6 +559,10 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         // preset (or model) is the way back in.
         context.logger.warn("resume of session {} failed: {}", stored->session_id, e.what());
         throw LaunchError(Code::kFailedPrecondition, e.what());
+    } catch (...) {
+        context.logger.warn("resume of session {} failed: a non-standard exception",
+                            stored->session_id);
+        throw LaunchError(Code::kInternal, "session construction threw a non-standard exception");
     }
 
     if (join_group) {
