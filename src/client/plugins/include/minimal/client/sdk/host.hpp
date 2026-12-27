@@ -245,6 +245,9 @@ public:
         // The compactions that ran at one of this page's seqs, ascending by
         // at_seq (GetMessagesResponse.compactions, verbatim).
         std::vector<v1::CompactionEvent> compactions;
+        // The session is a run record: its transcript was purged (retention),
+        // which is why the page is empty.
+        bool pruned = false;
     };
 
     // Keyset page over the session transcript -- the same call, cursor

@@ -10,6 +10,7 @@
 // (not found, live, ...), 64 usage (including a request the server calls
 // malformed), 69 no server.
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
@@ -45,7 +46,7 @@ constexpr const char* kSessionsUsage =
     "       minimal sessions retention SESSION_ID CLASS\n"
     "       minimal sessions prune [--dry-run] [--older-than DUR] [--class CLASS]...\n"
     "                              [--preset NAME]... [--all-dirs] [--records] [--yes]\n"
-    "       minimal sessions delete SESSION_ID [--keep-launched]\n"
+    "       minimal sessions delete SESSION_ID [--keep-launched] [--yes]\n"
     "\n"
     "Stored sessions of the current project (--all-dirs: every project). A run\n"
     "another session launched, and a run group's members, are listed under\n"
@@ -57,7 +58,8 @@ constexpr const char* kSessionsUsage =
     "classes (keep only when named, and then only with --yes), --records deletes\n"
     "run records instead. --dry-run lists what would go.\n"
     "`delete` removes a session, its subagents and the runs it launched\n"
-    "(--keep-launched: not those); refused while any of them is open.\n"
+    "(--keep-launched: not those); when runs would go it says how many and\n"
+    "wants --yes. Refused while any of them is open.\n"
     "\n"
     "Common: --server TARGET, --no-autospawn.\n";
 
@@ -69,7 +71,7 @@ constexpr const char* kGroupUsage =
     "       minimal group finish GROUP --status ok|partial|failed [--output PATH]\n"
     "       minimal group show GROUP [--json]\n"
     "       minimal group retention GROUP CLASS\n"
-    "       minimal group delete GROUP\n"
+    "       minimal group delete GROUP [--yes]\n"
     "\n"
     "A run group gathers the sessions one tool run produced. GROUP is its id,\n"
     "NAME (in the current project) or NAME@DIR. create prints \"<id> <name>\"\n"
@@ -81,7 +83,7 @@ constexpr const char* kGroupUsage =
     "by a member's process joins on its own. `add` joins existing sessions\n"
     "(root sessions, any project, all or nothing). A group stays running -- and\n"
     "none of its sessions expire -- until `finish`. delete removes every member\n"
-    "and keeps the group's record.\n"
+    "(it says how many and wants --yes) and keeps the group's record.\n"
     "\n"
     "Common: --server TARGET, --no-autospawn.\n";
 
@@ -121,6 +123,12 @@ Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
     Args out;
     for (std::size_t i = from; i < args.size(); ++i) {
         const std::string& arg = args[i];
+        // Unrecognised is an error, as on the main command line: "-x" is a
+        // flag nobody knows, not an id.
+        if (arg.size() > 1 && arg[0] == '-' && arg.rfind("--", 0) != 0) {
+            out.error = "unexpected argument: " + arg;
+            return out;
+        }
         if (arg.size() < 2 || arg.rfind("--", 0) != 0) {
             out.positional.push_back(arg);
             continue;
@@ -141,6 +149,10 @@ Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
             out.flags.emplace_back(name, "");
         } else if (is(valued)) {
             if (inline_value) {
+                if (inline_value->empty()) {
+                    out.error = name + "= needs a value";
+                    return out;
+                }
                 out.flags.emplace_back(name, *inline_value);
             } else if (i + 1 < args.size() && !(args[i + 1].size() > 1 && args[i + 1][0] == '-')) {
                 out.flags.emplace_back(name, args[++i]);
@@ -357,8 +369,20 @@ int SessionsShow(SessionClient& client, const Args& args) {
     const auto row = client.GetSession(args.positional[0]);
     if (!row.status.ok()) return Refused(row.status, "could not read the session");
     const std::string current = CurrentProjectRootOrEmpty();
+    std::vector<v1::SessionSummary> children;
+    if (row.summary.child_count() > 0) {
+        SessionClient::ListSessionsOptions options;
+        options.children_of = row.summary.session_id();
+        options.include_all_dirs = true;
+        options.include_pruned = true;
+        auto listed = client.ListAllSessions(options);
+        if (listed.status.ok()) children = std::move(listed.sessions);
+    }
     if (args.Has("--json")) {
-        PrintJson(SessionJson(row.summary, current));
+        auto out = SessionJson(row.summary, current);
+        out["children"] = nlohmann::json::array();
+        for (const auto& child : children) out["children"].push_back(SessionJson(child, current));
+        PrintJson(out);
         return kOk;
     }
     const auto& s = row.summary;
@@ -395,16 +419,9 @@ int SessionsShow(SessionClient& client, const Args& args) {
     if (!s.outcome().result_json().empty()) {
         std::printf("result     %s\n", s.outcome().result_json().c_str());
     }
-    if (s.child_count() > 0) {
-        SessionClient::ListSessionsOptions options;
-        options.children_of = s.session_id();
-        options.include_all_dirs = true;
-        options.include_pruned = true;
-        const auto children = client.ListAllSessions(options);
-        if (children.status.ok() && !children.sessions.empty()) {
-            std::printf("children\n");
-            for (const auto& child : children.sessions) PrintSessionRow(child, current, "  ");
-        }
+    if (!children.empty()) {
+        std::printf("children\n");
+        for (const auto& child : children) PrintSessionRow(child, current, "  ");
     }
     return kOk;
 }
@@ -465,6 +482,18 @@ int SessionsPrune(SessionClient& client, const Args& args) {
 
 int SessionsDelete(SessionClient& client, const Args& args) {
     if (args.positional.size() != 1) return Usage(kSessionsUsage, "delete takes one session id");
+    // Told before, not after: the runs a session launched go with it.
+    if (!args.Has("--keep-launched") && !args.Has("--yes")) {
+        const auto row = client.GetSession(args.positional[0]);
+        if (!row.status.ok()) return Refused(row.status, "could not read the session");
+        if (row.summary.launched_count() > 0) {
+            std::fprintf(stderr,
+                         "minimal: this deletes %s and the %d run(s) it launched; add --yes, or "
+                         "--keep-launched to keep them\n",
+                         row.summary.session_id().c_str(), row.summary.launched_count());
+            return kUsage;
+        }
+    }
     const auto answer = client.DeleteSessionSet(args.positional[0], args.Has("--keep-launched"));
     if (!answer.status.ok()) return Refused(answer.status, "could not delete");
     for (const auto& id : answer.response.deleted_session_ids()) std::printf("%s\n", id.c_str());
@@ -480,7 +509,11 @@ int PrintGroupIdentity(const v1::GroupSummary& group, bool json) {
         item["id"] = group.group_id();
         item["name"] = group.name();
         item["project"] = group.project_root();
-        std::fputs((item.dump() + "\n").c_str(), stdout);
+        // replace: a project path need not be UTF-8, and a throw here would
+        // break the one-line contract scripts parse.
+        std::fputs((item.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n")
+                       .c_str(),
+                   stdout);
     } else {
         std::printf("%s %s\n", group.group_id().c_str(), group.name().c_str());
     }
@@ -596,6 +629,18 @@ int GroupShow(SessionClient& client, const Args& args) {
 
 int GroupDelete(SessionClient& client, const Args& args) {
     if (args.positional.size() != 1) return Usage(kGroupUsage, "delete takes one group");
+    if (!args.Has("--yes")) {
+        const auto group =
+            client.GetGroup(ResolveGroupRefPath(args.positional[0]), CurrentProjectRootOrEmpty());
+        if (!group.status.ok()) return Refused(group.status, "could not read the group");
+        if (group.response.member_count() > 0) {
+            std::fprintf(stderr,
+                         "minimal: this deletes group %s's %d session(s), with their subagents "
+                         "and launched runs; add --yes\n",
+                         group.response.name().c_str(), group.response.member_count());
+            return kUsage;
+        }
+    }
     const auto answer = client.DeleteGroup(ResolveGroupRefPath(args.positional[0]),
                                            CurrentProjectRootOrEmpty());
     if (!answer.status.ok()) return Refused(answer.status, "could not delete the group");
@@ -623,17 +668,39 @@ int RunSessionsCommand(const std::vector<std::string>& args) {
         valued.insert(valued.end(), {"--older-than", "--class", "--preset"});
         switches.insert(switches.end(), {"--dry-run", "--all-dirs", "--records", "--yes"});
     } else if (verb == "delete") {
-        switches.push_back("--keep-launched");
+        switches.insert(switches.end(), {"--keep-launched", "--yes"});
     } else {
         return Usage(kSessionsUsage, "unknown sessions command: " + verb);
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kSessionsUsage, parsed.error);
-    if (verb == "list" && !parsed.positional.empty()) {
-        return Usage(kSessionsUsage, "list takes no positional arguments");
+    // Every usage error before any connection: a malformed command exits 64
+    // without dialling (or spawning) a server.
+    const std::size_t positional = parsed.positional.size();
+    if ((verb == "list" || verb == "prune") && positional != 0) {
+        return Usage(kSessionsUsage, verb + " takes no positional arguments");
     }
-    if (verb == "prune" && !parsed.positional.empty()) {
-        return Usage(kSessionsUsage, "prune takes no positional arguments");
+    if ((verb == "show" || verb == "delete") && positional != 1) {
+        return Usage(kSessionsUsage, verb + " takes one session id");
+    }
+    if (verb == "retention" && positional != 2) {
+        return Usage(kSessionsUsage, "retention takes a session id and a class");
+    }
+    if (verb == "prune") {
+        if (parsed.Has("--older-than")) {
+            const auto seconds = ParseDurationSeconds(parsed.Value("--older-than"));
+            if (!seconds || *seconds <= 0) {
+                return Usage(kSessionsUsage, "--older-than wants a duration such as 90m, 12h, "
+                                             "30d or 2w, got '" + parsed.Value("--older-than") +
+                                                 "'");
+            }
+        }
+        const auto classes = parsed.Values("--class");
+        if (std::find(classes.begin(), classes.end(), "keep") != classes.end() &&
+            !parsed.Has("--dry-run") && !parsed.Has("--yes")) {
+            return Usage(kSessionsUsage, "--class keep purges sessions kept forever: add --yes "
+                                         "(or --dry-run to see which first)");
+        }
     }
     std::shared_ptr<SessionClient> client;
     try {
@@ -664,11 +731,39 @@ int RunGroupCommand(const std::vector<std::string>& args) {
         switches.push_back("--json");
     } else if (verb == "finish") {
         valued.insert(valued.end(), {"--status", "--output"});
-    } else if (verb != "add" && verb != "retention" && verb != "delete") {
+    } else if (verb == "delete") {
+        switches.push_back("--yes");
+    } else if (verb != "add" && verb != "retention") {
         return Usage(kGroupUsage, "unknown group command: " + verb);
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kGroupUsage, parsed.error);
+    // Every usage error before any connection (see RunSessionsCommand).
+    const std::size_t positional = parsed.positional.size();
+    if (verb == "create" && positional != 0) {
+        return Usage(kGroupUsage, "create takes no positional arguments");
+    }
+    if ((verb == "show" || verb == "delete" || verb == "finish") && positional != 1) {
+        return Usage(kGroupUsage, verb + " takes one group");
+    }
+    if ((verb == "rename" || verb == "retention") && positional != 2) {
+        return Usage(kGroupUsage, verb + (verb == "rename" ? " takes a group and a name"
+                                                           : " takes a group and a class"));
+    }
+    if (verb == "add" && positional < 2) {
+        return Usage(kGroupUsage, "add takes a group and one or more session ids");
+    }
+    if (verb == "finish") {
+        const std::string status = parsed.Value("--status");
+        if (status != "ok" && status != "partial" && status != "failed") {
+            return Usage(kGroupUsage, "finish needs --status ok, partial or failed");
+        }
+    }
+    for (const auto& ref : parsed.positional) {
+        if (ref.size() > 1 && ref.back() == '@') {
+            return Usage(kGroupUsage, "'" + ref + "' names no directory after '@'");
+        }
+    }
     std::shared_ptr<SessionClient> client;
     try {
         client = Connect(parsed);
