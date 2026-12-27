@@ -1,5 +1,7 @@
 #include "minimal/agent/tool_round.hpp"
 
+#include "minimal/sidecar/launch_context.hpp"
+
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -386,7 +388,12 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         if (call.to_pool) {
             // `call` lives in `calls` on this stack until Wait() returns,
             // which is why a reference capture is sound (ToolPool rule 3).
-            pool_.Submit([&call, &execute_one] { execute_one(call); });
+            // The pool thread runs the call on the session's behalf: carry
+            // its launch context (sidecar/launch_context.hpp) over.
+            pool_.Submit([&call, &execute_one, launch = sidecar::CurrentLaunchContext()] {
+                const sidecar::ScopedLaunchContext scope(launch);
+                execute_one(call);
+            });
         }
     }
     for (auto& call : calls) {

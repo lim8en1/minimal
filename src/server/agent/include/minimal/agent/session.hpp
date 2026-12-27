@@ -110,6 +110,9 @@ struct SessionEnvironment {
 struct SessionParams {
     std::string session_id;
     std::string parent_session_id;  // empty for a top-level session
+    // The run group (session_groups.hpp) the session's processes are told
+    // about (MINIMAL_GROUP_ID). A subagent carries its root's.
+    std::string group_id;
     std::string name;
     std::string agent_preset;
     std::filesystem::path project_root;
@@ -481,6 +484,8 @@ public:
     // (session_id, parent_session_id, project_root) and for worker-side
     // callers that already synchronize with the writers.
     SessionInfo info_snapshot() const { return InfoSnapshot(); }
+    // Fixed at construction, so safe from any thread.
+    const std::string& group_id() const { return params_.group_id; }
 
     // The titler path (a SessionObserver plugin, reached through
     // SessionSupportService::RenameSession): updates the in-memory name and

@@ -419,6 +419,7 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     SessionParams params;
     params.session_id = row.session_id;
     params.parent_session_id = parent_id;
+    params.group_id = parent->group_id();
     params.agent_preset = preset_name;
     params.project_root = parent->info().project_root;
     params.run_mode_override = tools::clamp_run_mode(parent->run_mode(), child_preset.run_mode);

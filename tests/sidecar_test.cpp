@@ -21,6 +21,7 @@
 
 #include "minimal/sidecar/capped_buffer.hpp"
 #include "minimal/sidecar/drain.hpp"
+#include "minimal/sidecar/launch_context.hpp"
 #include "minimal/sidecar/policy.hpp"
 #include "minimal/sidecar/process.hpp"
 #include "minimal/sidecar/task_registry.hpp"
@@ -923,4 +924,46 @@ TEST_CASE("A cancel in the same slice as a handoff wins", "[sidecar][process][ha
         DrainAndReap(std::move(launched), std::move(sinks), options, [] { return true; });
     CHECK(outcome.cancelled);
     CHECK_FALSE(outcome.handed_off);
+}
+
+TEST_CASE("Launch tells every child its server, session and group -- and drops stale copies",
+          "[sidecar][process][launch_context]") {
+    SetServerIdentity("/tmp/minimal-test.sock");
+    const char* script =
+        "echo \"server=${MINIMAL_SERVER-unset} session=${MINIMAL_SESSION_ID-unset} "
+        "group=${MINIMAL_GROUP_ID-unset}\"";
+
+    SECTION("outside a session: the server only, inherited values removed") {
+        LaunchSpec spec = SimpleSpec(script);
+        spec.env = {{"PATH", "/usr/bin:/bin"},
+                    {"MINIMAL_SESSION_ID", "01STALE"},
+                    {"MINIMAL_GROUP_ID", "01STALEGROUP"}};
+        auto launched = Launch(spec);
+        REQUIRE(launched.ok);
+        std::vector<PipeSink> sinks(1);
+        sinks[0].mode = PipeSink::Mode::kCapped;
+        sinks[0].cap = 4096;
+        const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), {}, {});
+        CHECK(outcome.sinks[0].text ==
+              "server=/tmp/minimal-test.sock session=unset group=unset\n");
+    }
+    SECTION("inside a session scope, on any thread that carries it") {
+        const ScopedLaunchContext scope({"01SESSION", "01GROUP"});
+        CHECK(RunToCompletion(script).sinks[0].text ==
+              "server=/tmp/minimal-test.sock session=01SESSION group=01GROUP\n");
+        // A pool thread re-establishes the context it was handed.
+        std::string seen;
+        std::thread([&seen, launch = CurrentLaunchContext(), script] {
+            const ScopedLaunchContext inner(launch);
+            seen = RunToCompletion(script).sinks[0].text;
+        }).join();
+        CHECK(seen == "server=/tmp/minimal-test.sock session=01SESSION group=01GROUP\n");
+        {
+            const ScopedLaunchContext ungrouped({"01OTHER", ""});
+            CHECK(RunToCompletion(script).sinks[0].text ==
+                  "server=/tmp/minimal-test.sock session=01OTHER group=unset\n");
+        }
+        CHECK(CurrentLaunchContext().session_id == "01SESSION");
+    }
+    SetServerIdentity("");
 }

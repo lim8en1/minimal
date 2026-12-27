@@ -72,6 +72,7 @@
 #include "minimal/startup/config_migration.hpp"
 #include "minimal/startup/sanity_check.hpp"
 #include "minimal/startup/startup_deadline.hpp"
+#include "minimal/sidecar/launch_context.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "plugin_cli.hpp"
 #include "minimal/tools/tool_registry.hpp"
@@ -234,6 +235,16 @@ static int RunServer(int argc, char** argv) {
         std::fprintf(stderr, "minimal-server: --check and --migrate-config are separate runs "
                              "(--migrate-config --dry-run shows what a migration would write)\n");
         return 2;
+    }
+
+    // This server's identity for every process a session starts
+    // (MINIMAL_SERVER): a `minimal` launched from one links its session only
+    // when it talks to the same server. Absolute, before anything can spawn.
+    {
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(socket_path, ec);
+        minimal::sidecar::SetServerIdentity(
+            (ec ? socket_path : absolute.lexically_normal()).string());
     }
 
     // Armed before the first step that can hang (config, plugin load, the
