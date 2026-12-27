@@ -13,6 +13,7 @@
 // each TEST_CASE as its own process, so the env writes stay contained.
 
 #include <chrono>
+#include <cstring>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -20,6 +21,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -69,6 +76,20 @@ void SeedConfig(const std::filesystem::path& dir) {
     write("settings.json", R"({"default_agent_preset": "main", "default_model": "main/test-model"})");
     write("agents/main.md",
           "---\nname: main\nmodel: main/test-model\n---\nYou help.\n");
+}
+
+// A socket file nobody listens on: what a crashed server leaves behind.
+// connect() to it answers ECONNREFUSED.
+void MakeStaleSocket(const std::filesystem::path& path) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    REQUIRE(path.native().size() < sizeof(address.sun_path));
+    std::memcpy(address.sun_path, path.c_str(), path.native().size() + 1);
+    REQUIRE(::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+    ::close(fd);
+    REQUIRE(std::filesystem::exists(path));
 }
 
 }  // namespace
@@ -234,7 +255,7 @@ TEST_CASE("a server older than GetServerInfo is refused; a failure to ask is onl
                                               empty, "unix:///tmp/old.sock", false);
     REQUIRE(old.verdict == Verdict::kOther);
     CHECK(old.message.find("older build") != std::string::npos);
-    CHECK(old.message.find("lsof -t /tmp/old.sock") != std::string::npos);
+    CHECK(old.message.find("lsof -t '/tmp/old.sock'") != std::string::npos);
 
     // Regression: an auth refusal or a missed deadline was refused as a
     // version problem, with --allow-version-mismatch offered as the cure.
@@ -395,4 +416,133 @@ TEST_CASE("two clients finding no server at once spawn one, and both reach it",
     while (std::filesystem::exists(socket_path) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(100ms);
     }
+}
+
+TEST_CASE("a missing or stale socket is judged at once, not after the probe timeout",
+          "[server_spawn]") {
+    // Regression (cold start): the first probe was a gRPC WaitForConnected,
+    // which retries a dead target until its 2 s deadline -- paid by every
+    // cold start, and a second time under the spawn lock when a crashed
+    // server had left its socket file behind.
+    minimal::testing::TempDir dir;
+    SpawnOptions options;
+    options.enabled = false;
+
+    const std::string missing = "unix://" + (dir.path() / "missing.sock").string();
+    auto started = std::chrono::steady_clock::now();
+    CHECK_FALSE(EnsureServerRunning(missing, options));
+    CHECK(std::chrono::steady_clock::now() - started < client::kServerProbeTimeout / 2);
+
+    const auto stale = dir.path() / "stale.sock";
+    MakeStaleSocket(stale);
+    started = std::chrono::steady_clock::now();
+    CHECK_FALSE(EnsureServerRunning("unix://" + stale.string(), options));
+    CHECK(std::chrono::steady_clock::now() - started < client::kServerProbeTimeout / 2);
+}
+
+TEST_CASE("a just-spawned server older than the version check comes with a way to stop it",
+          "[server_spawn]") {
+    // A server older than GetServerInfo has no pid to report, so the client
+    // that started it cannot stop it: the message says how.
+    const auto check = client::CheckServerBuild(grpc::Status(grpc::StatusCode::UNIMPLEMENTED, ""),
+                                                v1::ServerInfo{}, "unix:///tmp/old.sock", true);
+    REQUIRE(check.verdict == client::ServerBuildCheck::Verdict::kOther);
+    CHECK(check.message.find("rebuild or reinstall minimal-server") != std::string::npos);
+    CHECK(check.message.find("lsof -t '/tmp/old.sock'") != std::string::npos);
+}
+
+TEST_CASE("waiting on another client's spawn and our own share one startup budget",
+          "[server_spawn][e2e]") {
+    // Regression: the spawn-lock wait and the spawn poll each had a full
+    // startup_timeout, so a waited-on lock plus a spawn could take twice the
+    // budget the failure message named.
+    minimal::testing::TempDir dir;
+    const auto script = dir.path() / "never-binds";
+    {
+        std::ofstream out(script);
+        // Holds the liveness pipe (fd 3) without ever binding: neither
+        // "exited" nor "up" -- only the deadline ends the wait.
+        out << "#!/bin/sh\nexec sleep 6\n";
+    }
+    std::filesystem::permissions(script, std::filesystem::perms::owner_all);
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", script.string().c_str());
+    const auto socket_path = dir.path() / "budget.sock";
+    const std::string target = "unix://" + socket_path.string();
+
+    // Another client holds the spawn lock for most of the budget.
+    const int lock_fd =
+        ::open((socket_path.string() + ".spawn.lock").c_str(), O_RDWR | O_CREAT, 0600);
+    REQUIRE(lock_fd >= 0);
+    REQUIRE(::flock(lock_fd, LOCK_EX) == 0);
+    std::thread holder([lock_fd] {
+        std::this_thread::sleep_for(1500ms);
+        ::flock(lock_fd, LOCK_UN);
+        ::close(lock_fd);
+    });
+
+    SpawnOptions options;
+    options.startup_timeout = 2s;
+    std::vector<std::string> progress;
+    bool spawned = false;
+    const auto started = std::chrono::steady_clock::now();
+    const bool up = EnsureServerRunning(
+        target, options, [&](const std::string& line) { progress.push_back(line); }, &spawned);
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    holder.join();
+    for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
+
+    CHECK_FALSE(up);
+    CHECK(spawned);   // the lock came free inside the budget
+    // One budget: ~2 s. Two would be at least 1.5 + 2.
+    CHECK(elapsed < 3s);
+    std::string all;
+    for (const auto& line : progress) all += line + "\n";
+    CHECK(all.find("did not become reachable within 2s") != std::string::npos);
+}
+
+TEST_CASE("a stale socket file is spawned over, not waited on", "[server_spawn][e2e]") {
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    std::filesystem::create_directories(minimal::common::DataDir());
+    const auto socket_path = minimal::common::DataDir() / "spawn-stale.sock";
+    const std::string target = "unix://" + socket_path.string();
+    MakeStaleSocket(socket_path);
+
+    std::vector<std::string> progress;
+    bool spawned = false;
+    const bool up = EnsureServerRunning(
+        target, SpawnOptions{}, [&](const std::string& line) { progress.push_back(line); },
+        &spawned);
+    for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
+    REQUIRE(up);
+    CHECK(spawned);
+
+    client::SessionClient client{target};
+    REQUIRE(client.WaitForConnected(5s));
+    const auto info = client.GetServerInfo();
+    REQUIRE(info.status.ok());
+    ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (std::filesystem::exists(socket_path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+}
+
+TEST_CASE("a stop hint never names pid 0, and quotes the socket for the shell",
+          "[server_spawn]") {
+    // `kill 0` signals the user's whole process group; a socket path with a
+    // space or a quote must stay one shell word.
+    using Verdict = client::ServerBuildCheck::Verdict;
+    v1::ServerInfo info;
+    info.set_abi_tag("Clang-old-deadbeef");   // pid unset: 0
+    const auto check = client::CheckServerBuild(grpc::Status::OK, info,
+                                                "unix:///tmp/my dir/it's.sock", false);
+    REQUIRE(check.verdict == Verdict::kOther);
+    CHECK(check.message.find("kill 0") == std::string::npos);
+    CHECK(check.message.find("kill $(lsof -t '/tmp/my dir/it'\\''s.sock')") != std::string::npos);
 }

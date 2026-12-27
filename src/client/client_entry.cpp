@@ -49,6 +49,14 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
     // A spawned server that failed has already said why (its fatal lines, or
     // the log to read); "start one yourself" would only bury that.
     if (spawned && !reachable) return nullptr;
+    // Up, by the spawn's own probe, yet this client's channel never
+    // connected: it is THIS client's server, so its log is the lead, not
+    // "start one yourself".
+    if (spawned) {
+        std::fprintf(stderr, "minimal: the server this client started at %s is not answering; see %s\n",
+                     target.c_str(), SpawnedServerLogPath().c_str());
+        return nullptr;
+    }
     std::fprintf(stderr, "cannot reach a minimal-server at %s\n", target.c_str());
     std::fprintf(stderr, "start one with: minimal-server --listen %s\n",
                  target.starts_with(common::kUnixSocketScheme)

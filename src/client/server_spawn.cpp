@@ -5,12 +5,17 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -67,14 +72,20 @@ static_assert(kStatusFd == 3, "the exec'd --spawn-status-fd \"3\" names kStatusF
 // Returns the read end, or -1 when the spawn failed.
 int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::path& socket_path,
                   const std::string& log_path) {
-    // Mark every inherited/long-lived descriptor close-on-exec BEFORE the
-    // fork: the exec'd server would otherwise inherit whatever this client
-    // holds (gRPC channel fds, log handles, plugin fds). Marking is harmless
-    // for the client itself -- CLOEXEC only closes at exec, and this process
-    // never execs -- while the grandchild's execl now inherits nothing but
-    // the redirects it opens itself. The server main() runs its own sweep
-    // after listen; this covers the one descriptor source it cannot see.
-    (void)common::MarkInheritedFdsCloseOnExec();
+    // Everything the post-fork code needs is computed HERE: in the
+    // multithreaded child nothing may allocate (see the execl comment).
+    const std::string argv0 = binary.filename().string();
+    // The grandchild closes every descriptor above its status pipe before
+    // exec, so the server inherits nothing of this client's (gRPC channel
+    // fds, log handles, plugin fds) -- including whatever another client
+    // thread opens between here and the exec, which a CLOEXEC sweep taken
+    // before the fork could not see. The bound is read now: getrlimit is not
+    // on the async-signal-safe list.
+    int close_bound = kSpawnInheritedFdCeiling;
+    if (rlimit limit{}; ::getrlimit(RLIMIT_NOFILE, &limit) == 0 &&
+                        limit.rlim_cur < static_cast<rlim_t>(close_bound)) {
+        close_bound = static_cast<int>(limit.rlim_cur);
+    }
 
     int status_pipe[2] = {-1, -1};
     if (::pipe(status_pipe) != 0) return -1;
@@ -99,17 +110,20 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
         const pid_t server = ::fork();
         if (server < 0) _exit(kCouldNotRun);
         if (server == 0) {
-            const int log_fd = ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+            // No log: /dev/null rather than the client's own stdout/stderr --
+            // server output would interleave with the TUI, and a pipe whose
+            // reader exits would SIGPIPE the detached server.
+            const int null_fd = ::open("/dev/null", O_RDWR);
+            int log_fd =
+                ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
+            if (log_fd < 0) log_fd = null_fd;
             if (log_fd >= 0) {
                 ::dup2(log_fd, STDOUT_FILENO);
                 ::dup2(log_fd, STDERR_FILENO);
-                if (log_fd > STDERR_FILENO) ::close(log_fd);
             }
-            const int null_fd = ::open("/dev/null", O_RDONLY);
-            if (null_fd >= 0) {
-                ::dup2(null_fd, STDIN_FILENO);
-                if (null_fd != STDIN_FILENO) ::close(null_fd);
-            }
+            if (null_fd >= 0) ::dup2(null_fd, STDIN_FILENO);
+            if (log_fd > STDERR_FILENO && log_fd != null_fd) ::close(log_fd);
+            if (null_fd > STDERR_FILENO) ::close(null_fd);
             [[maybe_unused]] const int chdir_rc = ::chdir("/");
             // The write end at a fixed fd, inheritable across exec (dup2
             // clears FD_CLOEXEC on the new descriptor).
@@ -119,7 +133,8 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
             } else {
                 ::fcntl(kStatusFd, F_SETFD, 0);
             }
-            ::execl(binary.c_str(), binary.filename().c_str(), "--listen",
+            for (int fd = kStatusFd + 1; fd < close_bound; ++fd) ::close(fd);
+            ::execl(binary.c_str(), argv0.c_str(), "--listen",
                     socket_path.c_str(), "--spawn-status-fd", "3",
                     static_cast<char*>(nullptr));
             // execl failed. stderr IS the log (redirected above), so one
@@ -155,10 +170,11 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
     return status_pipe[0];
 }
 
-// True once the server holding the pipe's write end has exited (EOF/HUP).
-bool ServerExited(int status_fd) {
+// True once the server holding the pipe's write end has exited (EOF/HUP),
+// waiting up to `wait` for that to happen.
+bool ServerExited(int status_fd, std::chrono::milliseconds wait) {
     pollfd entry{status_fd, POLLIN, 0};
-    if (::poll(&entry, 1, 0) <= 0) return false;
+    if (::poll(&entry, 1, static_cast<int>(wait.count())) <= 0) return false;
     if (entry.revents & (POLLHUP | POLLERR)) return true;
     char byte = 0;
     return ::read(status_fd, &byte, 1) == 0;
@@ -210,7 +226,7 @@ public:
     bool AcquireBy(std::chrono::steady_clock::time_point deadline) {
         while (!TryAcquire()) {
             if (std::chrono::steady_clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(kServerStartupPoll);
+            std::this_thread::sleep_for(kServerSpawnPollInterval);
         }
         return true;
     }
@@ -226,6 +242,74 @@ private:
 bool Reachable(const std::string& target, std::chrono::milliseconds timeout) {
     const auto channel = grpc::CreateChannel(target, grpc::InsecureChannelCredentials());
     return channel->WaitForConnected(std::chrono::system_clock::now() + timeout);
+}
+
+// What a plain connect() to the socket file says. gRPC cannot tell "nothing
+// there" from "not yet": against a missing or dead socket WaitForConnected
+// retries until its deadline, which made every cold start wait out the whole
+// probe timeout (twice, with a stale socket file) before spawning.
+enum class SocketState {
+    kAccepting,  // something listens: the gRPC handshake decides the rest
+    kAbsent,     // ENOENT: no server
+    kRefused,    // ECONNREFUSED: a stale file a dead server left, or no socket
+    kUnknown,    // anything else (a path too long for sun_path, EACCES, ...)
+};
+
+SocketState ProbeSocket(const std::filesystem::path& socket_path) {
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const std::string& path = socket_path.native();
+    if (path.size() >= sizeof(address.sun_path)) return SocketState::kUnknown;
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return SocketState::kUnknown;
+    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    int rc = 0;
+    do {
+        rc = ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    } while (rc != 0 && errno == EINTR);
+    const int error = rc == 0 ? 0 : errno;
+    ::close(fd);
+    if (rc == 0) return SocketState::kAccepting;
+    if (error == ENOENT) return SocketState::kAbsent;
+    if (error == ECONNREFUSED) return SocketState::kRefused;
+    return SocketState::kUnknown;
+}
+
+// Whether a server answers on `target`: the raw connect rules out an absent
+// or dead socket at once; only a socket that accepts -- or one the raw
+// connect cannot judge -- gets the gRPC handshake and its timeout.
+bool ServerAnswers(const std::string& target, const std::filesystem::path& socket_path,
+                   std::chrono::milliseconds timeout) {
+    switch (ProbeSocket(socket_path)) {
+        case SocketState::kAbsent:
+        case SocketState::kRefused:
+            return false;
+        case SocketState::kAccepting:
+        case SocketState::kUnknown:
+            break;
+    }
+    return Reachable(target, timeout);
+}
+
+// A single-quoted shell word: the command below is meant to be pasted, and
+// a socket path with a space or a `$` must not become two words or an
+// expansion.
+std::string ShellQuote(const std::string& text) {
+    std::string quoted = "'";
+    for (const char c : text) {
+        if (c == '\'') {
+            quoted += "'\\''";
+        } else {
+            quoted += c;
+        }
+    }
+    return quoted + "'";
+}
+
+// The pasteable stop command for whatever listens on `socket`.
+std::string StopBySocketCommand(const std::filesystem::path& socket) {
+    return "kill $(lsof -t " + ShellQuote(socket.string()) + ")";
 }
 
 }  // namespace
@@ -265,11 +349,20 @@ ServerBuildCheck CheckServerBuild(const grpc::Status& status, const v1::ServerIn
         message += "this client just started it from " + LocateServerBinary() +
                    ", which is that other build: rebuild or reinstall minimal-server" +
                    (overridden ? ", or point MINIMAL_SERVER_BIN at this build's" : "");
+        // A server older than GetServerInfo reports no pid, so the caller
+        // cannot stop the one it started: left running, it answers the next
+        // run too. Say how.
+        if (older && socket) {
+            message += "\nthen stop the server it started -- `" + StopBySocketCommand(*socket) +
+                       "` -- or wait for its idle exit";
+        }
     } else if (!socket) {
         message += "the server at " + target + " must run this build (or this client its)";
-    } else if (older) {
-        message += "stop it -- `kill $(lsof -t " + socket->string() +
-                   ")` -- or wait for its idle exit, and run again";
+    } else if (older || info.pid() <= 0) {
+        // No pid to name: `kill 0` would signal the user's whole process
+        // group, so the socket names the process instead.
+        message += "stop it -- `" + StopBySocketCommand(*socket) +
+                   "` -- or wait for its idle exit, and run again";
     } else {
         message += "stop it with `kill " + std::to_string(info.pid()) +
                    "` (or wait for its idle exit) and run again";
@@ -310,15 +403,25 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         if (progress) progress(line);
     };
 
-    // First probe, with a short timeout: the common case is a server already
-    // running, and no spawn machinery should run on its behalf.
-    if (Reachable(target, kServerProbeTimeout)) return true;
-    if (!options.enabled) return false;
-    if (!IsSpawnableTarget(target)) return false;
+    // ONE budget, taken now, for both waits below -- another client's spawn
+    // (the lock) and our own (the poll): independent deadlines let a waited-on
+    // lock plus a spawn take twice what the failure message names.
+    const auto deadline = std::chrono::steady_clock::now() + options.startup_timeout;
+    const auto budget_text = [&options] {
+        return std::to_string(
+            std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
+    };
 
+    // First probe: the common case is a server already running, and no spawn
+    // machinery should run on its behalf. A non-unix target has no socket
+    // file to look at, only the handshake.
     const auto socket_path = SocketPathOf(target);
+    if (!socket_path) return Reachable(target, kServerProbeTimeout);
+    if (ServerAnswers(target, *socket_path, kServerProbeTimeout)) return true;
+    if (!options.enabled) return false;
+
     const std::string binary = LocateServerBinary();
-    if (binary.empty() || !socket_path) return false;
+    if (binary.empty()) return false;
 
     // The log's parent has to exist before the grandchild's open(O_CREAT),
     // and the socket's before the spawn lock beside it: the server would
@@ -333,24 +436,16 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     SpawnLock spawn_lock(*socket_path);
     if (!spawn_lock.TryAcquire()) {
         say("another minimal client is starting a server at " + target + "; waiting for it");
-        if (!spawn_lock.AcquireBy(std::chrono::steady_clock::now() + options.startup_timeout)) {
-            say("the other client's server start did not finish within " +
-                std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
-                                   options.startup_timeout)
-                                   .count()) +
+        if (!spawn_lock.AcquireBy(deadline)) {
+            say("the other client's server start did not finish within " + budget_text() +
                 "s; see " + SpawnedServerLogPath());
             return false;
         }
     }
     // Re-probed under the lock: whoever held it may have just brought the
-    // server up. No socket file means nothing listens -- skip the probe's
-    // timeout on the common no-race path.
-    {
-        std::error_code ec;
-        if (std::filesystem::exists(*socket_path, ec) && Reachable(target, kServerProbeTimeout)) {
-            return true;
-        }
-    }
+    // server up. Free on the common no-race path: the raw connect answers
+    // ENOENT (or ECONNREFUSED for a stale socket file) at once.
+    if (ServerAnswers(target, *socket_path, kServerProbeTimeout)) return true;
 
     say("no server at " + target + "; starting " + binary);
     const std::string log_path = SpawnedServerLogPath();
@@ -370,18 +465,23 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     } close_status{status_fd};
 
     // The socket appears only once the server has finished config load, plugin
-    // load and the sanity check -- give that the full budget. One channel is
-    // reused across the whole poll instead of one per attempt: constructing a
-    // channel isn't free (thread pool/resolver/fd setup), and this loop can
-    // run for tens of seconds at a 500ms cadence.
-    const auto poll_channel = grpc::CreateChannel(target, grpc::InsecureChannelCredentials());
-    const auto deadline = std::chrono::steady_clock::now() + options.startup_timeout;
+    // load and the sanity check. Polled with a raw connect, not a gRPC
+    // channel: a reused channel backs off between failed connects (~1 s,
+    // growing), so a server that bound late was noticed late -- or after the
+    // deadline. The wait between polls is a poll() on the liveness pipe, so
+    // an exit is noticed the moment it happens.
     for (;;) {
-        if (poll_channel->WaitForConnected(std::chrono::system_clock::now() +
-                                            kServerStartupPoll)) {
-            return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (const auto state = ProbeSocket(*socket_path);
+            state == SocketState::kAccepting || state == SocketState::kUnknown) {
+            // Bound (or not judgeable by a raw connect): one handshake, within
+            // what is left of the budget.
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+            if (Reachable(target, std::clamp(left, kServerSpawnPollInterval, kServerProbeTimeout))) {
+                return true;
+            }
         }
-        if (ServerExited(status_fd)) {
+        if (ServerExited(status_fd, kServerSpawnPollInterval)) {
             // It is gone: say why now, instead of after the whole timeout.
             say("minimal-server exited during startup:");
             const std::string tail = NewLogTail(log_path, size_ec ? 0 : log_offset);
@@ -394,10 +494,8 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         if (std::chrono::steady_clock::now() >= deadline) break;
     }
 
-    say("spawned minimal-server did not become reachable within " +
-        std::to_string(
-            std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count()) +
-        "s; see " + SpawnedServerLogPath());
+    say("spawned minimal-server did not become reachable within " + budget_text() + "s; see " +
+        SpawnedServerLogPath());
     return false;
 }
 
