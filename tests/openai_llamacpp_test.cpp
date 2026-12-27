@@ -38,12 +38,19 @@ TEST_CASE("llamacpp: a router's context_length is the window, loaded or not",
                     "args": ["llama-server", "--ctx-size", "262144", "--parallel", "1"]},
          "context_length": 262144},
         {"id": "m-batch", "owned_by": "llamacpp", "status": {"value": "unloaded"},
-         "context_length": 131072}
+         "context_length": 131072},
+        {"id": "two-slots", "context_length": 4096,
+         "meta": {"n_ctx": 8192, "n_ctx_train": 131072}},
+        {"id": "odd-meta", "context_length": 16384, "meta": "x"}
     ]})", kDialect);
-    REQUIRE(models.size() == 3);
+    REQUIRE(models.size() == 5);
     CHECK(models[0].context_window_tokens == 8192);
     CHECK(models[1].context_window_tokens == 262144);
     CHECK(models[2].context_window_tokens == 131072);
+    // The per-slot share wins over the loaded total, and a meta the dialect
+    // cannot read takes nothing from it.
+    CHECK(models[3].context_window_tokens == 4096);
+    CHECK(models[4].context_window_tokens == 16384);
 }
 
 TEST_CASE("llamacpp: without context_length, meta.n_ctx, then meta.n_ctx_train",
@@ -74,12 +81,13 @@ TEST_CASE("llamacpp: no positive integer anywhere is no window, never a guess",
          "meta": {"n_ctx_train": 32768, "n_params": 32760256128}},
         {"id": "zero", "context_length": 0, "meta": {"n_ctx": 0, "n_ctx_train": 0}},
         {"id": "frac", "meta": {"n_ctx": 4096.5, "n_ctx_train": 32768.5}},
+        {"id": "float", "context_length": 8192.0, "meta": {"n_ctx_train": 8192.0}},
         {"id": "negative", "context_length": -8192},
         {"id": "flat", "n_ctx_train": 32768, "n_ctx": 8192},
         {"id": "odd-meta", "meta": "x"},
         {"id": "bare"}
     ]})", kDialect);
-    REQUIRE(models.size() == 7);
+    REQUIRE(models.size() == 8);
     CHECK(models[0].context_window_tokens == 32768);
     CHECK(models[0].metadata.at("meta").at("n_params") == 32760256128);
     for (std::size_t i = 1; i < models.size(); ++i) {
