@@ -142,17 +142,31 @@ std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view sr
     // The operator is the redirect's one anonymous child, so it is found
     // over ALL children.
     std::optional<std::string_view> output_op;
+    std::uint32_t op_end = 0;
     for (std::uint32_t i = 0; i < all; ++i) {
         const TSNode child = ts_node_child(redirect, i);
         if (ts_node_is_named(child)) continue;
         output_op = NodeText(child, src);
+        op_end = ts_node_end_byte(child);
         break;
     }
     // No operator at all is a tree this scan does not understand: a write.
     if (!output_op) return RedirectWrite{};
-    // Input (`<`, `<&`; RedirectReadsFile judges those) and fd-close (`>&-`,
-    // `<&-`) write nothing.
-    if (*output_op == "<" || *output_op == "<&" || *output_op == ">&-" || *output_op == "<&-") {
+    // Input (`<`, `<&`; RedirectReadsFile judges those) writes nothing.
+    if (*output_op == "<" || *output_op == "<&") return std::nullopt;
+    // fd-close (`>&-`, `<&-`) writes nothing -- unless a word is glued to it.
+    // The grammar takes `>&-file` as the close plus a destination; bash then
+    // passes `file` as an argument, but zsh opens `-file` for writing (its
+    // `>&word`). The shell is the operator's choice, so a glued word is a
+    // write to a place this scan cannot name. Spaced (`>&- foo`) it is an
+    // argument in every shell.
+    if (*output_op == ">&-" || *output_op == "<&-") {
+        const std::uint32_t n = ts_node_named_child_count(redirect);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const TSNode child = ts_node_named_child(redirect, i);
+            if (std::string_view(ts_node_type(child)) == "file_descriptor") continue;
+            if (ts_node_start_byte(child) == op_end) return RedirectWrite{};
+        }
         return std::nullopt;
     }
     // Any operator not known to write a named file is a write to a place
@@ -706,7 +720,9 @@ ScanResult ScanCommand(std::string_view command) {
     // An incomplete parse may hide a program -- a cd among them (`\cd /tmp
     // && echo x > f`) -- so no target is known relative to anything.
     if (!result.complete) result.write_targets_known = false;
-    if (!result.writes_files) result.write_targets_known = true;
+    // Nothing written, nothing to locate -- but only a complete parse saw
+    // everything: an incomplete one may hide a write, so it keeps "unknown".
+    if (!result.writes_files && result.complete) result.write_targets_known = true;
     return result;
 }
 
