@@ -120,6 +120,27 @@ minimal --resume "$id"    # attach to the session (and its live subagents)
 minimal plugin subscribe peek watch "{\"session_id\": \"$id\", \"format\": \"text\"}"   # watch it, read-only
 ```
 
+A grouped run adds `[group <id> <name>]` (jsonl: `group_id`, `group_name` on
+`session_created`). Stored sessions and run groups have their own commands,
+each a call into the running server:
+
+```sh
+minimal sessions list [--all-dirs] [--json]     # top level; runs fold under their launcher
+minimal sessions show "$id"                     # links, retention, last outcome, children
+minimal sessions retention "$id" keep           # how long it is kept (a class name)
+minimal sessions prune --dry-run                # what retention would purge now
+minimal sessions delete "$id"                   # with its subagents and launched runs
+g=$(minimal group create --tool review | cut -d' ' -f1)   # prints "<id> <name>"
+minimal -p "plan it" --group "$g"               # or --group new:NAME to create one
+minimal group rename "$g" review-main
+minimal group add "$g" "$id"                    # join sessions after the fact
+minimal group finish review-main --status ok --output report.md
+```
+
+Sessions expire by their retention class (`settings.json`
+`sessions.retention_classes`): the server purges the transcript and keeps a
+run record, on its own -- see docs/CONFIGURATION.md "Session retention".
+
 `minimal plugin call <plugin> <method> [<json>]` calls a plugin through the
 running server (spawning one if none runs) and prints its answer;
 `minimal plugin subscribe ...` prints its pushes as sent (JSON one per line, or

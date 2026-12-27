@@ -547,6 +547,21 @@ received in the last request (input + cache read + cache creation, no
 output), `tokens_estimated` set while it is a bytes/4 estimate; a renderer
 showing a compaction's figures words them through `CompactionTokenFigures`
 (`sdk/chat_model.hpp`), as the chat row and session-export do.
+`TabStatus` also carries the focused session's retention (`retention_class`,
+`retention_seconds`: -1 kept forever, 0 purged when it ends;
+`retention_unknown`), which session-status renders as `{retention}`.
+
+**Session management on `ClientApi`** (`sdk/host.hpp`): `SessionQuery` takes
+`roots_only` (the picker's top level: launched runs and group members fold
+away) and `group_id` (a group's members); `ListChildren` lists a session's
+subagents and launched runs, filtered by the server (it replaces
+`ListSubagents`, which paged every stored session on the client).
+`RetentionClasses`, `SetSessionRetention`, `ListGroups`, `SetGroupRetention`
+and `DeleteGroup` have defaults answering "unavailable", so a host or test
+fake that predates them still builds. Server side, `SessionControl` gains
+`Retention()`/`SetRetention()` (the `/retention` command), and
+`SessionListQuery::roots_only` keeps a stored scan to sessions people started
+(`search_sessions`).
 
 **Generic RPC channel:** the generic `PluginCall`/`PluginSubscribe` RPCs dispatch by plugin name through the `ServiceRegistry`, under two suffixed conventions that cannot collide:
 
@@ -789,6 +804,13 @@ rejected submission, or no call), one more request offers only those tools,
 and refuses the same way. A tool that sets either field without declaring it
 is refused there. The `node` plugin's `submit_result` and `report_failure`
 are the examples.
+
+**Session identity in child processes.** `Launch` sets `MINIMAL_SERVER`,
+`MINIMAL_SESSION_ID` and `MINIMAL_GROUP_ID` on every child from the calling
+thread's session context (core sets it around a session's work) and removes
+any inherited copy; a plugin neither passes nor exports them. A `minimal -p`
+started from such a child links its session to the launching one and joins
+its group.
 
 ### tools-windbg (user plugin)
 
