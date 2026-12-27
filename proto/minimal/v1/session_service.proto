@@ -899,9 +899,10 @@ message CreateGroupRequest {
   string retention_class = 5;
   string launched_by_session_id = 6;
   // `--title`: the display title, the user's from the start (a generated
-  // one never replaces it); "" = none. A keyed create that finds its group
-  // leaves that group's title as it is.
-  string title = 7;
+  // one never replaces it). Set to "", the user chose none -- which a
+  // generated one does not replace either; unset, the group is untitled. A
+  // keyed create that finds its group leaves that group's title as it is.
+  optional string title = 7;
 }
 
 message CreateGroupResponse {

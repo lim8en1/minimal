@@ -2381,6 +2381,16 @@ TEST_CASE("`minimal group create --title` titles the group as the user's, from t
     const auto plain = nlohmann::json::parse(run.out);
     CHECK(plain["title"] == "");
     CHECK(fixture.db->GetGroup(plain["id"].get<std::string>())->title_source.empty());
+
+    // --title "": the user chose none, and a generated one does not replace
+    // that either.
+    run = RunClient(fixture, {"--name", "none", "--title", "", "--json"}, 30s, {}, {}, {},
+                    {"group", "create"});
+    REQUIRE(run.exit_code == 0);
+    const auto none_id = nlohmann::json::parse(run.out)["id"].get<std::string>();
+    CHECK(fixture.db->GetGroup(none_id)->title.empty());
+    CHECK(fixture.db->GetGroup(none_id)->title_source == "explicit");
+    CHECK_FALSE(fixture.db->SetGroupTitleIfUntitled(none_id, "Generated"));
 }
 
 TEST_CASE("auto-naming leaves a title given at create alone", "[headless][auto_naming][groups]") {

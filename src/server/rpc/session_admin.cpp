@@ -271,11 +271,10 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
     session::NewGroup base;
     base.tool = request->tool();
     base.idempotency_key = request->idempotency_key();
-    {
+    if (request->has_title()) {
         std::string error;
-        const auto title = common::NormalizeGroupTitle(request->title(), error);
-        if (!title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
-        base.title = *title;
+        base.title = common::NormalizeGroupTitle(request->title(), error);
+        if (!base.title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
     }
     if (!request->retention_class().empty()) {
         if (!settings_.sessions.retention.Defines(request->retention_class())) {

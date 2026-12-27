@@ -229,9 +229,10 @@ struct NewGroup {
     std::string idempotency_key;
     std::optional<std::string> launched_by_session_id;
     std::optional<std::string> retention_class;
-    // The user's display title ("" = none yet): stored 'explicit', so a
-    // generated one never replaces it. Already normalized.
-    std::string title;
+    // The user's display title, already normalized: stored 'explicit' when
+    // set -- "" included, a user's choice of none -- so a generated one never
+    // replaces it. nullopt: untitled.
+    std::optional<std::string> title;
 };
 
 // A top-level row the retention sweeper may expire: unpruned, with a class.
