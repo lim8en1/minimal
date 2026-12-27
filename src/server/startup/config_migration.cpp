@@ -1462,12 +1462,30 @@ bool IsOpenRouterUrl(const std::string& url) {
     return host == "openrouter.ai" || host.ends_with(".openrouter.ai");
 }
 
+// Whether `host` is a dotted-quad IPv4 address in 127.0.0.0/8. Only digits
+// and dots: "127.example.com" is a name, not the loopback block.
+bool IsLoopbackIpv4(std::string_view host) {
+    if (!host.starts_with("127.")) return false;
+    int dots = 0;
+    for (const char c : host) {
+        if (c == '.') {
+            ++dots;
+        } else if (!std::isdigit(static_cast<unsigned char>(c))) {
+            return false;
+        }
+    }
+    return dots == 3 && !host.ends_with('.') && host.find("..") == std::string_view::npos;
+}
+
 // Whether `url` names this machine: localhost (or a name under it), the
 // IPv4 loopback block, ::1, or 0.0.0.0, which a local server logs as the
 // address it listens on and an operator copies from there.
 bool IsLocalUrl(const std::string& url) {
-    const std::string host = UrlHost(url);
-    return host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") ||
+    const std::string parsed = UrlHost(url);
+    std::string_view host = parsed;
+    // A fully qualified name ("localhost.") is the same host.
+    if (host.ends_with('.')) host.remove_suffix(1);
+    return host == "localhost" || host.ends_with(".localhost") || IsLoopbackIpv4(host) ||
            host == "::1" || host == "0.0.0.0";
 }
 
@@ -1493,7 +1511,7 @@ void NoteLocalDiscoveryWithoutDialect(const Json& doc, std::vector<std::string>&
                         "local server with no \"dialect\" -- a discovered model's context "
                         "window is read by the entry's dialect, so without one compaction never "
                         "fires on them; add \"dialect\": \"llamacpp\" or \"vllm\", whichever "
-                        "server answers " + url->get<std::string>() + " (not added: the url "
+                        "server answers " + HostOf(url->get<std::string>()) + " (not added: the url "
                         "does not say which)");
     }
 }
