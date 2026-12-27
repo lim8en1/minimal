@@ -63,6 +63,10 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
         const auto probe = plugins::ProbeHttp(server.url("/"), "", 0ms, kNever);
         CHECK_FALSE(probe.ok);
         CHECK_THAT(probe.problem, ContainsSubstring("no time left"));
+        // "Or less": a negative share is no time either.
+        CHECK_THAT(plugins::ProbeHttp(server.url("/"), "", -5ms, kNever).problem,
+                   ContainsSubstring("no time left"));
+        CHECK(server.requests().empty());   // nothing was sent
     }
 }
 

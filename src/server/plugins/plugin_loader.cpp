@@ -435,11 +435,15 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     }
 
     // Safe now: the ABI matched, so these run against compatible types.
+    // One at a time: a plugin whose name threw has already failed, so its
+    // version code does not run (and cannot overwrite the first error).
     if (auto name = CallIdentity(name_fn, "minimal_plugin_name", threw)) {
         record.name = std::move(*name);
     }
-    if (auto version = CallIdentity(version_fn, "minimal_plugin_version", threw)) {
-        record.version = std::move(*version);
+    if (threw.empty()) {
+        if (auto version = CallIdentity(version_fn, "minimal_plugin_version", threw)) {
+            record.version = std::move(*version);
+        }
     }
     if (!threw.empty()) {
         record.status = LoadStatus::RegistrationThrew;
