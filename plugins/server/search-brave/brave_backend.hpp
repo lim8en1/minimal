@@ -14,7 +14,9 @@ namespace minimal::search_brave {
 //   response  {"web": {"results": [{"title", "url", "description"}, ...]}};
 //             no "web" section is no results
 //   errors    {"type": "ErrorResponse", "error": {"id", "status", "code",
-//             "detail", "meta"}}
+//             "detail", "meta"}}, under an error status or a 2xx; the message
+//             names the status, error.code and error.id (the occurrence's id:
+//             Brave documents no request-id response header), never detail
 inline constexpr const char* kBackendName = "brave";
 
 std::unique_ptr<tools_web::SearchBackend> MakeBraveBackend();

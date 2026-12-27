@@ -38,6 +38,8 @@ Then delete the downloaded key file: the key is stored now, and the file holds i
   present, `X-Subscription-Token`.
 - The key is stored as `secret:brave`, bound to `api.search.brave.com`, and
   replaces an existing `brave` secret. It is never shown.
+- A key holding whitespace or a control character is refused, by the
+  same rule the backend applies before each search: it could not be sent.
 - A key whose `expires_at` has passed is refused. An `expires_at` that is
   not an ISO 8601 date is imported with a note.
 
@@ -75,9 +77,13 @@ Checked against Brave's API reference
   dropped). A response without a `web` section has no results.
 - **Errors**: the body is `{"type": "ErrorResponse", "error": {"id",
   "status", "code", "detail", "meta"}}`. The status and `error.code` decide
-  the kind, and the message names both (and `Retry-After` when sent), never
-  `detail`. The billing and rate codes come from Brave's rate-limit docs
-  page:
+  the kind, and the message names both, `Retry-After` when sent, and
+  `error.id` last -- the reference's "unique identifier for this particular
+  occurrence"; it documents no request-id response header. Never
+  `detail`: `HTTP 422 SUBSCRIPTION_TOKEN_INVALID, error.id: 5a06...`. An
+  `ErrorResponse` under a 2xx status is an error too (the answer was not
+  understood), not "no results". The billing and rate codes come from
+  Brave's rate-limit docs page:
 
 | Status | `error.code` | Kind |
 | --- | --- | --- |

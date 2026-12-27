@@ -3,7 +3,9 @@
 // fake key) detected, imported host-bound, and an expired key refused --
 // alone, through /secret import, and as the built plugin Provides it.
 
+#include <chrono>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -73,6 +75,16 @@ const config::SecretImporter& Importer() {
     return *importer;
 }
 
+// `when` as "YYYY-MM-DDTHH:MM:SSZ", to the second (rounded down).
+std::string IsoUtc(std::chrono::system_clock::time_point when) {
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(when);
+    std::tm utc{};
+    ::gmtime_r(&seconds, &utc);
+    char text[sizeof "YYYY-MM-DDTHH:MM:SSZ"] = {};
+    std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return text;
+}
+
 // The importer's refusal, or "" when it imports.
 std::string ErrorOf(const nlohmann::json& document) {
     try {
@@ -99,6 +111,9 @@ TEST_CASE("the Brave importer detects the dashboard's key file and nothing near 
     CHECK(Importer().Detect(With("base_url", "https://API.search.brave.com:443/res/v1/")));
     CHECK_FALSE(Importer().Detect(nlohmann::json::array()));
     CHECK_FALSE(Importer().Detect(nlohmann::json::object()));
+    // Another format's file (SearXNG's env, read into an object) is not Brave's.
+    CHECK_FALSE(Importer().Detect({{"SEARXNG_URL", "https://api.search.brave.com/"},
+                                   {"SEARXNG_TOKEN", "t"}}));
 }
 
 TEST_CASE("the Brave importer stores the key bound to base_url's host and says how to "
@@ -143,6 +158,16 @@ TEST_CASE("the Brave importer stores the key bound to base_url's host and says h
               "\"base_url\" is not on api.search.brave.com: not a Brave Search API key file");
     }
     CHECK(ErrorOf(With("key", "")) == "no key: \"key\" must be a non-empty string");
+    CHECK(ErrorOf(With("key", 42)) == "no key: \"key\" must be a non-empty string");
+    // A key no header can carry is refused before it replaces a working
+    // one -- by the backend's own rule, and never quoted.
+    for (const char* unsendable : {"BSAfake\r\nX-Evil: 1", "BSA fake", "BSAfake\n", "\tBSAfake",
+                                   "BSA\x7f" "fake"}) {
+        CAPTURE(std::string(unsendable).size());
+        const std::string error = ErrorOf(With("key", unsendable));
+        CHECK(error == "\"key\" holds whitespace or a control character: not a key the API takes");
+        CHECK(error.find("BSA") == std::string::npos);
+    }
     CHECK(ErrorOf(With("header", "Authorization")) ==
           "\"header\" is not X-Subscription-Token: not a Brave Search API key");
     // Present but not a string is not the header either.
@@ -176,10 +201,21 @@ TEST_CASE("the Brave importer refuses an expired key, and only an expired one",
     without.erase("expires_at");
     CHECK(Importer().Import(without).next_steps.size() == 5);
 
+    // The boundary, in whole seconds: expiring this second is expired (the
+    // clock only moves on), an hour from now is not.
+    const auto now = std::chrono::system_clock::now();
+    CHECK_THAT(ErrorOf(With("expires_at", IsoUtc(now))), ContainsSubstring("this key expired at "));
+    CHECK(ErrorOf(With("expires_at", IsoUtc(now + std::chrono::hours(1)))).empty());
+
     // Unreadable: imported, with a note rather than a guess either way.
     for (const nlohmann::json& unreadable :
          {nlohmann::json("next tuesday"), nlohmann::json("2025-13-01"), nlohmann::json(1700000000),
-          nlohmann::json("2025-01-01T25:00:00Z")}) {
+          nlohmann::json("2025-01-01T25:00:00Z"), nlohmann::json("2025-02-30"),
+          nlohmann::json("2025-01-01T08:00:00.Z"),
+          // An out-of-range offset is no offset: read as one, -9999 moved
+          // an expired key's instant by over a year.
+          nlohmann::json("2026-06-01T00:00:00-9999"), nlohmann::json("2026-06-01T00:00:00+24:00"),
+          nlohmann::json("2026-06-01T00:00:00+05:60")}) {
         CAPTURE(unreadable);
         const auto secret = Importer().Import(With("expires_at", unreadable));
         REQUIRE(secret.next_steps.size() == 6);

@@ -1,7 +1,6 @@
 #include "brave_backend.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <cstdint>
 #include <optional>
@@ -12,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "key_form.hpp"
 #include "minimal/common/http_status.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "policy.hpp"
@@ -36,7 +36,6 @@ constexpr std::string_view kQuotaLimited = "QUOTA_LIMITED";               // 429
 constexpr int kHttpPaymentRequired = 402;        // NOLINT(readability-magic-numbers): RFC 9110
 constexpr int kHttpNotFound = 404;               // NOLINT(readability-magic-numbers): RFC 9110
 constexpr int kHttpUnprocessableContent = 422;   // NOLINT(readability-magic-numbers): RFC 9110
-constexpr unsigned char kAsciiDelete = 0x7F;     // NOLINT(readability-magic-numbers): ASCII DEL
 
 // NOLINTBEGIN(readability-magic-numbers): units of time
 constexpr std::uint64_t kSecondsPerMinute = 60;
@@ -126,7 +125,12 @@ std::string PercentEncode(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (const unsigned char c : text) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+        // ASCII by hand: std::isalnum follows the locale, under which a byte
+        // >= 0x80 may count as a letter and go out unencoded.
+        const bool unreserved = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+                                (c >= 'a' && c <= 'z') || c == '-' || c == '_' || c == '.' ||
+                                c == '~';
+        if (unreserved) {
             out += static_cast<char>(c);
         } else {
             out += '%';
@@ -150,9 +154,7 @@ public:
         }
         // A header value cannot carry one; refused here, naming the setting,
         // not by the HTTP client against the URL.
-        if (std::any_of(endpoint.key.begin(), endpoint.key.end(), [](unsigned char c) {
-                return c <= ' ' || c == kAsciiDelete;
-            })) {
+        if (!HeaderSafeKey(endpoint.key)) {
             throw std::runtime_error(
                 "search.api_key: the key holds whitespace or a control character");
         }
@@ -178,6 +180,11 @@ public:
         if (parsed.is_discarded() || !parsed.is_object()) {
             return SearchError{SearchErrorKind::kShape, http + " response was not a JSON object"};
         }
+        // An ErrorResponse under a success status (a gateway that failed
+        // after committing to it) is not "nothing matched".
+        if (const auto error = parsed.find("error"); error != parsed.end() && error->is_object()) {
+            return Failed(status, parsed, headers);
+        }
         SearchResults results;
         // No web section: nothing matched (the API leaves out what it has
         // nothing for).
@@ -201,14 +208,23 @@ private:
     static SearchError Failed(int status, const nlohmann::json& parsed,
                               const std::vector<net::HttpHeader>& headers) {
         std::string code;
+        // error.id: "a unique identifier for this particular occurrence of the
+        // problem" (api-reference/web/search/get) -- Brave's request id. The
+        // reference documents no request-id response header.
+        std::string id;
         if (parsed.is_object()) {
             const auto error = parsed.find("error");
-            if (error != parsed.end() && error->is_object()) code = Token(SafeString(*error, "code"));
+            if (error != parsed.end() && error->is_object()) {
+                code = Token(SafeString(*error, "code"));
+                id = Token(SafeString(*error, "id"));
+            }
         }
         // Brave's codes (api-reference/web/search/get; the rate-limit docs
         // page): 402 CREDIT_EXHAUSTED and USAGE_LIMIT_EXCEEDED are both money,
-        // and a 429 is the per-second limit unless it is the monthly quota.
-        SearchErrorKind kind = SearchErrorKind::kBadRequest;
+        // and a 429 is the per-second limit unless it is the monthly quota. A
+        // success status naming an error is no answer this backend reads.
+        SearchErrorKind kind = common::IsSuccessStatus(status) ? SearchErrorKind::kShape
+                                                               : SearchErrorKind::kBadRequest;
         const bool quota = status == common::kHttpTooManyRequests && code == kQuotaLimited;
         if (status == common::kHttpUnauthorized || status == common::kHttpForbidden ||
             (status == kHttpUnprocessableContent && code == kTokenInvalid)) {
@@ -236,6 +252,7 @@ private:
                 }
             }
         }
+        if (!id.empty()) message += ", error.id: " + id;
         return {kind, message};
     }
 };
