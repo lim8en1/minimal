@@ -19,5 +19,6 @@ server_core, not in a plugin.
 **Verification**: `make test` before declaring anything done; sanitizers
 (`make asan`) for anything touching ownership or threading.
 
-**Never**: edit generated files under `build*/`, commit anything under
-`.opencode/worktrees/`, or leave a TODO without an owner's initials.
+**Never**: edit generated files under `build*/`, commit a `git worktree`
+checked out inside the repository, or leave a TODO without an owner's
+initials.

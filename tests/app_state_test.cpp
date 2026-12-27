@@ -1085,7 +1085,7 @@ TEST_CASE("EndTabSessions DETACH leaves the session running and the tab closable
     CHECK_FALSE(fixture.sessions->Find(sid)->terminated());
 }
 
-// Track R1b-4 (see .opencode/plans/track-r-remediation.md): DispatchToTab used
+// Track R1b-4: DispatchToTab used
 // to grab a RAW SessionState* under the lock and use it after releasing it.
 // CloseTab erases the TabEntry -- dropping the map's shared_ptr -- and only
 // then joins the reader thread, so a dispatch in flight at that moment was a

@@ -748,7 +748,7 @@ std::vector<std::string> ModelCatalogService::ModelRefs() const {
         }
     }
 
-    // The picker filters (opencode compat): whitelist keeps only the listed
+    // The picker filters: whitelist keeps only the listed
     // model ids for that provider, then blacklist removes the listed ones.
     // Resolution is untouched -- this is a listing concern, not an access rule.
     // Providers_ is keyed by name and stable after parse, so the lookups are

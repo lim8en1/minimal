@@ -524,7 +524,7 @@ same list-or-map convention the skills plugin's slice uses):
   `high`, the top of OpenAI's ladder; `none` sends `minimal`, the lowest rung
   every backend accepts).
   An unknown name is a parse error naming the valid ones.
-- **Map form** — opencode-style per-variant bodies: `parameters` (passed
+- **Map form** — per-variant bodies: `parameters` (passed
   through verbatim, model-parameter rules apply), plus optional
   variant-scoped `max_tokens` and `context_window_tokens`. Any other key in a
   variant body is a parse error.
