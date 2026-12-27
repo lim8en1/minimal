@@ -89,6 +89,20 @@ std::string DiagnoseBindFailure(const std::filesystem::path& path) {
     return "the bind failed (see the log)";
 }
 
+// Owner-only file creation for the guard's lifetime. umask is process-wide,
+// so a file another thread creates meanwhile is owner-only too -- tighter,
+// never looser.
+class OwnerOnlyUmask {
+public:
+    OwnerOnlyUmask() : previous_(::umask(S_IRWXG | S_IRWXO)) {}
+    ~OwnerOnlyUmask() { ::umask(previous_); }
+    OwnerOnlyUmask(const OwnerOnlyUmask&) = delete;
+    OwnerOnlyUmask& operator=(const OwnerOnlyUmask&) = delete;
+
+private:
+    mode_t previous_;
+};
+
 }  // namespace
 
 std::string SocketTarget(const std::filesystem::path& socket_path) {
@@ -98,6 +112,12 @@ std::string SocketTarget(const std::filesystem::path& socket_path) {
 Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
                std::chrono::milliseconds shutdown_grace)
     : socket_path_(std::move(socket_path)), shutdown_grace_(shutdown_grace) {
+    // The socket IS the access control boundary (the topology is local and
+    // single-user -- see server.hpp). Created owner-only from the start: a
+    // chmod after the bind left a window in which, under a permissive umask,
+    // another local user could connect. The directories made for it here are
+    // owner-only too; an existing one is the operator's and left as it is.
+    const OwnerOnlyUmask owner_only;
     std::error_code ec;
     std::filesystem::create_directories(socket_path_.parent_path(), ec);
 
@@ -128,10 +148,9 @@ Server::Server(SessionServiceImpl& service, std::filesystem::path socket_path,
     server_ = builder.BuildAndStart();  // null when the socket could not be bound
     if (server_ == nullptr) listen_problem_ = DiagnoseBindFailure(socket_path_);
     if (server_ != nullptr) {
-        // The socket IS the access control boundary (the topology is local and
-        // single-user -- see server.hpp), so force it owner-only regardless of
-        // the umask it was created under. Best-effort: a failure is logged, not
-        // fatal, rather than refusing to serve over a socket that exists.
+        // Belt and braces over the umask: a platform whose bind ignores it
+        // still ends owner-only. Best-effort: a failure is logged, not fatal,
+        // rather than refusing to serve over a socket that exists.
         if (::chmod(socket_path_.c_str(), S_IRWXU) != 0) {
             common::DefaultLogger().warn("could not restrict permissions on {}: {}",
                                          socket_path_.string(), std::strerror(errno));
@@ -176,26 +195,19 @@ void Server::Wait() {
         // work lives on this thread at all: RequestShutdown() takes this
         // mutex, and a concurrent caller of it must not wait out the drain.
         lock.unlock();
+        // Returns once every RPC has finished: early when they all drained,
+        // at the deadline when grpc had to cancel the rest. That is the only
+        // signal -- Wait() below returns right after this, either way.
         server_->Shutdown(deadline);
-        lock.lock();
-        // This wait ends at roughly the same moment grpc's deadline cancel
-        // fires, so the log lands when the hard shutdown engages -- skipped
-        // entirely when everything drained inside the grace.
-        if (shutdown_cv_.wait_for(lock, grace, [this] { return server_stopped_; })) {
-            return;
+        if (std::chrono::system_clock::now() >= deadline) {
+            common::DefaultLogger().warn(
+                "shutdown grace ({} ms) expired with RPCs still in flight; they were cancelled",
+                grace.count());
         }
-        common::DefaultLogger().warn(
-            "shutdown grace ({} ms) expired with RPCs still in flight; cancelling them",
-            grace.count());
     });
 
     server_->Wait();
     RequestShutdown();  // in case Wait() returned for some other reason
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        server_stopped_ = true;
-    }
-    shutdown_cv_.notify_all();
     shutdown_watcher.join();
 }
 

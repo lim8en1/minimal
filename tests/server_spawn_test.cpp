@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstring>
 #include <csignal>
+#include <sys/stat.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -205,6 +206,43 @@ TEST_CASE("EnsureServerRunning recognises an already-running server without spaw
     CHECK(info.info.pid() == static_cast<std::int64_t>(::getpid()));
     CHECK(client::CheckServerBuild(info.status, info.info, target, false).verdict ==
           client::ServerBuildCheck::Verdict::kSame);
+}
+
+TEST_CASE("the socket and the directory made for it are owner-only from the bind on",
+          "[server_spawn]") {
+    // chmod after the bind left a window, under a permissive umask, in which
+    // another local user could connect; the directory came out world-open.
+    // The bind now runs under an owner-only umask, restored afterwards.
+    minimal::testing::TempDir dir;
+    const auto socket = dir.path() / "a" / "b" / "s.sock";  // two new dirs; short for sun_path
+    SeedConfig(dir.path());
+    tools::ToolRegistry tools;
+    llm::ProviderFactoryRegistry providers;
+    agent::SessionObserverRegistry observers{common::DefaultLogger()};
+    session::SessionDatabase db{dir.path() / "sessions.db"};
+    config::SettingsConfig settings;
+    agent::AgentPresetRegistry presets{dir.path(), settings};
+    agent::SessionRegistry registry{presets, rpc::FinishSessionWiring,
+        plugins::HostRegistries{.tools = &tools,
+                                .providers = &providers,
+                                .observers = &observers},
+        db, agent::LoopConfig{}, common::DefaultLogger()};
+    rpc::SessionServiceImpl service{registry, db, settings, common::DefaultLogger()};
+
+    const mode_t previous = ::umask(0);
+    {
+        rpc::Server server{service, socket};
+        REQUIRE(server.listening());
+        CHECK(::umask(0) == 0);  // the guard put the caller's umask back
+        namespace fs = std::filesystem;
+        const auto group_other = fs::perms::group_all | fs::perms::others_all;
+        CHECK((fs::status(socket.parent_path()).permissions() & group_other) ==
+              fs::perms::none);
+        CHECK((fs::status(socket.parent_path().parent_path()).permissions() & group_other) ==
+              fs::perms::none);
+        CHECK((fs::symlink_status(socket).permissions() & group_other) == fs::perms::none);
+    }
+    ::umask(previous);
 }
 
 TEST_CASE("a server of another build is refused, naming both and the pid to stop",
