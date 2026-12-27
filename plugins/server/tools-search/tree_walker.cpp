@@ -407,7 +407,12 @@ std::string DisclosedSearchRoot(const std::filesystem::path& project_root,
     if (!resolved.ok) return typed;
     auto direct = (root / std::filesystem::path(typed)).lexically_normal();
     if (!direct.has_filename() && direct.has_parent_path()) direct = direct.parent_path();
-    if (resolved.absolute_path == direct) return typed;
+    // A `..` names a place only relative to the project: spelled out even
+    // when no link is on the way, as the doc above promises.
+    const std::filesystem::path typed_path(typed);
+    const bool climbs = std::any_of(typed_path.begin(), typed_path.end(),
+                                    [](const std::filesystem::path& part) { return part == ".."; });
+    if (resolved.absolute_path == direct && !climbs) return typed;
     return typed + " (resolves to " + resolved.absolute_path.string() + ")";
 }
 
