@@ -428,7 +428,12 @@ TEST_CASE("glob: max_results caps what is shown, never what is walked or counted
     // A head_limit the model asked past the ceiling IS disclosed.
     const auto asked = tool->execute({{"pattern", "*.txt"}, {"head_limit", 1000}}, ctx);
     CHECK(asked.content_text.find("(11 total; showing newest 3.") != std::string::npos);
-    CHECK(asked.content_text.find("head_limit clipped") != std::string::npos);
+    // The cap's value, not its setting name (docs/PLUGINS.md "What a tool
+    // tells the model").
+    CHECK(asked.content_text.find("(head_limit clipped to the maximum of 3 results)") !=
+          std::string::npos);
+    CHECK(asked.content_text.find("max_results") == std::string::npos);
+    CHECK(asked.content_text.find("configured") == std::string::npos);
 }
 
 TEST_CASE("glob: an out-of-int head_limit is clamped, not wrapped",
@@ -1223,7 +1228,9 @@ TEST_CASE("grep: out-of-int numeric fields are clamped, not wrapped",
     const auto result = tool->execute({{"pattern", "hit"}, {"head_limit", 4294967301LL}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("f5.txt") != std::string::npos);
-    CHECK(result.content_text.find("head_limit clipped") != std::string::npos);
+    CHECK(result.content_text.find("(head_limit clipped to the maximum of 100 results)") !=
+          std::string::npos);
+    CHECK(result.content_text.find("grep_max_results") == std::string::npos);
 
     // A huge offset is past everything, not wrapped to a small skip.
     const auto skipped = tool->execute({{"pattern", "hit"}, {"offset", 4294967297LL}}, ctx);
@@ -1250,7 +1257,11 @@ TEST_CASE("grep: a context request over the ceiling is clipped and says so",
     REQUIRE_FALSE(clipped.is_error);
     CHECK(clipped.content_text.find("a.txt-2:two") != std::string::npos);
     CHECK(clipped.content_text.find("one") == std::string::npos);
-    CHECK(clipped.content_text.find("grep_max_context_lines=1") != std::string::npos);
+    CHECK(clipped.content_text.find(
+              "(context_before/context_after clipped to the maximum of 1 line(s))") !=
+          std::string::npos);
+    CHECK(clipped.content_text.find("grep_max_context_lines") == std::string::npos);
+    CHECK(clipped.content_text.find("configured") == std::string::npos);
 
     // Within the ceiling: no note.
     const auto within = tool->execute(
