@@ -213,7 +213,7 @@ struct SettingsConfig {
     // Whether a user turn submitted while the session is PAUSED auto-resumes
     // it. On by default: the message IS the intent to continue. Per-session,
     // resolved at creation like background_wake.
-    // (`sessions.pause_auto_resume_on_submit`.)
+    // (Top-level `pause_auto_resume_on_submit`, not under `sessions`.)
     bool pause_auto_resume_on_submit = true;
     MemorySettings memory;
     ToolsSettings tools;
