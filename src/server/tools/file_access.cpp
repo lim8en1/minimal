@@ -5,6 +5,7 @@
 #include <fstream>
 
 #include "minimal/common/units.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/tools/policy.hpp"
 
 namespace minimal::tools {
@@ -126,7 +127,14 @@ FileWindow read_window(const std::filesystem::path& confined_abs_path, int offse
         // rendered into the model's context as a stray control character.
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (overlong || (max_line_length > 0 && static_cast<int>(line.size()) > max_line_length)) {
-            if (max_line_length > 0) line.resize(static_cast<std::size_t>(max_line_length));
+            // Cut only a line that is longer: one a NUL already cut short
+            // (an overlong line, see has_nul) would be padded with NULs. And
+            // on a character boundary, so the cut never splits a UTF-8
+            // sequence into replacement characters.
+            const auto max = static_cast<std::size_t>(std::max(max_line_length, 0));
+            if (max_line_length > 0 && line.size() > max) {
+                line.resize(common::Utf8FloorToBoundary(line, max));
+            }
             line += kTruncationMarker;
         }
         if (has_nul) {
