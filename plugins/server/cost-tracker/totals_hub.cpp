@@ -63,10 +63,21 @@ void TotalsHub::Run() {
 
             // Ancestor expansion here, off the observer thread: the index's
             // first query may load every blob once (session_index.hpp).
+            // Guarded like the computes below: a storage error building the
+            // index would otherwise escape this thread -- std::terminate, the
+            // whole server. The session itself is still pushed.
             std::set<std::string> expanded;
             for (const auto& id : dirty) {
                 expanded.insert(id);
-                for (auto& ancestor : index_.Ancestors(id)) expanded.insert(std::move(ancestor));
+                try {
+                    for (auto& ancestor : index_.Ancestors(id)) {
+                        expanded.insert(std::move(ancestor));
+                    }
+                } catch (const std::exception& error) {
+                    minimal::common::DefaultLogger().warn(
+                        "cost-tracker: finding the parents of session {} failed: {}", id,
+                        error.what());
+                }
             }
             for (const auto& id : expanded) {
                 try {

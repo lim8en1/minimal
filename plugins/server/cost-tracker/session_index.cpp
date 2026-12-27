@@ -43,8 +43,12 @@ std::vector<std::string> SessionIndex::Ancestors(const std::string& session_id) 
 
 void SessionIndex::EnsureBuiltLocked() {
     if (built_) return;
+    // Marked built only once the id listing succeeded: a storage error there
+    // throws to the caller, and the next query retries the build instead of
+    // trusting an index that was never filled.
+    const auto ids = store_.SessionIds();
     built_ = true;
-    for (const auto& id : store_.SessionIds()) {
+    for (const auto& id : ids) {
         try {
             AddEdgeLocked(id, store_.Load(id).parent_session_id);
         } catch (const std::exception& error) {
