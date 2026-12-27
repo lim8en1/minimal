@@ -830,6 +830,9 @@ message SessionSummary {
   string group_id = 21;
   string group_name = 22;
   string group_project_root = 23;
+  // Of child_count, the runs this session launched: what a delete takes
+  // beyond its own subagents, which a confirmation names before it runs.
+  int32 launched_count = 24;
 }
 
 // What a session's last turn came to: the run record's content, kept when a
