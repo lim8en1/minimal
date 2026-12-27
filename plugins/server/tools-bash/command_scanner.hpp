@@ -101,9 +101,12 @@ struct ScanResult {
     // a write the pattern layer can judge by its PATH once the target is
     // known. `write_targets` holds each literal target as written (quotes
     // removed, relative to the shell's cwd); `write_targets_known` is false
-    // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`)
-    // or the command changes directory first (`cd d && x > f`), since then
-    // no target can be resolved from here.
+    // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`),
+    // the command changes directory first (`cd d && x > f`) or the parse is
+    // not complete (a program it could not name may be a cd), since then no
+    // target can be resolved from here. A redirect this scan cannot read
+    // (`1<>f`, which the grammar does not know) is a write with an unknown
+    // target.
     bool writes_files = false;
     std::vector<std::string> write_targets;
     bool write_targets_known = true;
