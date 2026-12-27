@@ -12,11 +12,16 @@ using plugins::RpcOutcome;
 
 namespace {
 
+struct NotStd {};  // a throw that is not a std::exception
+
 class EchoHandler final : public plugins::PluginRpcHandler {
 public:
     Reply Handle(const std::string& method, std::string_view payload) override {
         if (method == "boom") throw std::runtime_error("handler exploded");
         if (method == "refuse") return Reply{false, "", "malformed request"};
+        if (method == "odd") throw NotStd{};
+        if (method == "mute") return Reply{false, "partial", ""};
+        if (method == "chatty") return Reply{true, "data", "stray error"};
         return Reply{true, "echo:" + std::string(payload), ""};
     }
 };
@@ -81,4 +86,25 @@ TEST_CASE("a null registry is NOT_FOUND, and a throwing non-standard exception i
           "[plugin_rpc]") {
     CHECK(plugins::DispatchPluginCall(nullptr, "echo", "ping", "").outcome ==
           RpcOutcome::kNotFound);
+
+    Registry r;
+    const auto odd = plugins::DispatchPluginCall(&r.services, "echo", "odd", "");
+    CHECK(odd.outcome == RpcOutcome::kInternal);
+    CHECK(odd.error.find("non-standard") != std::string::npos);
+}
+
+TEST_CASE("a reply is normalized to the result contract", "[plugin_rpc]") {
+    Registry r;
+    // A refusal with no reason still names one, and drops its payload.
+    const auto mute = plugins::DispatchPluginCall(&r.services, "echo", "mute", "");
+    CHECK(mute.outcome == RpcOutcome::kInvalid);
+    CHECK(mute.payload.empty());
+    CHECK(mute.error.find("echo") != std::string::npos);
+    CHECK(mute.error.find("mute") != std::string::npos);
+
+    // A success carries no error.
+    const auto chatty = plugins::DispatchPluginCall(&r.services, "echo", "chatty", "");
+    CHECK(chatty.outcome == RpcOutcome::kOk);
+    CHECK(chatty.payload == "data");
+    CHECK(chatty.error.empty());
 }
