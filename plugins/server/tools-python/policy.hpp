@@ -65,6 +65,13 @@ inline constexpr std::size_t kMaxCodeBytes = common::kMiB;
 // First-line previews of the code: a task's label, and a call's row header.
 inline constexpr std::size_t kTaskLabelChars = 80;
 inline constexpr std::size_t kSummaryChars = 200;
+// The code a python_exec permission prompt shows: a few screens of a modal
+// that scrolls -- every snippet a model writes inline, while a pasted
+// megabyte is cut with the hidden size stated.
+inline constexpr std::size_t kPermissionCodePreviewLines = 400;
+inline constexpr std::size_t kPermissionCodePreviewBytes = 32 * common::kKiB;
+// python_input's prompt: the stdin text being fed.
+inline constexpr std::size_t kPermissionInputPreviewBytes = 4 * common::kKiB;
 // python_output's tail when the model names no scope, and per task in a list.
 inline constexpr std::size_t kDefaultOutputTailBytes = 8 * common::kKiB;
 inline constexpr std::size_t kListOutputTailBytes = 2 * common::kKiB;

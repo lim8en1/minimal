@@ -64,6 +64,15 @@ PythonSlice ParseSlice(const nlohmann::json* tool_config) {
     // so a typo'd `package:` is named instead of declaring nothing.
     config::Reader reader(*tool_config, "agent preset", "tool_config.python");
     slice.packages = reader.StringList("packages");
+    // Specs go to pip/uv argv verbatim, where a leading '-' is an option
+    // (--index-url, -e): a package list must not choose where installs come
+    // from or how they run.
+    for (const auto& spec : slice.packages) {
+        if (!spec.empty() && spec.front() == '-') {
+            reader.Fail("packages", "'" + spec + "' starts with '-', which the installer would "
+                                    "read as an option, not a package");
+        }
+    }
     slice.requirements = reader.StringList("requirements");
     reader.Finish();
     return slice;
