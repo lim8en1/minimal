@@ -1,6 +1,7 @@
 #include "session_status.hpp"
 #include "policy.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <string_view>
 #include <utility>
@@ -49,6 +50,23 @@ constexpr plugins::StatusPlacement Left(int order) {
 }
 constexpr plugins::StatusPlacement Right(int order) {
     return {plugins::StatusPlacement::Side::kRight, order};
+}
+
+// A class's duration as the segment shows it: the largest whole unit
+// ("7d", "12h", "90m"), "at end" for 0.
+std::string RetentionSpan(std::int64_t seconds) {
+    // NOLINTBEGIN(readability-magic-numbers) -- the calendar's units.
+    constexpr std::int64_t kMinute = 60;
+    constexpr std::int64_t kHour = 60 * kMinute;
+    constexpr std::int64_t kDay = 24 * kHour;
+    // NOLINTEND(readability-magic-numbers)
+    if (seconds == 0) return "at end";
+    // Days, never weeks: a class written "7d" reads back as "7d".
+    for (const auto& [unit, suffix] :
+         {std::pair{kDay, 'd'}, std::pair{kHour, 'h'}, std::pair{kMinute, 'm'}}) {
+        if (seconds % unit == 0) return std::to_string(seconds / unit) + suffix;
+    }
+    return std::to_string(seconds / kMinute + 1) + "m";
 }
 
 // The desired-state rule for {model} / {agent}: the user's last choice
@@ -156,6 +174,18 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments() {
     // wondering why nothing is happening.
     add("paused", Right(kPausedOrder), kPausedPriority, 0, [](const TabStatus& tab) {
         return tab.focused && tab.paused ? StatusValue{"paused", "attention"} : StatusValue{};
+    });
+
+    // How long the session's transcript is kept, unless forever: "runs · 7d",
+    // "scratch · at end". Nothing for keep -- the default for a session a
+    // person started, and nothing to act on.
+    add("retention", Right(kRetentionOrder), kRetentionPriority, 0, [](const TabStatus& tab) {
+        if (!tab.focused || tab.retention_class.empty()) return StatusValue{};
+        if (tab.retention_unknown) {
+            return StatusValue{tab.retention_class + " · ?", "attention"};
+        }
+        if (tab.retention_seconds < 0) return StatusValue{};
+        return StatusValue{tab.retention_class + " · " + RetentionSpan(tab.retention_seconds), ""};
     });
 
     add("activity", Left(kActivityOrder), kActivityPriority, 0, [](const TabStatus& tab) {

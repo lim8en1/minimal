@@ -96,7 +96,7 @@ public:
         }
         return response;
     }
-    std::optional<std::vector<v1::SessionSummary>> ListSubagents(const std::string& parent,
+    std::optional<std::vector<v1::SessionSummary>> ListChildren(const std::string& parent,
                                                                  std::string*) override {
         std::lock_guard<std::mutex> lock(mtx_);
         return std::vector<v1::SessionSummary>{Session("c1", "running child", 5, true, parent),

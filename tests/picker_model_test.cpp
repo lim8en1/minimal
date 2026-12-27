@@ -147,3 +147,69 @@ TEST_CASE("picker rows: an empty session list still offers the new-session row")
     REQUIRE(rows.size() == 1);
     CHECK(rows[0].session_id.empty());
 }
+
+TEST_CASE("picker rows: a retention badge, a children count and a part-of label",
+          "[session_view][retention]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    constexpr int64_t kDay = 24 * 3'600'000;
+    auto runs = Session("s1", "launcher", "/p", kNow - 1000);
+    runs.set_expires_at_unix_ms(kNow + 5 * kDay + 1000);
+    runs.set_child_count(3);
+    auto scratch = Session("s2", "scratch", "/p", kNow - 2000);
+    scratch.set_expires_at_unix_ms(kNow - 2000);
+    auto unknown = Session("s3", "odd", "/p", kNow - 3000);
+    unknown.set_retention_unknown(true);
+    auto member = Session("s4", "node b", "/b", kNow - 4000);
+    member.set_group_name("review");
+    member.set_group_project_root("/repos/a");
+    const auto rows =
+        BuildPickerRows({runs, scratch, unknown, member}, "", PickerSort::kRecent, kNow);
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[1].label.find("· 5d  · +3") != std::string::npos);
+    CHECK(rows[2].label.find("· end") != std::string::npos);
+    CHECK(rows[3].label.find("· ?") != std::string::npos);
+    CHECK(rows[4].label.find("· part of review (a)") != std::string::npos);
+    // A kept session carries none of it.
+    const auto plain = BuildPickerRows({Session("k", "kept", "/p", kNow)}, "", PickerSort::kRecent,
+                                       kNow);
+    CHECK(plain[1].label.find("·") == std::string::npos);
+}
+
+TEST_CASE("picker rows: groups come first and unfold to their members",
+          "[session_view][groups]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    minimal::v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_member_count(22);
+    group.set_failed_count(1);
+    group.set_status("partial");
+    group.set_output_path("report.md");
+    groups.groups.push_back(group);
+    groups.project_root = "/p";
+    auto member = Session("m1", "planner", "/p", kNow - 1000);
+    auto far = Session("m2", "node", "/other/repo", kNow - 2000);
+    groups.members["01GROUP"] = {member, far};
+
+    auto rows = BuildPickerRows({Session("s1", "mine", "/p", kNow)}, "", PickerSort::kRecent, kNow,
+                                groups);
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[1].session_id == "group:01GROUP");
+    CHECK(rows[1].label == "▸ review-main · 22 sessions · 1 failed · partial · report.md");
+    CHECK(rows[2].session_id == "s1");
+
+    groups.expanded.insert("01GROUP");
+    rows = BuildPickerRows({Session("s1", "mine", "/p", kNow)}, "", PickerSort::kRecent, kNow,
+                           groups);
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[1].label.rfind("▾ ", 0) == 0);
+    CHECK(rows[2].session_id == "m1");
+    CHECK(rows[2].label.rfind("    ", 0) == 0);
+    CHECK(rows[3].session_id == "m2");
+    CHECK(rows[3].label.find("· repo") != std::string::npos);  // another project's member
+    // A filter keeps a group whose member matches.
+    rows = BuildPickerRows({}, "planner", PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[1].session_id == "group:01GROUP");
+}

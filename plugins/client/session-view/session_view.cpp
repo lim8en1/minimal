@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -27,19 +29,22 @@ namespace {
 class DeleteConfirm final : public ftxui::ComponentBase {
 public:
     DeleteConfirm(const plugins::WidgetKit* widgets, const client::Theme* theme,
-                  std::string session_label, std::function<void(bool)> on_answer)
+                  std::string session_label, std::function<void(bool)> on_answer,
+                  std::string title = "delete session?",
+                  std::string detail =
+                      "its transcript, its subagents and the runs it launched go, permanently")
         : widgets_(widgets),
           theme_(theme),
           label_(std::move(session_label)),
-          on_answer_(std::move(on_answer)) {}
+          on_answer_(std::move(on_answer)),
+          title_(std::move(title)),
+          detail_(std::move(detail)) {}
 
 private:
     ftxui::Element OnRender() override {
         using namespace ftxui;
         return widgets_->ModalFrame(
-            *theme_, "delete session?",
-            {text(" " + label_) | bold,
-             text(" its transcript and its subagent sessions go, permanently")},
+            *theme_, title_, {text(" " + label_) | bold, text(" " + detail_)},
             {}, "y: delete  ·  n / esc: cancel", client::ModalAccent::Attention);
     }
     bool OnEvent(ftxui::Event event) override {
@@ -61,7 +66,12 @@ private:
     const client::Theme* theme_;
     std::string label_;
     std::function<void(bool)> on_answer_;
+    std::string title_;
+    std::string detail_;
 };
+
+bool IsGroupRow(const std::string& id) { return id.rfind(kGroupRowPrefix, 0) == 0; }
+std::string GroupIdOf(const std::string& id) { return id.substr(std::string(kGroupRowPrefix).size()); }
 
 }  // namespace
 
@@ -84,6 +94,15 @@ struct SessionsState {
     std::uint64_t generation = 0;
     PickerSort sort = PickerSort::kRecent;  // display only: no refetch
     std::string confirm_delete;             // the row asked about; "" = the list
+    // Run groups of this project (fetched with the first page), which are
+    // unfolded, and their members (fetched on unfold).
+    std::vector<v1::GroupSummary> groups;
+    std::set<std::string> expanded;
+    std::map<std::string, std::vector<v1::SessionSummary>> members;
+    // ctrl+k: the row whose retention class is being chosen ("" = none),
+    // and the classes the server defines.
+    std::string retention_for;
+    std::vector<v1::RetentionClass> classes;
     std::shared_ptr<client::MenuMemory> memory = std::make_shared<client::MenuMemory>();
     std::shared_ptr<std::atomic<bool>> stale = std::make_shared<std::atomic<bool>>(true);
 };
@@ -108,6 +127,9 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
         state->error.clear();
         generation = ++state->generation;
         query.include_all_dirs = state->include_all_dirs;
+        // Top level only: a launched run or a group member folds under its
+        // launcher (→ opens the children) or its group.
+        query.roots_only = true;
         // One row beyond the page: the wire has no has_more of its own.
         query.limit = client::kSessionListPageSize + 1;
         if (!reset && !state->sessions.empty()) {
@@ -119,6 +141,12 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
     worker.Post([state, api, query, generation, reset] {
         std::string error;
         auto answer = api->ListSessions(query, &error);
+        // The groups ride the first page; a host without them lists none.
+        std::optional<v1::ListGroupsResponse> groups;
+        if (reset) {
+            std::string ignored;
+            groups = api->ListGroups(query.include_all_dirs, &ignored);
+        }
         std::lock_guard<std::mutex> lock(state->mtx);
         if (generation != state->generation) return;  // superseded
         state->fetch_in_flight = false;
@@ -133,6 +161,43 @@ void FetchPage(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker&
             state->has_more = fetched > client::kSessionListPageSize;
             const int take = state->has_more ? client::kSessionListPageSize : fetched;
             state->sessions.insert(state->sessions.end(), page.begin(), page.begin() + take);
+        }
+        if (reset) {
+            state->groups.clear();
+            state->members.clear();
+            state->expanded.clear();
+            if (groups) state->groups.assign(groups->groups().begin(), groups->groups().end());
+        }
+        state->stale->store(true);
+    });
+}
+
+// Unfolds a group, fetching its members (from any project) when not yet
+// held. Any thread.
+void ToggleGroup(const std::shared_ptr<SessionsState>& state, plugins::TaskWorker& worker,
+                 plugins::ClientApi* api, const std::string& group_id, bool open) {
+    {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        if (!open) {
+            state->expanded.erase(group_id);
+            state->stale->store(true);
+            return;
+        }
+        state->expanded.insert(group_id);
+        state->stale->store(true);
+        if (state->members.count(group_id) != 0) return;
+    }
+    worker.Post([state, api, group_id] {
+        plugins::ClientApi::SessionQuery query;
+        query.group_id = group_id;
+        query.include_all_dirs = true;
+        std::string error;
+        auto answer = api->ListSessions(query, &error);
+        std::lock_guard<std::mutex> lock(state->mtx);
+        if (answer) {
+            state->members[group_id].assign(answer->sessions().begin(), answer->sessions().end());
+        } else {
+            state->error = "could not list the group: " + error;
         }
         state->stale->store(true);
     });
@@ -162,6 +227,7 @@ void SessionsView::OnShow() const {
         std::lock_guard<std::mutex> lock(state_->mtx);
         state_->include_all_dirs = false;
         state_->confirm_delete.clear();
+        state_->retention_for.clear();
         state_->memory = std::make_shared<client::MenuMemory>();
     }
     FetchPage(state_, *worker_, seams_.api, /*reset=*/true);
@@ -176,22 +242,119 @@ ftxui::Component SessionsView::component() {
         std::vector<v1::SessionSummary> sessions;
         bool has_more = false;
         client::MenuStatus status;
+        PickerGroups groups;
+        std::string retention_for;
+        std::vector<v1::RetentionClass> classes;
         {
             std::lock_guard<std::mutex> lock(state->mtx);
             id = state->confirm_delete;
             sessions = state->sessions;
             has_more = state->has_more;
             status = {state->loading, state->error, state->memory};
+            groups.groups = state->groups;
+            groups.expanded = state->expanded;
+            groups.members = state->members;
+            retention_for = state->retention_for;
+            classes = state->classes;
         }
+        groups.project_root = seams.api->ProjectRoot();
         const auto close = [ui = seams.ui] { ui->CloseView(kSessionsViewId); };
+        // Every session the rows can name: the page and the unfolded members.
+        std::vector<v1::SessionSummary> known = sessions;
+        for (const auto& [group_id, members] : groups.members) {
+            known.insert(known.end(), members.begin(), members.end());
+        }
+
+        if (!retention_for.empty()) {
+            // ctrl+k: the classes, by name (durations live in the server's
+            // settings; shown here for orientation).
+            client::FilterableMenuSpec chooser{
+                .window_title = IsGroupRow(retention_for) ? "keep this group's sessions"
+                                                          : "keep this session",
+                .hint_line = " enter: set  ·  esc: back",
+                .empty_message = " (no retention classes)",
+            };
+            chooser.status = {classes.empty(), "", std::make_shared<client::MenuMemory>()};
+            const auto back = [state] {
+                std::lock_guard<std::mutex> back_lock(state->mtx);
+                state->retention_for.clear();
+                state->stale->store(true);
+            };
+            return seams.widgets->FilterableMenuModal(
+                [classes](const std::string& filter) {
+                    std::vector<client::MenuRow> rows;
+                    for (const auto& entry : classes) {
+                        if (!filter.empty() && entry.name().find(filter) == std::string::npos) {
+                            continue;
+                        }
+                        rows.push_back({entry.name(), entry.name(), false, {},
+                                        RetentionClassDetail(entry.seconds())});
+                    }
+                    return rows;
+                },
+                chooser,
+                {.on_select =
+                     [state, worker, api = seams.api, retention_for, back](const client::MenuRow& row) {
+                         const std::string cls = row.id;
+                         back();
+                         worker->Post([state, worker, api, retention_for, cls] {
+                             std::string error;
+                             const bool ok =
+                                 IsGroupRow(retention_for)
+                                     ? api->SetGroupRetention(GroupIdOf(retention_for), cls, &error)
+                                     : api->SetSessionRetention(retention_for, cls, &error)
+                                           .has_value();
+                             FetchPage(state, *worker, api, /*reset=*/true);
+                             if (!ok) {
+                                 std::lock_guard<std::mutex> error_lock(state->mtx);
+                                 state->error = "retention not changed: " + error;
+                             }
+                         });
+                     },
+                 .on_close = back},
+                *theme);
+        }
+
+        if (!id.empty() && IsGroupRow(id)) {
+            const std::string group_id = GroupIdOf(id);
+            std::string label = group_id;
+            for (const auto& group : groups.groups) {
+                if (group.group_id() == group_id) label = GroupSummaryLine(group);
+            }
+            return ftxui::Make<DeleteConfirm>(
+                seams.widgets, theme, std::move(label),
+                [state, worker, api = seams.api, group_id](bool confirmed) {
+                    {
+                        std::lock_guard<std::mutex> back_lock(state->mtx);
+                        state->confirm_delete.clear();
+                        state->stale->store(true);
+                    }
+                    if (!confirmed) return;
+                    worker->Post([state, worker, api, group_id] {
+                        std::string error;
+                        const bool deleted = api->DeleteGroup(group_id, &error);
+                        FetchPage(state, *worker, api, /*reset=*/true);
+                        if (!deleted) {
+                            std::lock_guard<std::mutex> error_lock(state->mtx);
+                            state->error = "delete failed: " + error;
+                        }
+                    });
+                },
+                "delete this group's sessions?",
+                "every member, its subagents and launched runs go; the group's record stays");
+        }
 
         if (!id.empty()) {
             // Destructive and permanent: it asks.
             std::string label = id;
-            for (const auto& session : sessions) {
+            int children = 0;
+            for (const auto& session : known) {
                 if (session.session_id() != id) continue;
                 if (!session.name().empty()) label = client::StripControlChars(session.name());
+                children = session.child_count();
             }
+            // The cascade's reach, before the y: what else goes with it.
+            if (children > 0) label += "  (+" + std::to_string(children) + " more)";
             return ftxui::Make<DeleteConfirm>(
                 seams.widgets, theme, std::move(label),
                 [state, worker, api = seams.api, id](bool confirmed) {
@@ -216,8 +379,8 @@ ftxui::Component SessionsView::component() {
 
         client::FilterableMenuSpec spec{
             .window_title = "resume a session",
-            .hint_line = " enter: open  ·  ctrl+d: delete  ·  tab: sort  ·  "
-                         "ctrl+a: all dirs  ·  esc: close",
+            .hint_line = " enter: open  ·  →: children / unfold  ·  ctrl+k: keep  ·  "
+                         "ctrl+d: delete  ·  tab: sort  ·  ctrl+a: all dirs  ·  esc: close",
             .status_suffix =
                 [state](const std::string& filter) {
                     std::lock_guard<std::mutex> suffix_lock(state->mtx);
@@ -237,26 +400,33 @@ ftxui::Component SessionsView::component() {
         };
         spec.status = std::move(status);
         return seams.widgets->FilterableMenuModal(
-            [state, sessions](const std::string& filter) {
+            [state, sessions, groups](const std::string& filter) {
                 PickerSort sort;
                 {
                     std::lock_guard<std::mutex> rows_lock(state->mtx);
                     sort = state->sort;
                 }
                 std::vector<client::MenuRow> rows;
-                for (const auto& row : BuildPickerRows(sessions, filter, sort)) {
+                for (const auto& row : BuildPickerRows(sessions, filter, sort, 0, groups)) {
                     rows.push_back({row.label, row.session_id});
                 }
                 return rows;
             },
             spec,
             {.on_select =
-                 [actions = seams.actions, sessions, close](const client::MenuRow& row) {
+                 [actions = seams.actions, known, close, state, worker, api = seams.api,
+                  groups](const client::MenuRow& row) {
+                     if (IsGroupRow(row.id)) {  // enter folds and unfolds, like →/←
+                         const std::string group_id = GroupIdOf(row.id);
+                         ToggleGroup(state, *worker, api, group_id,
+                                     groups.expanded.count(group_id) == 0);
+                         return;
+                     }
                      if (row.id.empty()) {
                          actions->NewTab();  // the "+ new session" row
                      } else {
                          bool is_live = false;
-                         for (const auto& session : sessions) {
+                         for (const auto& session : known) {
                              if (session.session_id() == row.id) is_live = session.is_live();
                          }
                          actions->OpenSession(row.id, is_live);
@@ -265,18 +435,72 @@ ftxui::Component SessionsView::component() {
                  },
              .on_close = close,
              .on_extra_key =
-                 [state, worker, api = seams.api, has_more, sessions](
+                 [state, worker, api = seams.api, has_more, known, groups, ui = seams.ui,
+                  target = seams.children_target](
                      const ftxui::Event& event, const client::MenuContext& ctx,
                      const std::function<void()>& rebuild) {
                      using ftxui::Event;
+                     const std::string selected =
+                         ctx.rows.empty() ? std::string() : ctx.rows[ctx.selected].id;
+                     if (event == Event::ArrowRight || event == Event::ArrowLeft) {
+                         if (IsGroupRow(selected)) {
+                             ToggleGroup(state, *worker, api, GroupIdOf(selected),
+                                         event == Event::ArrowRight);
+                             return true;
+                         }
+                         if (event == Event::ArrowLeft || selected.empty() || target == nullptr) {
+                             return false;
+                         }
+                         // → on a row with children: its subagents and runs.
+                         for (const auto& session : known) {
+                             if (session.session_id() != selected || session.child_count() == 0) {
+                                 continue;
+                             }
+                             {
+                                 std::lock_guard<std::mutex> target_lock(target->mtx);
+                                 target->session_id = selected;
+                             }
+                             ui->ShowView(kSubagentsViewId);
+                             return true;
+                         }
+                         return false;
+                     }
+                     if (event == Event::CtrlK) {  // the class this row is kept under
+                         if (selected.empty()) return true;
+                         {
+                             std::lock_guard<std::mutex> key_lock(state->mtx);
+                             state->retention_for = selected;
+                             state->stale->store(true);
+                         }
+                         worker->Post([state, api] {
+                             std::string error;
+                             auto classes = api->RetentionClasses(&error);
+                             std::lock_guard<std::mutex> lock(state->mtx);
+                             if (classes) {
+                                 state->classes.assign(classes->classes().begin(),
+                                                       classes->classes().end());
+                             } else {
+                                 state->retention_for.clear();
+                                 state->error = "retention classes unavailable: " + error;
+                             }
+                             state->stale->store(true);
+                         });
+                         return true;
+                     }
                      if (event == Event::CtrlD) {  // the new-session row has nothing to delete
                          if (ctx.rows.empty() || ctx.rows[ctx.selected].id.empty()) return true;
                          const std::string& id = ctx.rows[ctx.selected].id;
+                         if (IsGroupRow(id)) {
+                             std::lock_guard<std::mutex> key_lock(state->mtx);
+                             state->confirm_delete = id;
+                             state->stale->store(true);
+                             return true;
+                         }
                          // The server refuses to delete a live (●) session --
                          // after the user had gone through the confirmation.
                          // Said up front instead.
                          const bool live = std::any_of(
-                             sessions.begin(), sessions.end(), [&id](const auto& session) {
+                             known.begin(), known.end(), [&id](const auto& session) {
                                  return session.session_id() == id && session.is_live();
                              });
                          std::lock_guard<std::mutex> key_lock(state->mtx);
@@ -319,7 +543,7 @@ ftxui::Component SessionsView::component() {
     };
     return ftxui::Make<client::RebuildingComponent>(state_->stale, std::move(build), [state = state_] {
         std::lock_guard<std::mutex> lock(state->mtx);
-        return !state->confirm_delete.empty();
+        return !state->confirm_delete.empty() || !state->retention_for.empty();
     });
 }
 
@@ -347,15 +571,20 @@ SubagentsView::SubagentsView(Seams seams)
 SubagentsView::~SubagentsView() = default;
 
 const plugins::ViewSpec& SubagentsView::spec() const {
-    static const plugins::ViewSpec kSpec{kSubagentsViewId, "subagents",
+    static const plugins::ViewSpec kSpec{kSubagentsViewId, "subagents and runs",
                                          plugins::ViewPlacement::Modal, {}, kSubagentsViewId};
     return kSpec;
 }
 
 void SubagentsView::OnShow() const {
-    // The focused session's children -- a nested subagent's tab lists its
-    // own.
-    const std::string parent = seams_.focus->FocusedSessionId();
+    // The session the picker's → named, else the focused session's children
+    // -- a nested subagent's tab lists its own.
+    std::string parent;
+    if (seams_.children_target != nullptr) {
+        std::lock_guard<std::mutex> lock(seams_.children_target->mtx);
+        parent = std::exchange(seams_.children_target->session_id, std::string());
+    }
+    if (parent.empty()) parent = seams_.focus->FocusedSessionId();
     std::uint64_t generation = 0;
     {
         std::lock_guard<std::mutex> lock(state_->mtx);
@@ -371,14 +600,14 @@ void SubagentsView::OnShow() const {
     if (parent.empty()) return;
     worker_->Post([state = state_, api = seams_.api, parent, generation] {
         std::string error;
-        auto children = api->ListSubagents(parent, &error);
+        auto children = api->ListChildren(parent, &error);
         std::lock_guard<std::mutex> lock(state->mtx);
         if (generation != state->generation) return;  // reopened meanwhile
         state->loading = false;
         if (children) {
             state->children = std::move(*children);
         } else {
-            state->error = error.empty() ? "the subagent list is unavailable" : error;
+            state->error = error.empty() ? "the children list is unavailable" : error;
         }
         state->stale->store(true);
     });
@@ -399,12 +628,13 @@ ftxui::Component SubagentsView::component() {
         }
         const auto close = [ui = seams.ui] { ui->CloseView(kSubagentsViewId); };
         client::FilterableMenuSpec spec{
-            .window_title = "subagents",
+            .window_title = "subagents and runs",
             .hint_line = " enter: open  ·  ctrl+a: " +
                          std::string(include_ended ? "hide ended" : "show ended") +
                          "  ·  esc: close",
-            .empty_message = include_ended ? " (no subagents)"
-                                           : " (no running subagents -- ctrl+a shows ended ones)",
+            .empty_message = include_ended
+                                 ? " (no subagents or runs)"
+                                 : " (none running -- ctrl+a shows ended ones)",
         };
         spec.status = std::move(status);
         return seams.widgets->FilterableMenuModal(

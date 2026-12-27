@@ -407,7 +407,7 @@ public:
                                                                   std::string*) override {
         return std::nullopt;
     }
-    std::optional<std::vector<minimal::v1::SessionSummary>> ListSubagents(const std::string&,
+    std::optional<std::vector<minimal::v1::SessionSummary>> ListChildren(const std::string&,
                                                                           std::string*) override {
         return std::nullopt;
     }

@@ -95,3 +95,23 @@ TEST_CASE("subagent picker rows: an empty child list returns an empty list") {
     CHECK(BuildSubagentPickerRows({}, false, "").empty());
     CHECK(BuildSubagentPickerRows({}, true, "").empty());
 }
+
+TEST_CASE("children rows: a launched run says so, and an ended child its outcome",
+          "[session_view][retention]") {
+    auto sub = Child("sub-1", "explorer", false);
+    sub.set_parent_session_id("parent");
+    sub.mutable_outcome()->set_stop_reason("end_turn");
+    auto run = Child("run-1", "node", false);
+    run.mutable_outcome()->set_stop_reason("end_turn");
+    run.mutable_outcome()->set_failure("tests failed");
+    auto cut = Child("run-2", "node two", false);
+    cut.mutable_outcome()->set_stop_reason("max_tokens");
+    const auto rows = BuildSubagentPickerRows({sub, run, cut}, /*include_ended=*/true, "");
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].label.find("explorer") != std::string::npos);
+    CHECK(rows[0].label.find("run ") == std::string::npos);
+    CHECK(rows[0].label.find("ended ✓") != std::string::npos);
+    CHECK(rows[1].label.find("run node") != std::string::npos);
+    CHECK(rows[1].label.find("ended ✗") != std::string::npos);
+    CHECK(rows[2].label.find("ended …") != std::string::npos);
+}

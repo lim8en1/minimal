@@ -251,6 +251,11 @@ public:
         // so the server fills it in on the partial renames too). The status
         // bar's paused segment renders from this.
         bool paused = false;
+        // The session's retention class (SessionMetadataEvent): "" until
+        // announced; seconds -1 = kept forever, 0 = purged when it ends.
+        std::string retention_class;
+        std::int64_t retention_seconds = -1;
+        bool retention_unknown = false;
 
         // The tab's DESIRED agent/model (SetDesired*), when it differs from
         // the effective metadata above the status bar shows THIS (the fresh
@@ -728,6 +733,9 @@ private:
     std::string desired_permission_mode_;  // shift+tab, sent but not yet confirmed
     bool paused_ = false;
     int64_t context_window_tokens_ = 0;
+    std::string retention_class_;
+    std::int64_t retention_seconds_ = -1;
+    bool retention_unknown_ = false;
 
     // The current turn's live material and identity (turn_seq, turn_ended).
     LiveTurnBuffer live_;

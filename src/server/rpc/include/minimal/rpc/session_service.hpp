@@ -134,6 +134,9 @@ public:
                                v1::SessionSummary*) override;
     grpc::Status PruneSessions(grpc::ServerContext*, const v1::PruneSessionsRequest*,
                                v1::PruneSessionsResponse*) override;
+    grpc::Status ListRetentionClasses(grpc::ServerContext*,
+                                      const v1::ListRetentionClassesRequest*,
+                                      v1::ListRetentionClassesResponse*) override;
     grpc::Status CreateGroup(grpc::ServerContext*, const v1::CreateGroupRequest*,
                              v1::CreateGroupResponse*) override;
     grpc::Status GetGroup(grpc::ServerContext*, const v1::GroupRef*,

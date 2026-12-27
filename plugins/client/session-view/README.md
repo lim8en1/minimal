@@ -5,21 +5,38 @@ The session and subagent pickers.
 ## What it adds
 
 - **View** `sessions` (modal): this project's stored sessions, newest first,
-  with a `+ new session` row. Arrow-down past the last row loads the next
-  page; `tab` sorts by recency or name; `ctrl+a` lists every project's;
-  `ctrl+d` deletes the highlighted one after a confirmation (`y` deletes;
-  `n` or Escape cancels; Enter answers nothing) -- not a live (`●`) one,
-  which the server keeps until it has ended. Enter opens a session -- attached when it is still live, resumed
-  from its transcript otherwise (`HostActions::OpenSession` / `NewTab`).
-- **View** `subagents` (modal): the focused session's subagents, live first;
-  `ctrl+a` shows the ended ones too. Enter focuses an open tab, attaches a
-  live one into its parent's tab group, or opens an ended one read-only
-  (`HostActions::OpenSubagent`).
+  with a `+ new session` row -- the top level only: a run another session
+  launched and a run group's member fold under their launcher or group.
+  The project's run groups come first, one row each (`review-main · 22
+  sessions · 1 failed · partial · report.md`); `enter` or `→` unfolds one to
+  its members (from any project, labelled with theirs), `←` folds it. A
+  session row carries its retention badge (blank for `keep`, the time left,
+  `end` for a class purged when it ends, `?` for a class the server no
+  longer defines) and `+N` when it has children; `→` on it opens the
+  children view. `ctrl+k` sets the retention class of the highlighted
+  session or group (a chooser of the server's classes). Arrow-down past the
+  last row loads the next page; `tab` sorts by recency or name; `ctrl+a`
+  lists every project's; `ctrl+d` deletes the highlighted session -- with
+  its subagents and the runs it launched (the count is shown) -- or group
+  (its members; the group's record stays) after a confirmation (`y`
+  deletes; `n` or Escape cancels; Enter answers nothing) -- not a live (`●`)
+  one, which the server keeps until it has ended. Enter opens a session --
+  attached when it is still live, resumed from its transcript otherwise
+  (`HostActions::OpenSession` / `NewTab`).
+- **View** `subagents` (modal): a session's children -- the subagents it
+  spawned and the runs its processes launched (`run`), live first, an ended
+  one with its outcome (`✓` a result, `✗` a failure, `…` cut off) and
+  retention badge. The focused session's, or the one `→` named in the
+  session list. `ctrl+a` shows the ended ones too. Enter focuses an open
+  tab, attaches a live one into its parent's tab group, or opens an ended
+  one read-only (`HostActions::OpenSubagent`).
 
 The ids are roles: core opens `sessions` for `ctrl+o` and a bare `/sessions`
 on a tab without a session, and the server's `/sessions` and `/subagents`
-results name these views in their view hints. Lists and deletes go through
-`ClientApi` (`ListSessions`, `ListSubagents`, `DeleteSession`).
+results name these views in their view hints. Lists, retention and deletes
+go through `ClientApi` (`ListSessions`, `ListChildren`, `ListGroups`,
+`RetentionClasses`, `SetSessionRetention`, `SetGroupRetention`,
+`DeleteSession`, `DeleteGroup`).
 
 ## Configuration
 

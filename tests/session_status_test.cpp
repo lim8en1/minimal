@@ -149,3 +149,27 @@ TEST_CASE("only the session name may be cut; the live state outranks the referen
     CHECK(by_id.at("session")->priority() < minimal::client::kPluginStatusSegmentPriority);
     CHECK(by_id.at("version")->priority() < by_id.at("session")->priority());
 }
+
+TEST_CASE("the retention segment names a class that expires, and nothing for keep",
+          "[session_status][retention]") {
+    plugins::TabStatus tab;
+    tab.focused = true;
+    CHECK(Render(tab).at("retention").text.empty());  // not announced yet
+    tab.retention_class = "keep";
+    tab.retention_seconds = -1;
+    CHECK(Render(tab).at("retention").text.empty());
+    tab.retention_class = "runs";
+    tab.retention_seconds = 7 * 24 * 3600;
+    CHECK(Render(tab).at("retention").text == "runs · 7d");
+    tab.retention_class = "default";
+    tab.retention_seconds = 30 * 24 * 3600;
+    CHECK(Render(tab).at("retention").text == "default · 30d");
+    tab.retention_class = "scratch";
+    tab.retention_seconds = 0;
+    CHECK(Render(tab).at("retention").text == "scratch · at end");
+    tab.retention_class = "nightly";
+    tab.retention_unknown = true;
+    tab.retention_seconds = -1;
+    CHECK(Render(tab).at("retention").text == "nightly · ?");
+    CHECK(Render(tab).at("retention").role == "attention");
+}

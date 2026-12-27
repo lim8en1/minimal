@@ -247,6 +247,13 @@ struct TabStatus {
     std::string agent_preset, desired_agent_preset;
     std::string permission_mode, desired_permission_mode;
     bool paused = false;
+    // The session's retention class ("" until the server announced it; a
+    // subagent reports its root's), its duration in seconds (-1 kept forever,
+    // 0 purged when the session ends), and whether the server's settings no
+    // longer define it (the session is kept).
+    std::string retention_class;
+    std::int64_t retention_seconds = -1;
+    bool retention_unknown = false;
     // "idle", "thinking", "working", "waiting", "error" or "done".
     std::string state;
     std::string running_tool;          // the first tool running, while "working"

@@ -940,6 +940,20 @@ message PruneSessionsRequest {
   bool records = 7;
 }
 
+// The retention classes the server's settings define, keep first: what a
+// picker offers and /retention lists.
+message ListRetentionClassesRequest {}
+
+message RetentionClass {
+  string name = 1;
+  // -1 = kept forever (keep); 0 = purged when the session ends.
+  int64 seconds = 2;
+}
+
+message ListRetentionClassesResponse {
+  repeated RetentionClass classes = 1;
+}
+
 message PruneSessionsResponse {
   repeated string purged_session_ids = 1;
   repeated string deleted_session_ids = 2;
@@ -1259,6 +1273,7 @@ service SessionService {
   // Session management: retention changes, the on-demand sweep, run groups.
   rpc UpdateSession(UpdateSessionRequest) returns (SessionSummary);
   rpc PruneSessions(PruneSessionsRequest) returns (PruneSessionsResponse);
+  rpc ListRetentionClasses(ListRetentionClassesRequest) returns (ListRetentionClassesResponse);
   rpc CreateGroup(CreateGroupRequest) returns (CreateGroupResponse);
   rpc GetGroup(GroupRef) returns (GroupSummary);
   rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse);

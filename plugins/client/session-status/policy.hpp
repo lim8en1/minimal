@@ -19,6 +19,9 @@ inline constexpr int kModelPriority = 80;
 inline constexpr int kTokensPriority = 70;
 inline constexpr int kAgentPriority = 60;
 inline constexpr int kPausedPriority = 50;
+// How long the session is kept is reference detail: shown when there is
+// room, first to go after the version.
+inline constexpr int kRetentionPriority = 15;
 inline constexpr int kSessionPriority = 20;
 inline constexpr int kVersionPriority = 10;
 
@@ -38,6 +41,8 @@ inline constexpr int kModelOrder = 10;
 inline constexpr int kAgentOrder = 20;
 inline constexpr int kPermissionModeOrder = 30;
 inline constexpr int kPausedOrder = 40;
+// Retention after the mode: a property of the session, like it, read last.
+inline constexpr int kRetentionOrder = 35;
 
 // Context occupancy that tints the token segment: attention as compaction
 // nears, error when the window is all but full.

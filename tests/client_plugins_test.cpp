@@ -1516,7 +1516,7 @@ TEST_CASE("the bundled session-status plugin places its own segments",
     // bar's identity; a read-only tab says so in session).
     CHECK(shape ==
           "{version} · {session} · {activity} · {tokens}{>}{model} · {agent} · {permission_mode} · "
-          "{paused}");
+          "{retention} · {paused}");
     for (const auto& segment : bar.segments) {
         INFO(segment.id);
         CHECK(segment.placement.has_value());   // every bundled segment places itself
