@@ -243,12 +243,17 @@ private:
     // presets; the spawnable listing includes them, because spawn addresses
     // presets by key whatever the picker shows. Disabled and malformed files
     // are skipped exactly the same by both.
-    // Memoized per (canonical root, visibility): see listing_cache_.
+    // Cached per (canonical root, visibility), revalidated by stat: see
+    // listing_cache_.
     std::vector<AgentPresetSummary> ListPresets(const std::filesystem::path& project_root,
                                                 bool picker_visibility) const;
     // The uncached scan behind it.
     std::vector<AgentPresetSummary> ScanPresets(const std::filesystem::path& project_root,
                                                 bool picker_visibility) const;
+    // What a listing for `project_root` was computed from: every agents/
+    // directory the scan reads, and each *.md in it by name, mtime, size and
+    // permissions. Stat-only -- far cheaper than the parse it guards.
+    std::string ListingFingerprint(const std::filesystem::path& project_root) const;
 
     // The shared per-root builder inputs (memoized; see env_cache_ below).
     const PresetToolEnv& EnvFor(const std::filesystem::path& project_root) const;
@@ -278,11 +283,16 @@ private:
     // callers are on different threads); std::map so a returned reference
     // stays valid across later inserts.
     mutable std::map<std::filesystem::path, PresetToolEnv> env_cache_;
-    // ListPresets' results by (canonical root, picker visibility), on the
-    // same files-do-not-change assumption: the picker and the agent-list RPC
-    // read and parsed every agents/*.md on each call. GUARDED by cache_mu_.
-    mutable std::map<std::pair<std::filesystem::path, bool>, std::vector<AgentPresetSummary>>
-        listing_cache_;
+    // ListPresets' results by (canonical root, picker visibility), each with
+    // the ListingFingerprint it was scanned at: a listing is reused only
+    // while nothing it read changed, so a preset added or edited mid-run is
+    // listed at once -- without re-parsing every agents/*.md on each picker
+    // open and agent-list RPC. GUARDED by cache_mu_.
+    struct CachedListing {
+        std::string fingerprint;
+        std::vector<AgentPresetSummary> listed;
+    };
+    mutable std::map<std::pair<std::filesystem::path, bool>, CachedListing> listing_cache_;
     // GUARDED, because Resolve() populates it lazily and its callers are on
     // different threads with nothing between them: SessionRegistry::Create runs
     // on a gRPC handler thread (before it takes its own lock), and

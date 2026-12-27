@@ -772,6 +772,41 @@ TEST_CASE("AgentPresetRegistry: ListAvailable lists every agents/*.md by name, s
     CHECK(summaries[1].description == "Plans work.");
 }
 
+TEST_CASE("AgentPresetRegistry: the listing notices a preset added or changed mid-run",
+          "[agent_preset_registry][list]") {
+    // The listing is cached, but revalidated against the agents/ directories
+    // and their files: a cache that trusted the files never to change hid a
+    // new preset until a restart.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto project_root = config.dir / "proj";
+    REQUIRE(registry.ListAvailable(project_root).size() == 1);   // build
+    REQUIRE(registry.ListAvailable(project_root).size() == 1);   // served from the cache
+
+    // A global preset added.
+    config.Write("agents/plan.md",
+                 "---\nname: plan\nmodel: openai-main/gpt-4o-mini\n---\nPlans.\n");
+    auto listed = registry.ListAvailable(project_root);
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[1].name == "plan");
+
+    // A project preset added.
+    config.Write("proj/.minimal/agents/review.md",
+                 "---\nname: review\nmodel: openai-main/gpt-4o-mini\n---\nReviews.\n");
+    CHECK(registry.ListAvailable(project_root).size() == 3);
+
+    // An existing one changed: disabled now.
+    config.Write("agents/plan.md", "---\nname: plan\nmodel: openai-main/gpt-4o-mini\n"
+                                   "disable: true\n---\nPlans.\n");
+    listed = registry.ListAvailable(project_root);
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[0].name == "build");
+    CHECK(listed[1].name == "review");
+}
+
 TEST_CASE("AgentPresetRegistry: ListAvailable keys on the filename, not the frontmatter "
           "display name, so every listed entry is selectable",
           "[agent_preset_registry][list][invariant]") {

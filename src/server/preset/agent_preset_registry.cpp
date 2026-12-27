@@ -1,6 +1,7 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <set>
 #include <stdexcept>
@@ -140,10 +141,12 @@ AgentPreset AgentPresetRegistry::Resolve(
 
 std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
     const std::filesystem::path& project_root, const bool picker_visibility) const {
-    // Memoized per (canonical root, visibility), on the same no-hot-reload
-    // assumption as the preset cache: every agent-list RPC (and the default
-    // preset fallback beside it) re-read and re-parsed every agents/*.md.
-    // Computed outside the lock like EnvFor; a race keeps the first insert.
+    // Cached per (canonical root, visibility) and revalidated by stat on
+    // every call: every agent-list RPC (and the default preset fallback
+    // beside it) used to re-read and re-parse every agents/*.md, and a cache
+    // that trusted the files never to change hid a preset added mid-run until
+    // a restart. Computed outside the lock like EnvFor; a racing scan of the
+    // same state stores the same answer.
     std::filesystem::path canonical = project_root;
     if (!canonical.empty()) {
         std::error_code ec;
@@ -151,13 +154,75 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListPresets(
         if (!ec) canonical = std::move(resolved);
     }
     auto key = std::make_pair(std::move(canonical), picker_visibility);
+    std::string fingerprint = ListingFingerprint(project_root);
     {
         std::lock_guard<std::mutex> lock(cache_mu_);
-        if (auto it = listing_cache_.find(key); it != listing_cache_.end()) return it->second;
+        if (auto it = listing_cache_.find(key);
+            it != listing_cache_.end() && it->second.fingerprint == fingerprint) {
+            return it->second.listed;
+        }
     }
     auto listed = ScanPresets(project_root, picker_visibility);
     std::lock_guard<std::mutex> lock(cache_mu_);
-    return listing_cache_.emplace(std::move(key), std::move(listed)).first->second;
+    listing_cache_[std::move(key)] = CachedListing{std::move(fingerprint), listed};
+    return listed;
+}
+
+std::string AgentPresetRegistry::ListingFingerprint(
+    const std::filesystem::path& project_root) const {
+    std::string out;
+    const auto stamp = [](std::filesystem::file_time_type time) {
+        // Nanoseconds as a long long: libc++'s file_time_type counts in
+        // __int128, which std::to_string has no overload for.
+        return std::to_string(static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch())
+                .count()));
+    };
+    const auto stamp_dir = [&](const std::filesystem::path& dir) {
+        out += dir.string();
+        std::error_code ec;
+        const auto dir_time = std::filesystem::last_write_time(dir, ec);
+        if (ec) {
+            out += "|-\n";   // absent or unreadable: a state of its own
+            return;
+        }
+        out += '|' + stamp(dir_time) + '\n';
+        // Sorted: the listing order of a directory is not a promise.
+        std::vector<std::string> entries;
+        for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            if (it->path().extension() != ".md") continue;
+            std::string line = it->path().filename().string();
+            std::error_code stat_ec;
+            const auto status = it->status(stat_ec);
+            const auto time = std::filesystem::last_write_time(it->path(), stat_ec);
+            const auto size = std::filesystem::is_regular_file(status)
+                                  ? std::filesystem::file_size(it->path(), stat_ec)
+                                  : std::uintmax_t{0};
+            if (stat_ec) {
+                line += "|?";
+            } else {
+                line += '|' + std::to_string(size) + '|' +
+                        std::to_string(static_cast<unsigned>(status.permissions())) + '|' +
+                        stamp(time);
+            }
+            entries.push_back(std::move(line));
+        }
+        if (ec) entries.push_back("!" + ec.message());
+        std::sort(entries.begin(), entries.end());
+        for (const auto& entry : entries) {
+            out += entry;
+            out += '\n';
+        }
+    };
+    if (!project_root.empty()) {
+        const config::ProjectDirs project_dirs(project_root);
+        for (const auto& dir : project_dirs.dirs()) {
+            stamp_dir(common::ProjectLocalDir(dir) / "agents");
+        }
+    }
+    stamp_dir(config_dir_ / "agents");
+    return out;
 }
 
 std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
