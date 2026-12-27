@@ -90,9 +90,15 @@ std::string ConfigureLogging(const LoggingOptions& options) {
     // loss with no diagnostic anywhere. Reachable with console=false and an
     // empty (the default) path, which nothing rejected before this.
     if (sinks.empty() && !options.stderr_fallback) {
-        // Chosen by the caller (see LoggingOptions::stderr_fallback): the
-        // problem was recorded above, and the caller says it.
+        // Chosen by the caller (see LoggingOptions::stderr_fallback), who
+        // says the returned problem: every line is discarded, and that is
+        // always reported -- an unopenable file recorded its own reason
+        // above; with no file configured at all, this is the reason.
         sinks.push_back(std::make_shared<spdlog::sinks::null_sink_mt>());
+        if (options.path.empty()) {
+            problems.push_back("no log sink configured (console disabled and logging.path "
+                               "empty); logging nothing");
+        }
     } else if (sinks.empty()) {
         sinks.push_back(std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
         problems.push_back("no log sink configured (console disabled and logging.path empty); "
