@@ -1191,6 +1191,15 @@ public:
     };
     void SetSelectionHooks(SelectionHooks hooks);
 
+    // Whether the server's command catalog for `session_id` lists the
+    // /-command `name` -- true when nothing known says otherwise. A staged
+    // agent or model is applied to a live session through the /agent and
+    // /model commands (SubmitChatTurn's convergence); one the catalog does
+    // not list is dropped with a notice instead of sent. Wired by the TUI to
+    // its command catalog; unset, every command counts as listed.
+    void SetCommandListed(
+        std::function<bool(const std::string& session_id, const std::string& name)> listed);
+
     // Runs `action` on the RPC worker once the tab's session exists (creating
     // it if needed; single-flight per tab, queued actions share one create).
     // On a sessioned tab, runs inline. `action` receives the session id and
@@ -1466,6 +1475,7 @@ private:
     uint32_t next_spawn_seq_ = 0;
     std::string focused_id_;
     SelectionHooks selection_hooks_;     // active tab ("" => none)
+    std::function<bool(const std::string&, const std::string&)> command_listed_;   // under mtx_
     std::optional<CommandNotice> app_notice_;   // AppNotice; under mtx_
 
     // The tab-bar filter (TabFilter / ActiveTabFilter). Under mtx_ with

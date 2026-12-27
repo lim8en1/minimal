@@ -2030,12 +2030,42 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
         // traffic; only the final value is ever sent. A failed switch (an
         // unknown ref) surfaces as its command-error notice while the turn
         // proceeds on the model already in force.
+        //
+        // INTERIM: those are commands-core's /agent and /model -- the wire
+        // has no core verb for the switch yet. A server whose catalog does
+        // not list them (commands-core disabled) would answer each turn's
+        // convergence with an unknown-command error, so the pick is dropped
+        // with one notice instead and the session keeps what it runs.
+        std::vector<std::string> unsupported;
         if (const auto state = GetState(sessioned)) {
+            std::function<bool(const std::string&, const std::string&)> listed;
+            {
+                std::lock_guard lk(mtx_);
+                listed = command_listed_;
+            }
             for (const auto& line : state->ConvergenceCommands()) {
+                const std::string name = SplitCommand(line).name;
+                if (listed && !listed(sessioned, name)) {
+                    if (name == "agent") {
+                        state->SetDesiredAgentPreset("");
+                    } else {
+                        state->SetDesiredModel("", /*is_default=*/false);
+                    }
+                    unsupported.push_back(name);
+                    continue;
+                }
                 SendCommand(sessioned, line);
             }
         }
         SendChatTurn(sessioned, text);
+        // After the send: submitting a turn clears the tab's notice.
+        for (const auto& name : unsupported) {
+            v1::CommandResult notice;
+            notice.set_status(v1::COMMAND_STATUS_ERROR);
+            notice.set_message("the " + name + " you picked was not applied: this server offers no /" +
+                               name + " command to switch a running session");
+            if (auto state = GetState(sessioned)) state->OnCommandResult(notice);
+        }
         return;
     }
     RunEnsure(tab_id);
@@ -2300,6 +2330,12 @@ bool AppState::StageAgentPreset(const std::string& tab_id, const std::string& pr
 void AppState::SetSelectionHooks(SelectionHooks hooks) {
     std::lock_guard lk(mtx_);
     selection_hooks_ = std::move(hooks);
+}
+
+void AppState::SetCommandListed(
+    std::function<bool(const std::string& session_id, const std::string& name)> listed) {
+    std::lock_guard lk(mtx_);
+    command_listed_ = std::move(listed);
 }
 
 void AppState::RunSessionlessCommand(const std::string& tab_id, const std::string& line) {
