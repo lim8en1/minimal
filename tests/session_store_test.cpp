@@ -127,6 +127,31 @@ std::set<std::string> RawTableNames(const std::filesystem::path& path) {
     return names;
 }
 
+// The default migrations up to and including `version`: a database that stops
+// there. (A custom list records the binary's own target in user_version, so a
+// caller stamps the real one itself.)
+OpenOptions MigrationsUpTo(int version) {
+    OpenOptions options;
+    options.migrations.emplace();
+    for (const auto& migration : DefaultMigrations()) {
+        if (migration.version <= version) options.migrations->push_back(migration);
+    }
+    return options;
+}
+
+// A top-level session row in the pre-v13 shape (no link or retention
+// columns), for a fixture built at an older version.
+std::string RawInsertOldSession(const std::filesystem::path& path) {
+    const std::string id = GenerateUlid();
+    sqlite3* raw = RawOpen(path);
+    const std::string sql =
+        "INSERT INTO sessions (id, project_root, agent_preset, created_at, updated_at)"
+        " VALUES ('" + id + "', '/p', 'build', 1, 1);";
+    REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+    return id;
+}
+
 // Save/restore one environment variable around a test.
 class ScopedEnv {
 public:
@@ -2365,12 +2390,14 @@ TEST_CASE("migration 11 carries a v10 checkpoint over as an active record",
     const auto path = dir.path() / "v10.db";
     std::string id;
     {
-        SessionDatabase db(path);
-        id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        SessionDatabase db(path, MigrationsUpTo(12));
+        id = RawInsertOldSession(path);
         for (const char* text : {"m0", "m1", "m2"}) db.AppendMessage(id, UserMsg(text));
     }
     // Put the compactions table back to its v4..v10 shape, with one row, and
-    // stamp v10 -- everything else in the schema is identical at v10.
+    // stamp v10 -- everything else in the schema is identical at v10 (the
+    // database was built stopping at v12, before v13's non-repeatable
+    // ALTERs; v11 and v12 tolerate a re-run over this shape).
     {
         const std::string json =
             MessageToJson(llm::Message{llm::Role::User, {llm::TextBlock{"old summary"}}}).dump();
@@ -2411,8 +2438,8 @@ TEST_CASE("migration 12 reads an existing v11 compaction row as none reported",
     const auto path = dir.path() / "v11.db";
     std::string id;
     {
-        SessionDatabase db(path);
-        id = db.CreateSession("", std::nullopt, "/p", "build").session_id;
+        SessionDatabase db(path, MigrationsUpTo(12));
+        id = RawInsertOldSession(path);
         for (const char* text : {"m0", "m1"}) db.AppendMessage(id, UserMsg(text));
         db.SaveCompactionCheckpoint(id, 0, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}},
                                     CompactionMeta{.folded_messages = 1, .tokens_before = 900,

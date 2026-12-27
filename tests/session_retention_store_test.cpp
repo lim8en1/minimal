@@ -406,3 +406,95 @@ TEST_CASE("retention: SetRetention changes a root's class, never a subagent's, a
     CHECK(fork.retention_class == std::optional<std::string>("keep"));
     CHECK(db.GetSession(fork.session_id)->origin == "fork");
 }
+
+TEST_CASE("groups: rename keeps the ULID and applies the collision rule", "[session][groups]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "minimal-review-2026-12-27";
+    request.project_root = "/a";
+    const auto group = db.CreateGroup(request);
+    request.name = "review-main";
+    const auto other = db.CreateGroup(request);
+
+    CHECK(db.RenameGroup(group.group_id, "review-feature") ==
+          std::optional<std::string>("review-feature"));
+    CHECK(db.GetGroup(group.group_id)->name == "review-feature");
+    // Taken by another group in the project: suffixed with THIS group's tail.
+    const auto renamed = db.RenameGroup(group.group_id, "review-main");
+    REQUIRE(renamed);
+    std::string tail = group.group_id.substr(group.group_id.size() - 4);
+    std::transform(tail.begin(), tail.end(), tail.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    CHECK(*renamed == "review-main-" + tail);
+    CHECK(db.GetGroup(other.group_id)->name == "review-main");
+    // Renaming to its own name is a no-op, not a collision with itself.
+    CHECK(db.RenameGroup(other.group_id, "review-main") ==
+          std::optional<std::string>("review-main"));
+    CHECK_FALSE(db.RenameGroup("01NOPE", "x"));
+}
+
+TEST_CASE("groups: add joins root sessions after the fact, all or nothing",
+          "[session][groups][retention]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "review";
+    request.project_root = "/a";
+    request.retention_class = "runs";
+    const auto group = db.CreateGroup(request);
+    request.name = "other";
+    request.retention_class.reset();
+    const auto other = db.CreateGroup(request);
+
+    SessionLinks defaulted = Links("headless", "default");
+    SessionLinks flagged = Links("headless", "scratch");
+    flagged.retention_source = "flag";
+    const auto ended = db.CreateSession("", std::nullopt, "/a", "node", std::nullopt, defaulted);
+    db.AppendMessage(ended.session_id, Text("done long ago"));
+    const auto far = db.CreateSession("", std::nullopt, "/b", "node", std::nullopt, flagged);
+    const auto sub = db.CreateSession("", ended.session_id, "/a", "explore", std::nullopt,
+                                      Links("subagent", std::nullopt));
+    const auto elsewhere = db.CreateSession("", std::nullopt, "/a", "node", std::nullopt,
+                                            Links("headless", "runs", std::nullopt, other.group_id));
+
+    SECTION("a mixed batch changes nothing and names every offender") {
+        std::vector<std::string> refusals;
+        CHECK_FALSE(db.AddToGroup(group.group_id,
+                                  {ended.session_id, sub.session_id, elsewhere.session_id,
+                                   "01UNKNOWN"},
+                                  refusals));
+        REQUIRE(refusals.size() == 3);
+        CHECK(refusals[0].find(sub.session_id) == 0);
+        CHECK(refusals[0].find("subagent") != std::string::npos);
+        CHECK(refusals[1].find(elsewhere.session_id) == 0);
+        CHECK(refusals[1].find("one group") != std::string::npos);
+        CHECK(refusals[2].find("01UNKNOWN") == 0);
+        CHECK_FALSE(db.GetSession(ended.session_id)->group_id);
+    }
+    SECTION("ended and cross-project sessions join; a default class adopts the group's") {
+        std::vector<std::string> refusals;
+        CHECK(db.AddToGroup(group.group_id, {ended.session_id, far.session_id}, refusals));
+        CHECK(refusals.empty());
+        const auto joined = db.GetSession(ended.session_id);
+        CHECK(joined->group_id == std::optional<std::string>(group.group_id));
+        CHECK(joined->retention_class == std::optional<std::string>("runs"));
+        CHECK(joined->retention_source == "group");
+        // An explicit class stays.
+        const auto kept = db.GetSession(far.session_id);
+        CHECK(kept->group_id == std::optional<std::string>(group.group_id));
+        CHECK(kept->retention_class == std::optional<std::string>("scratch"));
+        CHECK(kept->retention_source == "flag");
+        CHECK(db.GetGroup(group.group_id)->member_count == 2);
+        // Again: a no-op, not a refusal.
+        CHECK(db.AddToGroup(group.group_id, {ended.session_id}, refusals));
+        CHECK(refusals.empty());
+    }
+    SECTION("a group without a class leaves the member's class alone") {
+        std::vector<std::string> refusals;
+        CHECK(db.AddToGroup(other.group_id, {ended.session_id}, refusals));
+        const auto joined = db.GetSession(ended.session_id);
+        CHECK(joined->retention_class == std::optional<std::string>("default"));
+        CHECK(joined->retention_source == "default");
+    }
+}
