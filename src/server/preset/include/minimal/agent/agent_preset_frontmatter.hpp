@@ -16,11 +16,11 @@
 
 namespace minimal::agent {
 
-// How a preset may be surfaced (opencode-compat `mode`). VISIBILITY-ONLY by
+// How a preset may be surfaced (`mode`). VISIBILITY-ONLY by
 // design: `spawn_subagent` accepts any registered preset, and mode never gates
-// spawnability -- a primary preset named by a command with `subtask: true` runs
-// as a child exactly like a dedicated subagent. What mode decides is whether
-// the preset appears in the top-level agent picker (Subagent: no).
+// spawnability -- a primary preset spawned as a child runs exactly like a
+// dedicated subagent. What mode decides is whether the preset appears in the
+// top-level agent picker (Subagent: no).
 enum class AgentMode {
     All,        // default: picker-visible and spawnable
     Primary,    // picker-visible (spawnable, as always)
@@ -49,11 +49,8 @@ enum class PresetToolChoice {
 // providers.json/permissions.json/settings.json access here). That composition
 // is AgentPresetRegistry's job.
 //
-// opencode-compat aliases are accepted beside the native fields and folded
-// into them at parse time (`permission` -> permission_mode, `mode`, `steps`,
-// `disable`, `hidden`, `color`). Strict: an unknown key is an error. Provider
-// request parameters go under `parameters:`; opencode's top-level
-// `temperature`, `top_p` and `reasoningEffort` are accepted beside it.
+// Strict: an unknown key is an error, and a removed one an error naming its
+// replacement. Provider request parameters go under `parameters:`.
 struct AgentPresetFrontmatter {
     std::string name;                              // required
     std::string description;                       // optional, default ""
@@ -97,7 +94,7 @@ struct AgentPresetFrontmatter {
     std::string compaction_strategy;
     std::string body;                               // system prompt text, unresolved (no prompts/subagent.md prefix)
 
-    // --- opencode-compat surface ----------------------------------------------
+    // --- visibility, step ceiling, turn ending, parameters, tool config ---------
     AgentMode mode = AgentMode::All;
     bool disable = false;   // preset refuses to load (Resolve throws; listing skips)
     bool hidden = false;    // excluded from the agent picker listing, still spawnable
@@ -107,9 +104,9 @@ struct AgentPresetFrontmatter {
     std::optional<int> steps;
     // `tool_choice: auto | required | final` (PresetToolChoice).
     PresetToolChoice tool_choice = PresetToolChoice::Auto;
-    // The preset's provider parameters (`parameters:` plus the allowlisted
-    // top-level keys), merged OVER the resolved model's parameters at
-    // registry resolve time (a preset's value beats the model's default).
+    // The preset's provider parameters (`parameters:`), merged OVER the
+    // resolved model's parameters at registry resolve time (a preset's value
+    // beats the model's default).
     nlohmann::json extra_parameters = nlohmann::json::object();
     // Per-tool/per-plugin configuration, keyed by the namespace a tool's
     // config_namespace() claims: `tool_config: {python: {venv: ".venv"}}`.

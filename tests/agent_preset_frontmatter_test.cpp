@@ -192,7 +192,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: entry shape errors name the field",
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: mode decodes and validates",
-          "[agent_preset_frontmatter][compat]") {
+          "[agent_preset_frontmatter]") {
     CHECK(Parse("---\nname: a\nmode: subagent\n---\nb\n").mode == AgentMode::Subagent);
     CHECK(Parse("---\nname: a\nmode: primary\n---\nb\n").mode == AgentMode::Primary);
     CHECK(Parse("---\nname: a\n---\nb\n").mode == AgentMode::All);
@@ -200,7 +200,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: mode decodes and validates",
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: disable, hidden, color and steps decode",
-          "[agent_preset_frontmatter][compat]") {
+          "[agent_preset_frontmatter]") {
     auto preset = Parse(
         "---\n"
         "name: a\n"
@@ -220,28 +220,32 @@ TEST_CASE("ParseAgentPresetFrontmatter: disable, hidden, color and steps decode"
     CHECK_THROWS_AS(Parse("---\nname: a\nsteps: -3\n---\nb\n"), std::runtime_error);
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: provider parameters -- allowlist and parameters: map",
-          "[agent_preset_frontmatter][compat]") {
+TEST_CASE("ParseAgentPresetFrontmatter: provider parameters go under parameters:",
+          "[agent_preset_frontmatter]") {
     auto preset = Parse(
         "---\n"
         "name: deep-thinker\n"
         "model: openai/gpt-5\n"
-        "temperature: 0.1\n"
-        "top_p: 0.9\n"
-        "reasoningEffort: high\n"
         "parameters:\n"
         "  seed: \"007\"\n"
         "  stop: no\n"
         "  temperature: 0.2\n"
         "---\n"
         "body\n");
-    CHECK(preset.extra_parameters["temperature"] == 0.2);  // parameters: wins
-    CHECK(preset.extra_parameters["top_p"] == 0.9);
-    CHECK(preset.extra_parameters["reasoningEffort"] == "high");
+    CHECK(preset.extra_parameters["temperature"] == 0.2);
     CHECK(preset.extra_parameters["seed"] == "007");  // quoted stays a string
     CHECK(preset.extra_parameters["stop"] == "no");   // YAML 1.1 "no" is not a bool
 
     using Catch::Matchers::ContainsSubstring;
+    // The top-level spellings opencode used are removed: the error names
+    // where the parameter goes and the migration that moves it.
+    for (const char* key : {"temperature", "top_p", "reasoningEffort"}) {
+        CAPTURE(key);
+        CHECK_THROWS_WITH(Parse(std::string("---\nname: a\n") + key + ": 1\n---\nb\n"),
+                          ContainsSubstring(std::string("'") + key + "' was removed") &&
+                              ContainsSubstring(std::string("parameters: {") + key) &&
+                              ContainsSubstring("--migrate-config"));
+    }
     // A typo'd structural key no longer rides to the provider.
     CHECK_THROWS_WITH(Parse("---\nname: a\nallowed-tools: [read]\n---\nb\n"),
                       ContainsSubstring("unknown field 'allowed-tools'"));

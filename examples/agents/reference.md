@@ -66,8 +66,7 @@ tool_config:
 
 # --- provider request parameters -------------------------------------------
 # Sent verbatim, overriding the model's providers.json parameters. Any other
-# unknown frontmatter key is a load error. (opencode's top-level temperature,
-# top_p and reasoningEffort are accepted too.)
+# unknown frontmatter key is a load error.
 parameters:
   temperature: 0.3
 ---

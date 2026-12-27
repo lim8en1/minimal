@@ -113,7 +113,7 @@ struct AgentPreset {
     // call. Core interprets nothing; the claiming plugin owns its slice.
     nlohmann::json tool_config = nlohmann::json::object();
 
-    // --- opencode-compat surface (see agent_preset_frontmatter.hpp) ------------
+    // --- picker visibility, step ceiling, turn ending (agent_preset_frontmatter.hpp)
     // Visibility-only: spawn_subagent accepts any registered preset whatever
     // the mode; mode decides whether the agent picker lists the preset.
     AgentMode mode = AgentMode::All;

@@ -1004,7 +1004,7 @@ the real gate (e.g. `/permissions check bash {"command":"git push"}`);
 
 Earlier versions kept the rules in `permissions.json`, by tool *category*
 (`read_only`, `file_write`, `execute`, `network`, `out_of_workdir`), and in
-preset fields (`allowed_tools`, `permission_mode`, opencode's `permission:`
+preset fields (`allowed_tools`, `permission_mode`, the `permission:`
 block, `plugin_permissions`). Those are gone: a preset that still uses one
 fails to load with an error naming the replacement, and `permissions.json` is
 no longer read. To convert a config dir:
@@ -1460,7 +1460,7 @@ shows through.
   `mode: subagent` presets, and the merged skill view) are memoized per
   canonical project root.
 
-- **More preset fields** (opencode's names, native here) — also accepted in the frontmatter:
+- **More preset fields**:
   `mode: all|primary|subagent` (subagent = spawnable but hidden from the agent
   picker; never gates spawnability), `disable: true` (refuses to resolve, not
   listed), `hidden: true` (not listed, still spawnable), `color: "#rrggbb"`
@@ -1473,15 +1473,14 @@ shows through.
   call demanded, and calls to other tools refused unrun; a round that still
   ends without such a call gets one more request that offers only those
   tools. A subagent's parent receives such an answer labelled
-  as possibly incomplete; a headless run that ends there exits 2). opencode's `permission:` block is refused (a load error naming
-  the replacement): its keys are opencode's categories, which minimal's
-  plugins do not share — write the rules as slices on the `tools:`/`plugins:`
-  entries.
+  as possibly incomplete; a headless run that ends there exits 2). A
+  `permission:` block is refused (a load error naming the replacement):
+  write the rules as slices on the `tools:`/`plugins:` entries.
 - **`parameters:`** — provider request parameters for this preset, a map
   passed through verbatim and overriding the model config's values
-  (`parameters: {reasoning_effort: high, seed: 7}`). opencode's top-level
-  `temperature`, `top_p` and `reasoningEffort` are accepted too (`parameters:`
-  wins on a clash). Request fields the harness owns (`tools`, `tool_choice`,
+  (`parameters: {reasoning_effort: high, seed: 7}`). A top-level
+  `temperature`, `top_p` or `reasoningEffort` is a load error naming
+  `parameters:` (`minimal-server --migrate-config` moves them). Request fields the harness owns (`tools`, `tool_choice`,
   `messages`, `stream`, `model`) are refused. Values keep their YAML type, and a
   quoted value stays a string (`"007"` is not 7).
 - **`context_contributors:`** — which plugins' context sections (the
