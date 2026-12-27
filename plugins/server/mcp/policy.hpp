@@ -22,6 +22,10 @@ inline constexpr std::chrono::milliseconds kDefaultRequestTimeout = std::chrono:
 // tools/list pages followed (http): far past any real catalog; stops a server
 // that paginates forever.
 inline constexpr std::int64_t kDefaultMaxListPages = 100;
+// The most max_list_pages accepts: the cap exists to stop a server that
+// paginates forever, and a value past this would disable it in effect (every
+// page waits up to the request timeout).
+inline constexpr std::int64_t kMaxListPagesCeiling = 10000;
 // Floor between restart attempts for a failed server: a crash loop is not
 // respawned in a tight loop.
 inline constexpr std::chrono::milliseconds kDefaultRestartCooldown = std::chrono::seconds(30);
