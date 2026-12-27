@@ -410,6 +410,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     }
     const auto& views = out.registries.views.All();
     const auto& view_surfaces = out.registries.views.surfaces();
+    std::vector<std::pair<std::string, std::string>> view_roles;   // (role, surface)
     for (std::size_t i = 0; i < views.size(); ++i) {
         const auto& view = views[i];
         // Users address the SURFACE id (the alias, if one renamed the view).
@@ -433,35 +434,43 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
             // A null component is skipped like a throwing one: every event
             // path downstream (keybinding dispatch, modal routing) calls
             // into it unguarded.
+            // Said on stderr like the rest of startup's warnings (the TUI
+            // has not taken the terminal yet): a view that silently vanished
+            // read as a missing feature.
             if (component == nullptr) {
-                common::DefaultLogger().warn("plugin view '{}' returned no component; skipped",
-                                             surface);
+                std::fprintf(stderr,
+                             "minimal: warning: plugin view '%s' returned no component; skipped\n",
+                             surface.c_str());
                 continue;
             }
+            // Read here, inside the containment, for the role check below.
+            const std::string role = view->spec().role;
             PluginViewEntry entry{view.get(), std::move(component), false, false, surface, {}};
             entry.plugin = out.registries.views.owners()[i];
             out.plugin_views.push_back(std::move(entry));
+            if (!role.empty()) view_roles.emplace_back(role, surface);
         } catch (const std::exception& error) {
-            common::DefaultLogger().warn("plugin view '{}' threw on component(): {}", surface,
-                                         error.what());
+            std::fprintf(stderr, "minimal: warning: plugin view '%s' threw on component(): %s; "
+                                 "skipped\n",
+                         surface.c_str(), error.what());
         } catch (...) {
-            common::DefaultLogger().warn(
-                "plugin view '{}' threw on component() (non-standard exception)", surface);
+            std::fprintf(stderr,
+                         "minimal: warning: plugin view '%s' threw on component() "
+                         "(non-standard exception); skipped\n",
+                         surface.c_str());
         }
     }
     // A role core opens is filled by one view: a second claimant is never
     // reached, so say which one stands.
     {
         std::map<std::string, std::string> roles;   // role -> the surface filling it
-        for (const auto& entry : out.plugin_views) {
-            const std::string& role = entry.view->spec().role;
-            if (role.empty()) continue;
-            const auto [it, fresh] = roles.emplace(role, entry.surface_id);
+        for (const auto& [role, surface] : view_roles) {
+            const auto [it, fresh] = roles.emplace(role, surface);
             if (!fresh) {
                 std::fprintf(stderr,
                              "minimal: warning: views '%s' and '%s' both fill the '%s' role -- "
                              "'%s' is the one core opens\n",
-                             it->second.c_str(), entry.surface_id.c_str(), role.c_str(),
+                             it->second.c_str(), surface.c_str(), role.c_str(),
                              it->second.c_str());
             }
         }
@@ -558,15 +567,19 @@ void PushThemeToPlugins(TuiEnvironment& out) {
     // Views get a one-shot theme push (default no-op; a view that threw is logged, not disabled -- its component may
     // still be harmless, and panels are contained at render time anyway).
     // StartView needs no push: its Render() takes the theme as a parameter.
-    for (const auto& view : out.registries.views.All()) {
+    // Named by surface id, which is the registry's own: spec() is plugin code
+    // too, and calling it from the handler would let a second throw escape.
+    const auto& views = out.registries.views.All();
+    const auto& surfaces = out.registries.views.surfaces();
+    for (std::size_t i = 0; i < views.size(); ++i) {
         try {
-            view->OnTheme(*out.theme);
+            views[i]->OnTheme(*out.theme);
         } catch (const std::exception& error) {
-            common::DefaultLogger().warn("view plugin '{}' threw on theme: {}",
-                                         view->spec().id, error.what());
+            common::DefaultLogger().warn("view plugin '{}' threw on theme: {}", surfaces[i],
+                                         error.what());
         } catch (...) {
-            common::DefaultLogger().warn(
-                "view plugin '{}' threw on theme (non-standard exception)", view->spec().id);
+            common::DefaultLogger().warn("view plugin '{}' threw on theme (non-standard exception)",
+                                         surfaces[i]);
         }
     }
 }

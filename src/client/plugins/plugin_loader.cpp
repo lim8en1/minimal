@@ -175,6 +175,18 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
         return record;
     }
 
+    // A client-plugins.d file that exists but cannot be read fails the plugin
+    // (the server loader's rule): running it with {} would silently drop
+    // every setting the user wrote. Decided before dlopen, which already
+    // runs the module's static initializers: a plugin that will not run is
+    // not loaded at all. (Its record names the file; the name it would
+    // report is not read.)
+    if (candidate.config_error) {
+        record.status = LoadStatus::RegistrationThrew;
+        record.error = *candidate.config_error;
+        return record;
+    }
+
     // RTLD_NOW so an unresolved symbol surfaces here, with a name attached,
     // rather than as a crash the first time that code path runs.
     // RTLD_LOCAL keeps this plugin's symbols out of the global namespace; it
@@ -236,15 +248,6 @@ PluginRecord ClientPluginLoader::LoadOne(const PluginCandidate& candidate) {
         record.status = LoadStatus::DuplicateName;
         record.error = "a plugin named '" + record.name +
                        "' is already loaded -- disable one of the two copies";
-        return record;
-    }
-
-    // A client-plugins.d file that exists but cannot be read fails the plugin
-    // (the server loader's rule): running it with {} would silently drop
-    // every setting the user wrote.
-    if (candidate.config_error) {
-        record.status = LoadStatus::RegistrationThrew;
-        record.error = *candidate.config_error;
         return record;
     }
 
