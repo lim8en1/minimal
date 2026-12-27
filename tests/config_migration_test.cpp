@@ -557,10 +557,16 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
         "plain": {"backend": "openai", "url": "http://local/v1", "model_info": false,
                   "models": {"m": {}}},
         "claude": {"backend": "anthropic", "url": "https://api.anthropic.com",
-                   "max_tokens_field": "max_tokens", "models": {"c": {}}},
+                   "max_tokens_field": "max_tokens", "openrouter_app_id": true,
+                   "model_info": true, "models": {"c": {}}},
+        "classic": {"backend": "openai", "url": "http://c/v1", "max_tokens_field": "max_tokens",
+                    "models": {"m": {}}},
+        "anonymous": {"backend": "openai", "url": "http://r/v1", "openrouter_app_id": false,
+                      "models": {"m": {}}},
         "untouched": {"backend": "openai", "url": "http://x/v1", "models": {"m": {}}}
       }
     })");
+    const std::string original = common::ReadFile(path).contents;
     tools::PermissionModelRegistry models;
     RegisterAll(models);
 
@@ -573,8 +579,13 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
     REQUIRE(report.errors.empty());
     REQUIRE(report.files.size() == 1);
     CHECK(report.files[0].first == path);
-    CHECK(std::filesystem::exists(config.path() / "providers.json.pre-migrate"));
-    CHECK(AnyContains(report.notes, "provider 'claude': \"max_tokens_field\" was dropped"));
+    CHECK(common::ReadFile(config.path() / "providers.json.pre-migrate").contents == original);
+    // Another backend has no dialect to take them: each is dropped, with a note.
+    for (const char* key : {"max_tokens_field", "openrouter_app_id", "model_info"}) {
+        CAPTURE(key);
+        CHECK(AnyContains(report.notes,
+                          std::string("provider 'claude': \"") + key + "\" was dropped"));
+    }
 
     // The new keys stand where the first old one stood; the rest keeps its order.
     const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
@@ -590,8 +601,19 @@ TEST_CASE("providers.json's platform keys move to dialect and options, once",
     CHECK(providers.at("plain").dump() ==
           nlohmann::ordered_json::parse(R"({"backend": "openai", "url": "http://local/v1",
               "models": {"m": {}}})").dump());
-    CHECK_FALSE(providers.at("claude").contains("max_tokens_field"));
-    CHECK_FALSE(providers.at("claude").contains("options"));
+    CHECK(providers.at("classic").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai", "url": "http://c/v1",
+              "options": {"max_tokens_field": "max_tokens"}, "models": {"m": {}}})").dump());
+    // false is an answer too: the dialect that reads it, told not to send it.
+    CHECK(providers.at("anonymous").dump() ==
+          nlohmann::ordered_json::parse(R"({"backend": "openai", "url": "http://r/v1",
+              "dialect": "openrouter", "options": {"app_id": false},
+              "models": {"m": {}}})").dump());
+    for (const char* key : {"max_tokens_field", "openrouter_app_id", "model_info", "options",
+                            "dialect"}) {
+        CAPTURE(key);
+        CHECK_FALSE(providers.at("claude").contains(key));
+    }
 
     // What it wrote is what provider-openai and its dialect accept.
     openai_openrouter::OpenRouterDialect openrouter;
@@ -688,6 +710,16 @@ TEST_CASE("a lone tools-web.json backup is not a permission migration having run
     const auto report = startup::MigrateConfig(config.path(), models, false);
     CHECK(report.errors.empty());
     CHECK(report.files.empty());
+
+    // Another plugin's backup still is that trace: memory's tools keep the
+    // answer they had before it.
+    WriteFile(config.path() / "plugins.d" / "tools-fs.json.pre-migrate", "{}");
+    const auto traced = startup::MigrateConfig(config.path(), models, false);
+    CHECK(traced.errors.empty());
+    const auto memory = ReadJson(config.path() / "plugins.d" / "memory.json");
+    REQUIRE(memory.contains("permissions"));
+    CHECK(memory.at("permissions").at("memory_save") == "ask");
+    CHECK(memory.at("permissions").at("memory_forget") == "ask");
 }
 
 TEST_CASE("providers.json: what the openai backend did for every entry stays where it is needed",
@@ -755,6 +787,7 @@ TEST_CASE("tools-web's search API gets the searxng backend and its auth option, 
                  "api_key": "secret:searx", "max_results": 10},
       "permissions": {"default": "ask"}
     })");
+    const std::string original = common::ReadFile(path).contents;
     tools::PermissionModelRegistry models;
     RegisterAll(models);
 
@@ -767,7 +800,7 @@ TEST_CASE("tools-web's search API gets the searxng backend and its auth option, 
     REQUIRE(report.errors.empty());
     REQUIRE(report.files.size() == 1);
     CHECK(report.files[0].first == path);
-    CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
+    CHECK(common::ReadFile(path.string() + ".pre-migrate").contents == original);
 
     // The backend right after the URL, the auth option where auth stood.
     const auto migrated = nlohmann::ordered_json::parse(common::ReadFile(path).contents);
@@ -777,10 +810,10 @@ TEST_CASE("tools-web's search API gets the searxng backend and its auth option, 
                  "options": {"auth": "basic"}, "api_key": "secret:searx", "max_results": 10},
       "permissions": {"default": "ask"}
     })").dump());
-    // What it wrote is what tools-web accepts.
+    // What it wrote is what tools-web accepts. The key reference stays: it
+    // binds without the secret being set (that fails only at use).
     nlohmann::json settings = nlohmann::json::parse(migrated.dump());
-    settings.erase("permissions");   // core's member, lifted out before the plugin parses
-    settings["search"].erase("api_key");  // the secret is not set here
+    settings.erase("permissions");  // core's member, lifted out before the plugin parses
     CHECK_NOTHROW(tools_web::ParseWebSettings(settings));
 
     // A re-run finds nothing left to move.
@@ -852,6 +885,16 @@ TEST_CASE("tools-web's empty search.backend is filled in as a missing one",
     CHECK(nlohmann::ordered_json::parse(common::ReadFile(path).contents).dump() ==
           nlohmann::ordered_json::parse(R"({"search": {"api_url": "https://s.example/search",
               "backend": "searxng", "options": {"auth": "basic"}}})").dump());
+
+    // Without an api_url there is nothing to fill in: it stays as written
+    // while auth still moves.
+    testing::TempDir bare;
+    const auto bare_path = bare.path() / "plugins.d" / "tools-web.json";
+    WriteFile(bare_path, R"({"search": {"backend": "", "auth": "basic"}})");
+    REQUIRE(startup::MigrateConfig(bare.path(), models, false).errors.empty());
+    CHECK(nlohmann::ordered_json::parse(common::ReadFile(bare_path).contents).dump() ==
+          nlohmann::ordered_json::parse(R"({"search": {"backend": "",
+              "options": {"auth": "basic"}}})").dump());
 }
 
 TEST_CASE("tools-web.json touched by both migrations: one entry, and an honest failure",
@@ -917,5 +960,43 @@ TEST_CASE("tools-web's search keys that cannot move exactly leave the file uncha
         CHECK(AnyContains(report.errors, "left unchanged"));
         CHECK(common::ReadFile(path).contents == text);
         CHECK_FALSE(std::filesystem::exists(path.string() + ".pre-migrate"));
+    }
+}
+
+TEST_CASE("providers.json and permissions.json fail independently",
+          "[config_migration][providers][regression]") {
+    // The bug: a providers.json error kept permissions.json, whose rules had
+    // all been carried over; the next run then asked to hand-merge them all.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    SECTION("a bad providers.json entry still retires permissions.json") {
+        testing::TempDir config;
+        const std::string providers =
+            R"({"providers": {"p": {"backend": "openai", "url": "u", "max_tokens_field": 5}}})";
+        WriteFile(config.path() / "providers.json", providers);
+        WriteFile(config.path() / "permissions.json",
+                  R"({"plugins": {"tools-web": {"default": "allow"}}})");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "providers.json left unchanged"));
+        CHECK(common::ReadFile(config.path() / "providers.json").contents == providers);
+        CHECK_FALSE(AnyContains(report.notes, "permissions.json was kept"));
+        CHECK_FALSE(std::filesystem::exists(config.path() / "permissions.json"));
+        CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
+        CHECK(ReadJson(config.path() / "plugins.d" / "tools-web.json").contains("permissions"));
+    }
+    SECTION("a broken permissions.json still lets providers.json migrate") {
+        testing::TempDir config;
+        WriteFile(config.path() / "providers.json",
+                  R"({"providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                      "model_info": false, "models": {"m": {}}}}})");
+        WriteFile(config.path() / "permissions.json", "{");
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "permissions.json"));
+        CHECK(AnyContains(report.errors, "no permissions migrated"));
+        CHECK(std::filesystem::exists(config.path() / "permissions.json"));
+        CHECK(std::filesystem::exists(config.path() / "providers.json.pre-migrate"));
+        CHECK_FALSE(ReadJson(config.path() / "providers.json")
+                        .at("providers").at("p").contains("model_info"));
     }
 }
