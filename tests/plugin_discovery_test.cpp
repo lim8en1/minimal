@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/common/plugin_config.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "temp_dir.hpp"
 
@@ -357,4 +358,17 @@ TEST_CASE("a disabled plugin's plugins.d file is not read", "[plugin_discovery]"
     REQUIRE(candidates.size() == 1);
     CHECK_FALSE(candidates[0].enabled);
     CHECK_FALSE(candidates[0].config_error.has_value());
+}
+
+TEST_CASE("serializing keeps preserved keys only when they are an object", "[plugin_discovery]") {
+    // A caller holding a malformed file keeps its raw text in `preserved`;
+    // serializing over it threw a JSON type error instead of writing a file.
+    common::PluginConfigFile config;
+    config.preserved = "not { json";
+    const auto text = common::SerializePluginConfigFile(config);
+    CHECK(nlohmann::json::parse(text).contains("plugins"));
+
+    config.preserved = nlohmann::json{{"note", "kept"}};
+    CHECK(nlohmann::json::parse(common::SerializePluginConfigFile(config)).value("note", "") ==
+          "kept");
 }

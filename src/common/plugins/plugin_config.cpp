@@ -159,8 +159,11 @@ PluginConfigFile ParsePluginConfigFile(const std::string& json_text,
 }
 
 std::string SerializePluginConfigFile(const PluginConfigFile& config) {
-    // Starts from what was read, so unmodelled keys survive the round trip.
-    nlohmann::json out = config.preserved;
+    // Starts from what was read, so unmodelled keys survive the round trip --
+    // when that is an object: a caller holding a malformed file keeps its raw
+    // text there, and indexing a string would throw.
+    nlohmann::json out =
+        config.preserved.is_object() ? config.preserved : nlohmann::json::object();
     out["plugins"] = nlohmann::json::array();
     for (const auto& entry : config.plugins) {
         nlohmann::json item = {{"file", entry.file}};
@@ -318,8 +321,11 @@ std::vector<PluginFileCandidate> DiscoverPluginFiles(const std::filesystem::path
         std::error_code marker_ec;
         const auto marker =
             item.path.parent_path() / (item.path.stem().string() + kDisabledByDefaultSuffix);
-        const bool default_enabled = item.provenance == PluginProvenance::Bundled &&
-                                     !std::filesystem::exists(marker, marker_ec);
+        // A marker that cannot be stat'ed (EACCES, a race) counts as present:
+        // a stat hiccup must not switch on a plugin its build ships off.
+        const bool marker_absent = !std::filesystem::exists(marker, marker_ec) && !marker_ec;
+        const bool default_enabled =
+            item.provenance == PluginProvenance::Bundled && marker_absent;
         if (existing == config.plugins.end()) {
             PluginConfigFile::Entry entry;
             entry.file = item.file;
