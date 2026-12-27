@@ -65,23 +65,25 @@ public:
     // The prompt is the operator's only view of the call (the input itself is
     // not sent), and approving it lands text in another session's context:
     // the base disclosure -- the tool name alone -- asked for approval of a
-    // blank. Recipient and content, the content folded onto one line (a
-    // newline could forge lines in the dialog) and capped.
+    // blank. Recipient and content, each folded onto one line (a newline
+    // could forge lines in the dialog) and capped: both are the model's.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         const auto field = [&input](const char* key) {
             const auto it = input.is_object() ? input.find(key) : input.end();
-            return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+            std::string text =
+                it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+            for (char& c : text) {
+                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+            }
+            if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
+                text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
+            }
+            return text;
         };
         const std::string target = field("target_session");
-        std::string content = field("content");
-        for (char& c : content) {
-            if (c == '\n' || c == '\r' || c == '\t') c = ' ';
-        }
-        if (common::CountCodePoints(content) > agent::kPermissionPreviewChars) {
-            content = common::TruncateCodePoints(content, agent::kPermissionPreviewChars) + "...";
-        }
+        const std::string content = field("content");
         tools::PermissionDisclosure disclosure;
         disclosure.summary = "message " + (target.empty() ? std::string("<no target>") : target) +
                              ": " + content;
@@ -152,8 +154,11 @@ public:
                            : Error("message_session could not identify the calling session "
                                    "(empty caller id) -- the signal was refused");
             case agent::SignalDelivery::kDropped:
+                // The recipient's queue refused it: it is terminating, or it
+                // already holds as many undelivered messages as it takes.
                 return Error("session " + target +
-                             " is terminating; the signal was not staged");
+                             " did not accept the message: it is terminating or has too many "
+                             "messages waiting; it was not delivered");
         }
         return Error("message_session: unknown delivery outcome");
     }
