@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <map>
@@ -950,8 +951,10 @@ std::optional<std::string> MigrateToolsWebJson(const Json& original) {
             rewritten["options"] = options;
             continue;
         }
-        if (key == "backend" && empty_backend) {
-            if (add_backend) rewritten["backend"] = kSearxng;  // filled in its place
+        // Filled in its place. Without an api_url it stays as written: the
+        // host accepts it there, and nothing else in this rewrite is about it.
+        if (key == "backend" && empty_backend && add_backend) {
+            rewritten["backend"] = kSearxng;
             continue;
         }
         rewritten[key] = value;
@@ -963,11 +966,15 @@ std::optional<std::string> MigrateToolsWebJson(const Json& original) {
 
 // The permission half of MigrateConfig: permissions.json and the presets'
 // old keys into plugins.d "permissions" and preset entries. On what it cannot
-// read it reports the error and returns, migrating nothing more.
+// read it reports the error and returns, migrating no more permissions.
 void MigratePermissions(const std::filesystem::path& config_dir,
                         const tools::PermissionModelRegistry& models, bool dry_run,
                         MigrationReport& report) {
     std::error_code ec;
+    // Only this half's errors keep permissions.json: the providers.json
+    // half before it is independent, and its failure says nothing about
+    // whether the permission rules were carried over.
+    const std::size_t errors_before = report.errors.size();
 
     // --- permissions.json -> plugins.d "permissions" + settings.json -------
     const auto permissions_path = config_dir / "permissions.json";
@@ -978,7 +985,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             old_permissions = ReadJson(permissions_path);
         } catch (const std::exception& e) {
             report.errors.push_back("permissions.json: " + std::string(e.what()) +
-                                    " -- nothing migrated");
+                                    " -- no permissions migrated");
             return;
         }
     }
@@ -1156,7 +1163,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         (void)models.Bind(operator_json, nlohmann::json::object(), true);
     } catch (const std::exception& e) {
         report.errors.push_back("plugins.d permissions: " + std::string(e.what()) +
-                                " -- nothing migrated");
+                                " -- no permissions migrated");
         return;
     }
 
@@ -1449,22 +1456,26 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     }
 
     for (const auto& [path, text] : writes) {
-        report.files.emplace_back(path, text);
-        if (dry_run) continue;
-        try {
-            if (std::filesystem::exists(path, ec)) Backup(path);
-            WriteText(path, text);
-        } catch (const std::exception& e) {
-            report.errors.push_back(e.what());
+        // Listed only once written: the tools-web half below reads a listed
+        // file's text as what is on disk.
+        if (!dry_run) {
+            try {
+                if (std::filesystem::exists(path, ec)) Backup(path);
+                WriteText(path, text);
+            } catch (const std::exception& e) {
+                report.errors.push_back(e.what());
+                continue;
+            }
         }
+        report.files.emplace_back(path, text);
     }
     // Retired only by a clean run. After an error the file stays where it
     // is: it still holds the rules the failed part did not carry over, and a
     // re-run (once the error is fixed) starts from it again.
     if (!dry_run && have_permissions) {
-        if (!report.errors.empty()) {
-            report.notes.push_back("permissions.json was kept because of the errors above; fix "
-                                   "them and run --migrate-config again");
+        if (report.errors.size() > errors_before) {
+            report.notes.push_back("permissions.json was kept because of the permission errors "
+                                   "above; fix them and run --migrate-config again");
         } else {
             // Backup()'s rule: an earlier run's backup is the user's ORIGINAL
             // file and is never replaced. This file's rules are carried over
@@ -1490,7 +1501,8 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
 
     // --- providers.json: platform keys -> "dialect" / "options" ------------
     // Independent of the permission migration below, and first: that one
-    // returns early on a broken permissions.json.
+    // returns early on a broken permissions.json. Each half reports its own
+    // errors and neither's failure stops the other.
     const auto providers_path = config_dir / "providers.json";
     if (std::filesystem::exists(providers_path, ec)) {
         try {
