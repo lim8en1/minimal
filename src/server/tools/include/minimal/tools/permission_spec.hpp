@@ -117,25 +117,46 @@ nlohmann::json DescribeStandardSlice(const PermissionSpec& spec);
 // One line per tool for `/permissions`: "read=allow (tools-fs default), 2 patterns".
 std::vector<std::string> DescribeRules(const std::unordered_map<std::string, ToolRule>& rules);
 
+// One permission model's rules as the permissions brief shows them to the
+// MODEL (PermissionModel::DescribeForModel): what the model calls, and the
+// mode the gate answers for it. Structured, so the brief filters on the mode
+// and core words every model's line the same way.
+struct ModelRuleEntry {
+    // In the names the model calls -- "`mcp__gh__*`", "tools of local
+    // servers", "`style`" -- never a config key, preset or plugin name.
+    std::string subject;
+    PermissionMode mode = PermissionMode::Ask;
+    std::string note;  // optional, shown after the mode: "already in your context"
+};
+struct ModelRules {
+    // What every entry is about ("web_fetch and web_search, by host"); may
+    // be empty when the subjects say it themselves (tool globs).
+    std::string scope;
+    std::vector<ModelRuleEntry> entries;
+};
+
+// "<scope>: <subject>=<mode> (<note>), ..." -- one brief line.
+std::string RenderModelRules(const ModelRules& rules);
+
 // The body of an allow-only session's permissions section (the
 // permissions-brief plugin): what each of `keys` (the permission keys of the
 // tools the model sees) may do, ask folded to deny as AllowOnly folds it. Nobody can answer a prompt there, so
 // a model that learns the edges by being denied spends its turns on it -- a
 // review-lead retried a denied command in variation after variation. Tools a
-// permission model claims are left to `model_lines` (one per model, its
-// Describe). `narrowed`: an operator-only floor or a parent ceiling may deny
-// more than these rules say.
+// permission model claims are left to `models` (one per model, its
+// DescribeForModel). `narrowed`: an operator-only floor or a parent ceiling
+// may deny more than these rules say.
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const std::vector<std::string>& keys,
-                              const std::vector<std::string>& model_lines, bool narrowed);
+                              const std::vector<ModelRules>& models, bool narrowed);
 
 // The body of any other session's permissions section: only what no prompt
 // can approve -- a tool whose mode denies (and its exceptions), the patterns
 // that deny within a tool that otherwise runs or asks, the same outside the
 // project. A model told nothing found a deny by hitting it, and a bare
 // denial sent it probing variations instead of working. Tools with nothing
-// denied are left out, and so is a model's line (its whole rule) that
-// denies nothing. Empty when nothing is denied.
+// denied are left out, and so is a model's line (its whole rule) with no
+// entry that denies. Empty when nothing is denied.
 std::string DescribeDenied(const PermissionPolicy& policy, const std::vector<std::string>& keys,
-                           const std::vector<std::string>& model_lines, bool narrowed);
+                           const std::vector<ModelRules>& models, bool narrowed);
 
 }  // namespace minimal::tools

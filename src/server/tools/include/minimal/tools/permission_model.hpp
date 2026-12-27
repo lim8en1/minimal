@@ -144,6 +144,18 @@ public:
         return {};
     }
 
+    // The same rules as the permissions brief shows them to the MODEL
+    // (ModelRules, permission_spec.hpp): each entry the mode the gate
+    // answers for a name the model calls -- a tool glob, a host, a skill --
+    // never a config key, preset or plugin name (docs/PLUGINS.md "What a
+    // tool tells the model"). Core words the line and keeps it in a denied
+    // brief when an entry's mode is AlwaysDeny. Default: no entries, no line;
+    // a denied call still says why when it is made.
+    virtual ModelRules DescribeForModel(const void* layer) const {
+        (void)layer;
+        return {};
+    }
+
     // The `/config` form field for this model's `permissions` slice (the
     // DescribeConfig field shape), or null for none. Default: none.
     virtual nlohmann::json DescribeSlice() const { return nullptr; }
@@ -164,7 +176,7 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
 
 // DescribeAllowOnly (permission_spec.hpp) over a session's whole binding:
 // a key a bound model claims is described by that model's line (its
-// Describe), once per model; every other key by its spec rule.
+// DescribeForModel), once per model; every other key by its spec rule.
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
                               const std::vector<std::string>& keys, bool narrowed);
 // DescribeDenied (permission_spec.hpp), the same way.

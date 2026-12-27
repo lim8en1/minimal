@@ -386,6 +386,40 @@ TEST_CASE("MCP permission model: operator and preset slices build the server pol
           "default=deny gh=allow");
 }
 
+TEST_CASE("MCP permission model: the model's brief names tools, not config keys",
+          "[permission_model][mcp]") {
+    const auto model = mcp::MakeMcpPermissionModel();
+    const nlohmann::json operator_slice = {{"default", "deny"},
+                                           {"tools", {{"mcp__gh__get_issue", "allow"}}}};
+    const nlohmann::json preset = {{"servers", {{"gh", "allow"}}}};
+
+    const auto trusted = model->BuildLayer(operator_slice, preset, true);
+    CHECK(tools::RenderModelRules(model->DescribeForModel(trusted.get())) ==
+          "`mcp__*`=deny, `mcp__gh__*`=allow, `mcp__gh__get_issue`=allow");
+    // An untrusted preset's server rule only narrows: deny stands.
+    const auto untrusted = model->BuildLayer(operator_slice, preset, false);
+    CHECK(tools::RenderModelRules(model->DescribeForModel(untrusted.get())) ==
+          "`mcp__*`=deny, `mcp__gh__*`=deny, `mcp__gh__get_issue`=allow");
+    // A server's transport rule is the operator's answer the preset folds
+    // with, as at the gate: ask does not widen a local server's deny.
+    const auto local = mcp::MakeMcpPermissionModel(
+        [](std::string_view) { return std::optional<std::string>("local"); });
+    const auto by_transport =
+        local->BuildLayer({{"default", "allow"}, {"transport", {{"local", "deny"}}}},
+                          {{"servers", {{"gh", "ask"}}}}, false);
+    CHECK(tools::RenderModelRules(local->DescribeForModel(by_transport.get())) ==
+          "`mcp__*`=allow, tools of local servers=deny, `mcp__gh__*`=deny");
+
+    // The brief carries that line as written: no plugin name, no key.
+    const tools::PermissionModels models{tools::BoundPermissionModel{"mcp", model, trusted}};
+    const std::string brief =
+        tools::DescribeDenied(tools::PermissionPolicy{}, models, {"mcp__gh__get_issue"}, false);
+    CAPTURE(brief);
+    CHECK(brief.find("- `mcp__*`=deny, `mcp__gh__*`=allow") != std::string::npos);
+    CHECK(brief.find("mcp: ") == std::string::npos);
+    CHECK(brief.find("default=") == std::string::npos);
+}
+
 TEST_CASE("MCP permission model: slice keys are strict per layer", "[permission_model][mcp]") {
     // A typo'd rule silently ignored is less protection than written; and
     // each layer has its own vocabulary -- servers are a preset's choice,

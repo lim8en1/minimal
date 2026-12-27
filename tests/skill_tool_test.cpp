@@ -205,6 +205,18 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).mode == PermissionMode::AlwaysDeny);
     // Preloaded bodies are already in the prompt: the tool is refused for them.
     CHECK(Gate(*model, layer.get(), "style", ctx, fixture.tool).mode == PermissionMode::AlwaysDeny);
+    // The model's reasons name the skill, never the `skills <name>=<mode>`
+    // rule syntax (docs/PLUGINS.md "What a tool tells the model").
+    CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).model_why ==
+          "a rule denies the `secret` skill");
+    CHECK(Gate(*model, layer.get(), "style", ctx, fixture.tool).model_why ==
+          "the `style` skill is already in your context");
+    CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).why == "skills secret=deny");
+    // The permissions brief's line: skill names, not the `@learned` selector
+    // or the `preload` setting.
+    CHECK(RenderModelRules(model->DescribeForModel(layer.get())) ==
+          "`skill`, by skill name: `*`=allow, learned skills=allow, `beta`=ask, "
+          "`secret`=deny, `style`=deny (already in your context)");
 
     // No slice anywhere: only the plugin's default (learned skills load), so
     // a curated skill is denied.

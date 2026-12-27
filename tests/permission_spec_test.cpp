@@ -350,8 +350,10 @@ TEST_CASE("the allow-only section says what the rules decide", "[permission_spec
     policy.tools = ResolveSpec(bash, "tools-bash", nullptr, &bash_slice);
     policy.tools.merge(ResolveSpec(fs, "tools-fs", nullptr, &fs_slice));
 
-    const std::string text = DescribeAllowOnly(policy, {"bash", "read", "write", "edit", "nobody"},
-                                               {"skills: review=allow"}, false);
+    const ModelRules skills{"`skill`, by skill name",
+                            {{"`review`", PermissionMode::AlwaysAllow, {}}}};
+    const std::string text =
+        DescribeAllowOnly(policy, {"bash", "read", "write", "edit", "nobody"}, {skills}, false);
     CHECK_THAT(text, ContainsSubstring("- `bash`: only commands matching `git log *`, never "
                                        "`git log *--output*`\n"));
     CHECK_THAT(text, ContainsSubstring("- `read`: allowed, except paths matching `**/.env`, "
@@ -360,7 +362,9 @@ TEST_CASE("the allow-only section says what the rules decide", "[permission_spec
                                        "`**/.env`, `**/.env.*`; outside the project: denied\n"));
     CHECK_THAT(text, ContainsSubstring("- `edit`: denied; outside the project: denied\n"));
     CHECK_THAT(text, ContainsSubstring("- `nobody`: denied\n"));
-    CHECK_THAT(text, ContainsSubstring("- skills: review=allow (ask counts as denied)\n"));
+    CHECK_THAT(text, ContainsSubstring("- `skill`, by skill name: `review`=allow (ask counts as "
+                                       "denied)\n"));
+    CHECK_THAT(text, ContainsSubstring("`*` matches anything"));  // the notation, explained
     CHECK_THAT(text, ContainsSubstring("each `$(...)` or backtick substitution"));
     CHECK_THAT(text, !ContainsSubstring("may deny more"));
 
@@ -393,16 +397,25 @@ TEST_CASE("the denied section lists only what no prompt can approve", "[permissi
     policy.tools = ResolveSpec(bash, "tools-bash", nullptr, &bash_slice);
     policy.tools.merge(ResolveSpec(fs, "tools-fs", nullptr, &fs_slice));
 
-    const std::string text = DescribeDenied(
-        policy, {"bash", "read", "write", "nobody"},
-        {"skills: review=allow", "tools-web: default=ask evil.example=deny"}, false);
+    const ModelRules skills{"`skill`, by skill name",
+                            {{"`review`", PermissionMode::AlwaysAllow, {}}}};
+    const ModelRules web{"web_fetch and web_search, by host",
+                         {{"`*`", PermissionMode::Ask, {}},
+                          {"`evil.example`", PermissionMode::AlwaysDeny, {}}}};
+    // A denial worded without `=deny` still counts: the filter reads the mode.
+    const ModelRules preloaded{
+        "`skill`, by skill name",
+        {{"`style`", PermissionMode::AlwaysDeny, "already in your context"}}};
+    const std::string text = DescribeDenied(policy, {"bash", "read", "write", "nobody"},
+                                            {skills, web}, false);
     CHECK_THAT(text, ContainsSubstring("- `bash`: commands matching `git push *`\n"));
     CHECK_THAT(text, ContainsSubstring("- `read`: paths matching `**/.env`, `**/.env.*`"));
     CHECK_THAT(text, ContainsSubstring("- `write`: denied, except paths matching `**/reviews/**` "
                                        "(never `**/.env`, `**/.env.*`)"));
     CHECK_THAT(text, !ContainsSubstring("`nobody`"));  // no rule: it asks
-    CHECK_THAT(text, ContainsSubstring("- tools-web: default=ask evil.example=deny\n"));
-    CHECK_THAT(text, !ContainsSubstring("skills"));    // denies nothing
+    CHECK_THAT(text, ContainsSubstring("- web_fetch and web_search, by host: `*`=ask, "
+                                       "`evil.example`=deny\n"));
+    CHECK_THAT(text, !ContainsSubstring("`review`"));  // denies nothing
     CHECK_THAT(text, ContainsSubstring("a denied pattern on any part denies the whole command"));
 
     // And the policy agrees, whatever the run mode does to an ask.
@@ -420,7 +433,10 @@ TEST_CASE("the denied section lists only what no prompt can approve", "[permissi
     // Nothing denied, nothing to say.
     PermissionPolicy open;
     open.tools = ResolveSpec(bash, "tools-bash", nullptr, nullptr);
-    CHECK(DescribeDenied(open, {"bash"}, {"skills: review=allow"}, false).empty());
+    CHECK(DescribeDenied(open, {"bash"}, {skills}, false).empty());
+    CHECK_THAT(DescribeDenied(open, {"bash"}, {preloaded}, false),
+               ContainsSubstring("- `skill`, by skill name: `style`=deny (already in your "
+                                 "context)\n"));
 }
 
 // --- PermissionModelRegistry: specs -------------------------------------------

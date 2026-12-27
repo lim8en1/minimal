@@ -1,6 +1,7 @@
 #include "skills_model.hpp"
 
 #include <string>
+#include <utility>
 
 #include "permission.hpp"
 #include "skill_tool.hpp"
@@ -124,6 +125,32 @@ public:
         std::string out = "skills:";
         for (const auto& [name, mode] : skills->access) {
             out += " " + name + "=" + ModeName(mode);
+        }
+        return out;
+    }
+
+    // By the names the model passes the skill tool; the `@learned` selector
+    // is config syntax, said in words. A preloaded skill is denied to the
+    // tool -- its body is already in the prompt -- and says so.
+    tools::ModelRules DescribeForModel(const void* layer) const override {
+        const auto* skills = static_cast<const SkillsLayer*>(layer);
+        if (skills == nullptr || skills->access.empty()) return {};
+        tools::ModelRules out;
+        out.scope = "`" + std::string(kSkillToolName) + "`, by skill name";
+        for (const auto& [name, mode] : skills->access) {
+            tools::ModelRuleEntry entry;
+            entry.subject =
+                name == kLearnedSelector ? std::string("learned skills") : "`" + name + "`";
+            switch (mode) {
+                case SkillMode::Allow: entry.mode = PermissionMode::AlwaysAllow; break;
+                case SkillMode::Ask: entry.mode = PermissionMode::Ask; break;
+                case SkillMode::Preload:
+                    entry.mode = PermissionMode::AlwaysDeny;
+                    entry.note = "already in your context";
+                    break;
+                case SkillMode::Deny: entry.mode = PermissionMode::AlwaysDeny; break;
+            }
+            out.entries.push_back(std::move(entry));
         }
         return out;
     }

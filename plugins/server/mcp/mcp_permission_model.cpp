@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -156,6 +157,60 @@ public:
         }
         for (const auto& [signal, mode] : policy.signals) {
             out += " signal " + signal + "=" + std::string(tools::mode_name(mode));
+        }
+        return out;
+    }
+
+    // As tool globs the model calls, each folded the way Resolve folds it.
+    // Signals are inbound, not the model's calls: left out.
+    tools::ModelRules DescribeForModel(const void* layer) const override {
+        if (layer == nullptr) return {};
+        const auto& policy = *static_cast<const McpPermissionPolicy*>(layer);
+        const auto fold = [&policy](PermissionMode own, std::optional<PermissionMode> preset) {
+            return preset && (policy.preset_trusted || *preset < own) ? *preset : own;
+        };
+        // The operator's answer for a server before any tool rule, as
+        // ResolveMcpToolMode reads it: its transport's rule when its
+        // locality is known, else the default.
+        const auto operator_server_mode = [&](const std::string& server) {
+            if (locality_of_) {
+                if (const auto locality = locality_of_(server)) {
+                    const auto it = policy.per_transport.find(*locality);
+                    if (it != policy.per_transport.end()) return it->second;
+                }
+            }
+            return policy.default_mode;
+        };
+        tools::ModelRules out;
+        out.entries.push_back({"`" + std::string(kMcpPrefix) + "*`", policy.default_mode, {}});
+        for (const auto& [transport, mode] : std::map<std::string, PermissionMode>(
+                 policy.per_transport.begin(), policy.per_transport.end())) {
+            out.entries.push_back({"tools of " + transport + " servers", mode, {}});
+        }
+        // per_server holds the preset's server rules.
+        for (const auto& [server, mode] : std::map<std::string, PermissionMode>(
+                 policy.per_server.begin(), policy.per_server.end())) {
+            out.entries.push_back(
+                {"`" + McpGroup(server) + "*`", fold(operator_server_mode(server), mode), {}});
+        }
+        std::map<std::string, PermissionMode> ruled(policy.operator_tools.begin(),
+                                                    policy.operator_tools.end());
+        for (const auto& [tool, mode] : policy.preset_tools) ruled.emplace(tool, mode);
+        for (const auto& [tool, unused] : ruled) {
+            (void)unused;
+            const std::string server = McpServerOf(tool);
+            const auto own_tool = policy.operator_tools.find(tool);
+            const PermissionMode own = own_tool != policy.operator_tools.end()
+                                           ? own_tool->second
+                                           : operator_server_mode(server);
+            std::optional<PermissionMode> preset;
+            if (const auto it = policy.preset_tools.find(tool); it != policy.preset_tools.end()) {
+                preset = it->second;
+            } else if (const auto it = policy.per_server.find(server);
+                       it != policy.per_server.end()) {
+                preset = it->second;
+            }
+            out.entries.push_back({"`" + tool + "`", fold(own, preset), {}});
         }
         return out;
     }

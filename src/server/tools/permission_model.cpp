@@ -42,11 +42,13 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
 
 namespace {
 
-// `keys` split for the describers: the ones spec rules govern, and one line
-// per bound model claiming any of the rest (its Describe).
+// `keys` split for the describers: the ones spec rules govern, and the rules
+// of each bound model claiming any of the rest (its DescribeForModel: the
+// describers write the model's permissions brief, so nothing names a plugin
+// or a config key).
 struct DescribedKeys {
     std::vector<std::string> spec_keys;
-    std::vector<std::string> model_lines;
+    std::vector<ModelRules> model_rules;
 };
 
 DescribedKeys SplitKeys(const PermissionModels& models, const std::vector<std::string>& keys) {
@@ -60,8 +62,8 @@ DescribedKeys SplitKeys(const PermissionModels& models, const std::vector<std::s
         }
         if (std::find(described.begin(), described.end(), claimant) != described.end()) continue;
         described.push_back(claimant);
-        const std::string line = claimant->model->Describe(claimant->layer.get());
-        if (!line.empty()) out.model_lines.push_back(claimant->name + ": " + line);
+        ModelRules rules = claimant->model->DescribeForModel(claimant->layer.get());
+        if (!rules.entries.empty()) out.model_rules.push_back(std::move(rules));
     }
     return out;
 }
@@ -71,13 +73,13 @@ DescribedKeys SplitKeys(const PermissionModels& models, const std::vector<std::s
 std::string DescribeAllowOnly(const PermissionPolicy& policy, const PermissionModels& models,
                               const std::vector<std::string>& keys, bool narrowed) {
     const DescribedKeys split = SplitKeys(models, keys);
-    return DescribeAllowOnly(policy, split.spec_keys, split.model_lines, narrowed);
+    return DescribeAllowOnly(policy, split.spec_keys, split.model_rules, narrowed);
 }
 
 std::string DescribeDenied(const PermissionPolicy& policy, const PermissionModels& models,
                            const std::vector<std::string>& keys, bool narrowed) {
     const DescribedKeys split = SplitKeys(models, keys);
-    return DescribeDenied(policy, split.spec_keys, split.model_lines, narrowed);
+    return DescribeDenied(policy, split.spec_keys, split.model_rules, narrowed);
 }
 
 bool PermissionModelRegistry::Register(std::shared_ptr<const PermissionModel> model) {
