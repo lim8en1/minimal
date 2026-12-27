@@ -268,6 +268,13 @@ std::vector<CommandFile> ScanCommandFiles(const std::vector<CommandDir>& dirs, b
         std::error_code ec;
         if (dir.empty() || !std::filesystem::is_directory(dir, ec) || ec) continue;
         std::filesystem::directory_iterator it(dir, ec);
+        if (ec) {
+            if (log) {
+                common::DefaultLogger().warn("command directory {} could not be read: {}",
+                                             dir.string(), ec.message());
+            }
+            continue;
+        }
         for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec)) {
             const auto& entry = *it;
             if (entry.path().extension() != ".md") continue;
@@ -284,9 +291,10 @@ std::vector<CommandFile> ScanCommandFiles(const std::vector<CommandDir>& dirs, b
             const std::string stem = entry.path().stem().string();
             if (!seen.emplace(stem, entry.path()).second) {
                 if (log) {
+                    // Nearest first: the one already seen is the winner.
                     common::DefaultLogger().warn(
                         "command '{}' from {} shadows {} (nearer directory wins)", stem,
-                        entry.path().string(), seen.at(stem).string());
+                        seen.at(stem).string(), entry.path().string());
                 }
                 continue;
             }

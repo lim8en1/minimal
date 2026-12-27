@@ -739,6 +739,8 @@ TEST_CASE("CountCommandFiles counts what LoadCommands would offer", "[commands_m
     std::ofstream(project.path() / "notes.txt") << "N.\n";
     std::ofstream(parent.path() / "a.md") << "shadowed\n";
     std::ofstream(parent.path() / "b.md") << "B.\n";
+    std::ofstream(parent.path() / "-dash.md") << "untypeable\n";       // fails the name rule
+    std::filesystem::create_symlink("loop.md", parent.path() / "loop.md");   // cannot be stat'ed
 
     const std::vector<CommandDir> dirs{{project.path(), false}, {parent.path(), false}};
     CHECK(CountCommandFiles(dirs) == 2);   // a (nearest), b
