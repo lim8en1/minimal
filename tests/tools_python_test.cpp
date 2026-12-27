@@ -2316,6 +2316,15 @@ TEST_CASE("MakeEnvPlan: a half-made .venv without its interpreter is not a venv"
     CHECK(MakeEnvPlan(dir.path(), PythonSlice{}, settings).wants_venv);
 }
 
+TEST_CASE("StreamRing and finished captures: a huge read length does not wrap",
+          "[tools_python][stream]") {
+    tools_python::StreamRing ring(16, 16);
+    ring.Append("0123456789");
+    const auto read = ring.Read(4, std::numeric_limits<std::size_t>::max());
+    CHECK(read.text == "456789");
+    CHECK(read.next == 10);
+}
+
 TEST_CASE("python_exec disclosure shows the code, not just its first line",
           "[tools_python][tool][disclosure]") {
     ToolFixture f;

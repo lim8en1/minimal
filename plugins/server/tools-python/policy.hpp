@@ -46,6 +46,11 @@ inline constexpr std::int64_t kDefaultStreamTailBytes = 768 * static_cast<std::i
 inline constexpr std::chrono::milliseconds kReaderPollSlice{500};
 // Interpreter diagnostics (its stderr) kept for error reports.
 inline constexpr std::size_t kMaxDiagBytes = 64 * common::kKiB;
+// Process-output appends a running request's ring remembers the position of,
+// so reconciliation can tell them from overshot stream bytes. Only the ones
+// in the last few reads before a response matter; past the bound it falls
+// back to treating the ring's end as stream bytes.
+inline constexpr std::size_t kMaxDiagMarks = 64;
 // How long a response waits for live-stream bytes the driver says it wrote
 // before the response line; only a miscounting driver ever waits this long.
 inline constexpr std::chrono::milliseconds kStreamOwedBudget{500};

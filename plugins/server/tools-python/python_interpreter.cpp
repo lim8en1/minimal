@@ -226,12 +226,61 @@ void Interpreter::AttributeDiagLocked(std::string_view bytes) {
         p->process_dropped += bytes.size();
     }
     p->ring.Append(bytes);
+    p->diag_marks.emplace_back(p->streamed, bytes.size());
+    if (p->diag_marks.size() > kMaxDiagMarks) {
+        p->diag_marks_floor = p->diag_marks.front().first;
+        p->diag_marks.pop_front();
+    }
     if (p->handles.emit_output) {
         try {
             p->handles.emit_output(bytes);
         } catch (...) {
         }
     }
+}
+
+std::vector<std::pair<bool, std::string>> Interpreter::TakeOvershootLocked(
+    Pending& p, std::uint64_t streamed) {
+    const auto over = p.streamed - streamed;
+    // The process output that arrived after this request's last stream byte
+    // sits among the overshot bytes at the ring's end. Taking back only
+    // `over` bytes took it instead, and left the next request's first
+    // stream bytes in this ring.
+    std::vector<std::pair<bool, std::size_t>> layout;  // (is_stream, size), in order
+    std::uint64_t cursor = streamed;
+    std::uint64_t diag_after = 0;
+    for (const auto& [at, size] : p.diag_marks) {
+        if (at <= streamed) continue;
+        if (at > cursor) layout.emplace_back(true, static_cast<std::size_t>(at - cursor));
+        layout.emplace_back(false, size);
+        cursor = at;
+        diag_after += size;
+    }
+    if (p.streamed > cursor) layout.emplace_back(true, static_cast<std::size_t>(p.streamed - cursor));
+
+    std::vector<std::pair<bool, std::string>> pieces;
+    // A dropped mark past the boundary leaves the layout unknown; so does a
+    // take that reached past the retained window. Either way the ring's end
+    // is treated as stream bytes, as before marks existed.
+    const bool known = diag_after > 0 && !(p.diag_marks_floor && *p.diag_marks_floor > streamed);
+    if (!known) {
+        pieces.emplace_back(true, p.ring.TakeBack(over));
+        return pieces;
+    }
+    auto taken = p.ring.TakeBack(over + diag_after);
+    if (taken.size() != over + diag_after) {
+        // This ring is discarded once the request is done: put the bytes
+        // back and fall back to the plain take.
+        p.ring.Append(taken);
+        pieces.emplace_back(true, p.ring.TakeBack(over));
+        return pieces;
+    }
+    std::size_t at = 0;
+    for (const auto& [is_stream, size] : layout) {
+        pieces.emplace_back(is_stream, taken.substr(at, size));
+        at += size;
+    }
+    return pieces;
 }
 
 bool Interpreter::ReadStream() {
@@ -547,9 +596,9 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
         // above) already failed and reported this request; delivering too
         // would report it twice.
         if (p->done) return;
-        std::string overshoot;
+        std::vector<std::pair<bool, std::string>> overshoot;
         if (p->streamed > streamed) {
-            overshoot = p->ring.TakeBack(p->streamed - streamed);
+            overshoot = TakeOvershootLocked(*p, streamed);
             p->streamed = streamed;
         }
         p->outcome = std::move(outcome);
@@ -576,7 +625,16 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
             p->running_since ? std::chrono::duration<double>(now - *p->running_since).count() : 0.0;
         finished_.push_back(FinishedEntry{p->id, p->outcome.ok, p->outcome.stdout_text, seconds});
         if (finished_.size() > kFinishedRing) finished_.pop_front();
-        if (!overshoot.empty()) AttributeStreamLocked(overshoot);
+        // Stream bytes are counted for the next request; process output is
+        // already in this one's capture, so it only rejoins the live ring.
+        for (const auto& [is_stream, bytes] : overshoot) {
+            if (bytes.empty()) continue;
+            if (is_stream) {
+                AttributeStreamLocked(bytes);
+            } else if (const auto next = RunningPendingLocked()) {
+                next->ring.Append(bytes);
+            }
+        }
     }
 
     // Lifecycle events exist only for background (async or demoted) work;
@@ -806,7 +864,9 @@ OutputRead Interpreter::ReadTaskOutput(const std::string& id, std::uint64_t offs
         auto& s = out.slice;
         s.total = f.stdout_text.size();
         if (offset < s.total) {
-            const auto end = std::min(offset + static_cast<std::uint64_t>(length), s.total);
+            // Clamped before the add, as StreamRing::Read: a huge length
+            // must not wrap past `offset`.
+            const auto end = offset + std::min<std::uint64_t>(length, s.total - offset);
             s.text = f.stdout_text.substr(static_cast<std::size_t>(offset),
                                           static_cast<std::size_t>(end - offset));
             s.next = end;

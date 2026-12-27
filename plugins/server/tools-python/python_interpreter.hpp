@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -289,6 +290,10 @@ private:
     void ReadStreamOwed(const std::shared_ptr<Pending>& p, std::uint64_t want);
     void AttributeStreamLocked(std::string_view bytes);
     void AttributeDiagLocked(std::string_view bytes);
+    // Takes `p`'s ring end past stream byte `streamed` back, in order:
+    // (is_stream, bytes) pieces for the request that runs next.
+    static std::vector<std::pair<bool, std::string>> TakeOvershootLocked(Pending& p,
+                                                                         std::uint64_t streamed);
 
     struct Pending {
         std::string id;
@@ -308,6 +313,13 @@ private:
         std::uint64_t streamed = 0;
         std::string process_output;  // capped at max_capture_bytes
         std::uint64_t process_dropped = 0;
+        // Where process output entered the ring: (`streamed` when it was
+        // appended, its size), oldest first, at most kMaxDiagMarks. Lets
+        // reconciliation take back exactly the overshot stream bytes, not
+        // whatever the ring ends with. `diag_marks_floor`: the largest
+        // `streamed` among marks dropped off the front.
+        std::deque<std::pair<std::uint64_t, std::size_t>> diag_marks;
+        std::optional<std::uint64_t> diag_marks_floor;
         std::int64_t max_runtime_seconds = 0;  // armed at run start (Submit's argument)
         std::optional<std::chrono::steady_clock::time_point> running_since;
         std::optional<std::chrono::steady_clock::time_point> deadline;
