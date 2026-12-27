@@ -4,6 +4,7 @@
 
 #include <spdlog/spdlog.h>
 #include <spdlog/logger.h>
+#include <spdlog/sinks/null_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
@@ -78,7 +79,7 @@ std::string ConfigureLogging(const LoggingOptions& options) {
             // stdout for something else (headless JSONL, the TUI's alternate
             // screen), and writing there would corrupt that stream rather
             // than merely duplicate console output.
-            if (sinks.empty()) {
+            if (sinks.empty() && options.stderr_fallback) {
                 sinks.push_back(std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
             }
             problems.push_back("cannot open logging.path '" + options.path + "': " + e.what());
@@ -88,7 +89,11 @@ std::string ConfigureLogging(const LoggingOptions& options) {
     // A logger with zero sinks silently discards every message -- total log
     // loss with no diagnostic anywhere. Reachable with console=false and an
     // empty (the default) path, which nothing rejected before this.
-    if (sinks.empty()) {
+    if (sinks.empty() && !options.stderr_fallback) {
+        // Chosen by the caller (see LoggingOptions::stderr_fallback): the
+        // problem was recorded above, and the caller says it.
+        sinks.push_back(std::make_shared<spdlog::sinks::null_sink_mt>());
+    } else if (sinks.empty()) {
         sinks.push_back(std::make_shared<spdlog::sinks::stderr_color_sink_mt>());
         problems.push_back("no log sink configured (console disabled and logging.path empty); "
                            "falling back to stderr");

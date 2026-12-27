@@ -34,6 +34,12 @@ struct LoggingOptions {
     // whose stdout is its output (`minimal status-bar`), so a warning is
     // seen without ending up in what is piped or pasted.
     bool console_stderr = false;
+    // With console=false and no file that could be opened, the messages go
+    // to stderr rather than nowhere -- unless this is false: the TUI's
+    // alternate screen IS the terminal, and a stray line desyncs its
+    // repaints. Such a caller reports the returned problem itself, before it
+    // takes the screen, and logs nothing for the run.
+    bool stderr_fallback = true;
 };
 
 // Returns a human-readable problem, or empty on success. Never throws and never
