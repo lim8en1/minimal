@@ -19,10 +19,16 @@ tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRe
     // No usable answer (cancelled, terminating, timed out, or the wrong kind
     // of answer) is a deny -- decided here, not in WirePrompt, which only
     // reports that nothing usable arrived.
+    // AN INCOMPLETE DISCLOSURE GRANTS NOTHING BEYOND THIS CALL. The human
+    // could not see everything the call does, so a standing grant would
+    // approve what nobody was shown: such a prompt offers no grant (only a
+    // one-time allow), and any grant key in the answer is refused below.
+    const bool grantable = request.disclosure.complete;
     const std::optional<PermissionAnswer> answer = prompt_.Ask<PermissionAnswer>(
-        [&request](v1::ServerEvent& event, const std::string& request_id) {
+        [&request, grantable](v1::ServerEvent& event, const std::string& request_id) {
             auto* permission = event.mutable_permission_request();
             *permission = ToProto(request);
+            if (!grantable) permission->clear_grants();
             permission->set_request_id(request_id);
         });
     if (!answer) {
@@ -41,6 +47,14 @@ tools::PermissionResponse WirePermissionChecker::check(const tools::PermissionRe
     // granted as the offer's own key, so a path with an invalid byte stays
     // grantable. Each offer is granted at most once however often the client
     // repeats it.
+    if (!grantable) {
+        if (!answer->granted_keys.empty()) {
+            common::DefaultLogger().warn(
+                "wire_permission_checker: ignoring {} grant key(s) for an incomplete disclosure",
+                answer->granted_keys.size());
+        }
+        return out;
+    }
     for (const auto& key : answer->granted_keys) {
         const auto offer =
             std::find_if(request.disclosure.grants.begin(), request.disclosure.grants.end(),
