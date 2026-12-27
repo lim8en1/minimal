@@ -65,7 +65,9 @@ void TotalsHub::Run() {
             // first query may load every blob once (session_index.hpp).
             // Guarded like the computes below: a storage error building the
             // index would otherwise escape this thread -- std::terminate, the
-            // whole server. The session itself is still pushed.
+            // whole server. The session itself is still computed (a compute
+            // meeting the same error is logged and skipped), and the thread
+            // lives on for the next push.
             std::set<std::string> expanded;
             for (const auto& id : dirty) {
                 expanded.insert(id);
