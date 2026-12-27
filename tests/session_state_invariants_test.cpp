@@ -386,3 +386,45 @@ TEST_CASE("a text delta clears a pending prompt; a thinking delta does not",
     text.AppendStreamingText("hi");
     CHECK_FALSE(text.TakeSnapshot().pending_permission.has_value());
 }
+
+TEST_CASE("a second prompt waits behind the one shown instead of dropping it",
+          "[session_state][invariants]") {
+    // Every Set* cleared the others first: a prompt arriving while another
+    // was shown dropped it unanswered, and the worker parked on it waited
+    // forever (a parallel-safe tool may prompt from the pool).
+    SessionState state("s");
+    state.SetPermissionRequest(Permission("r1"));
+    auto confirmation = std::make_unique<minimal::client::PendingConfirmation>();
+    confirmation->request_id = "c1";
+    state.SetConfirmationRequest(std::move(confirmation));
+    state.SetPermissionRequest(Permission("r2"));
+
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.pending_permission.has_value());
+    CHECK(snap.pending_permission->request_id == "r1");   // one at a time, FIFO
+    CHECK_FALSE(snap.pending_confirmation.has_value());
+
+    // A replay of the shown request replaces it in place, not a second copy.
+    auto replay = Permission("r1");
+    replay->summary = "replayed";
+    state.SetPermissionRequest(std::move(replay));
+    CHECK(state.TakeSnapshot().pending_permission->summary == "replayed");
+
+    REQUIRE(state.ClearPendingFor("r1"));
+    state.OnPendingResolved();
+    snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.pending_permission.has_value());
+    REQUIRE(snap.pending_confirmation.has_value());
+    CHECK(snap.pending_confirmation->request_id == "c1");
+    CHECK(snap.state == SessionStateKind::Waiting);   // still parked on the next
+
+    REQUIRE(state.ClearPendingFor("c1"));
+    state.OnPendingResolved();
+    snap = state.TakeSnapshot();
+    REQUIRE(snap.pending_permission.has_value());
+    CHECK(snap.pending_permission->request_id == "r2");
+
+    REQUIRE(state.ClearPendingFor("r2"));
+    state.OnPendingResolved();
+    CHECK(state.TakeSnapshot().state != SessionStateKind::Waiting);
+}
