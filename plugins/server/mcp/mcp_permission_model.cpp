@@ -91,13 +91,14 @@ public:
         policy.operator_tools = ParseModeMap(Member(global_slice, "tools"), "mcp tools");
         policy.preset_tools = ParseModeMap(Member(preset_slice, "tools"), "mcp tools");
         policy.signals = ParseModeMap(Member(global_slice, "signals"), "mcp signals");
-        for (const auto& [key, mode] : ParseModeMap(Member(preset_slice, "signals"), "mcp signals")) {
-            // A project preset may only narrow the operator's rule for the
-            // same key (no rule = delivered, so any value there narrows).
-            const auto global = policy.signals.find(key);
-            policy.signals[key] = preset_trusted || global == policy.signals.end()
-                                      ? mode
-                                      : tools::most_restrictive(mode, global->second);
+        auto preset_signals = ParseModeMap(Member(preset_slice, "signals"), "mcp signals");
+        if (preset_trusted) {
+            for (auto& [key, mode] : preset_signals) policy.signals[key] = mode;
+        } else {
+            // Not folded here key by key: the operator's rule that governs a
+            // signal may sit under another key (`*` against the preset's
+            // `ci/build.completed`), so only the resolved answers compare.
+            policy.preset_signals = std::move(preset_signals);
         }
         return std::make_shared<const McpPermissionPolicy>(std::move(policy));
     }
@@ -145,18 +146,41 @@ public:
             tools::model_rule_text("the `" + key + "` signal", *mode)};
     }
 
+    // What each rule resolves to, folded as Resolve folds it: an untrusted
+    // preset's rules as written would show allows the gate never gives.
     std::string Describe(const void* layer) const override {
         if (layer == nullptr) return {};
         const auto& policy = *static_cast<const McpPermissionPolicy*>(layer);
-        std::string out = "default=" + std::string(tools::mode_name(policy.default_mode));
-        for (const auto& [server, mode] : policy.per_server) {
-            out += " " + server + "=" + std::string(tools::mode_name(mode));
+        const auto name = [](PermissionMode mode) { return std::string(tools::mode_name(mode)); };
+        std::string out = "default=" + name(policy.default_mode);
+        for (const auto& [server, mode] : std::map<std::string, PermissionMode>(
+                 policy.per_server.begin(), policy.per_server.end())) {
+            (void)mode;
+            out += " " + server + "=" + name(ResolveMcpToolMode(policy, server, McpGroup(server),
+                                                               nullptr, LocalityOf(server)));
         }
-        for (const auto& [transport, mode] : policy.per_transport) {
-            out += " transport " + transport + "=" + std::string(tools::mode_name(mode));
+        for (const auto& [transport, mode] : std::map<std::string, PermissionMode>(
+                 policy.per_transport.begin(), policy.per_transport.end())) {
+            out += " transport " + transport + "=" + name(mode);
         }
-        for (const auto& [signal, mode] : policy.signals) {
-            out += " signal " + signal + "=" + std::string(tools::mode_name(mode));
+        std::map<std::string, PermissionMode> tools(policy.operator_tools.begin(),
+                                                    policy.operator_tools.end());
+        tools.insert(policy.preset_tools.begin(), policy.preset_tools.end());
+        for (const auto& [tool, mode] : tools) {
+            (void)mode;
+            const std::string server = McpServerOf(tool);
+            out += " tool " + tool + "=" +
+                   name(ResolveMcpToolMode(policy, server, tool, nullptr, LocalityOf(server)));
+        }
+        std::map<std::string, PermissionMode> signals(policy.signals.begin(), policy.signals.end());
+        signals.insert(policy.preset_signals.begin(), policy.preset_signals.end());
+        for (const auto& [key, mode] : signals) {
+            (void)mode;
+            const auto slash = key.find('/');
+            const auto resolved = policy.signal_mode(
+                key.substr(0, slash),
+                slash == std::string::npos ? std::string() : key.substr(slash + 1));
+            if (resolved) out += " signal " + key + "=" + name(*resolved);
         }
         return out;
     }
@@ -216,6 +240,10 @@ public:
     }
 
 private:
+    std::optional<std::string> LocalityOf(const std::string& server) const {
+        return locality_of_ ? locality_of_(server) : std::nullopt;
+    }
+
     McpLocalityFn locality_of_;
 };
 
@@ -236,11 +264,21 @@ PermissionMode McpPermissionPolicy::mode_for(std::string_view server_name,
 
 std::optional<PermissionMode> McpPermissionPolicy::signal_mode(std::string_view channel,
                                                                std::string_view signal) const {
-    for (const std::string& key :
-         {std::string(channel) + "/" + std::string(signal), std::string(channel), std::string("*")}) {
-        if (auto it = signals.find(key); it != signals.end()) return it->second;
-    }
-    return std::nullopt;
+    const auto lookup = [&](const std::unordered_map<std::string, PermissionMode>& rules)
+        -> std::optional<PermissionMode> {
+        for (const std::string& key : {std::string(channel) + "/" + std::string(signal),
+                                       std::string(channel), std::string("*")}) {
+            if (auto it = rules.find(key); it != rules.end()) return it->second;
+        }
+        return std::nullopt;
+    };
+    const auto operator_mode = lookup(signals);
+    const auto preset_mode = lookup(preset_signals);
+    // An untrusted preset may only narrow the operator's answer for this
+    // signal (no rule = delivered, so any value there narrows).
+    if (!preset_mode) return operator_mode;
+    if (!operator_mode) return preset_mode;
+    return tools::most_restrictive(*preset_mode, *operator_mode);
 }
 
 McpPermissionPolicy BuildMcpPolicy(

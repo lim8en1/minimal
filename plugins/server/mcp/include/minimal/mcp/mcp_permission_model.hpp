@@ -38,7 +38,11 @@ namespace minimal::mcp {
 struct McpPermissionPolicy {
     std::unordered_map<std::string, tools::PermissionMode> per_server;
     std::unordered_map<std::string, tools::PermissionMode> per_transport;  // "local"/"remote"
+    // The operator's signal rules, with a trusted preset's written over
+    // them; an untrusted preset's stay apart (preset_signals) and fold with
+    // the operator's resolved answer per signal, as its tool rules do.
     std::unordered_map<std::string, tools::PermissionMode> signals;
+    std::unordered_map<std::string, tools::PermissionMode> preset_signals;
     // Rules on a tool's full mcp__ name: the preset's, and the operator's.
     std::unordered_map<std::string, tools::PermissionMode> preset_tools;
     std::unordered_map<std::string, tools::PermissionMode> operator_tools;

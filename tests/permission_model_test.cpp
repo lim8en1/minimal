@@ -421,6 +421,14 @@ TEST_CASE("MCP permission model: operator and preset slices build the server pol
     CHECK_FALSE(model->Claims("bash"));
     CHECK(model->Describe(model->BuildLayer(operator_slice, preset, true).get()) ==
           "default=deny gh=allow");
+    // The operator's display shows what an untrusted preset's rules resolve
+    // to, tool and signal rules included, not the allows it wrote.
+    const nlohmann::json untrusted = {{"servers", {{"gh", "allow"}}},
+                                      {"tools", {{"mcp__gh__x", "allow"}}},
+                                      {"signals", {{"ci", "allow"}}}};
+    CHECK(model->Describe(
+              model->BuildLayer({{"default", "deny"}, {"signals", {{"*", "ask"}}}}, untrusted, false)
+                  .get()) == "default=deny gh=deny tool mcp__gh__x=deny signal *=ask signal ci=ask");
 }
 
 TEST_CASE("MCP permission model: the model's brief names tools, not config keys",
@@ -637,6 +645,22 @@ TEST_CASE("the mcp model gates channel signals by key, channel, then wildcard",
                                             /*preset_trusted=*/false);
     const tools::PermissionSubject ci{"signal", "ci/x"};
     CHECK(model->ResolveSubject(tools::SubjectQuery{ci, narrowed.get()})->mode ==
+          PermissionMode::AlwaysDeny);
+
+    // ...against whichever operator rule governs the signal, not only one
+    // written under the same key: a more specific preset key used to win
+    // outright over the operator's wildcard.
+    const auto specific = model->BuildLayer({{"signals", {{"*", "deny"}}}},
+                                            {{"signals", {{"ci/build.completed", "allow"}}}},
+                                            /*preset_trusted=*/false);
+    const tools::PermissionSubject build{"signal", "ci/build.completed"};
+    CHECK(model->ResolveSubject(tools::SubjectQuery{build, specific.get()})->mode ==
+          PermissionMode::AlwaysDeny);
+    // And a preset wildcard still narrows the operator's channel allow.
+    const auto wildcard = model->BuildLayer({{"signals", {{"ci", "allow"}}}},
+                                            {{"signals", {{"*", "deny"}}}},
+                                            /*preset_trusted=*/false);
+    CHECK(model->ResolveSubject(tools::SubjectQuery{ci, wildcard.get()})->mode ==
           PermissionMode::AlwaysDeny);
 }
 
