@@ -131,7 +131,8 @@ minimal plugin call cost-tracker refresh_rates    # fetch fresh prices now
 ```
 
 `minimal-server` — the server: `--listen <path>`, `--check` (validate config
-and plugins, then exit: 0 when the server would start) and `--version`. Normally spawned for you by the first client
+and plugins without writing anything, then exit: 0 when they would serve; the
+session database is not opened) and `--version`. Normally spawned for you by the first client
 that needs it; it exits on its own once nothing has used it for a while
 (sessions stay resumable for `sessions.detached_idle_ttl_seconds`, default 30 min).
 
