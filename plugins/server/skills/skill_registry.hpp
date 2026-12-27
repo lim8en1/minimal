@@ -49,9 +49,10 @@ struct SkillMeta {
 //
 // Skills appear while the server runs (the memory plugin saves learned ones,
 // an operator drops one in), so every cached scan -- global and per root --
-// carries the mtimes of what it read: each scanned skills/ directory (absent
-// included, so a first skill creating it is seen) and each SKILL.md. A lookup
-// re-stats those and rescans on any difference. That is a handful of stats per
+// carries the mtimes and permissions of what it read: each scanned skills/
+// directory (absent included, so a first skill creating it is seen) and each
+// SKILL.md. A lookup re-stats those and rescans on any difference, logging
+// the rescan's broken skills the way Load() logs the first scan's. That is a handful of stats per
 // lookup, and it keeps the plugins decoupled: nothing has to tell the registry.
 //
 // Thread-safety: every view sits behind one mutex and lookups return COPIES --
@@ -105,11 +106,13 @@ public:
     std::optional<std::string> LoadBodyFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
 
-    // What one scan read, for the staleness check: a path and its mtime
-    // (nullopt = absent or unreadable when scanned).
+    // What one scan read, for the staleness check: a path, its mtime and its
+    // permissions (a chmod moves no mtime); nullopt = absent or unreadable
+    // when scanned.
     struct Stamp {
         std::filesystem::path path;
         std::optional<std::filesystem::file_time_type> mtime;
+        std::optional<std::filesystem::perms> perms;
     };
 
 private:

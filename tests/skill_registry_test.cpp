@@ -3,8 +3,13 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
+#include <spdlog/sinks/base_sink.h>
+#include <spdlog/spdlog.h>
 #include <unistd.h>
 
 #include "minimal/common/policy.hpp"
@@ -272,11 +277,15 @@ TEST_CASE("an unreadable skills/ is distinguishable from an absent one", "[skill
 
     const auto registry = SkillRegistry::Load(config.dir);
     const std::string error = registry.scan_error();
+    const bool empty_while_unreadable = registry.All().empty();
 
     std::filesystem::permissions(config.dir / "skills", std::filesystem::perms::owner_all);
 
-    CHECK(registry.All().empty());
+    CHECK(empty_while_unreadable);
     CHECK_FALSE(error.empty());
+    // Fixing the permissions is a rescan: no mtime moved, the mode did.
+    CHECK(registry.All().size() == 1);
+    CHECK(registry.scan_error().empty());
 
     // The absent case must stay silent, or the common "no skills configured"
     // state raises a warning on every start. A sibling directory with no
@@ -588,4 +597,88 @@ TEST_CASE("an edited SKILL.md is rescanned: promoting a learned skill clears the
     REQUIRE(meta.has_value());
     CHECK_FALSE(meta->learned);
     CHECK(meta->description == "now curated.");
+}
+
+TEST_CASE("a candidate that cannot be stat'ed says so, not that the layout is wrong",
+          "[skill_registry]") {
+    // Regression: an ELOOP entry read "found a file", an EACCES directory "no
+    // SKILL.md" -- both sending the operator to fix a layout that was fine.
+    TempConfigDir config;
+    config.Write("skills/alpha/SKILL.md", "---\ndescription: d\n---\nB\n");
+    std::filesystem::create_symlink("loop", config.dir / "skills/loop");
+    std::filesystem::create_directories(config.dir / "skills/locked/inner");
+    std::filesystem::permissions(config.dir / "skills/locked", std::filesystem::perms::none);
+
+    const auto registry = SkillRegistry::Load(config.dir);
+    const auto loop = FindSkill(registry, "loop");
+    const auto locked = FindSkill(registry, "locked");
+    std::filesystem::permissions(config.dir / "skills/locked", std::filesystem::perms::owner_all);
+
+    REQUIRE(loop.has_value());
+    CHECK_FALSE(loop->loaded);
+    CHECK(loop->load_error.find("cannot stat") != std::string::npos);
+    REQUIRE(locked.has_value());
+    CHECK_FALSE(locked->loaded);
+    CHECK(locked->load_error.find("cannot stat SKILL.md") != std::string::npos);
+    CHECK(FindSkill(registry, "alpha")->loaded);
+}
+
+TEST_CASE("fixing a SKILL.md's permissions is a rescan, though no mtime moved",
+          "[skill_registry]") {
+    TempConfigDir config;
+    config.Write("skills/locked/SKILL.md", "---\ndescription: d\n---\nBody\n");
+    const auto skill_md = config.dir / "skills/locked/SKILL.md";
+    const auto mtime = std::filesystem::last_write_time(skill_md);
+    std::filesystem::permissions(skill_md, std::filesystem::perms::none);
+    const auto registry = SkillRegistry::Load(config.dir);
+    const auto before = FindSkill(registry, "locked");
+
+    std::filesystem::permissions(skill_md, std::filesystem::perms::owner_read |
+                                               std::filesystem::perms::owner_write);
+    const bool mtime_unchanged = std::filesystem::last_write_time(skill_md) == mtime;
+    REQUIRE(mtime_unchanged);
+    const auto after = FindSkill(registry, "locked");
+
+    REQUIRE(before.has_value());
+    CHECK_FALSE(before->loaded);
+    REQUIRE(after.has_value());
+    CHECK(after->loaded);
+}
+
+namespace {
+
+class LineSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    std::vector<std::string> lines;
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        lines.emplace_back(msg.payload.data(), msg.payload.size());
+    }
+    void flush_() override {}
+};
+
+}  // namespace
+
+TEST_CASE("a skill that breaks while the server runs is logged by the rescan",
+          "[skill_registry]") {
+    // Regression: only the registration-time scan was logged; a rescan's
+    // broken skills had no reader but the skill tool.
+    TempConfigDir config;
+    config.Write("skills/good/SKILL.md", "---\ndescription: d\n---\nB\n");
+    const auto registry = SkillRegistry::Load(config.dir);
+
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    config.Write("skills/broken/SKILL.md", "no frontmatter\n");
+    const auto all = registry.All();
+    spdlog::set_default_logger(previous);
+
+    CHECK(all.size() == 2);
+    bool logged = false;
+    for (const auto& line : sink->lines) {
+        if (line.find("skill 'broken' not loaded") != std::string::npos) logged = true;
+    }
+    CHECK(logged);
 }

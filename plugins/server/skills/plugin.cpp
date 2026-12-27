@@ -21,7 +21,6 @@
 #include <vector>
 
 #include "minimal/common/config_paths.hpp"
-#include "minimal/common/logger.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
@@ -52,14 +51,8 @@ SkillRegistry& EnsureRegistry(const minimal::plugins::PluginRegistrationContext&
                 registry->SetProjectTrust(static_cast<minimal::config::ProjectTrustQuery*>(trust));
             }
         }
-        auto& log = minimal::common::DefaultLogger();
-        if (!registry->scan_error().empty()) {
-            log.warn("skills: {}", registry->scan_error());
-        }
-        for (const auto& meta : registry->All()) {
-            if (!meta.loaded) log.warn("skill '{}' not loaded: {}", meta.name, meta.load_error);
-        }
-        log.info("skills: {} found", registry->All().size());
+        // Load() logged its own diagnostics: asking scan_error()/All() here
+        // re-stat'ed every skill stamp once per call, four passes at startup.
     }
     return *registry;
 }
