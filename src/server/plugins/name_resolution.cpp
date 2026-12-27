@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <tuple>
 
 namespace minimal::plugins {
 namespace {
@@ -34,6 +36,34 @@ std::unordered_map<std::string, std::string> PermissionKeys(const NameTable::Res
     return keys;
 }
 
+// Declared tool names (compaction strategies' request tools) are checked
+// against the tools' RESOLVED surfaces, never entered in the table: they reach
+// the model under exactly the name declared, so an alias must not be able to
+// move one (and with it the collision) out of the way, and they are not
+// registry tools a permission key or a preset's tools: list could name. A
+// registered tool aliased ONTO a declared name collides as well. Two plugins
+// declaring one name collide too: one stray-call reply would answer both.
+void AddDeclaredToolCollisions(const NameTable::Result& tools,
+                               const std::vector<DeclaredToolName>& declared,
+                               std::vector<NameCollision>& collisions) {
+    std::map<std::string, std::vector<std::string>> claimants;
+    for (const auto& name : declared) {
+        auto& plugins = claimants[name.name];
+        if (std::find(plugins.begin(), plugins.end(), name.plugin) == plugins.end()) {
+            plugins.push_back(name.plugin);
+        }
+    }
+    for (auto& [name, plugins] : claimants) {
+        std::vector<std::string> all;
+        for (const auto& entry : tools.entries) {
+            if (entry.surface_name == name) all.push_back(entry.plugin_name);
+        }
+        if (all.empty() && plugins.size() < 2) continue;
+        all.insert(all.end(), plugins.begin(), plugins.end());
+        collisions.push_back({NameSpace::kTool, name, std::move(all)});
+    }
+}
+
 }  // namespace
 
 RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
@@ -55,7 +85,6 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
     // Reserved core names register at serve stage, after this pass; fed in as
     // the built-ins (empty plugin name) they are.
     for (const auto& name : core_tool_names) tools.Register("", name);
-    for (const auto& declared : declared_tools) tools.Register(declared.plugin, declared.name);
     if (commands != nullptr) {
         for (const auto& attribution : commands->attributions()) {
             command_names.Register(attribution.plugin_name, attribution.original_name);
@@ -97,10 +126,16 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
         for (auto& identity : result.ambiguous_identities) {
             resolution.ambiguous_identities.push_back(std::move(identity));
         }
-        if (space == NameSpace::kTool) resolution.permission_keys = PermissionKeys(result);
+        if (space == NameSpace::kTool) {
+            resolution.permission_keys = PermissionKeys(result);
+            AddDeclaredToolCollisions(result, declared_tools, resolution.collisions);
+        }
     }
-    // `spaces` is in enum order and each table's collisions are sorted, so
-    // collisions are already sorted by (space, surface).
+    // Declared-name collisions join after the table's own; keep the order.
+    std::stable_sort(resolution.collisions.begin(), resolution.collisions.end(),
+                     [](const NameCollision& a, const NameCollision& b) {
+                         return std::tie(a.space, a.surface) < std::tie(b.space, b.surface);
+                     });
     auto& ambiguous = resolution.ambiguous_identities;
     std::sort(ambiguous.begin(), ambiguous.end());
     ambiguous.erase(std::unique(ambiguous.begin(), ambiguous.end()), ambiguous.end());

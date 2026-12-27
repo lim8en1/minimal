@@ -93,3 +93,37 @@ TEST_CASE("a tool sharing a compaction strategy's request-tool name is a fatal c
                                             {{"compaction-structured", "record_summary"}})
               .collisions.empty());
 }
+
+TEST_CASE("a declared request-tool name cannot be aliased away, nor taken by an alias",
+          "[name_resolution]") {
+    // The strategy's tool reaches the model under its declared name whatever
+    // plugins.json says, so an alias keyed on it must not hide the clash.
+    tools::ToolRegistry registry;
+    RegisterTool(registry, "notes", "record_summary");
+    const std::vector<plugins::DeclaredToolName> declared = {
+        {"compaction-structured", "record_summary"}};
+    const auto hidden = plugins::ResolveRegistrationNames(
+        registry, {{"compaction-structured.record_summary", "renamed"}}, nullptr, {}, nullptr,
+        nullptr, declared);
+    REQUIRE(hidden.collisions.size() == 1);
+    CHECK(hidden.collisions[0].surface == "record_summary");
+    CHECK(hidden.dangling_aliases ==
+          std::vector<std::string>{"compaction-structured.record_summary"});
+    // Not a registry tool: no permission key is minted for it.
+    CHECK(hidden.permission_keys.count("renamed") == 0);
+
+    // Moving the registered tool away is the remedy...
+    CHECK(plugins::ResolveRegistrationNames(registry, {{"notes.record_summary", "note_summary"}},
+                                            nullptr, {}, nullptr, nullptr, declared)
+              .collisions.empty());
+    // ...and aliasing another tool onto the declared name collides.
+    tools::ToolRegistry other;
+    RegisterTool(other, "tools-bash", "bash");
+    CHECK(plugins::ResolveRegistrationNames(other, {{"tools-bash.bash", "record_summary"}},
+                                            nullptr, {}, nullptr, nullptr, declared)
+              .collisions.size() == 1);
+    // Two plugins declaring one name collide with each other.
+    CHECK(plugins::ResolveRegistrationNames(other, {}, nullptr, {}, nullptr, nullptr,
+                                            {{"a", "record_summary"}, {"b", "record_summary"}})
+              .collisions.size() == 1);
+}
