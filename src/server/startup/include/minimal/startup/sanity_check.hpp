@@ -81,7 +81,9 @@ private:
 // Opens (and migrates) the session database settings.json names -- the
 // default path when settings did not load. A database this binary is too old
 // to understand is refused: running on would silently drop every transcript.
-// Null, with a Fatal appended to `problems`, when it cannot be opened.
+// Null, with a Fatal appended to `problems`, when it cannot be opened. Not a
+// check: it writes (creates, migrates, sweeps) under the database's exclusive
+// lock, so main calls it only once the checks passed and only to serve.
 std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const config::ConfigBundle& bundle,
                                                               std::vector<CheckResult>& problems);
 

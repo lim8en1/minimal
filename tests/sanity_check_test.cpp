@@ -220,16 +220,17 @@ std::vector<CheckResult> RunChecks(Fixture& f,
     // The fixture's service registry is passed always: it is empty unless a
     // test populates it, which is also the shape main() sees for every other
     // registry.
-    // What main() does: load, open the database, validate -- every problem in
-    // one list.
+    // What main() does: load, validate, then open the database (main skips
+    // that step after a Fatal; here it always runs, so its check is testable
+    // beside the others) -- every problem in one list.
     const config::ConfigBundle bundle =
         config::LoadConfigBundle(f.config_dir, config::MakeVariantParamsHook(nullptr));
     std::vector<CheckResult> results = bundle.problems;
-    startup::OpenSessionDatabase(bundle, results);
     auto validation = StartupSanityCheck(bundle, f.Inputs(records, aliases, commands, advisors,
                                                           &f.service_registry))
                           .RunAll();
     results.insert(results.end(), validation.begin(), validation.end());
+    startup::OpenSessionDatabase(bundle, results);
     return results;
 }
 
