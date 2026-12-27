@@ -46,6 +46,14 @@ std::unique_ptr<agent::SessionWatch> SessionEventTap::Watch(const std::string& s
     if (!session) return nullptr;
     auto channels = StreamAttachment::TransportOf(*session).channels();
     auto handle = channels->queue.SubscribeObserver();
+    // A session found but already tearing down hands back a closed, empty
+    // subscription: the watch would end at once with nothing, which reads
+    // as a session that ran and said nothing. An open subscription always
+    // starts with its resync notice, so empty-and-closed means "not running".
+    if (channels->queue.queued(handle) == 0 && channels->queue.closed()) {
+        channels->queue.Unsubscribe(handle);
+        return nullptr;
+    }
     return std::make_unique<TapWatch>(std::move(channels), std::move(handle));
 }
 
