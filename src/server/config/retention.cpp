@@ -9,11 +9,13 @@
 namespace minimal::config {
 namespace {
 
-// The calendar's units, not judgment calls.
+// NOLINTBEGIN(readability-magic-numbers) -- the calendar's units, not
+// judgment calls.
 constexpr std::int64_t kSecondsPerMinute = std::chrono::seconds(std::chrono::minutes(1)).count();
 constexpr std::int64_t kSecondsPerHour = std::chrono::seconds(std::chrono::hours(1)).count();
 constexpr std::int64_t kSecondsPerDay = std::chrono::seconds(std::chrono::days(1)).count();
 constexpr std::int64_t kSecondsPerWeek = std::chrono::seconds(std::chrono::weeks(1)).count();
+// NOLINTEND(readability-magic-numbers)
 
 }  // namespace
 

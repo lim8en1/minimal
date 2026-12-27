@@ -16,7 +16,7 @@ constexpr std::string_view kNewPrefix = "new:";
 // A ULID as GenerateUlid writes it: Crockford base32, upper case. Group
 // names are lower case, so the two forms never collide.
 bool LooksLikeUlid(std::string_view text) {
-    constexpr std::size_t kUlidChars = 26;  // the ULID spec's fixed text length
+    constexpr std::size_t kUlidChars = 26;  // NOLINT(readability-magic-numbers): ULID spec length
     if (text.size() != kUlidChars) return false;
     for (const char c : text) {
         if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return false;
