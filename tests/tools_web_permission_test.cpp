@@ -3,6 +3,7 @@
 // the gate runs).
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <memory>
 #include <optional>
@@ -218,4 +219,17 @@ TEST_CASE("host model: `//` keys are comments; other unknown keys are refused",
     // `_`/`$` keys used to be skipped silently: a typo'd rule read as absent.
     CHECK_THROWS(web.models.Bind({{"tools-web", {{"_default", "deny"}}}}, nullptr, true));
     CHECK_THROWS(web.models.Bind({{"tools-web", {{"$hosts", {}}}}}, nullptr, true));
+}
+
+TEST_CASE("host model: a rule for a non-ASCII host must use its xn-- form",
+          "[tools_web][hosts]") {
+    // Fetches of a Unicode host are refused in favour of its `xn--` form, so
+    // a rule spelled in Unicode could never match anything that runs.
+    Web web;
+    CHECK_THROWS_WITH(
+        web.models.Bind({{"tools-web", {{"hosts", {{"b\xc3\xbc" "cher.de", "allow"}}}}}}, nullptr,
+                        true),
+        Catch::Matchers::ContainsSubstring("xn--"));
+    CHECK_NOTHROW(
+        web.models.Bind({{"tools-web", {{"hosts", {{"xn--bcher-kva.de", "allow"}}}}}}, nullptr, true));
 }

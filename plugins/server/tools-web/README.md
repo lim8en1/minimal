@@ -186,6 +186,11 @@ plugins:
 - Globs match the whole host, case-insensitively (`*` crosses dots); the most
   specific matching glob wins (ties go to the stricter mode), so a broad
   `*.example.com: ask` can carve out `api.example.com: allow`.
+- A non-ASCII (internationalized) host is written in its ASCII `xn--` form,
+  in a rule as in a URL: fetches of the Unicode spelling are refused, and a
+  rule spelled in Unicode is a config error.
+- Keys starting with `//` are comments, at the top level and inside `hosts`;
+  any other unknown key is an error, so a typo'd rule never reads as absent.
 - A preset's rule replaces the operator's for the same glob; distinct globs
   coexist. An unmatched host takes the preset's `default`, else the
   operator's, else `ask`.
