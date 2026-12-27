@@ -174,6 +174,17 @@ void ToolRegistry::ApplyAliases(const std::map<std::string, std::string>& aliase
     // shadowed_ directly and must not overlap a runtime MCP replacement.
     std::unique_lock<std::shared_mutex> lock(mutex_);
     generation_.fetch_add(1, std::memory_order_acq_rel);  // see generation()
+
+    // Every aliased tool is detached before any is placed. Placing as it went,
+    // a chain or swap (P.a -> b while Q.b -> c) found b still occupied by Q.b
+    // and parked P.a for good: the final surfaces do not collide, so nothing
+    // reported it and the tool silently disappeared.
+    struct Move {
+        std::size_t index;  // into attributions_/owners_
+        std::shared_ptr<Tool> tool;
+        std::string surface;
+    };
+    std::vector<Move> moves;
     for (std::size_t i = 0; i < attributions_.size(); ++i) {
         const auto& attr = attributions_[i];
         const auto alias = aliases.find(attr.plugin_name + "." + attr.tool_name);
@@ -196,16 +207,34 @@ void ToolRegistry::ApplyAliases(const std::map<std::string, std::string>& aliase
             }
         }
         if (!detached) continue;  // unreachable: the registry owns every registered tool
+        moves.push_back(Move{i, std::move(detached), alias->second});
+    }
 
-        // Surface already taken: put it back and let the collision check report
+    // A name every other claimant was aliased away from belongs to the
+    // claimant left on it: name resolution keys that one bare and reports no
+    // collision, so it has to be served -- not stay parked behind a tool that
+    // has moved.
+    for (auto it = shadowed_.begin(); it != shadowed_.end();) {
+        if (tools_.count(it->attr.tool_name) == 0) {
+            tools_.emplace(it->attr.tool_name, std::move(it->tool));
+            it = shadowed_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    for (auto& move : moves) {
+        const Tool* owner = owners_[move.index];
+        // Surface already taken: park it and let the collision check report
         // it -- a fatal outcome, so which object holds the slot is moot.
-        if (tools_.count(alias->second)) {
-            shadowed_.push_back(Pending{attr, std::move(detached)});
+        if (tools_.count(move.surface)) {
+            shadowed_.push_back(Pending{attributions_[move.index], std::move(move.tool)});
             continue;
         }
-        alias_surfaces_.emplace(owner, alias->second);
-        tools_.emplace(alias->second, std::make_unique<AliasedTool>(std::move(detached), alias->second));
-        original_names_.emplace(alias->second, attr.tool_name);
+        alias_surfaces_.emplace(owner, move.surface);
+        original_names_.emplace(move.surface, attributions_[move.index].tool_name);
+        tools_.emplace(move.surface,
+                       std::make_unique<AliasedTool>(std::move(move.tool), move.surface));
     }
     aliases_applied_ = true;
 }
@@ -314,8 +343,21 @@ std::string ToolRegistry::PluginOf(std::string_view permission_key) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
     // A contested name's permission key is qualified ("plugin.name").
     for (const auto& attribution : attributions_) {
-        if (attribution.tool_name == permission_key ||
-            attribution.plugin_name + "." + attribution.tool_name == permission_key) {
+        if (attribution.plugin_name + "." + attribution.tool_name == permission_key) {
+            return attribution.plugin_name;
+        }
+    }
+    // A bare key belongs to the claimant name resolution keyed bare. One that
+    // was aliased away from a still-claimed name answers to its qualified
+    // key, so the first registration of the name is not necessarily the
+    // owner: the prompt and hook labels would name the wrong plugin.
+    const auto keyed_qualified = [this](const std::string& qualified) {
+        return std::any_of(permission_keys_.begin(), permission_keys_.end(),
+                           [&](const auto& entry) { return entry.second == qualified; });
+    };
+    for (const auto& attribution : attributions_) {
+        if (attribution.tool_name == permission_key &&
+            !keyed_qualified(attribution.plugin_name + "." + attribution.tool_name)) {
             return attribution.plugin_name;
         }
     }

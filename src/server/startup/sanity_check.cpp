@@ -511,6 +511,23 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
                                   "' names a service or hook point, which cannot be aliased "
                                   "(aliases rename tools and commands) -- ignored"));
     }
+    // A tool renamed into a reserved namespace (mcp__...) is never offered:
+    // those names are a tool group's, which presets reach only through tool
+    // sources. Fatal like a collision, rather than a tool that silently
+    // vanishes.
+    if (inputs_.registries.tools != nullptr) {
+        const auto& tools = *inputs_.registries.tools;
+        for (const auto& [key, alias] : inputs_.plugin_config.aliases) {
+            if (tools.OriginalNameFor(alias) == alias) continue;  // not a tool's surface
+            if (const auto owner = tools.ReservedOwnerOf(alias)) {
+                results.push_back(Fatal(
+                    "name_collisions",
+                    "aliases key '" + key + "' renames a tool to '" + alias +
+                        "', a name reserved by " + PluginLabel(*owner) +
+                        " for its tool groups -- pick another alias"));
+            }
+        }
+    }
 
     // Dotted plugin names that actually COMPOSE ambiguously: ("a.b","c") and
     // ("a","b.c") both form the stable identity "a.b.c", so no alias or rule
