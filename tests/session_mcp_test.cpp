@@ -409,7 +409,10 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
         CHECK_FALSE(outcome.child_session_id.empty());
     } else {
         REQUIRE(outcome.kind == agent::SubagentOutcome::Kind::kError);
-        CHECK(outcome.error.find("unavailable") != std::string::npos);
+        // The model reads which member is missing; why (a connect timeout
+        // here) is the operator's, in the log.
+        CHECK(outcome.error.find("'broken', which is not available") != std::string::npos);
+        CHECK(outcome.error.find("timed out") == std::string::npos);
         CHECK(outcome.child_session_id.empty());
     }
 
