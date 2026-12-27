@@ -126,6 +126,40 @@ TEST_CASE("over-long lines are truncated visibly", "[file_access]") {
     CHECK(window.lines[1] == "short");
 }
 
+TEST_CASE("an over-long line a NUL cut short is not padded with NULs", "[file_access]") {
+    // Past the 8 KiB binary sniff, an over-long line with an early NUL reads
+    // back as its first few bytes. Cutting it "to" the maximum used to grow
+    // it with NUL padding, sent to the model with both markers.
+    TempDir dir;
+    std::string content(9000, 'a');
+    content += "\n";
+    content += std::string("ab") + '\0' + std::string(500, 'x') + "\n";
+    const auto path = WriteFile(dir, "late_nul.txt", content);
+
+    const auto window = tools::read_window(path, 2, 1, 100);
+
+    REQUIRE(window.ok);
+    REQUIRE(window.lines.size() == 1);
+    CHECK(window.lines[0].find('\0') == std::string::npos);
+    CHECK(window.lines[0].rfind("ab", 0) == 0);
+    CHECK(window.lines[0].find("truncated") != std::string::npos);
+}
+
+TEST_CASE("an over-long line is cut on a character boundary", "[file_access]") {
+    TempDir dir;
+    std::string line = "x";
+    for (int i = 0; i < 100; ++i) line += "\xC3\xA9";  // é, two bytes each
+    const auto path = WriteFile(dir, "wide.txt", line + "\n");
+
+    const auto window = tools::read_window(path, 1, 1, 100);
+
+    REQUIRE(window.ok);
+    REQUIRE(window.lines.size() == 1);
+    // Byte 100 falls inside an é: the cut keeps 'x' and 49 whole ones.
+    CHECK(window.lines[0].compare(0, 99, line, 0, 99) == 0);
+    CHECK(static_cast<unsigned char>(window.lines[0][99]) < 0x80);
+}
+
 TEST_CASE("binary files are refused rather than dumped as mojibake", "[file_access]") {
     TempDir dir;
     // 12 content bytes; naming the length explicitly keeps the embedded NULs,
