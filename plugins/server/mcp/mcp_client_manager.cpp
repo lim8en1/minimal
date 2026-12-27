@@ -256,8 +256,7 @@ std::optional<config::McpServerEntry> ResolveEndpoint(const config::McpServerEnt
         if (auto interpolated = InterpolateEnv(value, lookup, &marker, warn_bare)) {
             value = *std::move(interpolated);
         } else {
-            error = "MCP server '" + entry.name + "': env '" + key +
-                    "' references an unset variable '" + marker + "'";
+            error = "MCP server '" + entry.name + "': env '" + key + "' " + marker;
             return std::nullopt;
         }
     }
@@ -266,8 +265,7 @@ std::optional<config::McpServerEntry> ResolveEndpoint(const config::McpServerEnt
         if (auto interpolated = InterpolateEnv(value, lookup, &marker, warn_bare)) {
             value = *std::move(interpolated);
         } else {
-            error = "MCP server '" + entry.name + "': header '" + key +
-                    "' references an unset variable '" + marker + "'";
+            error = "MCP server '" + entry.name + "': header '" + key + "' " + marker;
             return std::nullopt;
         }
     }

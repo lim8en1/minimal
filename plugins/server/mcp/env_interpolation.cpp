@@ -33,8 +33,11 @@ void ScanBareVars(std::string_view segment, const BareVarWarning& on_bare_var) {
 std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup& lookup,
                                           std::string* failed_marker,
                                           const BareVarWarning& on_bare_var) {
-    auto fail = [failed_marker](std::string_view name) {
-        if (failed_marker != nullptr) *failed_marker = std::string(name);
+    // What the diagnostic may say: a variable's name, or which shape of
+    // marker is wrong -- never the text after `${`, which for an unclosed
+    // marker or a `${:-value}` is the secret the user wrote inline.
+    auto fail = [failed_marker](std::string what) {
+        if (failed_marker != nullptr) *failed_marker = std::move(what);
         return std::nullopt;
     };
     std::string out;
@@ -55,7 +58,7 @@ std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup&
 
         const std::size_t close = raw.find('}', marker + 2);
         if (close == std::string_view::npos) {
-            return fail(raw.substr(marker + 2));  // unterminated marker: never sent as-is
+            return fail("has a '${' that never closes");  // never sent as-is
         }
         const std::string_view body = raw.substr(marker + 2, close - marker - 2);
 
@@ -69,7 +72,8 @@ std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup&
             fallback = body.substr(sep + 2);
         }
         if (name.empty()) {
-            return fail(body);  // ${} or ${:-x} -- a typo, not an empty substitution
+            // ${} or ${:-x} -- a typo, not an empty substitution
+            return fail("has a '${...}' marker with no variable name");
         }
         const std::optional<std::string> value = lookup(name);
         if (!value) {
@@ -78,7 +82,8 @@ std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup&
                 pos = close + 1;
                 continue;
             }
-            return fail(name);  // unset variable: the caller surfaces which one
+            // Unset variable: the caller surfaces which one.
+            return fail("references an unset variable '" + std::string(name) + "'");
         }
         out.append(*value);
         pos = close + 1;
