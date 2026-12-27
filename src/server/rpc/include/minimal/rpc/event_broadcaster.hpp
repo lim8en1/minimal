@@ -50,9 +50,13 @@
 //
 // Threading: producers (session worker, gRPC reader, watcher threads) call
 // Publish from any thread; the gRPC handler calls Subscribe/Unsubscribe; each
-// stream's writer thread calls Pop on its own handle. One set mutex guards the
-// subscriber set and the backlog; each subscriber has its own mutex, and the
-// lock order is set -> subscriber only, never the reverse.
+// stream's writer thread calls Pop on its own handle. Every publish (Publish,
+// PublishTo, PublishToIfAbsent) runs whole under one publish mutex, so
+// publishes are totally ordered and none follows SessionEnded. One set mutex
+// guards the subscriber set and the backlog; each subscriber has its own
+// mutex. Lock order: publish -> set -> subscriber, never the reverse. A
+// caller may hold PendingRequests' lock around a publish (prompt registration
+// and replay); nothing under the publish lock calls back out.
 
 #include <atomic>
 #include <condition_variable>
@@ -165,6 +169,9 @@ public:
     // Events waiting in one subscriber's queue. Diagnostic (tests, metrics);
     // not part of the producer contract -- Publish never reads it.
     std::size_t queued(const Handle& handle) const;
+    // Whether this one subscription is closed (unsubscribed, or the
+    // broadcaster closed -- a late subscriber gets one closed from the start).
+    bool closed(const Handle& handle) const;
 
 private:
     // A queued event with its wire size, computed ONCE at enqueue: eviction
@@ -195,11 +202,9 @@ private:
     // Appends the resync notice unless one is already queued.
     void TakeResyncLocked(SubscriberState& sub, const char* reason);
     // Publish's turn tracking: a TurnStarted sets turn_in_flight_, a
-    // TurnCompleted or SessionEnded clears it. The flag is noted under
-    // set_mutex_ but delivered outside it, so the notice a concurrent
-    // publisher stamps is in step with the edges only because the turn edges
-    // have ONE publisher (the session worker) and so never race each other.
-    // (SessionEnded may race a TurnStarted at terminate; nothing follows it.)
+    // TurnCompleted or SessionEnded clears it. Noted at the start of a
+    // Publish, which runs whole under publish_mutex_: a notice any delivery
+    // stamps is in step with every edge published before it.
     void NoteTurnEdge(const v1::ServerEvent& event);
     static bool IsTurnEdge(const v1::ServerEvent& event);
     static std::size_t SizeOf(const v1::ServerEvent& event);
@@ -213,9 +218,9 @@ private:
     // multi-subscriber delivery runs outside set_mutex_, so without it a
     // SessionEnded could overtake an event published just before it.
     std::mutex publish_mutex_;
-    // A SessionEnded was published: every later publish is refused.
-    // Written under publish_mutex_; read by PublishTo without it.
-    std::atomic<bool> ended_{false};
+    // A SessionEnded was published: every later publish is refused. Guarded
+    // by publish_mutex_.
+    bool ended_ = false;
     mutable std::mutex set_mutex_;
     std::vector<Handle> subscribers_;
     std::vector<Handle> observers_;   // SubscribeObserver: a copy of each event

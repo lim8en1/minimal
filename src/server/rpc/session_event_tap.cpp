@@ -48,9 +48,10 @@ std::unique_ptr<agent::SessionWatch> SessionEventTap::Watch(const std::string& s
     auto handle = channels->queue.SubscribeObserver();
     // A session found but already tearing down hands back a closed, empty
     // subscription: the watch would end at once with nothing, which reads
-    // as a session that ran and said nothing. An open subscription always
-    // starts with its resync notice, so empty-and-closed means "not running".
-    if (channels->queue.queued(handle) == 0 && channels->queue.closed()) {
+    // as a session that ran and said nothing -- "not running" instead. One
+    // that closed with events queued (its resync, maybe SessionEnded) still
+    // has something to say and is kept.
+    if (channels->queue.closed(handle) && channels->queue.queued(handle) == 0) {
         channels->queue.Unsubscribe(handle);
         return nullptr;
     }

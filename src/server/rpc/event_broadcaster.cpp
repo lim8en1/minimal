@@ -116,8 +116,8 @@ void EventBroadcaster::Unsubscribe(const Handle& handle) {
 
 bool EventBroadcaster::Publish(v1::ServerEvent event) {
     const std::lock_guard<std::mutex> publish_lock(publish_mutex_);
-    if (ended_.load(std::memory_order_acquire)) return false;
-    if (event.has_session_ended()) ended_.store(true, std::memory_order_release);
+    if (ended_) return false;
+    if (event.has_session_ended()) ended_ = true;
     std::vector<Handle> observers;
     {
         std::lock_guard<std::mutex> lock(set_mutex_);
@@ -166,16 +166,18 @@ bool EventBroadcaster::Publish(v1::ServerEvent event) {
 bool EventBroadcaster::PublishTo(const Handle& handle, v1::ServerEvent event) {
     // A turn edge here would reach one subscriber and skip NoteTurnEdge:
     // every later resync notice would then contradict it.
-    if (handle == nullptr || IsTurnEdge(event) || ended_.load(std::memory_order_acquire)) {
-        return false;
-    }
+    if (handle == nullptr || IsTurnEdge(event)) return false;
+    // Under the publish lock like every publish: read without it, ended_
+    // could flip and SessionEnded land between the check and the enqueue.
+    const std::lock_guard<std::mutex> publish_lock(publish_mutex_);
+    if (ended_) return false;
     return Deliver(*handle, std::move(event));
 }
 
 bool EventBroadcaster::PublishToIfAbsent(const Handle& handle, v1::ServerEvent event) {
-    if (handle == nullptr || IsTurnEdge(event) || ended_.load(std::memory_order_acquire)) {
-        return false;
-    }
+    if (handle == nullptr || IsTurnEdge(event)) return false;
+    const std::lock_guard<std::mutex> publish_lock(publish_mutex_);  // as PublishTo
+    if (ended_) return false;
     bool delivered = false;
     {
         // Only an event of the same oneof case can be identical, so the
@@ -188,6 +190,7 @@ bool EventBroadcaster::PublishToIfAbsent(const Handle& handle, v1::ServerEvent e
         const auto wanted_case = event.payload_case();
         const std::string wanted = event.SerializeAsString();
         std::lock_guard<std::mutex> lock(handle->mutex);
+        if (handle->closed) return false;  // the PublishTo contract, duplicate or not
         for (const auto& item : handle->events) {
             if (item.event.payload_case() != wanted_case) continue;
             if (item.event.SerializeAsString() == wanted) return true;  // already queued
@@ -277,6 +280,12 @@ std::size_t EventBroadcaster::subscriber_count() const {
 std::size_t EventBroadcaster::backlog_size() const {
     std::lock_guard<std::mutex> lock(set_mutex_);
     return backlog_.size();
+}
+
+bool EventBroadcaster::closed(const Handle& handle) const {
+    if (handle == nullptr) return true;
+    std::lock_guard<std::mutex> lock(handle->mutex);
+    return handle->closed;
 }
 
 std::size_t EventBroadcaster::queued(const Handle& handle) const {
