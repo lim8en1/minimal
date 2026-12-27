@@ -720,6 +720,10 @@ TEST_CASE("a plugin's saved state stays in the state dir and never throws",
     CHECK_NOTHROW(saved = good->SaveState(nlohmann::json{{"a", "bad\xff"}}));
     CHECK_FALSE(saved);
     CHECK(good->LoadState() == nlohmann::json{{"a", 1}});   // the last good state stands
+
+    // A corrupt file reads as no state: null, not the parser's `discarded`.
+    std::ofstream(root / "state" / "good.json") << "{not json";
+    CHECK(good->LoadState().is_null());
     std::filesystem::remove_all(root);
 }
 
