@@ -394,3 +394,45 @@ TEST_CASE("startup trust question: asked only for an undecided project under mod
     CHECK(odd_found->detail.find("found now: nothing") != std::string::npos);
     CHECK(minimal::client::TrustOptions() == std::vector<std::string>{"yes", "no", "quit"});
 }
+
+TEST_CASE("a retargeted symlink is judged by where it points now", "[project_trust]") {
+    // Regression: the remembered root was keyed by the path as given, so a
+    // symlink retargeted from a trusted repository to an untrusted one kept
+    // being allowed while content was read from the new target.
+    TempDir tmp;
+    const fs::path trusted = MakeRepo(tmp.path, "trusted");
+    const fs::path other = MakeRepo(tmp.path, "other");
+    const fs::path link = tmp.path / "link";
+    fs::create_directory_symlink(trusted, link);
+    ProjectTrust trust(tmp.path / "state" / "trusted.json", ProjectLocalMode::kTrusted);
+    std::string error;
+    REQUIRE(trust.Trust(trusted, error));
+    CHECK(trust.Allows(link));
+
+    fs::remove(link);
+    fs::create_directory_symlink(other, link);
+    CHECK_FALSE(trust.Allows(link));
+}
+
+TEST_CASE("an unreadable state file is not overwritten by a new answer", "[project_trust]") {
+    // Regression: a read failure read as "nothing recorded", and the next
+    // answer rewrote the file with that one answer alone.
+    if (::geteuid() == 0) {
+        WARN("skipped: running as root, which bypasses POSIX read permissions");
+        return;
+    }
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    const fs::path state = tmp.path / "trusted.json";
+    const std::string before = R"({"version": 1, "trusted": ["/elsewhere"], "declined": []})";
+    { std::ofstream(state) << before; }
+    fs::permissions(state, fs::perms::none);
+    ProjectTrust trust(state, ProjectLocalMode::kTrusted);
+    std::string error;
+    CHECK_FALSE(trust.Trust(repo, error));
+    CHECK(error.find("could not read") != std::string::npos);
+    fs::permissions(state, fs::perms::owner_read | fs::perms::owner_write);
+    std::ifstream in(state);
+    const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(after == before);
+}
