@@ -99,7 +99,11 @@ FileWindow read_window(const std::filesystem::path& confined_abs_path, int offse
             // it -- that discard is the whole point.
             in.clear();
             in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
-            overlong = true;
+            // Only the newline left, or nothing: the line fit after all (a
+            // CRLF line exactly max_line_length long fills the buffer with
+            // its '\r'). The length check below judges it.
+            const std::streamsize rest = in.gcount();
+            overlong = rest > 1 || (rest == 1 && in.eof());
         }
 
         const bool wanted = line_number >= offset_1based &&

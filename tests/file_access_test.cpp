@@ -141,8 +141,23 @@ TEST_CASE("an over-long line a NUL cut short is not padded with NULs", "[file_ac
     REQUIRE(window.ok);
     REQUIRE(window.lines.size() == 1);
     CHECK(window.lines[0].find('\0') == std::string::npos);
-    CHECK(window.lines[0].rfind("ab", 0) == 0);
-    CHECK(window.lines[0].find("truncated") != std::string::npos);
+    // Both markers, the overlong one first and nothing between them.
+    CHECK(window.lines[0] == "ab" + tools::LineTruncatedMarker() + tools::NulTruncatedMarker());
+}
+
+TEST_CASE("a CRLF line exactly the maximum long is not marked truncated", "[file_access]") {
+    // Its '\r' fills the line buffer, which reads like an overlong line; it
+    // is not one once the '\r' is dropped.
+    TempDir dir;
+    const std::string line(100, 'x');
+    const auto path = WriteFile(dir, "crlf.txt", line + "\r\n" + line + "y\r\n");
+
+    const auto window = tools::read_window(path, 1, 2, 100);
+
+    REQUIRE(window.ok);
+    REQUIRE(window.lines.size() == 2);
+    CHECK(window.lines[0] == line);
+    CHECK(window.lines[1] == line + tools::LineTruncatedMarker());
 }
 
 TEST_CASE("an over-long line is cut on a character boundary", "[file_access]") {
