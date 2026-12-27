@@ -40,6 +40,16 @@ struct RegistrationNames {
     std::unordered_map<std::string, std::string> permission_keys;
 };
 
+// A tool name that reaches the model without being in the ToolRegistry -- a
+// compaction strategy's request tools ride every request -- and the plugin
+// that declared it ("" for core). Claimed in the tool namespace like any
+// tool, so a registered tool of the same name is a fatal collision rather
+// than a duplicate definition the strategy's stray-call reply shadows.
+struct DeclaredToolName {
+    std::string plugin;
+    std::string name;
+};
+
 // One entry per logical registration, always under its ORIGINAL name: core
 // built-ins under an empty plugin name, plugin registrations under their
 // plugin's name, aliased ones still under the name they registered with.
@@ -56,6 +66,7 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
                                            const commands::CommandRegistry* commands = nullptr,
                                            const std::vector<std::string>& core_tool_names = {},
                                            const ServiceRegistry* services = nullptr,
-                                           const hooks::HookDispatcher* hook_points = nullptr);
+                                           const hooks::HookDispatcher* hook_points = nullptr,
+                                           const std::vector<DeclaredToolName>& declared_tools = {});
 
 }  // namespace minimal::plugins

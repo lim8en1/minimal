@@ -744,10 +744,17 @@ static int RunServer(int argc, char** argv) {
     // be re-keyed and wrapped so spec() advertises its surface name, which cannot
     // happen until every registration is in, whereas a command's Name() IS its
     // surface. Same rule, different amount of machinery to enforce it.
+    // Compaction strategies' request tools ride every request beside the
+    // registry's tools: claimed in the same namespace, so sharing a name with
+    // a registered tool is a fatal collision, not a shadowed duplicate.
+    std::vector<minimal::plugins::DeclaredToolName> strategy_tool_names;
+    for (auto& [plugin, name] : compaction_strategies.RequestToolOwners()) {
+        strategy_tool_names.push_back({std::move(plugin), std::move(name)});
+    }
     auto name_resolution = minimal::plugins::ResolveRegistrationNames(
         tools, plugin_config.aliases, &commands,
         /*core_tool_names=*/{minimal::agent::kSpawnSubagentToolName}, &services,
-        &hook_dispatcher);
+        &hook_dispatcher, strategy_tool_names);
     // The name above is RESERVED here but the tool object itself registers at
     // serve stage (main registers SpawnSubagentTool only once subagents exist).
     // The reservation is what puts it inside the fatal-collision scan.

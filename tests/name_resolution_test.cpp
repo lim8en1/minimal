@@ -70,3 +70,26 @@ TEST_CASE("an alias claimed only by a service is reported as a slot alias, not d
     CHECK(names.dangling_aliases.empty());
     CHECK(names.slot_aliases == std::vector<std::string>{"p.svc"});
 }
+
+TEST_CASE("a tool sharing a compaction strategy's request-tool name is a fatal collision",
+          "[name_resolution]") {
+    // Strategy tools ride every request outside the registry; a registered
+    // tool of the same name used to be advertised twice and answered with the
+    // strategy's stray-call reply instead of running.
+    tools::ToolRegistry registry;
+    RegisterTool(registry, "notes", "record_summary");
+    RegisterTool(registry, "tools-bash", "bash");
+    const auto names = plugins::ResolveRegistrationNames(
+        registry, {}, nullptr, {}, nullptr, nullptr,
+        {{"compaction-structured", "record_summary"}});
+    REQUIRE(names.collisions.size() == 1);
+    CHECK(names.collisions[0].space == plugins::NameSpace::kTool);
+    CHECK(names.collisions[0].surface == "record_summary");
+
+    // Alone, a declared name collides with nothing.
+    tools::ToolRegistry clean;
+    RegisterTool(clean, "tools-bash", "bash");
+    CHECK(plugins::ResolveRegistrationNames(clean, {}, nullptr, {}, nullptr, nullptr,
+                                            {{"compaction-structured", "record_summary"}})
+              .collisions.empty());
+}
