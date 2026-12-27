@@ -31,8 +31,9 @@ struct PreparedInvocation {
     std::string tool_use_id;
     std::string tool_name;
     nlohmann::json input;
-    // Null only for an unknown tool (or a gate that threw); a known tool's
-    // denial keeps it. Callers test `denial`, never this.
+    // May be null on any denial (an unknown tool, a gate that threw, a
+    // denial the caller made before gating); a known tool's gate denial
+    // keeps it. Whether the call runs is `denial`'s to say, never this.
     std::shared_ptr<Tool> tool;
     std::optional<llm::ToolResultBlock> denial;
     // The operator denied this call AND asked to end the turn ("deny and

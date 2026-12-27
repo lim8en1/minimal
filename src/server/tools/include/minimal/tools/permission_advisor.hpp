@@ -90,7 +90,8 @@ public:
                              std::chrono::milliseconds timeout = config::kDefaultAdvisorTimeout);
 
     // try advisor; abstain (nullopt) or throw both fall through to the inner
-    // checker -- one plugin's failure is not a lost turn. An advisor's answer
+    // checker -- one plugin's failure is not a lost turn -- unless the turn
+    // is cancelled, which is a denial (FallThrough). An advisor's answer
     // decides THIS invocation only: its granted_keys are discarded here, so no
     // advisor can mint a session grant (grants are blanket, copied into
     // subagents, and human-minted by definition). The inner checker's -- the
