@@ -116,6 +116,10 @@ int main(int argc, char** argv) {
     // there is nothing to restore; this only turns a bare SIGABRT (exit 134)
     // into a clean message and exit code. RunTui has its own inner try/catch
     // around screen.Loop() for throws *during* the TUI (see its shutdown_tui).
+    // Whether the log below is in place: before that, DefaultLogger is
+    // spdlog's stdout console logger, and the catches must not put a line
+    // on headless stdout (a DataDir() throw lands there first).
+    bool logging_configured = false;
     try {
         minimal::common::LoggingOptions logging;
         logging.path = (minimal::common::DataDir() / "log" / "client.log").string();
@@ -129,6 +133,7 @@ int main(int argc, char** argv) {
         const bool tui = parsed.action == minimal::client::ParsedArgs::Action::Tui;
         logging.stderr_fallback = !tui;
         const auto logging_error = minimal::common::ConfigureLogging(logging);
+        logging_configured = true;
         if (!logging_error.empty() && tui) {
             std::fprintf(stderr, "minimal: logging: %s\n", logging_error.c_str());
         } else if (!logging_error.empty()) {
@@ -143,11 +148,15 @@ int main(int argc, char** argv) {
         }
         return minimal::client::app::RunTui(parsed);
     } catch (const std::exception& error) {
-        minimal::common::DefaultLogger().error("main: escaping exception: {}", error.what());
+        if (logging_configured) {
+            minimal::common::DefaultLogger().error("main: escaping exception: {}", error.what());
+        }
         std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
         return kInternalError;
     } catch (...) {
-        minimal::common::DefaultLogger().error("main: escaping non-standard exception");
+        if (logging_configured) {
+            minimal::common::DefaultLogger().error("main: escaping non-standard exception");
+        }
         std::fprintf(stderr, "minimal: internal error (non-standard exception)\n");
         return kInternalError;
     }

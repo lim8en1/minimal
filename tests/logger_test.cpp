@@ -158,6 +158,16 @@ TEST_CASE("without stderr_fallback an unopenable log writes nowhere, and says so
     fs::remove(blocker, ec);
 }
 
+TEST_CASE("without stderr_fallback and with no file configured, the discard is reported",
+          "[logging][regression]") {
+    // The null sink must never be silent: the caller is told every line is
+    // dropped, whichever way it came to that.
+    const RestoreDefaultLogger restore;
+    const std::string problem =
+        minimal::common::ConfigureLogging({.console = false, .stderr_fallback = false});
+    CHECK(problem.find("no log sink configured") != std::string::npos);
+}
+
 TEST_CASE("a huge max_size_mb is clamped, not wrapped to zero", "[logging][regression]") {
     // 2^44 MiB is 2^64 bytes: the multiply wrapped to 0 and spdlog refused
     // the sink, reported as "cannot open logging.path".
