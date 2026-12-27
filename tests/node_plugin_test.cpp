@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "session_events.hpp"
 #include "temp_dir.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
@@ -391,9 +392,31 @@ TEST_CASE("node: an invalid submission returns the violations and no result", "[
 TEST_CASE("node: submit_result refuses when the active preset declares no output schema",
           "[node]") {
     auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
-    const auto result = Submit(*tool, agent::AgentPreset{}, nlohmann::json::object());
-    CHECK(result.is_error);
-    CHECK_FALSE(result.turn_result.has_value());
+    testing::LogCapture log;
+    // A slice whose output schema does not compile: the third refusal path.
+    agent::AgentPreset broken = NodePreset(true, /*with_output=*/false);
+    broken.tool_config["node"]["output_schema"] = nlohmann::json{{"type", "no-such-type"}};
+    // No node slice at all, a slice without an output schema, a broken one.
+    for (const auto& preset : {agent::AgentPreset{}, NodePreset(true, /*with_output=*/false),
+                               broken}) {
+        const auto result = Submit(*tool, preset, nlohmann::json::object());
+        CHECK(result.is_error);
+        CHECK_FALSE(result.turn_result.has_value());
+        // The model is told it cannot submit and how a node still ends its
+        // task -- never which preset key is missing (docs/PLUGINS.md "What a
+        // tool tells the model"). A node cannot end in prose, so no "tell
+        // the user".
+        CHECK(result.content_text ==
+              "submit_result cannot take a result in this session, so nothing was submitted, "
+              "and calling it again will not change that. If report_failure is among your "
+              "tools, call it with the reason \"the result could not be submitted\"; otherwise "
+              "stop without a result.");
+    }
+    // The operator's log names it, once per distinct problem, not per call.
+    CHECK(log.Count("tool_config.node.output_schema") == 1);
+    CHECK(log.Count("tool_config.node is invalid") == 1);
+    (void)Submit(*tool, broken, nlohmann::json::object());
+    CHECK(log.Count("tool_config.node is invalid") == 1);
 }
 
 // --- the input gate -------------------------------------------------------------

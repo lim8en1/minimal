@@ -1,5 +1,6 @@
 #include "submit_result_tool.hpp"
 
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -26,6 +27,18 @@ constexpr const char* kBaseDescription =
     "or shape one only to pass validation: a property the schema does not require may "
     "be left out when the task's input lacks it. If the input does not support a valid "
     "result, call {tool:report_failure} with the reason instead.";
+
+// What the model reads when the session cannot take a result at all: nothing
+// it submits can fix that, so it says what is left to do. Not "tell the
+// user": a node preset (tool_choice required or final) cannot end its turn in
+// prose, so it would only call submit_result again. report_failure ends it
+// (it reads no tool_config); without it, a turn that stops calling the tool
+// ends at the loop's own bound.
+constexpr const char* kUnavailableText =
+    "submit_result cannot take a result in this session, so nothing was submitted, and "
+    "calling it again will not change that. If {tool:report_failure} is among your tools, "
+    "call it with the reason \"the result could not be submitted\"; otherwise stop without "
+    "a result.";
 
 std::string Description(const std::string& extra) {
     return extra.empty() ? kBaseDescription : std::string(kBaseDescription) + "\n\n" + extra;
@@ -61,25 +74,39 @@ public:
         // The builder withholds the tool from presets without an output
         // schema, so reaching here without one means the advertised and the
         // active preset diverged (a mid-session /agent swap) -- refuse rather
-        // than accept an unchecked result.
-        if (ctx.tool_config == nullptr) {
+        // than accept an unchecked result. That is the operator's to fix: the
+        // log names the preset key, the model reads only that it cannot
+        // submit and what it can still do (docs/PLUGINS.md "What a tool
+        // tells the model").
+        // Logged once per distinct detail, not per call: the state is fixed
+        // for the session, and a node calls again every round.
+        const auto unavailable = [&](const std::string& detail) {
+            {
+                std::lock_guard<std::mutex> lock(logged_mu_);
+                if (detail != last_logged_) {
+                    last_logged_ = detail;
+                    ctx.logger.error("session {}: submit_result is unavailable: {}",
+                                     ctx.session_id, detail);
+                }
+            }
             result.is_error = true;
-            result.content_text = "submit_result is unavailable: this agent declares no "
-                                  "tool_config.node.output_schema";
+            result.content_text = ctx.ResolveToolReferences(kUnavailableText);
             return result;
+        };
+        if (ctx.tool_config == nullptr) {
+            return unavailable("the active agent declares no tool_config.node.output_schema");
         }
         NodeConfig config;
         std::shared_ptr<const CompiledSchema> schema;
         try {
             config = ParseNodeConfig(*ctx.tool_config);
             if (!config.output_schema) {
-                throw std::invalid_argument("this agent declares no tool_config.node.output_schema");
+                return unavailable("the active agent declares no tool_config.node.output_schema");
             }
             schema = schemas_->Get(*config.output_schema);
         } catch (const std::exception& error) {
-            result.is_error = true;
-            result.content_text = std::string("submit_result is unavailable: ") + error.what();
-            return result;
+            return unavailable(std::string("the active agent's tool_config.node is invalid: ") +
+                               error.what());
         }
 
         const auto violations = schema->Validate(input);
@@ -99,6 +126,8 @@ public:
 private:
     tools::ToolSpec spec_;
     std::shared_ptr<SchemaCache> schemas_;
+    std::mutex logged_mu_;     // execute runs on several sessions' threads
+    std::string last_logged_;  // the last unavailability logged, to log each once
 };
 
 }  // namespace
