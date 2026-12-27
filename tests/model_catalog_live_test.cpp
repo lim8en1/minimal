@@ -40,9 +40,10 @@ TEST_CASE("model discovery lists a live OpenAI-shaped backend", "[model_catalog]
     REQUIRE_FALSE(models.empty());
     for (const auto& model : models) {
         CHECK_FALSE(model.id.empty());
-        // llama.cpp reports meta.n_ctx_train; the live server's window must
-        // arrive as a real number, never a guess -- the offline degrade rule
-        // (missing field -> nullopt) verified against a backend that has one.
+        // A llama.cpp router reports context_length, even for a model it has
+        // not loaded; the live server's window must arrive as a real number,
+        // never a guess -- the offline degrade rule (missing field -> nullopt)
+        // verified against a backend that has one.
         if (model.id == "ornith-1.5-9b") {
             REQUIRE(model.context_window_tokens.has_value());
             CHECK(*model.context_window_tokens == 262144);
