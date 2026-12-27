@@ -225,8 +225,19 @@ public:
     // at registration and after every fetch (the startup auto-refresh, the
     // .rpc refresh_rates method). A
     // missing or corrupt blob clears only THAT tier -- one corrupt snapshot
-    // must not lose the others.
+    // must not lose the others. A storage error keeps that tier's previous
+    // prices and is logged: never thrown, since it runs in registration and
+    // on the refresh worker, where a throw fails the plugin or terminates.
     void RefreshFetched();
+
+    // The fetched tiers' snapshot headers (fetched_at, fetched_at_unix; no
+    // models) as the last RefreshFetched read them, one per `names` entry --
+    // nullopt for a tier with no snapshot. The whole answer is nullopt unless
+    // `names` are this table's tiers in order: the startup refresh gate then
+    // reads storage itself. Spares that gate a second parse of every cached
+    // catalogue right after registration parsed them.
+    std::optional<std::vector<std::optional<FetchedRates>>> FetchedHeaders(
+        const std::vector<std::string>& names) const;
 
     // Replaces the config tier (the plugin's `rates`): a live reconfigure.
     // Costs are priced when reported, so it reprices past usage too.
@@ -243,6 +254,9 @@ private:
     std::map<std::string, Rate> config_;
     const std::vector<std::string> fetched_sources_;
     std::vector<std::map<std::string, Rate>> fetched_;  // parallel to fetched_sources_
+    // Parallel to fetched_sources_; headers only (models left empty).
+    std::vector<std::optional<FetchedRates>> fetched_headers_;
+    bool fetched_read_ = false;  // a RefreshFetched has run; guarded by mu_
     plugins::PluginStorage* storage_;  // borrowed; may be null
 };
 
