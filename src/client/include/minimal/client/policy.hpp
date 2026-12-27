@@ -165,6 +165,11 @@ inline constexpr int kMentionSuggestionCount = 20;
 // rewrite megabytes).
 inline constexpr std::size_t kMaxPromptHistoryEntries = 500;
 inline constexpr std::size_t kMaxPromptHistoryFileBytes = common::kMiB;
+// What startup reads of that file at most: the cap above counts entry text,
+// and JSON escaping can grow it (a control byte becomes six), so the read
+// cap leaves that room -- a larger file is not one this client wrote, and is
+// not worth stalling the first frame over.
+inline constexpr std::size_t kMaxPromptHistoryReadBytes = 8 * kMaxPromptHistoryFileBytes;
 // A permission, confirmation or ask modal that arrives while the user is
 // typing waits until the keys stop for this long: shown at once, the rest of
 // a sentence lands in it and a space or digit answers it unread. Longer than

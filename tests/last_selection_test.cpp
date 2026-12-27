@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <unistd.h>
 
@@ -88,4 +90,22 @@ TEST_CASE("last selection: a file that cannot be read is never rewritten",
     std::ifstream in(file);
     const std::string after{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     CHECK(after == before);
+}
+
+TEST_CASE("last selection: concurrent updates are not lost", "[last_selection]") {
+    // Record runs on the UI thread and Forget on the RPC worker; each rewrites
+    // the whole file, and unordered they dropped each other's change.
+    minimal::testing::TempDir dir;
+    const LastSelectionStore store(dir.path() / "last_selection.json");
+    constexpr int kThreads = 8;
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; ++i) {
+        threads.emplace_back([&store, i] {
+            store.Record("/repo/" + std::to_string(i), std::string("agent"), std::nullopt);
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    for (int i = 0; i < kThreads; ++i) {
+        CHECK(store.For("/repo/" + std::to_string(i)).agent == "agent");
+    }
 }
