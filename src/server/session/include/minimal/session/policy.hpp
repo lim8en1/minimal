@@ -32,12 +32,6 @@ inline constexpr int kRunRecordResultCapBytes = 16 * 1024;
 // sentence, not a name.
 inline constexpr int kGroupNameMaxChars = 64;
 
-// The longest display title a user may give a group, in code points. A title
-// fills one picker row in place of the name, so it gets twice the name's
-// room -- a phrase, not a paragraph. (A generated one is cut shorter still,
-// to a session name's length, by the plugin that makes it.)
-inline constexpr int kGroupTitleMaxChars = 2 * kGroupNameMaxChars;
-
 // How many trailing ULID characters disambiguate a colliding group name
 // (`review-main` -> `review-main-7k2q`): the ULID's random tail, so two
 // collisions in one project are vanishingly unlikely to collide again.

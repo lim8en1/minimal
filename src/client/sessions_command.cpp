@@ -5,7 +5,8 @@
 //
 // Output contracts scripts rely on (minimal-review parses them):
 //   group create / group rename -- stdout is exactly "<ulid> <public-name>\n";
-//     --json is one object {"id", "name", "project"}. Notices go to stderr.
+//     --json is one object {"id", "name", "project", "title"}. Notices go to
+//     stderr.
 // Exit codes follow the headless client's: 0 ok, 1 refused by the server
 // (not found, live, ...), 64 usage (including a request the server calls
 // malformed), 69 no server.
@@ -29,6 +30,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/env.hpp"
+#include "minimal/common/group_title.hpp"
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::client::app {
@@ -64,8 +66,8 @@ constexpr const char* kSessionsUsage =
     "Common: --server TARGET, --no-autospawn.\n";
 
 constexpr const char* kGroupUsage =
-    "usage: minimal group create [--name NAME] [--tool TOOL] [--key KEY] [--retention CLASS]\n"
-    "                            [--json]\n"
+    "usage: minimal group create [--name NAME] [--title TITLE] [--tool TOOL] [--key KEY]\n"
+    "                            [--retention CLASS] [--json]\n"
     "       minimal group rename GROUP NEW_NAME [--json]\n"
     "       minimal group title GROUP TITLE\n"
     "       minimal group add GROUP SESSION_ID...\n"
@@ -76,17 +78,19 @@ constexpr const char* kGroupUsage =
     "\n"
     "A run group gathers the sessions one tool run produced. GROUP is its id,\n"
     "NAME (in the current project) or NAME@DIR. create prints \"<id> <name>\"\n"
-    "(--json: {\"id\",\"name\",\"project\"}); without --name the server names it\n"
-    "<tool>-<date>, and a name already taken in the project gets the id's last\n"
-    "characters appended; `rename` changes that name. `title` sets the display\n"
-    "title lists show in place of the name (\"\" clears it); a title you set is\n"
-    "never replaced by a generated one. --key makes create idempotent: the\n"
-    "same key returns the same group. A run joins one with `minimal -p --group\n"
-    "GROUP` (or --group new:NAME to create it with its first session); a session started\n"
-    "by a member's process joins on its own. `add` joins existing sessions\n"
-    "(root sessions, any project, all or nothing). A group stays running -- and\n"
-    "none of its sessions expire -- until `finish`. delete removes every member\n"
-    "(it says how many and wants --yes) and keeps the group's record.\n"
+    "(--json: {\"id\",\"name\",\"project\",\"title\"}); without --name the server\n"
+    "names it <tool>-<date>, and a name already taken in the project gets the\n"
+    "id's last characters appended; `rename` changes that name. Lists show a\n"
+    "group's display title in place of its name: create --title or `title`\n"
+    "sets it (\"\" clears it), and a title you set is never replaced by a\n"
+    "generated one. --key makes create idempotent: the same key returns the\n"
+    "same group, its title as it was. A run joins one with `minimal -p --group\n"
+    "GROUP` (or --group new:NAME to create it with its first session); a\n"
+    "session started by a member's process joins on its own. `add` joins\n"
+    "existing sessions (root sessions, any project, all or nothing). A group\n"
+    "stays running -- and none of its sessions expire -- until `finish`.\n"
+    "delete removes every member (it says how many and wants --yes) and keeps\n"
+    "the group's record.\n"
     "\n"
     "Common: --server TARGET, --no-autospawn.\n";
 
@@ -530,6 +534,7 @@ int PrintGroupIdentity(const v1::GroupSummary& group, bool json) {
         item["id"] = group.group_id();
         item["name"] = group.name();
         item["project"] = group.project_root();
+        item["title"] = group.title();
         // replace: a project path need not be UTF-8, and a throw here would
         // break the one-line contract scripts parse.
         std::fputs((item.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n")
@@ -548,6 +553,14 @@ int GroupCreate(SessionClient& client, const Args& args) {
     request.set_tool(args.Value("--tool"));
     request.set_idempotency_key(args.Value("--key"));
     request.set_retention_class(args.Value("--retention"));
+    std::string title;
+    if (args.Has("--title")) {
+        std::string error;
+        const auto normalized = common::NormalizeGroupTitle(args.Value("--title"), error);
+        if (!normalized) return Usage(kGroupUsage, error);  // checked before dialling too
+        title = *normalized;
+        request.set_title(title);
+    }
     request.set_project_root(CurrentProjectRootOrEmpty());
     if (const auto launcher = common::LookupEnv("MINIMAL_SESSION_ID")) {
         // Best-effort provenance, like a run's: only when it is a session of
@@ -559,6 +572,13 @@ int GroupCreate(SessionClient& client, const Args& args) {
     if (!answer.response.created()) {
         std::fprintf(stderr, "minimal: group %s already exists for key %s\n",
                      answer.response.group().name().c_str(), request.idempotency_key().c_str());
+        // The existing group's title stands: said only when it is not the
+        // one asked for.
+        if (args.Has("--title") && answer.response.group().title() != title) {
+            const std::string kept = answer.response.group().title();
+            std::fprintf(stderr, "minimal: it keeps its title%s; --title was not applied\n",
+                         kept.empty() ? " (none)" : (" '" + StripControlChars(kept) + "'").c_str());
+        }
     } else if (!request.name().empty() && answer.response.group().name() != request.name()) {
         std::fprintf(stderr, "minimal: '%s' is taken in this project; the group is '%s'\n",
                      request.name().c_str(), answer.response.group().name().c_str());
@@ -754,7 +774,7 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     std::vector<std::string_view> valued = {"--server"};
     std::vector<std::string_view> switches = {"--no-autospawn"};
     if (verb == "create") {
-        valued.insert(valued.end(), {"--name", "--tool", "--key", "--retention"});
+        valued.insert(valued.end(), {"--name", "--title", "--tool", "--key", "--retention"});
         switches.push_back("--json");
     } else if (verb == "rename" || verb == "show") {
         switches.push_back("--json");
@@ -782,6 +802,13 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     }
     if (verb == "add" && positional < 2) {
         return Usage(kGroupUsage, "add takes a group and one or more session ids");
+    }
+    // A title the server would refuse is refused here, without a server.
+    if (verb == "create" || verb == "title") {
+        std::string error;
+        const std::string title =
+            verb == "title" ? parsed.positional[1] : parsed.Value("--title");
+        if (!common::NormalizeGroupTitle(title, error)) return Usage(kGroupUsage, error);
     }
     if (verb == "finish") {
         const std::string status = parsed.Value("--status");

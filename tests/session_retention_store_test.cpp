@@ -807,6 +807,26 @@ TEST_CASE("groups: a generated title lands once and never over the user's",
         CHECK(stored->title.empty());
         CHECK(stored->title_source == "explicit");
     }
+    SECTION("a title given at creation is the user's") {
+        NewGroup titled;
+        titled.name = "titled";
+        titled.project_root = "/p";
+        titled.title = "Given at create";
+        const auto made = db.CreateGroup(titled);
+        CHECK(made.title == "Given at create");
+        CHECK(made.title_source == "explicit");
+        CHECK_FALSE(db.SetGroupTitleIfUntitled(made.group_id, "Generated"));
+        // A keyed create that finds its group leaves the title as it was.
+        titled.idempotency_key = "k";
+        titled.name = "keyed";
+        const auto keyed = db.CreateGroup(titled);
+        titled.title = "Another";
+        bool created = true;
+        const auto found = db.CreateGroup(titled, &created);
+        CHECK_FALSE(created);
+        CHECK(found.group_id == keyed.group_id);
+        CHECK(found.title == "Given at create");
+    }
     SECTION("a rename changes the name only") {
         CHECK(db.SetGroupTitleIfUntitled(group.group_id, "Review the main branch"));
         CHECK(db.RenameGroup(group.group_id, "review-2") == std::optional<std::string>("review-2"));

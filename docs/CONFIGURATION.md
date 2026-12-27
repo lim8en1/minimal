@@ -351,6 +351,22 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `server.idle_shutdown_seconds` | int | `5` | exit after this long with zero attached clients and no live session still doing work (a detached-but-busy session holds the server until it finishes); `0` = never (daemon) |
 | `server.discovery_warmup_timeout_seconds` | int | `15` | wall-clock budget for the background warm-up of `discover: true` providers started right after the server begins listening, so the `/model` picker lists discovered models without a manual ctrl+r; startup never waits on the fetch, and a fetch exceeding the budget keeps running in the background; `0` = disabled (static models only until ctrl+r or first use) |
 
+### Run group names and titles
+
+A run group has a **name** -- a slug (`[a-z0-9][a-z0-9._-]*`, at most 64)
+that commands take (`--group review-main`, `minimal group show review-main`)
+and `minimal group create` prints as `<id> <name>` -- and an optional
+**display title**, which the session picker, `minimal group show` and
+`minimal sessions list` show in its place (the CLI as `Title (name)`; no
+title: the name). Only `minimal group rename` changes the name. The title is
+the user's when set with `minimal group create --title TEXT` or `minimal
+group title GROUP TEXT` (`""` clears it); a generated one (the `auto-naming`
+plugin, from the group's first session) never replaces a title you set or
+cleared. A title is one line of at most 128 characters, trimmed; anything
+else exits 64 before a server is contacted. `create --key` that finds its
+group leaves that group's title as it is, and says so on stderr when it is
+not the one asked for; `--json` output carries `title`.
+
 ### Session retention
 
 Stored sessions do not accumulate forever. Each session row carries a

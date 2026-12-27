@@ -9,6 +9,7 @@
 
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session_groups.hpp"
+#include "minimal/common/group_title.hpp"
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/rpc/event_translator.hpp"
 #include "minimal/rpc/policy.hpp"
@@ -270,6 +271,12 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
     session::NewGroup base;
     base.tool = request->tool();
     base.idempotency_key = request->idempotency_key();
+    {
+        std::string error;
+        const auto title = common::NormalizeGroupTitle(request->title(), error);
+        if (!title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+        base.title = *title;
+    }
     if (!request->retention_class().empty()) {
         if (!settings_.sessions.retention.Defines(request->retention_class())) {
             return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
@@ -378,7 +385,7 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
     std::optional<std::string> title;
     if (request->has_title()) {
         std::string error;
-        title = agent::NormalizeGroupTitle(request->title(), error);
+        title = common::NormalizeGroupTitle(request->title(), error);
         if (!title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
     }
     if (group.deleted_at_unix_ms) {
