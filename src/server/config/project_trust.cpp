@@ -26,17 +26,27 @@
 
 namespace minimal::config {
 
-// The recorded answers. Missing is "nothing decided"; so is an unreadable or
-// malformed file -- the fail-closed direction (nothing trusted; the startup
-// question is asked again) -- and the problem is logged. An absent
-// "declined" is an empty one.
-ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_file) {
+// The recorded answers, or nullopt (with `error`) when the file exists but
+// cannot be READ. A missing file is "nothing decided"; an absent "declined"
+// is an empty one. A file that reads but does not parse is set to
+// `malformed` and also reads as nothing decided: its answers are lost either
+// way, and a new answer is how it recovers.
+std::optional<ProjectTrust::Recorded> ProjectTrust::TryRead(const std::filesystem::path& state_file,
+                                                            std::string& error, bool& malformed) {
+    malformed = false;
     Recorded recorded;
     std::error_code ec;
-    if (!std::filesystem::exists(state_file, ec) || ec) return recorded;
+    if (!std::filesystem::exists(state_file, ec)) {
+        if (!ec) return recorded;
+        error = ec.message();
+        return std::nullopt;
+    }
+    const auto file = common::ReadFile(state_file, common::kMaxConfigFileBytes);
+    if (!file.ok()) {
+        error = file.error;
+        return std::nullopt;
+    }
     try {
-        const auto file = common::ReadFile(state_file, common::kMaxConfigFileBytes);
-        if (!file.ok()) throw std::runtime_error(file.error);
         const auto doc = nlohmann::json::parse(file.contents);
         for (const auto& entry : doc.at("trusted")) recorded.trusted.insert(entry.get<std::string>());
         if (doc.contains("declined")) {
@@ -44,12 +54,26 @@ ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_fil
                 recorded.declined.insert(entry.get<std::string>());
             }
         }
-    } catch (const std::exception& error) {
-        recorded = Recorded{};
-        common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
-                                     state_file.string(), error.what());
+    } catch (const std::exception& e) {
+        error = e.what();
+        malformed = true;
+        return Recorded{};
     }
     return recorded;
+}
+
+// At load an unreadable or malformed file is "nothing decided" -- the
+// fail-closed direction (nothing trusted; the startup question is asked
+// again) -- and the problem is logged.
+ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_file) {
+    std::string error;
+    bool malformed = false;
+    auto recorded = TryRead(state_file, error, malformed);
+    if (!error.empty()) {
+        common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
+                                     state_file.string(), error);
+    }
+    return recorded ? std::move(*recorded) : Recorded{};
 }
 
 ProjectTrust::ProjectTrust(std::filesystem::path state_file, ProjectLocalMode mode)
@@ -63,16 +87,24 @@ std::filesystem::path ProjectTrust::RootFor(const std::filesystem::path& project
 }
 
 // Allows runs on every project-content lookup (each command listing, skill
-// and context read), and RootFor canonicalizes and stats .git up the whole
-// ancestry: the answer is remembered per project root. A root that gains or
-// loses its .git mid-run keeps its first answer until the server restarts.
+// and context read), and RootFor stats .git up the whole ancestry: the answer
+// is remembered -- keyed by the CANONICAL project path, resolved on every
+// call. Keyed by the caller's string, a retargeted symlink (or a directory
+// swapped for one) kept answering with the old location's root while
+// content was read from the new one; canonical, a changed target is a
+// different key. What is still remembered is only the .git markers above a
+// given canonical path: a root that gains or loses its .git mid-run keeps
+// its first answer until the server restarts.
 std::filesystem::path ProjectTrust::MemoRootFor(const std::filesystem::path& project_root) const {
-    const std::string key = project_root.string();
+    std::error_code ec;
+    const std::filesystem::path canonical = std::filesystem::weakly_canonical(project_root, ec);
+    if (ec) return RootFor(project_root);  // nothing stable to key by: never remembered
+    const std::string key = canonical.string();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (const auto it = root_memo_.find(key); it != root_memo_.end()) return it->second;
     }
-    std::filesystem::path root = RootFor(project_root);  // filesystem walk, unlocked
+    std::filesystem::path root = RootFor(canonical);  // filesystem walk, unlocked
     std::lock_guard<std::mutex> lock(mutex_);
     if (root_memo_.size() >= kTrustRootMemoEntries) root_memo_.clear();
     root_memo_.emplace(key, root);
@@ -84,8 +116,11 @@ namespace {
 // The cross-process half of Update's read-modify-write: an flock on the
 // state file's DIRECTORY, so no lock file is left behind, waited for up to
 // kTrustFileLockWait -- two servers answering at once both get recorded.
-// flock belongs to the open file description, so the mutex Update already
-// holds covers this process and this covers the others.
+// flock belongs to the open file description, so Update's own mutex covers
+// this process and this covers the others. A filesystem that cannot lock a
+// directory at all (some network and FUSE mounts) leaves only the in-process
+// half: two servers answering in the same instant could then lose one
+// answer, which is better than no answer ever being recorded there.
 class TrustFileLock {
 public:
     explicit TrustFileLock(const std::filesystem::path& dir)
@@ -96,6 +131,13 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + kTrustFileLockWait;
         while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
             const int error = errno;
+            if (error == ENOTSUP || error == EOPNOTSUPP || error == ENOLCK) {
+                common::DefaultLogger().warn(
+                    "{}: the filesystem cannot lock it ({}); recording the trust answer "
+                    "without the cross-process lock",
+                    dir.string(), std::strerror(error));
+                return;
+            }
             if (error != EWOULDBLOCK && error != EINTR) {
                 ::close(fd_);
                 throw std::runtime_error(std::strerror(error));
@@ -210,7 +252,10 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
         error = "no project directory to trust";
         return false;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
+    // Updates serialize on their own mutex, not mutex_: the cross-process
+    // lock below may be waited for (kTrustFileLockWait), and every trust
+    // query -- listings, skills, context reads -- takes mutex_.
+    std::lock_guard<std::mutex> update_lock(update_mutex_);
     // Read-modify-write under the cross-process lock, starting from the FILE:
     // another server sharing this config dir may have recorded grants since
     // this one loaded, and writing the in-memory set would drop them.
@@ -222,7 +267,18 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
         error = "could not lock " + state_file_.string() + ": " + e.what();
         return false;
     }
-    const Recorded recorded = Read(state_file_);
+    // A file that is there but cannot be read (permissions, over the size
+    // cap, an I/O error) is not overwritten: what it holds -- every other
+    // project's answer -- would be replaced by this one alone. (A malformed
+    // one is: nothing in it is readable either way.)
+    std::string read_error;
+    bool malformed = false;
+    const auto read = TryRead(state_file_, read_error, malformed);
+    if (!read) {
+        error = "could not read " + state_file_.string() + ": " + read_error;
+        return false;
+    }
+    const Recorded& recorded = *read;
     Recorded next = recorded;
     (trust ? next.trusted : next.declined).insert(root.string());
     (trust ? next.declined : next.trusted).erase(root.string());
@@ -240,6 +296,7 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
             return false;
         }
     }
+    std::lock_guard<std::mutex> lock(mutex_);
     recorded_ = std::move(next);
     return true;
 }

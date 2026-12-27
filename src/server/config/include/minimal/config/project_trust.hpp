@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -103,9 +104,10 @@ public:
     TrustDecision Decision(const std::filesystem::path& project_root) const;
 
     // Record an answer; each replaces the other. False with `error` set when
-    // the state file could not be locked or written; the in-memory state is
-    // changed only on success (and then also picks up answers other processes
-    // recorded). Declining an empty root succeeds (nothing to record).
+    // the state file could not be locked, read (a file that is there but
+    // unreadable is never overwritten; a malformed one is) or written; the
+    // in-memory state is changed only on success (and then also picks up
+    // answers other processes recorded). Declining an empty root succeeds (nothing to record).
     bool Trust(const std::filesystem::path& project_root, std::string& error);
     bool Decline(const std::filesystem::path& project_root, std::string& error);
 
@@ -125,6 +127,8 @@ private:
         std::set<std::string> declined;
         bool operator==(const Recorded&) const = default;
     };
+    static std::optional<Recorded> TryRead(const std::filesystem::path& state_file,
+                                           std::string& error, bool& malformed);
     static Recorded Read(const std::filesystem::path& state_file);
     bool Update(const std::filesystem::path& project_root, bool trust, std::string& error);
     // RootFor, remembered per project root (see the definition).
@@ -133,6 +137,7 @@ private:
     std::filesystem::path state_file_;
     ProjectLocalMode mode_;
     const ProjectContentProvider* content_provider_ = nullptr;
+    std::mutex update_mutex_;  // serializes Update; never held by a query
     mutable std::mutex mutex_;
     Recorded recorded_;  // guarded by mutex_
     mutable std::map<std::string, std::filesystem::path> root_memo_;  // guarded by mutex_
