@@ -9,7 +9,7 @@
 // second, subtly different idea of what a valid reference looks like.
 //
 // The same syntax in five positions -- agents/*.md `model:`, settings.json
-// `default_model`/`small_model`, `/model`, `--model`, and a plugin config's
+// `default_model`/`memory.compaction_model`, `/model`, `--model`, and a plugin config's
 // model override -- and all five go through SplitModelRef, so a model
 // addressable through one is never rejected by another.
 

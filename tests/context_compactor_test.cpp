@@ -112,7 +112,7 @@ TEST_CASE("compact_messages with no session prefix sends no system and no tools"
 TEST_CASE("compact_messages forwards the session id onto the summarizer's request",
           "[compactor][session_id]") {
     // OpenRouter sticky routing: the compaction call should group with the
-    // session's own traffic, whatever entry (own model or small_model) serves
+    // session's own traffic, whatever entry (own model or memory.compaction_model) serves
     // it -- see CompactionRequest::session_id.
     FakeLlmProvider provider;
     provider.PushResponse(TextResponse("SUMMARY TEXT"));

@@ -51,28 +51,28 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       reaper_config_(options.reaper) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
-    if (!options.small_model.empty()) ApplySmallModel(options.small_model);
+    if (!options.compaction_model.empty()) ApplyCompactionModel(options.compaction_model);
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
                                                      [this] { ReapOnce(); });
 }
 
-void SessionRegistry::ApplySmallModel(const std::string& provider_model) {
+void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
     std::string error;
     auto resolved = resolver_.ResolveLlm(provider_model, error);
     if (!resolved) {
         common::DefaultLogger().warn(
-            "settings.small_model {}; compaction uses each session's own model", error);
+            "settings.memory.compaction_model {}; compaction uses each session's own model", error);
         return;
     }
     const config::ResolvedModel& model = *resolved->model;
-    LoopConfig::SmallModel small;
-    small.provider = std::move(resolved->provider);
-    small.model_name = model.provider.model_name;
-    small.parameters = model.parameters;
-    small.max_tokens = model.max_tokens;
-    small.context_window_tokens = model.context_window_tokens;
-    loop_config_.small_model = std::move(small);
+    LoopConfig::CompactionModel compaction;
+    compaction.provider = std::move(resolved->provider);
+    compaction.model_name = model.provider.model_name;
+    compaction.parameters = model.parameters;
+    compaction.max_tokens = model.max_tokens;
+    compaction.context_window_tokens = model.context_window_tokens;
+    loop_config_.compaction_model = std::move(compaction);
 }
 
 SessionRegistry::~SessionRegistry() {

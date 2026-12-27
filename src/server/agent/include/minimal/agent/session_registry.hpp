@@ -101,13 +101,13 @@ public:
         // created gets the router's default subscriptions. Optional: unset
         // (tests) means no signal cleanup runs and no defaults apply.
         SignalRouter* signal_router = nullptr;
-        // small_model (settings.json): a <provider>/<model> reference resolved
+        // memory.compaction_model (settings.json): a <provider>/<model> reference resolved
         // ONCE against providers.json and the shared provider cache and stamped
         // into the loop config, so every session compacts on it. Empty or
         // unresolvable = compact on each session's own model (a failure is a
         // warning, never fatal: losing the cheap summarizer is a cost regression,
         // not a broken harness).
-        std::string small_model;
+        std::string compaction_model;
         // sessions.unattended_prompt_timeout_seconds, applied through the same
         // CreateResolved funnel. Zero means every prompt waits forever.
         std::chrono::milliseconds prompt_timeout{0};
@@ -313,7 +313,7 @@ private:
     common::Logger& logger_;
     std::chrono::milliseconds initial_attach_guard_;
     ReaperConfig reaper_config_;
-    void ApplySmallModel(const std::string& provider_model);
+    void ApplyCompactionModel(const std::string& provider_model);
     // When each session was FIRST observed detached-and-quiescent (the
     // reaper-local half of the idle-TTL rule; the session itself carries no
     // timestamps for it). Erased whenever a session is active or attached.

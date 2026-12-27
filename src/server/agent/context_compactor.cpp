@@ -102,7 +102,7 @@ llm::ChatRequest BuildSummarizerRequest(std::span<const llm::Message> history,
     request.parameters = params.parameters;
     request.max_tokens = params.max_tokens;
     // Same routing key as the conversation being summarized -- whether the
-    // call is served by the session's own provider or small_model, emission
+    // call is served by the session's own provider or memory.compaction_model, emission
     // is decided by the parameters riding this request (see chat.hpp).
     request.session_id = params.session_id;
     request.should_abort = params.is_cancelled;
