@@ -147,6 +147,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     session_observer_test.cpp
     context_contributor_test.cpp
     session_store_test.cpp
+    session_retention_store_test.cpp
     session_naming_test.cpp
     session_test.cpp
     tool_source_activation_test.cpp

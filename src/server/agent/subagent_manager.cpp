@@ -402,8 +402,12 @@ SubagentOutcome SubagentManager::Spawn(const SubagentRequest& request,
     // the parent_session_id foreign key holds.
     session::SessionSummary row;
     try {
+        // No retention class: a subagent's transcript lives and goes with its
+        // root's (see SessionLinks).
+        session::SessionLinks links;
+        links.origin = "subagent";
         row = db_.CreateSession(/*name=*/"", parent_id, parent->info().project_root.string(),
-                                preset_name);
+                                preset_name, std::nullopt, links);
     } catch (const std::exception& e) {
         // The store's error (sqlite's words, session ids) is the operator's.
         logger_.warn("session {}: could not record a subagent session: {}", parent_id, e.what());
