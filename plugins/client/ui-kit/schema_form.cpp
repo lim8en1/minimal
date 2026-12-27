@@ -185,6 +185,18 @@ private:
     Frame* Top() { return frames_.empty() ? nullptr : &frames_.back(); }
 
     // From the plugin's form: an entry row (or its add row) or a JSON row.
+    // A whole value holding a secret (an object list or map whose items
+    // carry a key) is never edited as one line: the editor would have to
+    // show the key, or start empty and replace the whole value with what
+    // was typed. Its items' own forms edit it, masked. A secret field itself
+    // is not refused: its editor starts empty and types masked.
+    bool RefuseSecretEdit(const FormRow& row) {
+        if (!row.holds_secret || row.field.value("secret", false)) return false;
+        armed_message_ = row.label + " holds a secret: edit its items -- the whole value would "
+                                     "show it";
+        return true;
+    }
+
     void OpenFromForm(const FormRow& row) {
         top_row_ = row;
         top_row_.item = -1;
@@ -530,7 +542,8 @@ private:
         }
         if (!frame_error_.empty()) {
             pinned.push_back(paragraph(frame_error_) | color(theme_.ColorFor("error")));
-        } else if (!unset_armed_.empty()) {
+        } else if (!armed_message_.empty()) {
+            // An armed `d`'s question, or why a key was refused.
             pinned.push_back(paragraph(armed_message_) | color(theme_.ColorFor("attention")));
         } else if (state.busy) {
             pinned.push_back(text("saving...") | Muted(theme_));
@@ -654,6 +667,7 @@ private:
                     if (callbacks_.on_set) callbacks_.on_set(row->path, NextValueText(*row));
                     return true;
                 case FormAction::kEdit:
+                    if (RefuseSecretEdit(*row)) return true;
                     OpenEditor(*row, EditText(*row));
                     return true;
                 case FormAction::kPick:
@@ -752,6 +766,7 @@ private:
                     SetInFrame(*row, NextValueText(*row));
                     return true;
                 case FormAction::kEdit:
+                    if (RefuseSecretEdit(*row)) return true;
                     OpenEditor(*row, EditText(*row));
                     return true;
                 case FormAction::kPick:
