@@ -1702,8 +1702,9 @@ tab, and subagent working in one `project_root` shares ONE venv at
 `<project_root>/.venv` (created on demand with `uv venv`, else
 `python3 -m venv`); each session gets its OWN interpreter process, so globals
 and live connections never collide. The interpreter binary is
-`<venv>/bin/python` when the venv exists, else the bare `python` fallback from
-plugin config.
+`<venv>/bin/python` when the venv exists (a `.venv` without its
+`bin/python`, left by a failed creation, does not count), else the bare
+`python` fallback from plugin config.
 
 **Declaring the environment** — in an agent preset:
 

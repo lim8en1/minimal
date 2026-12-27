@@ -97,8 +97,13 @@ EnvPlan MakeEnvPlan(const std::filesystem::path& project_root, const PythonSlice
     for (const auto& path : slice.requirements) {
         plan.declared.push_back(std::string(kRequirementsPrefix) + path);
     }
+    // An existing venv counts only with its interpreter in it: a `.venv` left
+    // half-made by a failed `python -m venv` (Debian without python3-venv)
+    // would otherwise send every later bare session into the same failing
+    // creation, never back to system python.
     std::error_code ec;
-    plan.wants_venv = !plan.declared.empty() || std::filesystem::exists(plan.venv, ec);
+    plan.wants_venv =
+        !plan.declared.empty() || std::filesystem::exists(plan.venv_python, ec);
     return plan;
 }
 
