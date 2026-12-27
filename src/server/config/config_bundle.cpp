@@ -29,6 +29,12 @@ void LoadRestOfConfigBundle(ConfigBundle& bundle, const std::filesystem::path& d
                             const VariantParamsHook& variant_params,
                             const ProviderConfigExtensions* provider_extensions) {
     auto& results = bundle.problems;
+    // From scratch, as the header promises for a failed file: a bundle
+    // completed twice must not keep the first run's providers or hooks (or
+    // its providers_loaded) beside the second run's failure.
+    bundle.providers = ProvidersConfig{};
+    bundle.providers_loaded = false;
+    bundle.hooks = HooksConfig{};
 
     try {
         bundle.providers =
