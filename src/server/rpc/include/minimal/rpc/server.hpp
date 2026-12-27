@@ -81,7 +81,6 @@ private:
     std::mutex mutex_;
     std::condition_variable shutdown_cv_;
     bool shutdown_requested_ = false;
-    bool server_stopped_ = false;
 };
 
 }  // namespace minimal::rpc
