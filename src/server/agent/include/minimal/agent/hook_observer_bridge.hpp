@@ -10,8 +10,9 @@
 // (pre_tool_use, user_prompt_submit) do NOT come through here: they are sync
 // emissions from their own seams (ToolExecutor, the session worker).
 //
-// Registered in main BEFORE plugin observers, so a hook action a user mapped
-// onto a lifecycle point runs before plugin code reacting to the same event.
+// Registered in main before plugin observers, but that orders nothing: the
+// bridge only enqueues onto the dispatcher's own thread (EmitAsync), so a
+// hook action may run before or after plugin code reacting to the same event.
 
 #include <nlohmann/json.hpp>
 

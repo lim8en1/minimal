@@ -20,11 +20,12 @@ struct ToolSourceFailure {
 };
 
 struct ToolSourceActivation {
-    // Registry groups of every member whose source is loaded, in preset
-    // order -- including the members that failed: their groups stay active
-    // (empty) so the tools appear when the member comes up later.
+    // Registry groups of every member whose source is loaded, by source name
+    // (the preset's tool_sources is a map) -- including the members that
+    // failed: their groups stay active (empty) so the tools appear when the
+    // member comes up later.
     std::vector<std::string> groups;
-    std::vector<ToolSourceFailure> failures;  // members not up now, in preset order
+    std::vector<ToolSourceFailure> failures;  // members not up now, by source name
 };
 
 // A fresh reappraisal every call, not a sticky blocklist. Members activate in

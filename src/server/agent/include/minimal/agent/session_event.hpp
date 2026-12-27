@@ -52,9 +52,10 @@ struct SubagentStarted {
 };
 
 // Session metadata changed server-side (name, or the full E-additions set at
-// attach time). `partial`: true means only `name` is meaningful -- the other
-// fields are the zero value and must not overwrite what the client already
-// has for them.
+// attach time). `partial`: true means only `name` and `paused` are meaningful
+// -- the other fields are the zero value and must not overwrite what the
+// client already has for them. `paused` is set on every emission (a bool has
+// no "absent" encoding on the wire), so it is authoritative even on a partial.
 struct SessionMetadataChanged {
     std::string name;
     std::string agent_preset;

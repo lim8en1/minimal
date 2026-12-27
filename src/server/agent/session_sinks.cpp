@@ -78,6 +78,10 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // The plugin prompt: the loop copies this into every ToolContext (see
     // SessionContext::prompt_user). Null broker leaves it null -- the tool
     // degrades -- rather than wiring a call that would dereference nothing.
+    // UNLIKE the handles above it does not capture the channels block: it
+    // borrows the Session-owned broker, so it is valid only inside the tool
+    // invocation it was handed to (tool.hpp: blocking, never from a detached
+    // thread). A tool keeping its ToolContext past the call must not prompt.
     if (deps.prompt_broker != nullptr) {
         tools::PromptBroker& broker = *deps.prompt_broker;
         context.prompt_user = [&broker](const tools::PromptRequest& request) {
