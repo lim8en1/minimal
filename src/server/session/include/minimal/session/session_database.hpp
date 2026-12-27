@@ -220,7 +220,9 @@ struct RetentionCandidate {
     std::string agent_preset;
     std::optional<std::string> retention_class;
     std::optional<std::string> group_id;
+    std::int64_t created_at_unix_ms = 0;
     std::int64_t updated_at_unix_ms = 0;
+    int message_count = 0;
 };
 
 // A session whose transcript a purge removes (or removed), with where its
@@ -449,8 +451,9 @@ public:
 
     // Top-level, unpruned rows with a class other than keep, plus every
     // unpruned top-level member of a group (a group expires as a unit, so
-    // the sweeper needs its keep members too).
-    std::vector<RetentionCandidate> ListRetentionCandidates() const;
+    // the sweeper needs its keep members too). `include_keep`: every unpruned
+    // top-level row (a manual prune that names keep).
+    std::vector<RetentionCandidate> ListRetentionCandidates(bool include_keep = false) const;
 
     // THE PURGE, step 1: marks each root and its subagent subtree pruned, in
     // one transaction, and returns every marked row. A row already pruned is
@@ -482,6 +485,23 @@ public:
     // Marks the group deleted (its row stays as the record). Its members are
     // the caller's to delete first -- it holds the reservations.
     bool MarkGroupDeleted(const std::string& group_id);
+    // A new public name, with CreateGroup's collision rule (another group of
+    // that name in the home project: "-" + the ULID's tail). The ULID never
+    // changes. Returns the stored name; nullopt for an unknown id.
+    std::optional<std::string> RenameGroup(const std::string& group_id,
+                                           const std::string& name);
+    // Joins existing ROOT sessions to the group, all or nothing: every id is
+    // validated first (exists, top-level, not in another group); any refusal
+    // leaves everything untouched and is described in `refusals` (one line
+    // per id). A session already in this group is a no-op. A joining session
+    // whose class came from the origin default adopts the group's class (when
+    // the group has one), recorded as source "group"; a class a flag, preset
+    // or user set stays.
+    bool AddToGroup(const std::string& group_id, const std::vector<std::string>& session_ids,
+                    std::vector<std::string>& refusals);
+    // Removes a group row no session references -- the rollback of a group a
+    // failed session creation made. False (row kept) once anything joined it.
+    bool DeleteEmptyGroup(const std::string& group_id);
 
     // Checkpointing discipline. wal_autocheckpoint is DISABLED at open: the
     // default (checkpoint after every ~1000 WAL pages) made a committing append

@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -1299,26 +1300,29 @@ void SessionDatabase::RecordOutcome(const std::string& session_id, std::string_v
                       "UPDATE sessions SET last_stop_reason = ?, last_failure = ?,"
                       " last_result_json = ?, turn_count = turn_count + 1 WHERE id = ?;",
                       "failed to record the turn outcome");
-    sqlite3_bind_text(update.stmt, 1, stop_reason.data(), static_cast<int>(stop_reason.size()),
-                      SQLITE_TRANSIENT);
-    sqlite3_bind_text(update.stmt, 2, failure.data(), static_cast<int>(failure.size()),
-                      SQLITE_TRANSIENT);
-    sqlite3_bind_text(update.stmt, 3, kept.data(), static_cast<int>(kept.size()),
-                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.stmt, 1, stop_reason.empty() ? "" : stop_reason.data(),
+                      static_cast<int>(stop_reason.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.stmt, 2, failure.empty() ? "" : failure.data(),
+                      static_cast<int>(failure.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_text(update.stmt, 3, kept.empty() ? "" : kept.data(),
+                      static_cast<int>(kept.size()), SQLITE_TRANSIENT);
     sqlite3_bind_text(update.stmt, 4, session_id.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(update.stmt) != SQLITE_DONE) {
         ThrowSqliteError(db_, "failed to record the turn outcome");
     }
 }
 
-std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates() const {
+std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
+    bool include_keep) const {
     std::lock_guard lock(mu_);
     Stmt query(db_,
-               "SELECT id, project_root, agent_preset, retention_class, group_id, updated_at"
+               "SELECT id, project_root, agent_preset, retention_class, group_id, updated_at,"
+               " created_at, message_count"
                " FROM sessions WHERE parent_session_id IS NULL AND pruned_at IS NULL"
-               " AND ((retention_class IS NOT NULL AND retention_class != 'keep')"
+               " AND (?1 OR (retention_class IS NOT NULL AND retention_class != 'keep')"
                "      OR group_id IS NOT NULL);",
                "failed to list retention candidates");
+    sqlite3_bind_int(query.stmt, 1, include_keep ? 1 : 0);
     std::vector<RetentionCandidate> out;
     int rc = SQLITE_OK;
     while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) {
@@ -1333,6 +1337,8 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates() const
             candidate.group_id = ColumnTextOrEmpty(query.stmt, 4);
         }
         candidate.updated_at_unix_ms = sqlite3_column_int64(query.stmt, 5);
+        candidate.created_at_unix_ms = sqlite3_column_int64(query.stmt, 6);
+        candidate.message_count = sqlite3_column_int(query.stmt, 7);
         out.push_back(std::move(candidate));
     }
     CheckRowLoopEnd(db_, rc, "failed to list retention candidates");
@@ -1563,6 +1569,145 @@ bool SessionDatabase::SetGroupRetention(const std::string& group_id,
         throw;
     }
     return found;
+}
+
+std::optional<std::string> SessionDatabase::RenameGroup(const std::string& group_id,
+                                                        const std::string& name) {
+    std::lock_guard lock(mu_);
+    ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin group rename");
+    try {
+        std::string project_root;
+        {
+            Stmt read(db_, "SELECT project_root, name FROM groups WHERE id = ?;",
+                      "failed to read group");
+            sqlite3_bind_text(read.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(read.stmt);
+            if (rc != SQLITE_ROW) {
+                CheckRowLoopEnd(db_, rc, "failed to read group");
+                ExecChecked(db_, "COMMIT;", "failed to close group rename");
+                return std::nullopt;
+            }
+            project_root = ColumnTextOrEmpty(read.stmt, 0);
+            if (ColumnTextOrEmpty(read.stmt, 1) == name) {
+                ExecChecked(db_, "COMMIT;", "failed to close group rename");
+                return name;
+            }
+        }
+        std::string stored = name;
+        {
+            Stmt taken(db_, "SELECT 1 FROM groups WHERE project_root = ? AND name = ? AND id != ?;",
+                       "failed to check group name");
+            sqlite3_bind_text(taken.stmt, 1, project_root.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(taken.stmt, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(taken.stmt, 3, group_id.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(taken.stmt);
+            if (rc == SQLITE_ROW) {
+                std::string suffix = group_id.substr(group_id.size() - kGroupNameSuffixChars);
+                for (char& c : suffix) {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                stored += "-" + suffix;
+            } else {
+                CheckRowLoopEnd(db_, rc, "failed to check group name");
+            }
+        }
+        Stmt update(db_, "UPDATE groups SET name = ?, updated_at = ? WHERE id = ?;",
+                    "failed to rename group");
+        sqlite3_bind_text(update.stmt, 1, stored.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(update.stmt, 2, NextTimestamp());
+        sqlite3_bind_text(update.stmt, 3, group_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(update.stmt) != SQLITE_DONE) ThrowSqliteError(db_, "failed to rename group");
+        ExecChecked(db_, "COMMIT;", "failed to commit group rename");
+        return stored;
+    } catch (...) {
+        BestEffortRollback(db_);
+        throw;
+    }
+}
+
+bool SessionDatabase::AddToGroup(const std::string& group_id,
+                                 const std::vector<std::string>& session_ids,
+                                 std::vector<std::string>& refusals) {
+    std::lock_guard lock(mu_);
+    ExecChecked(db_, "BEGIN IMMEDIATE;", "failed to begin group add");
+    try {
+        std::optional<std::string> group_class;
+        {
+            Stmt group(db_, "SELECT retention_class FROM groups WHERE id = ?;",
+                       "failed to read group");
+            sqlite3_bind_text(group.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(group.stmt);
+            if (rc != SQLITE_ROW) {
+                CheckRowLoopEnd(db_, rc, "failed to read group");
+                throw std::runtime_error("group not found: " + group_id);
+            }
+            if (sqlite3_column_type(group.stmt, 0) == SQLITE_TEXT) {
+                group_class = ColumnTextOrEmpty(group.stmt, 0);
+            }
+        }
+        // Validate everything before writing anything.
+        std::vector<std::string> joining;
+        for (const auto& id : session_ids) {
+            Stmt row(db_, "SELECT parent_session_id, group_id FROM sessions WHERE id = ?;",
+                     "failed to read session");
+            sqlite3_bind_text(row.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+            const int rc = sqlite3_step(row.stmt);
+            if (rc != SQLITE_ROW) {
+                CheckRowLoopEnd(db_, rc, "failed to read session");
+                refusals.push_back(id + ": no such session");
+                continue;
+            }
+            if (sqlite3_column_type(row.stmt, 0) != SQLITE_NULL) {
+                refusals.push_back(id + ": a subagent session follows its root; add the root");
+                continue;
+            }
+            if (sqlite3_column_type(row.stmt, 1) != SQLITE_NULL) {
+                const std::string current = ColumnTextOrEmpty(row.stmt, 1);
+                if (current != group_id) {
+                    refusals.push_back(id + ": already in group " + current +
+                                       "; a session belongs to one group");
+                }
+                continue;  // already here: a no-op
+            }
+            if (std::find(joining.begin(), joining.end(), id) == joining.end()) {
+                joining.push_back(id);
+            }
+        }
+        if (!refusals.empty()) {
+            ExecChecked(db_, "ROLLBACK;", "failed to close group add");
+            return false;
+        }
+        for (const auto& id : joining) {
+            Stmt join(db_,
+                      "UPDATE sessions SET group_id = ?1,"
+                      " retention_class = CASE WHEN retention_source = 'default' AND ?2 IS NOT NULL"
+                      "   THEN ?2 ELSE retention_class END,"
+                      " retention_source = CASE WHEN retention_source = 'default' AND ?2 IS NOT NULL"
+                      "   THEN 'group' ELSE retention_source END"
+                      " WHERE id = ?3;",
+                      "failed to join group");
+            sqlite3_bind_text(join.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+            BindOptionalText(join.stmt, 2, group_class);
+            sqlite3_bind_text(join.stmt, 3, id.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(join.stmt) != SQLITE_DONE) ThrowSqliteError(db_, "failed to join group");
+        }
+        ExecChecked(db_, "COMMIT;", "failed to commit group add");
+        return true;
+    } catch (...) {
+        BestEffortRollback(db_);
+        throw;
+    }
+}
+
+bool SessionDatabase::DeleteEmptyGroup(const std::string& group_id) {
+    std::lock_guard lock(mu_);
+    Stmt del(db_,
+             "DELETE FROM groups WHERE id = ?1"
+             " AND NOT EXISTS (SELECT 1 FROM sessions WHERE group_id = ?1);",
+             "failed to delete an empty group");
+    sqlite3_bind_text(del.stmt, 1, group_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) ThrowSqliteError(db_, "failed to delete group");
+    return sqlite3_changes(db_) == 1;
 }
 
 bool SessionDatabase::MarkGroupDeleted(const std::string& group_id) {
