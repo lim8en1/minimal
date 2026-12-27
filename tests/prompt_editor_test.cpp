@@ -531,6 +531,31 @@ TEST_CASE("PromptEditor: a sensitive command's arguments stay out of the history
     CHECK(hist.Entries().back() == "/secret");
 }
 
+TEST_CASE("PromptEditor: a command the catalog does not list keeps only its name in the history",
+          "[prompt_editor][history][security]") {
+    // Before the server's list lands the catalog is the client's own entries
+    // alone -- not empty, so "no catalog yet" did not apply, and a
+    // `/secret set` typed then was an unknown name whose arguments (the
+    // secret's value) went to the plaintext history file.
+    using minimal::client::CommandCatalogEntry;
+    const auto client_only = std::make_shared<const std::vector<CommandCatalogEntry>>(
+        std::vector<CommandCatalogEntry>{{"new", "start a new session", false, false, false}});
+    minimal::client::PromptHistory hist;
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(
+        TestTheme(), state, {}, [](const std::string&) {}, {}, [&] { return client_only; },
+        nullptr, nullptr, nullptr, &hist);
+    const auto submit = [&](const std::string& line) {
+        state.content = line;
+        state.cursor_position = static_cast<int>(line.size());
+        REQUIRE(editor->OnEvent(ftxui::Event::Return));
+    };
+
+    submit("/secret set openai sk-live-789");
+    submit("/new now");
+    CHECK(hist.Entries() == std::vector<std::string>{"/secret", "/new now"});
+}
+
 TEST_CASE("PromptEditor instance: an open suggestion list claims its keys ahead of bindings",
           "[prompt_editor][claims]") {
     using minimal::client::CommandCatalogEntry;
