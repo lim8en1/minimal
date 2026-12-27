@@ -30,6 +30,7 @@ Companion to `ARCHITECTURE.md`, which remains the single source of truth for *de
 | `minimal_plugin_register_tool_sources(ToolSourceRegistry&)` | **live** | DYNAMIC tools (`tools/tool_source.hpp`): members a preset allows under `tool_sources: {<source>: [members]}`; core activates them per session (`Activate` → a tool group the plugin published with `ToolRegistry::ReplaceGroupTools`, inside a prefix it reserved with `ReserveNamespace`), intersects them for subagents, and exposes exactly the active groups. The `mcp` plugin's servers are the first source |
 | `minimal_plugin_shutdown()` | **live** | lifecycle: called once after every session ended, in reverse load order (`PluginLoader::ShutdownAll`), for a plugin owning threads/processes tied to host objects -- plugins are never dlclosed, so static destructors would run after those objects died. Paired with `PluginRegistrationContext::report_warning`, which files config problems the startup sanity check prints under the plugin's name |
 | `minimal_plugin_register_model_catalogs(ModelCatalogRegistry&)` | **live** | `"discover": true` providers list their models from the backend, lazily at first resolve; keyed by the same kind string as the provider factory |
+| `minimal_plugin_register_metadata_catalogs(MetadataCatalogRegistry&)` | **live** | a model's missing window, cap and effort ladder, after its config and its backend's listing, as a vendor-neutral `MetadataAnswer` (§2.7); under a kind, or as a fallback for every kind |
 | `minimal_plugin_register_compaction_strategies(CompactionStrategyRegistry&)` | **live (S4)** | plugin compaction strategies keyed by name — `memory.compaction_strategy` in settings.json selects one. Core registers its built-in `"summarize"` strategy directly in `main.cpp` (never through this hook), and always snaps a strategy's proposed cut to a safe tool-call boundary before using it. A strategy calls `CompactionRequest::on_usage` with the summarizer's usage as soon as the provider answers -- before judging the summary, which was billed either way -- so the call reaches cost tracking (`SessionObserver::OnBilledCall`) |
 | `minimal_plugin_register_hook_points(HookDispatcher&)` | **live** | named, veto-capable or observe-only events the plugin emits, named `<plugin>.<point>`; hooks.json actions answer them — see §5 |
 | `minimal_plugin_register_variant_params(VariantParamsRegistry&)` | **live** | the wire shape a backend kind wants for one `@effort` variant, keyed by the provider factory's kind string; a kind with none gets core's generic `reasoning_effort` shape. `provider-anthropic` and `provider-openai` are the users |
@@ -216,6 +217,22 @@ Core side — the seam this needs:
 The one OpenAI-shape catalog implementation (`GET <url>/models`) ships beside `provider-openai` and covers llama.cpp, vLLM, and OpenRouter alike: it parses the plain listing, and the entry's `dialect` reads each platform's window field (llama.cpp's `context_length`, else `meta.n_ctx`, else `meta.n_ctx_train`; vLLM's `max_model_len`; OpenRouter's `context_length`). Without a dialect a listed model has no window. Config knobs for it (model filters, refresh) ride the per-plugin config of 2.3 when that lands; none are required for v1 of the seam.
 
 **Cost.** Low-moderate — the plugin half is small; the work is the `ProvidersConfig` lazy path and the four consumers. Independent of E and G.
+
+### 2.7 Metadata catalogs (enrichment defaults)
+
+**Status: landed** (the seam; no bundled plugin produces it yet).
+
+**Hole.** Discovery (§2.6) fills a model's window, cap and effort ladder only from what its own backend reports, and many report less than they could: a local server listed without its dialect gives no window, a plain OpenAI-compatible endpoint no ladder, a static model nothing at all. Third-party datasets know those numbers for thousands of models, across every wire shape.
+
+**The seam.** `minimal/llm/metadata_catalog.hpp`: a `MetadataCatalog` answers `Lookup(query, match)` for a model the config already addresses, with a `MetadataAnswer` in core's own terms -- `context_window_tokens`, `max_tokens`, and `efforts` (a plain list of effort words). No catalog's field names or reasoning shape reach core. Plugins register through `minimal_plugin_register_metadata_catalogs`, under a backend kind or, for a catalog that knows every kind, with `RegisterFallback`. A second registry beside `ModelCatalogRegistry`, not a capability on it: that registry's kind slots are the listing catalogs', one per kind, and a dataset that serves every kind would displace them.
+
+**The invariant.** A metadata answer only fills fields of an existing model; core never asks for an id the config or a listing did not name, so a catalog cannot widen the addressable set. That is what makes the default safe: every entry consults the catalogs unless it says `"metadata": false`.
+
+**The fallback order**, per field: the model's own config, then the backend's listing, then the entry's provider-level config (a default for every model under it; an entry-level `variants` recipe outranks a listed ladder too), then the metadata catalog. For the ladder, the backend's reading is its plugin's (`VariantParamsProvider::AdvertisedEfforts`; provider-openai asks the entry's dialect, `Dialect::EffortLadder`): a list, or "no ladder" (a reasoning toggle), outranks the catalog, and only a model the backend says nothing about (`nullopt`) takes the catalog's. Core reads no metadata shape of its own -- OpenRouter's `reasoning.supported_efforts` is the `openrouter` dialect's to read, a dataset's own shape its catalog plugin's.
+
+**When it is asked.** A static model whose config leaves its window, cap or ladder open, at its first resolve (a miss is remembered); a listed model, at each listing fetch, when the listing leaves its window or cap open (and the entry's config does too) or its backend says nothing about its ladder. Both run with no config lock held: a catalog may do I/O. A throw or `nullopt` is no answer, never a failed resolve or listing.
+
+**Per entry.** `metadata` (default `true`), `metadata_match` (`"full"` or `"substring"`, passed as `MetadataMatch`) and `metadata_provider` (a pin in the catalog's own naming, passed through verbatim). CONFIGURATION.md "Metadata enrichment".
 
 ## 3. Permission advisor — "auto" mode as a plugin
 
@@ -540,6 +557,6 @@ Ideas recorded along the way; none is scheduled. Permission glob-pattern rules a
 | `@`-mention subagent invocation | prompt-editor autocomplete listing agent presets → `spawn_subagent` shorthand |
 | `.rpc`-addressable computed templates | md placeholders calling any plugin's `.rpc` op (`{{checklist list}}`) — makes `.rpc` payloads a de-facto cross-plugin API; needs a stability note first |
 | Typed `TemplateDataSource` registry | new ABI symbol + a name-resolution namespace; only if computed templates become an ecosystem pattern |
-| Models.dev-style catalog plugin | fits `ModelCatalogRegistry` (§2.6); a local-first design may prefer `discover: true` |
+| Models.dev-style catalog plugin | fits `MetadataCatalogRegistry` (§2.7) |
 | Provider breadth & OAuth | beyond the two bundled chat providers; named secrets (`secrets.json`) cover static keys only |
 | ACP/IDE/SDK surfaces | an editor-protocol endpoint over the same gRPC core; not planned |

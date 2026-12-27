@@ -116,13 +116,13 @@ void LiteLlmDialect::EnrichCatalog(const llm::ProviderConfig& config,
 std::optional<std::vector<std::string>> LiteLlmDialect::EffortLadder(const json& metadata) const {
     if (!metadata.is_object() || !metadata.contains("model_info") ||
         !metadata.at("model_info").is_object()) {
-        return std::nullopt;  // not ours: core's catalog shapes
+        return std::nullopt;  // not ours: the metadata catalog's ladder
     }
     const json& info = metadata.at("model_info");
     // Only a definite answer is the proxy's: true is a ladder, false is none.
     // Absent or null says nothing -- LiteLLM leaves it null for models it has
-    // no data on -- so core's cross-provider reader (models.dev, OpenRouter)
-    // still gets to answer; an empty ladder here would have silenced it.
+    // no data on -- so a metadata catalog's ladder still gets to answer; an
+    // empty ladder here would have silenced it.
     const std::optional<bool> reasons = Flag(info, "supports_reasoning");
     if (!reasons) return std::nullopt;
     std::vector<std::string> out;

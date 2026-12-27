@@ -539,6 +539,18 @@ struct CountingHook {
     }
 };
 
+// What a backend plugin's reading of its own listing shape gives core (the
+// EffortsHook): core reads no metadata shape itself. A test-only
+// {"ladder": [...]} member is the backend's answer -- an empty list meaning
+// "this model has no ladder" -- and a model without one says nothing.
+EffortsHook LadderHook() {
+    return [](const std::string&, const nlohmann::json& metadata)
+               -> std::optional<std::vector<std::string>> {
+        if (!metadata.is_object() || !metadata.contains("ladder")) return std::nullopt;
+        return metadata.at("ladder").get<std::vector<std::string>>();
+    };
+}
+
 ProvidersConfig DiscoverConfig() {
     // One discover-only entry (no static models) and one discover entry with a
     // static model whose context window is omitted -- the enrichment case. No
@@ -687,12 +699,14 @@ TEST_CASE("ModelRefs lists a discovered model's variant siblings once the cache 
     CountingHook hook;
     hook.models = {
         {"m", 131072,
-         nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["max", "high", "low"]}})"),
+         nlohmann::json::parse(R"({"ladder": ["max", "high", "low"]})"),
          std::nullopt}};
     auto config = DiscoverConfig();
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     // Cold cache: bases only (no fetch trigger, the standing rule).
     const auto cold = config.ModelRefs();
@@ -720,7 +734,7 @@ TEST_CASE("ModelRefs dedupes variant siblings against static siblings",
     CountingHook hook;
     hook.models = {
         {"m", 131072,
-         nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["max", "high", "low"]}})"),
+         nlohmann::json::parse(R"({"ladder": ["max", "high", "low"]})"),
          std::nullopt}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
@@ -729,6 +743,8 @@ TEST_CASE("ModelRefs dedupes variant siblings against static siblings",
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     REQUIRE(config.Resolve(ModelRef{"local", "m"}) != nullptr);
     const auto refs = config.ModelRefs();
@@ -751,6 +767,8 @@ TEST_CASE("ModelRefs dedupes variant siblings against static siblings",
     config2.SetDiscoveryHook([&hook2](const std::string& kind, const llm::ProviderConfig& c) {
         return hook2.AsHook(kind, c);
     });
+
+    config2.SetEffortsHook(LadderHook());
     REQUIRE(config2.Resolve(ModelRef{"local", "m"}) != nullptr);
     const auto refs2 = config2.ModelRefs();
     CHECK(std::find(refs2.begin(), refs2.end(), "local/m") != refs2.end());
@@ -768,7 +786,7 @@ TEST_CASE("ModelRefs filters a discovered variant by its base id",
     CountingHook hook;
     hook.models = {
         {"m", 131072,
-         nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["max", "high", "low"]}})"),
+         nlohmann::json::parse(R"({"ladder": ["max", "high", "low"]})"),
          std::nullopt}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
@@ -777,6 +795,8 @@ TEST_CASE("ModelRefs filters a discovered variant by its base id",
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
     REQUIRE(config.Resolve(ModelRef{"local", "m"}) != nullptr);
     const auto refs = config.ModelRefs();
     CHECK(std::find(refs.begin(), refs.end(), "local/m") == refs.end());
@@ -1542,22 +1562,23 @@ TEST_CASE("whitelist and blacklist match a variant ref by its BASE id",
 
 TEST_CASE("discovery applies the entry recipe to models that advertise an effort ladder",
           "[providers][variants][discover]") {
-    // glm-5.3-flash's live OpenRouter shape (2025-09): a reasoning object with
-    // supported_efforts, riding DiscoveredModel::metadata verbatim.
+    // The backend's reading of each listed row (LadderHook stands in for a
+    // dialect's): a ladder, nothing, or "no ladder" (a reasoning toggle).
     CountingHook hook;
     hook.models = {
         {"z-ai/glm-5.3-flash", 1310720,
          nlohmann::json::parse(
-             R"({"reasoning": {"mandatory": true, "default_enabled": true,
-                                "supported_efforts": ["max", "high", "low"]}})"),
+             R"({"ladder": ["max", "high", "low"]})"),
          131072},
         {"no-reasoning", 8192, nlohmann::json::object(), std::nullopt},
-        {"toggle-only", 8192, nlohmann::json::parse(R"({"reasoning": {"mandatory": true}})"),
+        {"toggle-only", 8192, nlohmann::json::parse(R"({"ladder": []})"),
          std::nullopt}};
     auto config = DiscoverConfig();
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     // Default recipe: the model's OWN advertised ladder, verbatim --
     // ["max","high","low"] here, autodetected with no config. The wire id
@@ -1780,12 +1801,14 @@ TEST_CASE(
     CountingHook hook;
     hook.models = {{"m", 131072,
                     nlohmann::json::parse(
-                        R"({"reasoning": {"supported_efforts": ["high", "turbo", "low"]}})"),
+                        R"({"ladder": ["high", "turbo", "low"]})"),
                     std::nullopt}};
     auto config = DiscoverConfig();
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     REQUIRE(config.Resolve(ModelRef{"local", "m"}) != nullptr);  // warms the discovery cache
 
@@ -1817,11 +1840,13 @@ TEST_CASE(
     })"));
     CountingHook hook;
     hook.models = {{"m", 131072,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high", "low"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["high", "low"]})"),
                     std::nullopt}};
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     REQUIRE(config.Resolve(ModelRef{"local", "m"}) != nullptr);  // warms the discovery cache
 
@@ -1836,8 +1861,7 @@ TEST_CASE("an explicit empty entry-level variants list opts discovered models ou
     // the advertised ladder anyway -- unlike the same line on a static model.
     CountingHook hook;
     hook.models = {{"m1", 8192,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts":
-                                             ["max", "high", "low"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["max", "high", "low"]})"),
                     std::nullopt}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
@@ -1846,6 +1870,8 @@ TEST_CASE("an explicit empty entry-level variants list opts discovered models ou
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     REQUIRE(config.Resolve(ModelRef{"local", "m1"}) != nullptr);
     CHECK(config.VariantsOf(ModelRef{"local", "m1"}).empty());
@@ -1856,8 +1882,7 @@ TEST_CASE("an entry-level variants recipe replaces the discovery default",
           "[providers][variants][discover]") {
     CountingHook hook;
     hook.models = {{"m1", 8192,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts":
-                                             ["max", "high", "low"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["max", "high", "low"]})"),
                     std::nullopt}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
@@ -1866,6 +1891,8 @@ TEST_CASE("an entry-level variants recipe replaces the discovery default",
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     CHECK(config.Resolve(ModelRef{"local", "m1@low"}) != nullptr);
     CHECK(config.Resolve(ModelRef{"local", "m1@max"}) != nullptr);
@@ -1880,7 +1907,7 @@ TEST_CASE("a recipe name the catalog does not advertise still resolves -- the re
     // written.
     CountingHook hook;
     hook.models = {{"m1", 8192,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["low"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["low"]})"),
                     std::nullopt}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"local": {"backend": "openai", "url": "http://localhost:8000/v1",
@@ -1889,6 +1916,8 @@ TEST_CASE("a recipe name the catalog does not advertise still resolves -- the re
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
     CHECK(config.Resolve(ModelRef{"local", "m1@xhigh"}) != nullptr);
     CHECK(config.Resolve(ModelRef{"local", "m1@xhigh"})->parameters.at("reasoning_effort") ==
           "high");
@@ -1914,7 +1943,7 @@ TEST_CASE("a static twin without variants picks up the discovery twin's autodete
     hook.models = {
         {"m", 1310720,
          nlohmann::json::parse(
-             R"({"reasoning": {"supported_efforts": ["max", "high", "low"]}})"),
+             R"({"ladder": ["max", "high", "low"]})"),
          131072}};
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"p": {"backend": "openai", "url": "http://x/v1", "discover": true,
@@ -1923,6 +1952,8 @@ TEST_CASE("a static twin without variants picks up the discovery twin's autodete
     config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
         return hook.AsHook(kind, c);
     });
+
+    config.SetEffortsHook(LadderHook());
 
     const auto& base = config.Resolve(ModelRef{"p", "m"});
     REQUIRE(base != nullptr);
@@ -1956,6 +1987,8 @@ TEST_CASE("a static twin without variants picks up the discovery twin's autodete
     config2.SetDiscoveryHook([&hook2](const std::string& kind, const llm::ProviderConfig& c) {
         return hook2.AsHook(kind, c);
     });
+
+    config2.SetEffortsHook(LadderHook());
     CHECK(config2.Resolve(ModelRef{"p", "m@low"}) != nullptr);
     CHECK(config2.Resolve(ModelRef{"p", "m@max"}) == nullptr);
     const auto names2 = config2.VariantsOf(ModelRef{"p", "m"});
@@ -1986,7 +2019,7 @@ TEST_CASE("known-effort helpers and the suffix split behave", "[providers][varia
     CHECK(no_head == "@high");  // an empty base is not a variant address
 }
 
-// --- Metadata enrichment (docs/EXTENSIBILITY.md §2.13) -----------------------
+// --- Metadata enrichment (docs/EXTENSIBILITY.md §2.7) -----------------------
 
 namespace {
 
@@ -1996,13 +2029,13 @@ namespace {
 // OFTEN and WITH WHAT the catalog is asked.
 struct CountingMetadataHook {
     int calls = 0;
-    std::map<std::string, llm::DiscoveredModel> answers;
+    std::map<std::string, llm::MetadataAnswer> answers;
     std::vector<std::string> asked_ids;
     std::vector<llm::MetadataMatch> asked_matches;
     std::vector<std::string> asked_pins;
 
-    std::optional<llm::DiscoveredModel> AsHook(const llm::MetadataQuery& query,
-                                               llm::MetadataMatch match) {
+    std::optional<llm::MetadataAnswer> AsHook(const llm::MetadataQuery& query,
+                                              llm::MetadataMatch match) {
         ++calls;
         asked_ids.push_back(query.model_id);
         asked_matches.push_back(match);
@@ -2028,7 +2061,7 @@ TEST_CASE("metadata enrichment gap-fills a static model's window and cap",
           "[providers][metadata]") {
     auto config = StaticConfig();
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{"m", 200000, nlohmann::json::object(), 65536};
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2067,7 +2100,7 @@ TEST_CASE("user-declared fields beat metadata enrichment, field by field",
                           "models": {"m": {"context_window_tokens": 4096}}}}
     })"));
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{"m", 999999, nlohmann::json::object(), 999};
+    hook.answers["m"] = llm::MetadataAnswer{999999, 999, {}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2086,7 +2119,7 @@ TEST_CASE("metadata_match carries the entry's policy and the provider pin rides 
                           "models": {"m": {}}}}
     })"));
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{"m", 1000, nlohmann::json::object(), std::nullopt};
+    hook.answers["m"] = llm::MetadataAnswer{1000, std::nullopt, {}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2107,7 +2140,7 @@ TEST_CASE("metadata=false declines enrichment for the entry", "[providers][metad
     })"));
     CHECK(config.provider_entries().at("p").metadata == false);
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{"m", 200000, nlohmann::json::object(), 65536};
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2120,11 +2153,7 @@ TEST_CASE("a static model gains its autodetected ladder from metadata enrichment
           "[providers][metadata][variants]") {
     auto config = StaticConfig();
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{
-        "m", 200000,
-        nlohmann::json::parse(
-            R"({"reasoning_options": [{"type": "effort", "values": ["low", "high"]}]})"),
-        65536};
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "high"}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2151,17 +2180,45 @@ TEST_CASE("a static model gains its autodetected ladder from metadata enrichment
     CHECK(hook.calls == 1);  // one consult covered base + sibling
 }
 
+TEST_CASE("a static model with its window and cap set still takes the catalog's ladder",
+          "[providers][metadata][variants]") {
+    // Config set the window and cap, not the ladder: the next source for it
+    // is the catalog (a non-discover entry has no listing). Declared
+    // variants -- even an empty list -- leave nothing to ask for.
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1",
+                          "models": {"m": {"context_window_tokens": 4096, "max_tokens": 512},
+                                     "opted-out": {"context_window_tokens": 4096,
+                                                   "max_tokens": 512, "variants": []}}}}
+    })"));
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{999999, 999, {"low", "high"}};
+    hook.answers["opted-out"] = llm::MetadataAnswer{999999, 999, {"low", "high"}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+
+    const auto& base = config.Resolve(ModelRef{"p", "m"});
+    REQUIRE(base != nullptr);
+    CHECK(*base->context_window_tokens == 4096);  // config's, not the catalog's
+    CHECK(*base->max_tokens == 512);
+    CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
+    const auto& high = config.Resolve(ModelRef{"p", "m@high"});
+    REQUIRE(high != nullptr);
+    CHECK(*high->max_tokens == 512);
+    CHECK(hook.calls == 1);
+
+    REQUIRE(config.Resolve(ModelRef{"p", "opted-out"}) != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"p", "opted-out"}).empty());
+    CHECK(hook.calls == 1);  // never asked
+}
+
 TEST_CASE("declared variants beat the metadata ladder", "[providers][metadata][variants]") {
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"p": {"backend": "openai", "url": "http://x/v1",
                           "models": {"m": {"variants": ["low"]}}}}
     })"));
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{
-        "m", 200000,
-        nlohmann::json::parse(
-            R"({"reasoning_options": [{"type": "effort", "values": ["low", "max"]}]})"),
-        65536};
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "max"}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2183,11 +2240,7 @@ TEST_CASE("an unknown effort in the metadata ladder is skipped with the known se
           "[providers][metadata][variants][regression]") {
     auto config = StaticConfig();
     CountingMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{
-        "m", 200000,
-        nlohmann::json::parse(R"({"reasoning_options": [{"type": "effort",
-                                   "values": ["high", "turbo-9000"]}]})"),
-        std::nullopt};
+    hook.answers["m"] = llm::MetadataAnswer{200000, std::nullopt, {"high", "turbo-9000"}};
     config.SetMetadataHook(
         [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
 
@@ -2206,7 +2259,7 @@ TEST_CASE("discovered models get their gaps filled from metadata at fetch time",
     discovery.models = {{"served1", std::nullopt, nlohmann::json::object(), std::nullopt}};
     CountingMetadataHook metadata;
     metadata.answers["served1"] =
-        llm::DiscoveredModel{"served1", 262144, nlohmann::json::object(), 32768};
+        llm::MetadataAnswer{262144, 32768, {}};
     config.SetDiscoveryHook([&discovery](const std::string& kind, const llm::ProviderConfig& c) {
         return discovery.AsHook(kind, c);
     });
@@ -2220,8 +2273,10 @@ TEST_CASE("discovered models get their gaps filled from metadata at fetch time",
     REQUIRE(resolved != nullptr);
     REQUIRE(resolved->context_window_tokens.has_value());
     CHECK(*resolved->context_window_tokens == 262144);
+    // The entry's own provider-level max_tokens (4096) is config: it beats
+    // the catalog's cap, as it would any later default.
     REQUIRE(resolved->max_tokens.has_value());
-    CHECK(*resolved->max_tokens == 32768);
+    CHECK(*resolved->max_tokens == 4096);
     CHECK(metadata.asked_ids.size() == 1);
     CHECK(metadata.asked_ids.front() == "served1");
 }
@@ -2233,7 +2288,7 @@ TEST_CASE("the listing wins: metadata never overwrites a discovered field",
     discovery.models = {{"served1", 8192, nlohmann::json::object(), 2048}};
     CountingMetadataHook metadata;
     metadata.answers["served1"] =
-        llm::DiscoveredModel{"served1", 999999, nlohmann::json::object(), 999999};
+        llm::MetadataAnswer{999999, 999999, {}};
     config.SetDiscoveryHook([&discovery](const std::string& kind, const llm::ProviderConfig& c) {
         return discovery.AsHook(kind, c);
     });
@@ -2246,9 +2301,84 @@ TEST_CASE("the listing wins: metadata never overwrites a discovered field",
     REQUIRE(resolved != nullptr);
     CHECK(*resolved->context_window_tokens == 8192);
     CHECK(*resolved->max_tokens == 2048);
-    // The metadata layer was never consulted: both gaps are already filled by
-    // the listing, so there is nothing to ask it for.
-    CHECK(metadata.calls == 0);
+    // Consulted once -- the backend said nothing about the model's ladder --
+    // and still no listed field was replaced.
+    CHECK(metadata.calls == 1);
+
+    // A backend that answers for the ladder too ("none" counts) leaves
+    // nothing to ask the catalog for.
+    auto answered = DiscoverConfig();
+    CountingHook listing;
+    listing.models = {{"served1", 8192, nlohmann::json::parse(R"({"ladder": []})"), 2048}};
+    CountingMetadataHook unasked;
+    answered.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    answered.SetEffortsHook(LadderHook());
+    answered.SetMetadataHook([&unasked](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return unasked.AsHook(q, m);
+    });
+    REQUIRE(answered.Resolve(ModelRef{"local", "served1"}) != nullptr);
+    CHECK(unasked.calls == 0);
+}
+
+TEST_CASE("each field falls back from config to the listing to the metadata catalog",
+          "[providers][metadata][discover][variants]") {
+    // The ladder: the backend's reading of its listing wins -- a ladder, or
+    // "no ladder" -- and only a model it says nothing about takes the
+    // catalog's. The window and cap: the listing's, else the catalog's,
+    // unless the entry's config sets one.
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {
+        "d": {"backend": "openai", "url": "http://d:8000/v1", "discover": true},
+        "capped": {"backend": "openai", "url": "http://c:8000/v1", "discover": true,
+                   "max_tokens": 1000},
+        "declared": {"backend": "openai", "url": "http://v:8000/v1", "discover": true,
+                     "variants": ["medium"]}
+      }
+    })"));
+    CountingHook listing;
+    listing.models = {
+        {"listed", 8192, nlohmann::json::parse(R"({"ladder": ["high"]})"), 2048},
+        {"toggle", 8192, nlohmann::json::parse(R"({"ladder": []})"), 2048},
+        {"silent", 8192, nlohmann::json::object(), std::nullopt}};
+    CountingMetadataHook metadata;
+    for (const char* id : {"listed", "toggle", "silent"}) {
+        metadata.answers[id] = llm::MetadataAnswer{999999, 777, {"low", "max"}};
+    }
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    config.SetEffortsHook(LadderHook());
+    config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+        return metadata.AsHook(q, m);
+    });
+
+    REQUIRE(config.Resolve(ModelRef{"d", "listed"}) != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"d", "listed"}) == std::vector<std::string>{"high"});
+    CHECK(config.VariantsOf(ModelRef{"d", "toggle"}).empty());
+    CHECK(config.VariantsOf(ModelRef{"d", "silent"}) == std::vector<std::string>{"low", "max"});
+    const auto& silent = config.Resolve(ModelRef{"d", "silent"});
+    REQUIRE(silent != nullptr);
+    CHECK(*silent->context_window_tokens == 8192);  // the listing's
+    CHECK(*silent->max_tokens == 777);              // the catalog's: the listing had none
+    REQUIRE(config.Resolve(ModelRef{"d", "silent@max"}) != nullptr);
+    // Only the model with a gap was asked.
+    CHECK(metadata.asked_ids == std::vector<std::string>{"silent"});
+
+    // The entry's own max_tokens outranks the catalog's.
+    const auto& capped = config.Resolve(ModelRef{"capped", "silent"});
+    REQUIRE(capped != nullptr);
+    CHECK(*capped->max_tokens == 1000);
+    CHECK(config.VariantsOf(ModelRef{"capped", "silent"}) == std::vector<std::string>{"low", "max"});
+
+    // Declared variants outrank both: the catalog is not even asked for a
+    // ladder, and the listing's is not used.
+    metadata.asked_ids.clear();
+    REQUIRE(config.Resolve(ModelRef{"declared", "listed"}) != nullptr);
+    CHECK(config.VariantsOf(ModelRef{"declared", "listed"}) == std::vector<std::string>{"medium"});
+    CHECK(config.VariantsOf(ModelRef{"declared", "silent"}) == std::vector<std::string>{"medium"});
+    CHECK(metadata.asked_ids == std::vector<std::string>{"silent"});  // its cap, not its ladder
 }
 
 TEST_CASE("malformed metadata knobs are named parse errors", "[providers][metadata]") {
@@ -2335,11 +2465,11 @@ struct ThreadSafeDiscoveryHook {
 
 struct ThreadSafeMetadataHook {
     std::atomic<int> calls{0};
-    std::map<std::string, llm::DiscoveredModel> answers;
+    std::map<std::string, llm::MetadataAnswer> answers;
     std::chrono::milliseconds delay{0};
 
-    std::optional<llm::DiscoveredModel> AsHook(const llm::MetadataQuery& query,
-                                               llm::MetadataMatch) {
+    std::optional<llm::MetadataAnswer> AsHook(const llm::MetadataQuery& query,
+                                              llm::MetadataMatch) {
         ++calls;
         if (delay.count() > 0) std::this_thread::sleep_for(delay);
         const auto it = answers.find(query.model_id);
@@ -2403,7 +2533,7 @@ TEST_CASE("RefreshDiscovery racing first-use gates of other providers",
         return discovery.AsHook(k, c);
     });
     ThreadSafeMetadataHook metadata;
-    metadata.answers["m"] = llm::DiscoveredModel{"m", 8192, nlohmann::json::object(), 1024};
+    metadata.answers["m"] = llm::MetadataAnswer{8192, 1024, {}};
     config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
         return metadata.AsHook(q, m);
     });
@@ -2487,7 +2617,7 @@ TEST_CASE("concurrent resolves of one static model consult metadata once",
           "[providers][metadata][concurrency]") {
     auto config = StaticConfig();
     ThreadSafeMetadataHook hook;
-    hook.answers["m"] = llm::DiscoveredModel{"m", 32768, nlohmann::json::object(), 4096};
+    hook.answers["m"] = llm::MetadataAnswer{32768, 4096, {}};
     hook.delay = std::chrono::milliseconds(5);  // keep the first consult in flight
     config.SetMetadataHook([&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) {
         return hook.AsHook(q, m);
@@ -2548,12 +2678,14 @@ TEST_CASE("a discovered variant is derived through the injected variant-params h
           "[providers][variants][discover]") {
     ThreadSafeDiscoveryHook hook;
     hook.models = {{"thinker", 65536,
-                    nlohmann::json::parse(R"({"reasoning": {"supported_efforts": ["high"]}})"),
+                    nlohmann::json::parse(R"({"ladder": ["high"]})"),
                     std::nullopt}};
     auto config = DiscoverConfig();
     config.SetDiscoveryHook([&hook](const std::string& k, const llm::ProviderConfig& c) {
         return hook.AsHook(k, c);
     });
+
+    config.SetEffortsHook(LadderHook());
     std::atomic<int> hook_calls{0};
     config.SetVariantParamsHook([&hook_calls](const std::string& backend,
                                               const std::string& effort,

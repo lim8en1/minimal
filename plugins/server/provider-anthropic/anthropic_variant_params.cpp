@@ -149,7 +149,7 @@ std::optional<std::pair<json, bool>> AnthropicVariantParams::DeriveParameters(
 std::optional<std::vector<std::string>> AnthropicVariantParams::AdvertisedEfforts(
     const json& metadata) const {
     const json* capabilities = Capabilities(metadata);
-    if (capabilities == nullptr) return std::nullopt;  // not ours: core's catalog shapes
+    if (capabilities == nullptr) return std::nullopt;  // not ours: the metadata catalog's
     std::vector<std::string> out;
     // The effort rungs the model takes, in the ladder's order (object keys
     // carry none).

@@ -1,20 +1,20 @@
 #pragma once
 
-// Metadata catalogs (docs/EXTENSIBILITY.md §2.13): enrichment defaults for
+// Metadata catalogs (docs/EXTENSIBILITY.md §2.7): enrichment defaults for
 // models a config ALREADY addresses. A second registry beside
 // ModelCatalogRegistry -- not a third capability on it -- because that
 // registry's kind slots are the provider wire shapes' (an entry's `backend`
 // selects both how to chat and how to list), one catalog per kind,
-// first-wins: an enrichment source that serves several backends at once
-// (models.dev knows openai- and anthropic-shaped models alike) cannot claim
-// one without displacing the listing catalog.
+// first-wins: an enrichment source that serves several backends at once (a
+// third-party dataset knows openai- and anthropic-shaped models alike)
+// cannot claim one without displacing the listing catalog.
 //
 // The contract is a LOOKUP, not a List, for the same structural reason: an
 // enrichment source answers for a model id that is already addressable --
 // declared statically or listed by the backend's own catalog -- and core
 // never asks it for an id that is not. A metadata answer can therefore only
 // FILL FIELDS of an existing model (context window, output cap, and, through
-// the AdvertisedEfforts ladder, variant siblings), never add one. That
+// its effort ladder, variant siblings), never add one. That
 // invariant is what makes auto-use safe: with metadata defaults on by
 // default, a catalog that invents ids still cannot widen the addressable set.
 //
@@ -24,6 +24,7 @@
 // discipline; Find() results are shared across threads like every other
 // registry object, so Lookup must be safe for concurrent calls.
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -32,7 +33,6 @@
 #include <utility>
 #include <vector>
 
-#include "minimal/llm/model_catalog.hpp"  // DiscoveredModel
 #include "minimal/plugins/attributed_registry.hpp"
 
 namespace minimal::llm {
@@ -54,7 +54,8 @@ struct MetadataQuery {
     // The <model> half being enriched -- already addressable, never invented.
     std::string model_id;
     // The entry's connection base_url, for catalogs that organize by endpoint
-    // (models.dev's per-provider tables). Empty when the caller has none.
+    // (a dataset with one table per hosting platform). Empty when the caller
+    // has none.
     std::string base_url;
     // The providers.json entry's `backend` kind. Lets one catalog serve
     // several backends and lets the caller stay ignorant of catalog-specific
@@ -69,32 +70,44 @@ struct MetadataQuery {
     std::string metadata_provider;
 };
 
+// What a catalog knows about one model, in core's own terms: no catalog's
+// field names or reasoning shape reach core. Each field is a gap-filler: the
+// model's config or its backend's listing wins wherever either says
+// something, and an absent field fills nothing.
+struct MetadataAnswer {
+    // The model's context window, in tokens.
+    std::optional<std::int64_t> context_window_tokens;
+    // The model's output cap, in tokens.
+    std::optional<int> max_tokens;
+    // The "@effort" rungs the model takes, in selector order, as effort words
+    // ("low", "high", ...). Unvalidated: core keeps only the words in its
+    // known vocabulary and warns about the rest. Empty: the catalog has no
+    // ladder for the model (a reasoning toggle or token budget among them),
+    // which gives it no variants -- an empty list fills nothing either.
+    std::vector<std::string> efforts;
+};
+
 class MetadataCatalog {
 public:
     virtual ~MetadataCatalog() = default;
 
     // The fields this catalog knows for `query`'s model, or nullopt.
     //
-    // Only `id`, `context_window_tokens`, `max_tokens` and `metadata` of the
-    // returned DiscoveredModel are consumed (id should echo the query);
-    // core uses this struct so the enrichment call sites share the
-    // MergeDiscoveredIntoStatic/EnrichFromDiscovery shapes exactly.
-    //
     // nullopt means "no answer" -- NOT an error. Throws only on a
     // catalog-internal failure it wants reported once (implementations
-    // should prefer degrading to nullopt; the caller negative-caches
-    // enrichment misses implicitly by asking again on the next resolve).
-    virtual std::optional<DiscoveredModel> Lookup(const MetadataQuery& query,
-                                                  MetadataMatch match) const = 0;
+    // should prefer degrading to nullopt). The caller remembers a static
+    // model's miss and does not ask again for it; a listed model is asked
+    // again each time its backend's listing is fetched.
+    virtual std::optional<MetadataAnswer> Lookup(const MetadataQuery& query,
+                                                 MetadataMatch match) const = 0;
 };
 
 // Kind-string -> catalog. Mirrors ModelCatalogRegistry exactly -- no closed
 // enum, first registration for a kind wins, Register returns false on a
 // collision so the loader can name both plugins -- with one addition:
-// RegisterFallback, for catalogs willing to answer for ANY kind (modelsdev
-// registers under the known kinds AND falls back for wire-shape plugins that
-// load after it). Fallbacks are consulted in registration order after the
-// kind's own slot.
+// RegisterFallback, for catalogs willing to answer for ANY kind, including
+// the kinds of wire-shape plugins that load after them. Fallbacks are
+// consulted in registration order after the kind's own slot.
 class MetadataCatalogRegistry
     : public plugins::AttributedRegistry<std::shared_ptr<MetadataCatalog>> {
 public:
@@ -112,8 +125,8 @@ public:
     // want the fallback chain use LookupForQuery.
     MetadataCatalog* Find(std::string_view kind) const;
 
-    // The answer for a query: the kind's own catalog's, else the fallback
-    // chain's. Multiple fallbacks answering in turn would make enrichment
+    // The answer for a query: the kind's own catalog's, else (none, or no
+    // answer from it) the fallback chain's. Multiple fallbacks answering in turn would make enrichment
     // order-dependent, so only the FIRST registered fallback that answers
     // wins -- the same first-wins rule the kind slots apply. Each catalog is
     // asked ONCE and its answer is the one returned: choosing a catalog by
@@ -123,8 +136,8 @@ public:
     // The kind's own catalog may throw (the caller reports it); a throwing
     // fallback counts as no answer, so a broken enrichment catalog cannot
     // break resolution.
-    std::optional<DiscoveredModel> LookupForQuery(const MetadataQuery& query,
-                                                  MetadataMatch match = MetadataMatch::Full) const;
+    std::optional<MetadataAnswer> LookupForQuery(const MetadataQuery& query,
+                                                 MetadataMatch match = MetadataMatch::Full) const;
 
     // The fallback chain, for diagnostics (the sanity check names what would
     // answer for a kind with no own slot).

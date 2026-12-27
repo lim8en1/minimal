@@ -53,7 +53,7 @@ TEST_CASE("model discovery lists a live OpenAI-shaped backend", "[model_catalog]
 }
 
 // The autodetection's ground truth: OpenRouter's live /models payload, fed
-// through the REAL ParseModelList into the REAL AdvertisedEfforts. Opt-in like
+// through the REAL ParseModelList into the REAL dialect's EffortLadder. Opt-in like
 // the case above (unset env -> skip) because it needs internet; the offline
 // cases pin the same machinery against canned bodies. glm-5.3-flash is the
 // sentinel the feature was built from: its reasoning.supported_efforts must
@@ -84,11 +84,13 @@ TEST_CASE("live OpenRouter catalog advertises glm-5.3-flash's effort ladder",
                                         return m.id == "z-ai/glm-5.3-flash";
                                     });
     REQUIRE(flash != models.end());
-    // The ladder, through the real transport: AdvertisedEfforts reads the
+    // The ladder, through the real transport: the dialect reads the
     // metadata ParseModelList stored. Order follows the catalog verbatim;
     // membership (which rungs) is OpenRouter's to change -- a drift here is a
     // real-world change to reflect in the offline fixtures, not a code bug.
-    const auto efforts = minimal::llm::AdvertisedEfforts(flash->metadata);
+    const auto ladder = dialect.EffortLadder(flash->metadata);
+    REQUIRE(ladder.has_value());
+    const std::vector<std::string>& efforts = *ladder;
     REQUIRE_FALSE(efforts.empty());
     const bool has_high = std::find(efforts.begin(), efforts.end(), "high") != efforts.end();
     CHECK(has_high);

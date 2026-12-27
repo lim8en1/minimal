@@ -475,8 +475,8 @@ static int RunServer(int argc, char** argv) {
     // be asked to LIST its models ("discover": true in providers.json), fetched
     // lazily at first resolve and never written back to the file.
     minimal::llm::ModelCatalogRegistry model_catalogs;
-    // Enrichment defaults (docs/EXTENSIBILITY.md §2.13): a models.dev-style
-    // catalog fills missing context windows, output caps and effort ladders
+    // Enrichment defaults (docs/EXTENSIBILITY.md §2.7): a metadata catalog
+    // plugin fills missing context windows, output caps and effort ladders
     // for models the config already addresses -- automatically, no per-entry
     // opt-in; providers.json "metadata": false declines per entry. A second
     // registry beside model_catalogs because that one's kind slots are the
@@ -919,7 +919,7 @@ static int RunServer(int argc, char** argv) {
             return outcome;
         });
 
-    // Inject metadata enrichment (docs/EXTENSIBILITY.md §2.13), the same
+    // Inject metadata enrichment (docs/EXTENSIBILITY.md §2.7), the same
     // AFTER-plugin-load / BEFORE-first-Resolve point the discovery hook uses.
     // The hook consults the metadata registry: the kind's own catalog, else
     // the fallback chain. Every failure inside Lookup is the catalog's own
@@ -928,7 +928,7 @@ static int RunServer(int argc, char** argv) {
     model_catalog.SetMetadataHook(
         [&metadata_catalogs, &logger = minimal::common::DefaultLogger()](
             const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch match)
-            -> std::optional<minimal::llm::DiscoveredModel> {
+            -> std::optional<minimal::llm::MetadataAnswer> {
             try {
                 return metadata_catalogs.LookupForQuery(query, match);
             } catch (const std::exception& error) {

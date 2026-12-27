@@ -197,17 +197,14 @@ TEST_CASE("litellm: a /model/info row is the ladder", "[openai_litellm][variants
     // ...an explicit false is no ladder...
     CHECK(efforts(R"({"supports_reasoning": false, "supports_xhigh_reasoning_effort": true})").empty());
     // ...and a row with no boolean supports_reasoning (null: LiteLLM's "no
-    // data") is not this backend's answer, so core's cross-provider reader
-    // still runs for the model.
+    // data") is not this backend's answer, so a metadata catalog's ladder
+    // still applies to the model.
     CHECK(efforts(R"({"supports_reasoning": null, "supports_low_reasoning_effort": null})") ==
           std::vector<std::string>{"<not ours>"});
     CHECK(efforts(R"({"supports_xhigh_reasoning_effort": true})") ==
           std::vector<std::string>{"<not ours>"});
     CHECK(efforts(R"({"supports_reasoning": "yes"})") == std::vector<std::string>{"<not ours>"});
     CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::parse(R"({"model_info": [1]})")));
-    // Core's reader must not see the proxy's shape at all.
-    CHECK(llm::AdvertisedEfforts(nlohmann::json{{"model_info", {{"supports_reasoning", true}}}})
-              .empty());
 }
 
 TEST_CASE("litellm: an advertised rung is sent verbatim, the rest the generic way",

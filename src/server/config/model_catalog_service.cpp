@@ -227,7 +227,26 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::Resolve(co
     }
 
     if (const auto it = catalog_.models_.find(key); it != catalog_.models_.end()) {
-        if (it->second->context_window_tokens && it->second->max_tokens) return it->second;
+        if (it->second->context_window_tokens && it->second->max_tokens) {
+            // Window and cap are config's. What is left for the metadata
+            // catalog is the effort ladder of a non-discover entry's model
+            // that declares no variants -- the base's twin of the consult
+            // ResolveVariant makes for an `...@effort` ref, so the listing
+            // and a sibling resolve agree. A discover entry's static twin
+            // takes its listing's ladder instead (VariantsOf), never at the
+            // cost of a fetch here.
+            const ProviderEntry* entry = svc_.FindProviderLocked(ref.provider);
+            if (it->second->variants_declared || entry == nullptr || entry->discover ||
+                !entry->metadata) {
+                return it->second;
+            }
+            EnrichFromMetadata(*entry, ref.model, key);
+            if (const auto enriched = runtime_.overlay_.find(key);
+                enriched != runtime_.overlay_.end()) {
+                return enriched->second;
+            }
+            return it->second;
+        }
         // A static entry usually resolves as parsed. Under a discover-entry, a
         // model whose context_window_tokens or max_tokens is absent can still
         // be enriched from the catalog -- but only by handing back an overlay
@@ -260,7 +279,7 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::Resolve(co
             }
             return it->second;
         }
-        // Metadata enrichment (docs/EXTENSIBILITY.md §2.13): a non-discover
+        // Metadata enrichment (docs/EXTENSIBILITY.md §2.7): a non-discover
         // entry's static model missing its window/cap consults the metadata
         // registry -- the auto default, declined per entry with
         // "metadata": false. Same overlay-copy rule as above.
@@ -491,7 +510,7 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     }
     if (!hook) return;
 
-    // The hook may do I/O (the modelsdev plugin reads its cache; a refresh
+    // The hook may do I/O (a catalog plugin reads its cache; a refresh
     // may hit the network). Hold ONLY this provider's gate across it -- the
     // same discipline ResolveDiscovered uses, for the same reason.
     const std::unique_lock<std::mutex> gate = AcquireGate(entry.name);
@@ -510,7 +529,7 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     query.backend = entry.backend;
     query.provider_name = entry.name;
     query.metadata_provider = entry.metadata_provider;
-    std::optional<llm::DiscoveredModel> answer;
+    std::optional<llm::MetadataAnswer> answer;
     {
         const Unlocked released(lock_);  // the hook may do I/O
         try {
@@ -543,16 +562,19 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     }
     // Gap-fill only: user-declared fields always win (EnrichFromDiscovery's
     // rule), and the overlay copy never mutates the parsed node.
-    ResolvedModel enriched = EnrichFromDiscovery(*static_it->second, *answer);
+    ResolvedModel enriched = EnrichFromDiscovery(
+        *static_it->second,
+        llm::DiscoveredModel{model_id, answer->context_window_tokens, nlohmann::json::object(),
+                             answer->max_tokens});
     // The autodetected ladder from the metadata answer, for models that
     // declare no variants of their own -- the same recipe PublishLocked
-    // computes for discovered models. Unknown effort names warn-and-skip so
-    // an autodetected selector never resolves to a request identical to the
-    // base model with no trace why.
+    // computes for discovered models. A static model has no listing, so the
+    // catalog's ladder is the only one there is. Unknown effort names
+    // warn-and-skip so an autodetected selector never resolves to a request
+    // identical to the base model with no trace why.
     std::vector<ModelVariant> ladder;
     if (!enriched.variants_declared) {
-        for (const auto& effort :
-             EffortsFor(enriched.backend, answer->metadata, runtime_.efforts_hook_)) {
+        for (const auto& effort : answer->efforts) {
             if (!IsKnownEffortName(effort)) {
                 common::DefaultLogger().warn(
                     "providers.json: model '{}' advertises an unknown effort '{}' via metadata "
@@ -577,10 +599,12 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
     // hook runs -- the network I/O must not hold any config lock.
     DiscoveryHook hook;
     MetadataHook metadata_hook;
+    EffortsHook efforts_hook;
     {
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         hook = runtime_.hook_;
         metadata_hook = runtime_.metadata_hook_;
+        efforts_hook = runtime_.efforts_hook_;
     }
     if (!hook) {
         // Uninjected (a test or an unhosted config): report rather than treat
@@ -591,43 +615,52 @@ DiscoveryOutcome ModelCatalogService::FetchOutcome(const ProviderEntry& entry) c
         return outcome;
     }
     outcome = hook(entry.backend, entry.connection);
-    // Metadata defaults (docs/EXTENSIBILITY.md §2.13): the discovery listing
-    // wins on ids and on anything IT reports, and the metadata layer fills
-    // only what it leaves unset -- a listed model with no context window (the
-    // vLLM gap this seam exists for) gets models.dev's window without a line
-    // of config. Consulted HERE, inside the same per-provider gate the fetch
-    // holds, so the fill is serialized with the fetch that feeds it and a
-    // refreshed listing re-fills from the current metadata answer. A model
-    // that declares its own `variants` keeps them: the ladder below is
-    // skipped for any model whose metadata already advertises efforts, and
-    // PublishLocked's declared-recipe precedence is untouched.
+    // Metadata defaults (docs/EXTENSIBILITY.md §2.7). The fallback order, per
+    // field: the model's own config (a static twin), then the backend's
+    // listing, then the entry's provider-level config, then the metadata
+    // catalog. The listing wins on ids and on anything IT reports;
+    // the catalog fills only what it leaves unset -- a listed model with no
+    // context window (a local server listed without its dialect) gets the
+    // catalog's window without a line of config, and a model whose backend
+    // says nothing about reasoning gets the catalog's effort ladder.
+    // Consulted HERE, inside the same per-provider gate the fetch holds, so
+    // the fill is serialized with the fetch that feeds it and a refreshed
+    // listing re-fills from the current metadata answer. An entry that
+    // declares its own `variants` keeps them: the catalog's ladder is not
+    // even asked for, and PublishLocked's declared-recipe precedence is
+    // untouched.
     if (outcome.ok && entry.metadata && metadata_hook && !outcome.models.empty()) {
         for (auto& model : outcome.models) {
-            if (model.context_window_tokens.has_value() && model.max_tokens.has_value()) continue;
-            llm::MetadataQuery query;
-            query.model_id = model.id;
-            query.base_url = entry.connection.base_url;
-            query.backend = entry.backend;
-            query.provider_name = entry.name;
-            query.metadata_provider = entry.metadata_provider;
             try {
-                if (auto fill = metadata_hook(query, entry.metadata_match);
-                    fill.has_value()) {
-                    if (!model.context_window_tokens.has_value() &&
-                        fill->context_window_tokens.has_value()) {
+                // A backend that answered for the ladder -- a list, or
+                // "none" -- outranks the catalog, whatever it would say.
+                const bool wants_ladder =
+                    !entry.variants_declared &&
+                    !EffortsFor(entry.backend, model.metadata, efforts_hook).has_value();
+                // A provider-level value is the entry's config for every
+                // model it lists: it fills what the listing leaves open
+                // (BuildDiscoveredModel), never the catalog.
+                const bool wants_window = !model.context_window_tokens.has_value() &&
+                                          !entry.context_window_tokens.has_value();
+                const bool wants_cap =
+                    !model.max_tokens.has_value() && !entry.max_tokens.has_value();
+                if (!wants_window && !wants_cap && !wants_ladder) continue;
+                llm::MetadataQuery query;
+                query.model_id = model.id;
+                query.base_url = entry.connection.base_url;
+                query.backend = entry.backend;
+                query.provider_name = entry.name;
+                query.metadata_provider = entry.metadata_provider;
+                if (auto fill = metadata_hook(query, entry.metadata_match); fill.has_value()) {
+                    if (wants_window && fill->context_window_tokens.has_value()) {
                         model.context_window_tokens = fill->context_window_tokens;
                     }
-                    if (!model.max_tokens.has_value() && fill->max_tokens.has_value()) {
+                    if (wants_cap && fill->max_tokens.has_value()) {
                         model.max_tokens = fill->max_tokens;
                     }
-                    // No ladder of its own from the listing: the metadata
-                    // answer's `reasoning_options` IS the advertised effort
-                    // set -- merged into the metadata the variant recipe
-                    // reads below, never overriding what the listing said.
-                    if (model.metadata.is_object() && !model.metadata.contains("reasoning") &&
-                        fill->metadata.is_object() && fill->metadata.contains("reasoning_options") &&
-                        !model.metadata.contains("reasoning_options")) {
-                        model.metadata["reasoning_options"] = fill->metadata["reasoning_options"];
+                    if (wants_ladder && !fill->efforts.empty()) {
+                        outcome.catalog_efforts.insert_or_assign(model.id,
+                                                                 std::move(fill->efforts));
                     }
                 }
             } catch (...) {
@@ -672,11 +705,12 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     }
     // The variant recipe per discovered model, computed ONCE here: the entry's
     // declared recipe (list of effort names or named bodies), or -- when the
-    // entry declares none -- the model's own advertised ladder, verbatim. This
-    // is the autodetection: glm-5.3-flash's catalog says supported_efforts
-    // ["max","high","low"], so openrouter/z-ai/glm-5.3-flash gains @max, @high
-    // and @low without a line of config. A model advertising no ladder (a bare
-    // reasoning toggle, or nothing reasoning-shaped) gets none.
+    // entry declares none -- the model's own advertised ladder, verbatim: the
+    // backend's reading of its listing, else the metadata catalog's
+    // (FetchOutcome). This is the autodetection: a listing that advertises
+    // ["max","high","low"] for a model gives it @max, @high and @low without
+    // a line of config. A model advertising no ladder (a bare reasoning
+    // toggle, or nothing reasoning-shaped) gets none.
     // List-form entries carry no parameters of their own: MakeVariantResolved
     // derives them at sibling-build time, where the model's resolved
     // max_tokens is available for the anthropic budget clamp. Map-form
@@ -686,11 +720,16 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     for (const auto& [id, discovered] : cache.models) {
         std::vector<ModelVariant> declared = entry.variants;
         if (!entry.variants_declared) {
-            const auto efforts = EffortsFor(entry.backend, discovered.metadata, runtime_.efforts_hook_);
+            std::vector<std::string> efforts;
+            if (auto own = EffortsFor(entry.backend, discovered.metadata, runtime_.efforts_hook_)) {
+                efforts = std::move(*own);
+            } else if (const auto it = outcome.catalog_efforts.find(id);
+                       it != outcome.catalog_efforts.end()) {
+                efforts = it->second;
+            }
             if (efforts.empty()) continue;  // no ladder advertised: no variants
             // The model's OWN ladder, in the catalog's order -- the rungs the
-            // backend says exist, autodetected. AdvertisedEfforts returns
-            // non-empty only with at least one name, so the loop always fills.
+            // backend says exist, autodetected.
             // Validated against the known vocabulary, unlike the config-file
             // path (ParseVariants) which already rejects unknown names at
             // parse time: an autodetected name outside it would otherwise

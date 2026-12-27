@@ -74,14 +74,13 @@ TEST_CASE("ParseModelListPage: limits and capabilities map onto DiscoveredModel"
     CHECK_FALSE(opus.metadata.contains("id"));  // the id is the model, not metadata
 
     // The effort ladder the plugin reads from the same metadata (core reads
-    // only the cross-provider catalog shapes, not this one).
+    // no metadata shape).
     const provider_anthropic::AnthropicVariantParams params;
     const auto efforts = params.AdvertisedEfforts(opus.metadata);
     REQUIRE(efforts.has_value());
     REQUIRE(efforts->size() == 5);
     CHECK(efforts->front() == "low");
     CHECK(efforts->back() == "max");
-    CHECK(llm::AdvertisedEfforts(opus.metadata).empty());
     // Budget-only (Haiku 4.5: no effort parameter, thinking.types.enabled):
     // the budget rungs, each a thinking budget. Regression: it had no
     // @effort variants at all.

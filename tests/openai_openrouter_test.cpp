@@ -26,6 +26,7 @@
 #include "openai_request.hpp"
 #include "openai_response.hpp"
 #include "openai_stream_reassembler.hpp"
+#include "openai_variant_params.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
@@ -466,4 +467,79 @@ TEST_CASE("openrouter: a missing, non-positive or fractional window or cap is ab
         CHECK_FALSE(model.context_window_tokens.has_value());
         CHECK_FALSE(model.max_tokens.has_value());
     }
+}
+
+// --- the effort ladder: reasoning.supported_efforts ----------------------------
+
+TEST_CASE("openrouter: a listed row's reasoning.supported_efforts is its ladder",
+          "[openai_openrouter][catalog][variants]") {
+    // glm-5.3-flash's live shape (fetched 2025-09-15): full reasoning object,
+    // through the host's real listing parser.
+    const auto models = provider_openai::ParseModelList(R"({"data":[
+        {"id": "z-ai/glm-5.3-flash",
+         "reasoning": {"mandatory": true, "default_enabled": true,
+                       "supported_efforts": ["max", "high", "low"]}}
+    ]})", kDialect);
+    REQUIRE(models.size() == 1);
+    const auto ladder = kDialect.EffortLadder(models[0].metadata);
+    REQUIRE(ladder.has_value());
+    CHECK(*ladder == std::vector<std::string>{"max", "high", "low"});
+}
+
+TEST_CASE("openrouter: a toggle-only reasoning object is an answer with no ladder",
+          "[openai_openrouter][catalog][variants]") {
+    // 102 of 443 live entries carry {"mandatory": ...} with no
+    // supported_efforts -- reasoning exists, effort does not. OpenRouter has
+    // said so: the metadata catalog is not asked over it.
+    for (const char* row : {R"({"reasoning": {"mandatory": false}})",
+                            R"({"reasoning": {"mandatory": false, "default_enabled": true}})",
+                            R"({"reasoning": {"supported_efforts": []}})"}) {
+        CAPTURE(row);
+        const auto ladder = kDialect.EffortLadder(nlohmann::json::parse(row));
+        REQUIRE(ladder.has_value());
+        CHECK(ladder->empty());
+    }
+}
+
+TEST_CASE("openrouter: no reasoning object says nothing; malformed rungs are dropped",
+          "[openai_openrouter][catalog][variants][invariant]") {
+    // Nothing of OpenRouter's: the metadata catalog's ladder may apply.
+    for (const char* row : {R"({})", R"({"reasoning": "yes"})", R"({"reasoning": null})",
+                            R"({"reasoning_options": [{"type": "effort", "values": ["low"]}]})"}) {
+        CAPTURE(row);
+        CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::parse(row)).has_value());
+    }
+    CHECK_FALSE(kDialect.EffortLadder(nlohmann::json::array()).has_value());
+    // A hostile or foreign body yields no rung, never a guess.
+    for (const char* row : {R"({"reasoning": {"supported_efforts": "high"}})",
+                            R"({"reasoning": {"supported_efforts": [1, 2, ""]}})"}) {
+        CAPTURE(row);
+        const auto ladder = kDialect.EffortLadder(nlohmann::json::parse(row));
+        REQUIRE(ladder.has_value());
+        CHECK(ladder->empty());
+    }
+    const auto mixed = kDialect.EffortLadder(nlohmann::json::parse(
+        R"({"reasoning": {"supported_efforts": ["high", 3, "low", "high"]}})"));
+    REQUIRE(mixed.has_value());
+    CHECK(*mixed == std::vector<std::string>{"high", "low"});  // a repeat is one rung
+}
+
+TEST_CASE("openrouter: provider-openai reads the ladder through the dialect and sends a rung verbatim",
+          "[openai_openrouter][variants]") {
+    OpenRouterDialect dialect;
+    plugins::ServiceRegistry services;
+    services.Provide("provider-openai.dialect.openrouter", &dialect);
+    services.Seal();
+    const provider_openai::OpenAiVariantParams variants(&services);
+    const nlohmann::json listed = {
+        {"provider-openai.dialect", "openrouter"},
+        {"reasoning", {{"supported_efforts", {"max", "high", "low"}}}}};
+    CHECK(variants.AdvertisedEfforts(listed) == std::vector<std::string>{"max", "high", "low"});
+    // An advertised rung is OpenRouter's own word for the model: sent as is,
+    // where core's generic mapping would have folded max to high.
+    const auto max = variants.DeriveParameters("max", std::nullopt, listed);
+    REQUIRE(max.has_value());
+    CHECK(max->first == nlohmann::json{{"reasoning_effort", "max"}});
+    // A rung the row does not list is core's generic mapping.
+    CHECK_FALSE(variants.DeriveParameters("medium", std::nullopt, listed).has_value());
 }

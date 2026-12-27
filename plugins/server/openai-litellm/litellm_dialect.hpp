@@ -59,8 +59,8 @@ public:
     // per-level flags add the model-specific rungs (none/minimal/xhigh/max)
     // or, set false, withdraw a standard one. Flags present-but-null -- the
     // proxy's spelling for "no data" -- say nothing: a row without a boolean
-    // `supports_reasoning` is no answer (nullopt), so core's cross-provider
-    // reader runs.
+    // `supports_reasoning` is no answer (nullopt), so a metadata catalog's
+    // ladder applies.
     std::optional<std::vector<std::string>> EffortLadder(
         const nlohmann::json& metadata) const override;
 };

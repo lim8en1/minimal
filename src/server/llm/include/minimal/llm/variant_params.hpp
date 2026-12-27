@@ -59,10 +59,12 @@ public:
         const nlohmann::json& metadata) const = 0;
 
     // The "@effort" ladder a model's metadata advertises in this backend's
-    // OWN shape (Anthropic's capability report, a LiteLLM proxy's
-    // /model/info row), in the order the selector lists it. nullopt: nothing
-    // of this backend's in `metadata` -- core reads the cross-provider
-    // catalog shapes (OpenRouter, models.dev) instead. (The default: none.)
+    // OWN shape (a capability report, a proxy's per-model info row, a
+    // platform's /models row), in the order the selector lists it; empty: the
+    // backend says the model has no ladder. nullopt: nothing of this
+    // backend's in `metadata` -- core then falls back to the metadata
+    // catalog's ladder, when the entry consults one. Core reads no shape of
+    // its own. (The default: none.)
     virtual std::optional<std::vector<std::string>> AdvertisedEfforts(
         const nlohmann::json& metadata) const {
         (void)metadata;

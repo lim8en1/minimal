@@ -8,9 +8,10 @@
 //   max_input_tokens -> DiscoveredModel::context_window_tokens
 //   max_tokens       -> DiscoveredModel::max_tokens (the output cap -- what
 //                       anthropic_request.cpp otherwise demands by hand)
-//   capabilities     -> metadata, verbatim: the effort ladder
-//                       (llm::AdvertisedEfforts) and the thinking shape
-//                       (AnthropicVariantParams) are read from it
+//   capabilities     -> metadata, verbatim: the effort ladder and the
+//                       thinking shape are read from it by
+//                       AnthropicVariantParams (AdvertisedEfforts,
+//                       DeriveParameters)
 
 #include <optional>
 #include <string>

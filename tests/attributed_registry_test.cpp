@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <vector>
@@ -70,8 +71,8 @@ TEST_CASE("AttributedRegistry: a rolled-back plugin's collision records go with 
 namespace {
 class NullCatalog : public minimal::llm::MetadataCatalog {
 public:
-    std::optional<minimal::llm::DiscoveredModel> Lookup(const minimal::llm::MetadataQuery&,
-                                                        minimal::llm::MetadataMatch) const override {
+    std::optional<minimal::llm::MetadataAnswer> Lookup(const minimal::llm::MetadataQuery&,
+                                                       minimal::llm::MetadataMatch) const override {
         return std::nullopt;
     }
 };
@@ -99,13 +100,13 @@ namespace {
 // Answers on its Nth call only (0 = never), counting every call.
 struct CountingCatalog : minimal::llm::MetadataCatalog {
     explicit CountingCatalog(int answer_on_call) : answer_on_call(answer_on_call) {}
-    std::optional<minimal::llm::DiscoveredModel> Lookup(
+    std::optional<minimal::llm::MetadataAnswer> Lookup(
         const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch) const override {
         ++calls;
         if (calls != answer_on_call) return std::nullopt;
-        minimal::llm::DiscoveredModel model;
-        model.id = query.model_id;
-        return model;
+        minimal::llm::MetadataAnswer answer;
+        answer.context_window_tokens = static_cast<std::int64_t>(query.model_id.size());
+        return answer;
     }
     int answer_on_call;
     mutable int calls = 0;
@@ -128,7 +129,36 @@ TEST_CASE("MetadataCatalogRegistry: each fallback is asked once and its answer i
     query.backend = "openai";
     const auto answer = registry.LookupForQuery(query);
     REQUIRE(answer.has_value());
-    CHECK(answer->id == "m");
+    CHECK(answer->context_window_tokens == 1);  // the answer of the one asked, for "m"
     CHECK(silent->calls == 1);
     CHECK(once->calls == 1);
+}
+
+TEST_CASE("MetadataCatalogRegistry: a kind's own catalog without an answer leaves it to the fallbacks",
+          "[attributed_registry]") {
+    // A catalog that knows a few models of its kind must not silence a
+    // fallback that knows them all; its throw still reaches the caller.
+    minimal::llm::MetadataCatalogRegistry registry;
+    auto own = std::make_shared<CountingCatalog>(0);       // never answers
+    auto fallback = std::make_shared<CountingCatalog>(1);  // answers its first call
+    REQUIRE(registry.Register("openai", own));
+    REQUIRE(registry.RegisterFallback(fallback));
+
+    minimal::llm::MetadataQuery query;
+    query.model_id = "m";
+    query.backend = "openai";
+    const auto answer = registry.LookupForQuery(query);
+    REQUIRE(answer.has_value());
+    CHECK(own->calls == 1);
+    CHECK(fallback->calls == 1);
+
+    struct Throwing : minimal::llm::MetadataCatalog {
+        std::optional<minimal::llm::MetadataAnswer> Lookup(
+            const minimal::llm::MetadataQuery&, minimal::llm::MetadataMatch) const override {
+            throw std::runtime_error("broken");
+        }
+    };
+    REQUIRE(registry.Register("anthropic", std::make_shared<Throwing>()));
+    query.backend = "anthropic";
+    CHECK_THROWS(registry.LookupForQuery(query));
 }

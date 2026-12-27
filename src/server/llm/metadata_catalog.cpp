@@ -39,10 +39,14 @@ void MetadataCatalogRegistry::RemoveByAttribution(const std::string& plugin_name
     }
 }
 
-std::optional<DiscoveredModel> MetadataCatalogRegistry::LookupForQuery(
+std::optional<MetadataAnswer> MetadataCatalogRegistry::LookupForQuery(
     const MetadataQuery& query, MetadataMatch match) const {
+    // The kind's own catalog first; its "no answer" leaves the question to
+    // the fallbacks, a catalog that knows a few models of its kind must not
+    // silence one that knows them all. Its throw propagates (the caller
+    // reports it).
     if (MetadataCatalog* own = Find(query.backend); own != nullptr) {
-        return own->Lookup(query, match);
+        if (auto answer = own->Lookup(query, match)) return answer;
     }
     // First registered fallback that ANSWERS wins; a nullopt answer falls
     // through to the next. A throw is "no answer" here: a broken enrichment

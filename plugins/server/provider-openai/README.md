@@ -69,11 +69,12 @@ Provider-level values (`max_tokens`, `parameters`, `context_window_tokens`)
 are defaults for every model below; a model may override any of them.
 
 **`@effort` variants.** A model listed through a dialect that reads an effort
-ladder from the platform (the `litellm` dialect does) gets that ladder; a rung
-it advertises is sent verbatim (`reasoning_effort: "xhigh"`), anything else
-gets the generic mapping, which folds `xhigh`/`max` to `high` and `none` to
-`minimal`. Without one, the model catalog's ladder (OpenRouter, models.dev)
-applies as for any other backend.
+ladder from the platform (the `openrouter` and `litellm` dialects do) gets
+that ladder; a rung it advertises is sent verbatim (`reasoning_effort:
+"xhigh"`), anything else gets the generic mapping, which folds `xhigh`/`max`
+to `high` and `none` to `minimal`. When the dialect says nothing about a
+model's reasoning, a metadata catalog's ladder (`metadata-modelsdev`) applies
+as for any other backend.
 
 ### Reasoning replay
 

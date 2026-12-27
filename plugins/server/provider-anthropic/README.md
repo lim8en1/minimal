@@ -29,7 +29,8 @@ field — no core change, no enum to keep in sync.
     preset forces only its reminder request.
 
   The plugin also reads the ladder itself from the capability report (core
-  reads only the cross-provider catalogs).
+  reads no metadata shape; a model the report says nothing about falls back
+  to a metadata catalog's ladder).
 
   A model discovery never saw is treated as current (adaptive), and the
   server says once how to declare otherwise. A static (`discover: false`)

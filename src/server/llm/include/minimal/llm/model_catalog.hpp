@@ -37,38 +37,17 @@ namespace minimal::llm {
 
 // One model as the backend reports it. `id` is the <model> half of
 // <provider>/<model>. `context_window_tokens` feeds compaction and the status
-// surface. `metadata` (pricing, quantization, ...) is opaque to core.
-// `max_tokens` is the backend's own output cap when it reports one
-// (OpenRouter's `top_provider.max_completion_tokens`); LAST so existing
-// brace-initializers that stop at `metadata` keep compiling.
+// surface. `metadata` (pricing, quantization, ...) is opaque to core: only
+// the backend's own plugin reads it (its effort ladder, through
+// VariantParamsProvider::AdvertisedEfforts; its thinking shape).
+// `max_tokens` is the backend's own output cap when it reports one; LAST so
+// existing brace-initializers that stop at `metadata` keep compiling.
 struct DiscoveredModel {
     std::string id;
     std::optional<std::int64_t> context_window_tokens;
     nlohmann::json metadata = nlohmann::json::object();
     std::optional<int> max_tokens;
 };
-
-// The effort ladder a catalog entry advertises, from its metadata's
-// `reasoning` object -- OpenRouter's live /models spelling (e.g.
-// {"mandatory": true, "supported_efforts": ["max","high","low"]}), which
-// ParseModelList stores verbatim in DiscoveredModel::metadata. The observed
-// shapes: supported_efforts present (a list of effort words), or only
-// mandatory/default_enabled (a reasoning toggle, no ladder), or nothing
-// reasoning-shaped at all. Returns the advertised effort words (unvalidated;
-// callers intersect with the known vocabulary); empty = no ladder, which is
-// also the answer for a toggle-only model. Tolerates every malformed shape by
-// degrading to empty -- the MaxCompletionTokens posture: a hostile or foreign
-// metadata body yields "no variants", never a guess.
-//
-// models.dev's normalized `reasoning_options` spelling
-// ([{"type":"effort","values":[...]}]) is ALSO read, so a Models.dev-style
-// catalog plugin (docs/EXTENSIBILITY.md deferred table) feeds this unchanged.
-//
-// Only the CROSS-PROVIDER catalog shapes live here. A backend's own shape --
-// Anthropic's capability report, a LiteLLM proxy's /model/info row -- is read
-// by that backend's plugin (VariantParamsProvider::AdvertisedEfforts, asked
-// first through config::EffortsFor).
-std::vector<std::string> AdvertisedEfforts(const nlohmann::json& metadata);
 
 class ModelCatalog {
 public:

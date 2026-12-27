@@ -509,9 +509,9 @@ is a commented starting point.
 | `context_window_tokens` | no | int | — | per provider = default for all its models |
 | `variants` | no | array or object | — | effort variants applied to every model under the entry that declares none of its own — see [Reasoning-effort variants](#reasoning-effort-variants) below. For a `discover: true` entry this is the autodiscovery recipe (with none, discovery autodetects: every model whose catalog advertises an effort ladder gets that ladder verbatim) |
 | `whitelist` / `blacklist` | no | string list | — | picker filters on base model ids (see Filtering below) |
-| `metadata` | no | bool | `true` | enrich models missing a window/effort ladder from the model catalog |
-| `metadata_match` | no | string | `"full"` | `"full"` or `"substring"` id matching against the catalog |
-| `metadata_provider` | no | string | — | pin the catalog's provider table |
+| `metadata` | no | bool | `true` | fill what the entry's models leave unset — context window, output cap, effort ladder — from a metadata catalog plugin; see [Metadata enrichment](#metadata-enrichment). `false` declines it for the entry |
+| `metadata_match` | no | string | `"full"` | how the catalog matches a model id: `"full"` (the same id) or `"substring"` (either id contains the other, for a dated or vendor-prefixed id; an exact id still wins). Several different matches answer nothing |
+| `metadata_provider` | no | string | — | the catalog's table to read, in the catalog's own naming. Unset, the catalog chooses from the entry's `url` |
 
 Earlier versions read three platform keys on a provider entry; they are now
 an unknown-field error. `minimal-server --migrate-config` (see [Upgrading from
@@ -553,6 +553,30 @@ they were needed:
 | an entry whose `url` is on `openrouter.ai`, without a `dialect` | `"dialect": "openrouter"`, placed after `url` |
 | on any other `openai` entry, a boolean `parameters.session_id`, or an inert `cache_control: false` / `cache_ttl` (entry or model level) | dropped with a note: they would now be sent as body fields. A string `session_id` was always a body field and stays |
 | on any other `openai` entry, `parameters.cache_control: true` | reported, file unchanged: only the `openrouter` dialect sends cache markers, so set it or remove the key |
+
+### Metadata enrichment
+
+A model's context window, output cap and `@effort` ladder each come from the
+first of these that says something:
+
+1. **the model's own config** (its `context_window_tokens`, `max_tokens`,
+   `variants`);
+2. **the backend's listing**, on a `discover: true` entry — read by the
+   backend's plugin (a dialect, for the `openai` backend). For the ladder, a
+   listing that says the model has none (a reasoning toggle) counts as an
+   answer;
+3. **the entry's config** — its provider-level `context_window_tokens`,
+   `max_tokens` and `variants`, a default for every model under it (an
+   entry-level `variants` outranks a listed ladder too: it is the
+   discovery recipe);
+4. **a metadata catalog** — a plugin that knows models it was not told
+   about.
+
+A catalog only fills fields of a model the config already addresses (a static
+model, or one the listing named); it never adds a model. It is asked once per
+static model and once per listing fetch, and a catalog with no answer (it
+does not know the model, the id is ambiguous, it is offline) changes nothing.
+`"metadata": false` on an entry turns this off for it.
 
 ### Per model (`models.<name>`)
 
@@ -611,22 +635,25 @@ same list-or-map convention the skills plugin's slice uses):
   variant-scoped `max_tokens` and `context_window_tokens`. Any other key in a
   variant body is a parse error.
 - **Discovery** — a provider-level `variants` block is the recipe for every
-  model a `discover: true` entry lists whose catalog metadata advertises an
-  effort ladder (OpenRouter's `reasoning.supported_efforts`). With no recipe,
+  model a `discover: true` entry lists that advertises an effort ladder
+  (read by the backend's plugin, e.g. the `openrouter` dialect's
+  `reasoning.supported_efforts`). With no recipe,
   discovery autodetects: each such model gets its OWN advertised ladder
   verbatim (`z-ai/glm-5.3-flash` → `@max`, `@high`, `@low` with no config); a
   model advertising no ladder gets none. An entry-level or model-level recipe
   overrides the ladder — an explicit empty one (`"variants": []`) opts out of
   autodetection — and a static model on a discover entry that declares
   no variants of its own picks the ladder up too (its parameters ride along).
-  A backend plugin may read its own shape first: `provider-openai` asks the
-  entry's dialect, and the `litellm` one reads a LiteLLM proxy's
-  `/model/info` row —
-  `supports_reasoning: true` grants `low`/`medium`/`high`,
-  `supports_<name>_reasoning_effort` flags add or withdraw single rungs, and
-  an advertised rung is sent verbatim (`reasoning_effort: "xhigh"`) instead
-  of the generic fold; `supports_reasoning: false` means no ladder, and a row
-  without it leaves the model to the catalogs above.
+  Each backend plugin reads its own shape: `provider-anthropic` the model's
+  capability report, and `provider-openai` asks the entry's dialect — the
+  `openrouter` one reads `reasoning.supported_efforts` (a `reasoning` object
+  without it is a toggle: no ladder), the `litellm` one a LiteLLM proxy's
+  `/model/info` row (`supports_reasoning: true` grants
+  `low`/`medium`/`high`, `supports_<name>_reasoning_effort` flags add or
+  withdraw single rungs, `supports_reasoning: false` means no ladder). A rung
+  the dialect advertises is sent verbatim (`reasoning_effort: "xhigh"`)
+  instead of the generic fold. A model its backend says nothing about takes
+  a metadata catalog's ladder ([Metadata enrichment](#metadata-enrichment)).
 - **Filtering** — `whitelist`/`blacklist` match the BASE model id: hiding a
   model hides its variants.
 - **`/think`** — switches the current session: bare `/think` lists the active

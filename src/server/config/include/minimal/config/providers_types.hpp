@@ -101,10 +101,13 @@ VariantParamsHook MakeVariantParamsHook(const llm::VariantParamsRegistry* regist
 using EffortsHook = std::function<std::optional<std::vector<std::string>>(
     const std::string& backend_kind, const nlohmann::json& metadata)>;
 EffortsHook MakeEffortsHook(const llm::VariantParamsRegistry* registry);
-// The backend's reading (EffortsHook) when it has one, else core's
-// cross-provider catalog shapes (llm::AdvertisedEfforts).
-std::vector<std::string> EffortsFor(const std::string& backend_kind, const nlohmann::json& metadata,
-                                    const EffortsHook& hook);
+// The backend's reading of a listed model's ladder (EffortsHook): a list
+// (empty = the backend says "no ladder") when it has one, nullopt when the
+// backend says nothing -- the case the metadata catalog's ladder fills. Core
+// reads no metadata shape of its own.
+std::optional<std::vector<std::string>> EffortsFor(const std::string& backend_kind,
+                                                   const nlohmann::json& metadata,
+                                                   const EffortsHook& hook);
 
 // The effort vocabulary and the derived parameters, per backend kind. Pure
 // (given `hook`); shared by the static parse, discovery synthesis, and (via
@@ -154,7 +157,7 @@ struct ProviderEntry {
     std::string backend;           // ProviderFactoryRegistry / ModelCatalogRegistry kind
     llm::ProviderConfig connection;
     bool discover = false;
-    // Metadata enrichment knobs (docs/EXTENSIBILITY.md §2.13). `metadata`
+    // Metadata enrichment knobs (docs/EXTENSIBILITY.md §2.7). `metadata`
     // false declines enrichment for this entry (the auto default is on);
     // `metadata_match` selects the id-matching policy for the entry
     // (default: the config-wide "full"); `metadata_provider` pins the
@@ -245,6 +248,11 @@ struct DiscoveryOutcome {
     bool ok = false;               // List() succeeded
     std::string error;             // human-readable; set when !ok
     std::vector<llm::DiscoveredModel> models;
+    // The metadata catalog's effort ladder, by model id, for listed models
+    // whose backend said nothing about their ladder (EffortsFor nullopt) on
+    // an entry that declares no variants -- the last step of the ladder's
+    // fallback order. Filled by the service, never by the discovery hook.
+    std::map<std::string, std::vector<std::string>> catalog_efforts;
 };
 
 // Set once from main.cpp after plugin load; the config layer never links
@@ -255,7 +263,7 @@ struct DiscoveryOutcome {
 using DiscoveryHook = std::function<DiscoveryOutcome(const std::string& backend_kind,
                                                      const llm::ProviderConfig& connection)>;
 
-// The metadata-enrichment hook (docs/EXTENSIBILITY.md §2.13), injected the
+// The metadata-enrichment hook (docs/EXTENSIBILITY.md §2.7), injected the
 // same way as DiscoveryHook: main.cpp builds it over the
 // MetadataCatalogRegistry; the config layer never links plugins. The query
 // carries the backend kind, the model id (already addressable -- enrichment
@@ -264,8 +272,8 @@ using DiscoveryHook = std::function<DiscoveryOutcome(const std::string& backend_
 // failures are the hook implementation's to degrade. Called with no config
 // lock held, like the discovery hook.
 using MetadataHook =
-    std::function<std::optional<llm::DiscoveredModel>(const llm::MetadataQuery& query,
-                                                      llm::MetadataMatch match)>;
+    std::function<std::optional<llm::MetadataAnswer>(const llm::MetadataQuery& query,
+                                                     llm::MetadataMatch match)>;
 
 // What the last discovery attempt for a provider concluded -- the input to
 // miss reporting, so a typo and a dead catalog read differently.

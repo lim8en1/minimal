@@ -51,6 +51,15 @@ It implements `minimal/ext/provider-openai/dialect.hpp` and Provides it as
 - **Model catalog.** Discovery reads `context_length` as the window and
   `top_provider.max_completion_tokens` as the output cap. A missing,
   non-positive or fractional value is absent, never guessed.
+- **Effort ladder.** A listed model's `reasoning.supported_efforts` (e.g.
+  `["max", "high", "low"]`) is its `@effort` ladder, in that order: with no
+  `variants` in the entry, `openrouter/z-ai/glm-5.3-flash` gains `@max`,
+  `@high` and `@low`, and an advertised rung is sent verbatim as
+  `reasoning_effort`. A `reasoning` object without `supported_efforts` is a
+  reasoning toggle: no ladder. Either way OpenRouter's answer stands; only a
+  row with no `reasoning` object leaves the ladder to a metadata catalog
+  (such as `metadata-modelsdev`). Without this plugin, or on an entry
+  without `"dialect": "openrouter"`, nothing reads the field.
 
 ## Options
 

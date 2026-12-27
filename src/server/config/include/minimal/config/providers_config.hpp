@@ -117,10 +117,12 @@ public:
     // transport timeout per interval, not one per resolve.
     void SetDiscoveryRetryBackoff(std::chrono::milliseconds backoff);
 
-    // Injects the metadata-enrichment hook (docs/EXTENSIBILITY.md §2.13).
-    // Consulted lazily: when a static model lacking a window/cap resolves, or
-    // a discover-entry's listing leaves fields unset -- never at startup, and
-    // never for a model that already has the fields declared.
+    // Injects the metadata-enrichment hook (docs/EXTENSIBILITY.md §2.7).
+    // Consulted lazily: when a static model resolves whose config leaves its
+    // window, cap or (declaring no variants) ladder open, or a
+    // discover-entry's listing leaves a model's window or cap unset or says
+    // nothing about its ladder -- never at startup, and never for a model
+    // whose config already declares all three.
     void SetMetadataHook(MetadataHook hook);
 
     // Injection point for the DISCOVERED-variant path (ResolveVariant),
@@ -131,7 +133,9 @@ public:
     // Once per process; called under the config mutex, must not re-enter.
     void SetVariantParamsHook(VariantParamsHook hook);
     // The backend's own reading of a model's advertised ladder (EffortsFor),
-    // for discovered and metadata-enriched models. Same once-per-process rule.
+    // for discovered models. Same once-per-process rule; it is also called
+    // with no config lock held (deciding, inside a fetch, whether to ask the
+    // metadata catalog), so it must be safe to call from any thread.
     void SetEffortsHook(EffortsHook hook);
 
     // Whether discovery failed for a provider, and why. Untouched

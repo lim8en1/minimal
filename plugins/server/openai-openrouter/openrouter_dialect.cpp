@@ -313,4 +313,28 @@ std::optional<int> OpenRouterDialect::OutputCap(const json& row) const {
     return PositiveField<int>(row.at("top_provider"), "max_completion_tokens");
 }
 
+std::optional<std::vector<std::string>> OpenRouterDialect::EffortLadder(const json& metadata) const {
+    // The /models row's "reasoning" object: {"mandatory": true,
+    // "supported_efforts": ["max","high","low"], ...}. Its presence is
+    // OpenRouter's answer -- a ladder, or, without supported_efforts, a
+    // reasoning toggle with no rungs to select -- so the metadata catalog is
+    // not asked over it. No object: OpenRouter said nothing about reasoning.
+    if (!metadata.is_object()) return std::nullopt;
+    const auto reasoning = metadata.find("reasoning");
+    if (reasoning == metadata.end() || !reasoning->is_object()) return std::nullopt;
+    std::vector<std::string> ladder;
+    const auto efforts = reasoning->find("supported_efforts");
+    if (efforts == reasoning->end() || !efforts->is_array()) return ladder;
+    for (const auto& effort : *efforts) {
+        // A malformed rung is dropped, never guessed at; a repeated one is
+        // one variant.
+        if (!effort.is_string() || effort.get_ref<const std::string&>().empty()) continue;
+        std::string word = effort.get<std::string>();
+        if (std::find(ladder.begin(), ladder.end(), word) == ladder.end()) {
+            ladder.push_back(std::move(word));
+        }
+    }
+    return ladder;
+}
+
 }  // namespace minimal::openai_openrouter

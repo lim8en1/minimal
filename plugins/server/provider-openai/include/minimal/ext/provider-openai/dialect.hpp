@@ -222,8 +222,10 @@ public:
 
     // The "@effort" ladder a discovered model's metadata advertises in this
     // platform's own shape, in selector order; the host sends an advertised
-    // rung verbatim as reasoning_effort. nullopt: nothing of the platform's
-    // in `metadata`, and core's cross-provider reader answers.
+    // rung verbatim as reasoning_effort. Empty: the platform says the model
+    // has no ladder (a reasoning toggle), which stands. nullopt: nothing of
+    // the platform's in `metadata`, and a metadata catalog's ladder applies
+    // when the entry consults one.
     virtual std::optional<std::vector<std::string>> EffortLadder(
         const nlohmann::json& metadata) const {
         (void)metadata;

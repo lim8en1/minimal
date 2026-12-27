@@ -179,18 +179,16 @@ EffortsHook MakeEffortsHook(const llm::VariantParamsRegistry* registry) {
     };
 }
 
-std::vector<std::string> EffortsFor(const std::string& backend_kind, const nlohmann::json& metadata,
-                                    const EffortsHook& hook) {
-    if (hook) {
-        if (auto own = hook(backend_kind, metadata)) return *own;
-    }
-    return llm::AdvertisedEfforts(metadata);
+std::optional<std::vector<std::string>> EffortsFor(const std::string& backend_kind,
+                                                   const nlohmann::json& metadata,
+                                                   const EffortsHook& hook) {
+    if (!hook) return std::nullopt;
+    return hook(backend_kind, metadata);
 }
 
-// The known effort ladder, sorted. Names follow the union of the live catalogs
-// (OpenRouter's `reasoning.supported_efforts`, models.dev's `reasoning_options`):
-// the six words between them, with "none" meaning reasoning off where the
-// backend supports a disabled state.
+// The known effort ladder, sorted: the words the live catalogs advertise
+// between them, with "none" meaning reasoning off where the backend supports
+// a disabled state.
 const std::vector<std::string>& KnownEffortNames() {
     static const std::vector<std::string> names = {"high", "low", "max", "medium",
                                                    "minimal", "none", "xhigh"};
@@ -450,7 +448,7 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
         entry.connection.base_url = url;
         entry.connection.api_key = api_key;
         entry.discover = provider.Bool("discover", false);
-        // Metadata enrichment (docs/EXTENSIBILITY.md §2.13): on by default, so
+        // Metadata enrichment (docs/EXTENSIBILITY.md §2.7): on by default, so
         // the only spelling that matters is the opt-out.
         entry.metadata = provider.Bool("metadata", true);
         entry.metadata_match = provider.Enum("metadata_match", "full", {"full", "substring"}) ==

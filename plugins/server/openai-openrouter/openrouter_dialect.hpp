@@ -21,7 +21,10 @@
 //   errors              error.metadata.provider_name / .raw name the upstream
 //                       that failed (its numeric error.code, the status, is
 //                       read by the host on every entry).
-//   catalog             context_length, top_provider.max_completion_tokens.
+//   catalog             context_length, top_provider.max_completion_tokens,
+//                       and the effort ladder: reasoning.supported_efforts
+//                       (EffortLadder; a reasoning object without it is a
+//                       toggle, no ladder).
 
 #include <optional>
 #include <string>
@@ -76,6 +79,8 @@ public:
 
     std::optional<std::int64_t> ContextWindow(const nlohmann::json& row) const override;
     std::optional<int> OutputCap(const nlohmann::json& row) const override;
+    std::optional<std::vector<std::string>> EffortLadder(
+        const nlohmann::json& metadata) const override;
 };
 
 }  // namespace minimal::openai_openrouter

@@ -17,7 +17,8 @@ std::optional<std::vector<std::string>> OpenAiVariantParams::AdvertisedEfforts(
     if (!metadata.is_object()) return std::nullopt;
     const auto named = metadata.find(std::string(kDialectMetadataKey));
     if (named == metadata.end() || !named->is_string()) return std::nullopt;
-    // A dialect since disabled says nothing: core's reader still answers.
+    // A dialect since disabled says nothing: a metadata catalog's ladder
+    // still applies.
     const Dialect* dialect = FindDialect(services_, named->get<std::string>());
     if (dialect == nullptr) return std::nullopt;
     return dialect->EffortLadder(metadata);

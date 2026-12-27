@@ -12,8 +12,8 @@ namespace minimal::provider_openai {
 // one carries its name in metadata (kDialectMetadataKey), and the dialect
 // reads its platform's shape from the rest -- a LiteLLM proxy's /model/info
 // row, say. A model listed without a dialect, or one whose dialect says
-// nothing (nullopt), is not this backend's answer, so core's cross-provider
-// reader runs.
+// nothing (nullopt), is not this backend's answer, so a metadata catalog's
+// ladder applies.
 //
 // A rung the dialect advertises is sent VERBATIM (reasoning_effort: "xhigh",
 // "none"): the platform said the model takes it, and core's generic fold

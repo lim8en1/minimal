@@ -33,5 +33,5 @@ It has no options.
   `max`) or withdraw single rungs; `supports_reasoning: false` means no
   ladder. provider-openai sends a rung the row advertises verbatim
   (`reasoning_effort: "xhigh"`). A row without a boolean `supports_reasoning`
-  says nothing, and the model catalog's ladder (OpenRouter, models.dev)
+  says nothing, and a metadata catalog's ladder (`metadata-modelsdev`)
   applies as for any other backend.
