@@ -180,9 +180,12 @@ static int RunServer(int argc, char** argv) {
 
     std::filesystem::path socket_path = minimal::common::DefaultSocketPath();
     // --check: start up through config, plugin load, the sanity check and the
-    // preset registry, then exit -- 0 when the server would serve, 1 when not.
-    // Read-only: it writes no file and takes no lock a running server holds
-    // (plugins.db, the session database), so it answers beside a live server.
+    // preset registry, then exit -- 0 when the config and plugins would serve,
+    // 1 when not. Read-only: it writes no file (logging goes to the console
+    // only) and takes no lock a running server holds (plugins.db, the session
+    // database), so it answers beside a live server. The price: the session
+    // database and plugin store are not opened, so a database a real start
+    // would refuse (corrupt, or newer than this binary) is not caught here.
     bool check_only = false;
     // --migrate-config [--dry-run]: rewrite the config dir from the category
     // permission model to the per-plugin one, and from the shapes earlier
@@ -224,6 +227,13 @@ static int RunServer(int argc, char** argv) {
                          argv[i]);
             return 2;
         }
+    }
+    // --check writes nothing; --migrate-config (without --dry-run) rewrites
+    // the config dir. Together one of them would be broken: refused.
+    if (check_only && migrate_config) {
+        std::fprintf(stderr, "minimal-server: --check and --migrate-config are separate runs "
+                             "(--migrate-config --dry-run shows what a migration would write)\n");
+        return 2;
     }
 
     // Armed before the first step that can hang (config, plugin load, the
@@ -297,7 +307,11 @@ static int RunServer(int argc, char** argv) {
             logging.max_size_mb = settings_preload->logging.max_size_mb;
             logging.max_files = settings_preload->logging.max_files;
         }
-        if (logging.path.empty()) {
+        if (check_only) {
+            // Console only: --check writes no file -- not even beside a live
+            // server's log, which it would share and could rotate.
+            logging.path.clear();
+        } else if (logging.path.empty()) {
             // The documented home is the DATA dir, beside session_db_path --
             // not the config dir, which is for things the user edits.
             logging.path = (minimal::common::DataDir() / "minimal.log").string();
@@ -310,7 +324,7 @@ static int RunServer(int argc, char** argv) {
         if (const auto problem = minimal::common::ConfigureLogging(logging); !problem.empty()) {
             std::fprintf(stderr, "warning: %s\n", problem.c_str());
         }
-        std::printf("  log file:   %s\n", logging.path.c_str());
+        std::printf("  log file:   %s\n", check_only ? "(none: --check)" : logging.path.c_str());
     }
 
     // Which project directories may supply their own agents, skills and commands
@@ -565,15 +579,22 @@ static int RunServer(int argc, char** argv) {
     // From here every exit -- the early ones (--check, a Fatal, a failed
     // bind) included -- stops the plugins' threads and drains the observers
     // while the host objects declared above them (storage, services, the
-    // registries) still stand. The normal exit below does this explicitly,
-    // earlier and in its own order; both calls are idempotent.
+    // registries) still stand. An early return calls it FIRST (`return
+    // plugin_teardown.Exit(1)`): objects declared after this guard -- the
+    // core endpoints in `services`, the session database, the preset and
+    // session registries -- are destroyed before the guard's destructor runs,
+    // and plugin threads must not outlive them. The destructor covers any
+    // path that forgets. The normal exit below does this explicitly, earlier
+    // and in its own order; both calls are idempotent.
     struct PluginTeardown {
         minimal::plugins::PluginLoader& loader;
         minimal::agent::SessionObserverRegistry& observers;
-        ~PluginTeardown() {
+        int Exit(int code) {
             loader.ShutdownAll();
             observers.Shutdown();
+            return code;
         }
+        ~PluginTeardown() { (void)Exit(0); }
     } plugin_teardown{loader, observers};
     if (migrate_config) {
         // The working directory's project is reported on, never rewritten.
@@ -769,7 +790,7 @@ static int RunServer(int argc, char** argv) {
     }
     if (any_fatal) {
         std::fprintf(stderr, "\nstartup aborted: fix the fatal problem(s) above and retry\n");
-        return 1;
+        return plugin_teardown.Exit(1);
     }
 
     // --- Stage 4: serve ------------------------------------------------------
@@ -793,11 +814,11 @@ static int RunServer(int argc, char** argv) {
         presets->SetExtensions(&preset_extensions);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "\nconfiguration error (%s): %s\n", config_dir.c_str(), e.what());
-        return 1;
+        return plugin_teardown.Exit(1);
     }
     if (check_only) {
         std::printf("\ncheck: ok\n");
-        return 0;
+        return plugin_teardown.Exit(0);
     }
 
     // Inject discovery (track N): providers.json "discover": true entries list
@@ -1020,9 +1041,9 @@ static int RunServer(int argc, char** argv) {
     minimal::rpc::Server server(service, socket_path);
 
     if (!server.listening()) {
-        std::fprintf(stderr, "\ncannot listen on %s (is a server already running?)\n",
-                     socket_path.c_str());
-        return 1;
+        std::fprintf(stderr, "\ncannot listen on %s: %s\n", socket_path.c_str(),
+                     server.listen_problem().c_str());
+        return plugin_teardown.Exit(1);
     }
     startup_deadline.Disarm();
 
@@ -1039,6 +1060,10 @@ static int RunServer(int argc, char** argv) {
         char byte = 0;
         while (::read(shutdown_pipe_fds[0], &byte, 1) < 0 && errno == EINTR) {
         }
+        // One byte is all this thread reads: from here a further signal
+        // takes its default action -- the way to cut short a drain of up to
+        // kShutdownGrace -- instead of landing in a pipe nobody reads.
+        shutdown_watcher_ready = 0;
         std::fprintf(stderr, "\nshutting down (signal received)\n");
         server.RequestShutdown();
     });

@@ -1,7 +1,8 @@
 // `minimal-server --check` against the REAL binary: it answers whether the
-// server would start, and changes nothing while answering -- no rewritten
-// plugins.json, no plugin store, no session database (each of which a
-// running server holds locked, and a fresh install would have created).
+// config and plugins would serve, and changes nothing while answering -- no
+// rewritten plugins.json, no plugin store, no session database (each of which
+// a running server holds locked, and a fresh install would have created), no
+// log file. It does not open the session database, so it cannot vouch for it.
 
 #include <sys/wait.h>
 
@@ -34,9 +35,13 @@ void SeedConfig(const std::filesystem::path& dir) {
 // The binary's exit status (run with `args`), its output in `log`.
 int RunServer(const std::filesystem::path& config, const std::filesystem::path& data,
               const std::string& args, const std::filesystem::path& log) {
-    const std::string command = "MINIMAL_CONFIG_DIR='" + config.string() + "' XDG_DATA_HOME='" +
-                                data.string() + "' '" + MINIMAL_SPAWN_TEST_SERVER + "' " + args +
-                                " > '" + log.string() + "' 2>&1";
+    // MINIMAL_DATA_DIR, not XDG_DATA_HOME: it takes precedence, so an
+    // inherited one would send the server's files elsewhere and every
+    // "nothing was written" assertion below would pass vacuously.
+    const std::string command = "MINIMAL_CONFIG_DIR='" + config.string() +
+                                "' MINIMAL_DATA_DIR='" + (data / "minimal").string() + "' '" +
+                                MINIMAL_SPAWN_TEST_SERVER + "' " + args + " > '" + log.string() +
+                                "' 2>&1";
     const int status = std::system(command.c_str());
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
@@ -61,6 +66,21 @@ TEST_CASE("minimal-server --check answers without writing a file or taking a loc
     CHECK_FALSE(std::filesystem::exists(config / "plugins.json"));
     CHECK_FALSE(std::filesystem::exists(data / "minimal" / "plugins.db"));
     CHECK_FALSE(std::filesystem::exists(data / "minimal" / "sessions.db"));
+    CHECK_FALSE(std::filesystem::exists(data / "minimal" / "minimal.log"));
+}
+
+TEST_CASE("minimal-server refuses --check together with --migrate-config",
+          "[server_check][e2e]") {
+    // --check writes nothing; a migration rewrites the config dir.
+    minimal::testing::TempDir dir;
+    const auto config = dir.path() / "config";
+    SeedConfig(config);
+    const auto before = Slurp(config / "settings.json");
+    const int code =
+        RunServer(config, dir.path() / "data", "--check --migrate-config", dir.path() / "x.log");
+    CHECK(code == 2);
+    CHECK(Slurp(dir.path() / "x.log").find("separate runs") != std::string::npos);
+    CHECK(Slurp(config / "settings.json") == before);
 }
 
 TEST_CASE("a server whose config cannot start creates no session database",
