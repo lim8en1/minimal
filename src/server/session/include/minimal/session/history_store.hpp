@@ -143,6 +143,15 @@ public:
     }
     // The preset the session runs on (/agent), so a resume reopens on it.
     virtual void PersistAgentPreset(const std::string& agent_preset) { (void)agent_preset; }
+    // The finished turn's outcome onto the row: what its run record says once
+    // a retention purge has removed the transcript (SessionDatabase::
+    // RecordOutcome). Best-effort, like the other persistence hooks.
+    virtual void RecordOutcome(std::string_view stop_reason, std::string_view failure,
+                               std::string_view result_json) {
+        (void)stop_reason;
+        (void)failure;
+        (void)result_json;
+    }
 };
 
 }  // namespace minimal::session

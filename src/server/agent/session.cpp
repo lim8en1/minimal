@@ -31,6 +31,25 @@
 namespace minimal::agent {
 namespace {
 
+// The stop reason as the run record stores it: stable lower-case words, so a
+// reader of the column never depends on an enum's order.
+const char* StopReasonName(llm::StopReason reason) {
+    switch (reason) {
+        case llm::StopReason::EndTurn: return "end_turn";
+        case llm::StopReason::ToolUse: return "tool_use";
+        case llm::StopReason::MaxTokens: return "max_tokens";
+        case llm::StopReason::StopSequence: return "stop_sequence";
+        case llm::StopReason::ContentFilter: return "content_filter";
+        case llm::StopReason::Refusal: return "refusal";
+        case llm::StopReason::Cancelled: return "cancelled";
+        case llm::StopReason::Paused: return "paused";
+        case llm::StopReason::Rejected: return "rejected";
+        case llm::StopReason::Guarded: return "guarded";
+        case llm::StopReason::Unknown: break;
+    }
+    return "error";
+}
+
 // Fails construction loudly, before any member is built, rather than letting
 // a missing wiring field surface later as a silently-dropped event. Every
 // real session gets these from the registry's wiring step
@@ -1643,6 +1662,23 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
         if (!vetoed) EmitDefaultNameIfComputed(default_name_candidate);
     } catch (...) {
         logger_.warn("session {}: setting the default name failed", params_.session_id);
+    }
+    try {
+        // The run record, BEFORE the terminator: a headless client that
+        // finishes its group the moment the turn completes must find the
+        // outcome already stored (a group's "K failed" reads it).
+        if (!vetoed) {
+            std::string failure_text = result.turn_failure.value_or(std::string());
+            if (failure_text.empty() && result.error) failure_text = result.error->message;
+            store_->RecordOutcome(
+                StopReasonName(result.stop_reason), failure_text,
+                result.turn_result ? result.turn_result->dump(
+                                         -1, ' ', false, nlohmann::json::error_handler_t::replace)
+                                   : std::string());
+        }
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: recording the turn outcome failed: {}", params_.session_id,
+                     e.what());
     }
     try {
         // dump()'s default handler throws on a tool result holding invalid

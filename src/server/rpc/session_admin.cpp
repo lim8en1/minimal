@@ -1,0 +1,421 @@
+// SessionService: session management -- retention changes, the on-demand
+// retention sweep, run groups, and the shared pieces the classic handlers
+// use for them (Describe, FillRetention, DeleteReserved).
+
+#include <algorithm>
+#include <filesystem>
+#include <set>
+#include <system_error>
+
+#include "minimal/agent/retention_sweeper.hpp"
+#include "minimal/agent/session_groups.hpp"
+#include "minimal/config/permission_codec.hpp"
+#include "minimal/rpc/event_translator.hpp"
+#include "minimal/rpc/policy.hpp"
+#include "minimal/rpc/proto_convert.hpp"
+#include "minimal/rpc/session_service.hpp"
+#include "minimal/rpc/stream_attachment.hpp"
+#include "minimal/tools/tool_output_spill.hpp"
+
+namespace minimal::rpc {
+namespace {
+
+// The statuses a caller may finish a group with; "running" is the start
+// and "done" the server's own verdict on an abandoned group.
+bool IsFinishStatus(const std::string& status) {
+    return status == "ok" || status == "partial" || status == "failed";
+}
+
+grpc::Status Internal(const std::exception& e) {
+    return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+}
+
+// The top-level row a session's retention lives on: itself, or the root
+// its subagent chain leads to.
+std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& db,
+                                               const std::string& session_id) {
+    auto row = db.GetSession(session_id);
+    // Subagent chains are shallow (a spawn depth limit); the bound only
+    // guards a malformed cycle.
+    for (int hops = 0; row && row->parent_session_id && hops < kMaxParentHops; ++hops) {
+        row = db.GetSession(*row->parent_session_id);
+    }
+    return row;
+}
+
+}  // namespace
+
+v1::SessionSummary SessionServiceImpl::Describe(const session::SessionSummary& row) const {
+    v1::SessionSummary out = ToProto(row);
+    out.set_is_live(sessions_.Find(row.session_id) != nullptr);
+    const auto& retention = settings_.sessions.retention;
+    if (row.retention_class && !row.pruned_at_unix_ms) {
+        out.set_retention_unknown(!retention.Defines(*row.retention_class));
+        if (const auto at = agent::RetentionSweeper::ExpiresAt(retention, row.retention_class,
+                                                               row.updated_at_unix_ms)) {
+            out.set_expires_at_unix_ms(*at);
+        }
+    }
+    return out;
+}
+
+v1::GroupSummary SessionServiceImpl::Describe(const session::GroupRecord& group) const {
+    v1::GroupSummary out = ToProto(group);
+    session::ListSessionsFilter members;
+    members.group_id = group.group_id;
+    int live = 0;
+    for (const auto& member : db_.ListSessions(members)) {
+        if (sessions_.Find(member.session_id) != nullptr) ++live;
+    }
+    out.set_live_count(live);
+    return out;
+}
+
+void SessionServiceImpl::FillRetention(const std::string& session_id,
+                                       v1::SessionMetadataEvent& metadata) const {
+    try {
+        const auto root = RootRow(db_, session_id);
+        if (!root || !root->retention_class) return;
+        const auto& retention = settings_.sessions.retention;
+        metadata.set_retention_class(*root->retention_class);
+        metadata.set_retention_source(root->retention_source);
+        metadata.set_retention_unknown(!retention.Defines(*root->retention_class));
+        metadata.set_retention_seconds(retention.Seconds(*root->retention_class).value_or(-1));
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: reading its retention for the status bar failed: {}",
+                     session_id, e.what());
+    }
+}
+
+grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& ids) {
+    if (ids.empty()) return grpc::Status::OK;
+    // Reserve first, then check: the reservation is refused for any id that
+    // is live or claimed, and from here on no resume, fork or sweep can
+    // reach one -- the gap the old "is the root live?" check left open.
+    if (!sessions_.TryReserveForRemoval(ids)) {
+        std::string live;
+        for (const auto& id : ids) {
+            if (sessions_.Find(id) != nullptr) {
+                live = id;
+                break;
+            }
+        }
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                            live.empty()
+                                ? "a session in the set is being resumed, pruned or deleted; "
+                                  "try again in a moment"
+                                : "session '" + live + "' is open; close it before deleting");
+    }
+    std::vector<session::PurgeTarget> spills;
+    try {
+        for (const auto& id : ids) {
+            if (const auto row = db_.GetSession(id)) spills.push_back({id, row->project_root});
+        }
+        db_.DeleteSessions(ids);
+    } catch (const std::exception& e) {
+        sessions_.ReleaseRemoval(ids);
+        return Internal(e);
+    }
+    sessions_.ReleaseRemoval(ids);
+    for (const auto& target : spills) {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(target.project_root) /
+                                        tools::ToolOutputDir(target.project_root,
+                                                             target.session_id),
+                                    ec);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::ResolveGroup(const v1::GroupRef& ref,
+                                              session::GroupRecord& out) const {
+    if (ref.ref().empty()) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "a group reference is required");
+    }
+    std::string error;
+    std::optional<session::GroupRecord> group;
+    try {
+        group = agent::ResolveGroupRef(db_, ref.ref(), ref.project_root(), error);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    if (!group) return grpc::Status(grpc::StatusCode::NOT_FOUND, error);
+    out = std::move(*group);
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext* context,
+                                               const v1::UpdateSessionRequest* request,
+                                               v1::SessionSummary* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    if (request->session_id().empty()) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
+    }
+    try {
+        const auto root = RootRow(db_, request->session_id());
+        if (!root) {
+            return grpc::Status(grpc::StatusCode::NOT_FOUND,
+                                "no such session: " + request->session_id());
+        }
+        if (request->has_retention_class()) {
+            const auto& retention = settings_.sessions.retention;
+            if (!retention.Defines(request->retention_class())) {
+                return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                    "unknown retention class '" + request->retention_class() +
+                                        "'; defined are " + retention.Describe());
+            }
+            if (root->pruned_at_unix_ms) {
+                return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                    "session " + root->session_id +
+                                        " is a run record already; its transcript is gone");
+            }
+            db_.SetRetention(root->session_id, request->retention_class(), "user");
+            // Every attached tab of the root and its live subagents shows the
+            // class: re-announce it.
+            for (const auto& id : db_.SubtreeIds(root->session_id, /*include_launched=*/false)) {
+                const auto session = sessions_.Find(id);
+                if (session == nullptr) continue;
+                v1::ServerEvent event;
+                event.set_session_id(id);
+                auto* metadata = event.mutable_session_metadata();
+                const auto info = session->info_snapshot();
+                const auto preset = session->preset_snapshot();
+                metadata->set_session_id(id);
+                metadata->set_name(info.name);
+                metadata->set_agent_preset(info.agent_preset);
+                metadata->set_model(preset.model_ref.str());
+                metadata->set_permission_mode(config::ToString(session->run_mode()));
+                metadata->set_context_window_tokens(preset.context_window_tokens.value_or(0));
+                metadata->set_paused(session->paused());
+                FillRetention(id, *metadata);
+                StreamAttachment::TransportOf(*session).queue().Publish(std::move(event));
+            }
+        }
+        const auto fresh = db_.GetSession(root->session_id);
+        if (!fresh) return grpc::Status(grpc::StatusCode::NOT_FOUND, "the session was deleted");
+        *response = Describe(*fresh);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext* context,
+                                               const v1::PruneSessionsRequest* request,
+                                               v1::PruneSessionsResponse* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    agent::RetentionSweeper* sweeper = sessions_.retention_sweeper();
+    if (sweeper == nullptr) {
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "retention is not running on this server");
+    }
+    agent::PruneRequest prune;
+    prune.dry_run = request->dry_run();
+    if (request->older_than_seconds() < 0) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "older_than_seconds must not be negative");
+    }
+    if (request->older_than_seconds() > 0) prune.older_than_seconds = request->older_than_seconds();
+    for (const auto& name : request->classes()) {
+        if (!settings_.sessions.retention.Defines(name)) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "unknown retention class '" + name + "'; defined are " +
+                                    settings_.sessions.retention.Describe());
+        }
+        prune.classes.push_back(name);
+    }
+    prune.agent_presets.assign(request->agent_presets().begin(), request->agent_presets().end());
+    if (!request->include_all_dirs()) {
+        if (request->project_root().empty()) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "project_root is required unless include_all_dirs is set");
+        }
+        prune.project_root = request->project_root();
+    }
+    prune.records = request->records();
+    prune.unbounded = true;
+    try {
+        const auto report = sweeper->Run(prune);
+        for (const auto& id : report.purged) response->add_purged_session_ids(id);
+        for (const auto& id : report.deleted) response->add_deleted_session_ids(id);
+        for (const auto& id : report.skipped_live) response->add_skipped_live_session_ids(id);
+        for (const auto& id : report.closed_groups) response->add_closed_group_ids(id);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
+                                             const v1::CreateGroupRequest* request,
+                                             v1::CreateGroupResponse* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    const std::string project = agent::CanonicalProjectPath(request->project_root());
+    if (project.empty()) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "project_root is required and must be absolute");
+    }
+    if (!request->name().empty() && !agent::IsValidGroupName(request->name())) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "'" + request->name() +
+                                "' is not a group name: use lowercase letters, digits, '.', '_' "
+                                "and '-', starting with a letter or digit, at most " +
+                                std::to_string(session::kGroupNameMaxChars) + " characters");
+    }
+    session::NewGroup base;
+    base.tool = request->tool();
+    base.idempotency_key = request->idempotency_key();
+    if (!request->retention_class().empty()) {
+        if (!settings_.sessions.retention.Defines(request->retention_class())) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "unknown retention class '" + request->retention_class() +
+                                    "'; defined are " + settings_.sessions.retention.Describe());
+        }
+        base.retention_class = request->retention_class();
+    }
+    try {
+        if (!request->launched_by_session_id().empty()) {
+            if (!db_.SessionExists(request->launched_by_session_id())) {
+                return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                    "no session " + request->launched_by_session_id() +
+                                        " to link to");
+            }
+            base.launched_by_session_id = request->launched_by_session_id();
+        }
+        std::string error;
+        bool created = false;
+        const std::string fallback = request->tool().empty() ? "group" : request->tool();
+        // A keyed retry gets its first group back unchanged (the store looks
+        // the key up before it considers the name).
+        const auto group = agent::CreateGroupFromSpec(db_, "new:" + request->name() + "@" + project,
+                                                      project, fallback, base, error, &created);
+        if (!group) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+        *response->mutable_group() = Describe(*group);
+        response->set_created(created);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext* context, const v1::GroupRef* request,
+                                          v1::GroupSummary* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    session::GroupRecord group;
+    if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
+    try {
+        *response = Describe(group);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext* context,
+                                            const v1::ListGroupsRequest* request,
+                                            v1::ListGroupsResponse* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    std::optional<std::string> project;
+    if (!request->include_all_dirs()) {
+        if (request->project_root().empty()) {
+            return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                                "project_root is required unless include_all_dirs is set");
+        }
+        project = request->project_root();
+    }
+    try {
+        for (const auto& group : db_.ListGroups(project, request->include_deleted())) {
+            *response->add_groups() = Describe(group);
+        }
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
+                                             const v1::UpdateGroupRequest* request,
+                                             v1::GroupSummary* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    session::GroupRecord group;
+    if (auto status = ResolveGroup(request->group(), group); !status.ok()) return status;
+    // Validate every change before applying any.
+    if (request->has_name() && !agent::IsValidGroupName(request->name())) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "'" + request->name() +
+                                "' is not a group name: use lowercase letters, digits, '.', '_' "
+                                "and '-', starting with a letter or digit, at most " +
+                                std::to_string(session::kGroupNameMaxChars) + " characters");
+    }
+    if (request->has_status() && !IsFinishStatus(request->status())) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "a group finishes as ok, partial or failed, not '" +
+                                request->status() + "'");
+    }
+    if (request->has_retention_class() &&
+        !settings_.sessions.retention.Defines(request->retention_class())) {
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
+                            "unknown retention class '" + request->retention_class() +
+                                "'; defined are " + settings_.sessions.retention.Describe());
+    }
+    if (group.deleted_at_unix_ms) {
+        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                            "group '" + group.name + "' was deleted");
+    }
+    try {
+        if (request->add_session_ids_size() > 0) {
+            std::vector<std::string> ids(request->add_session_ids().begin(),
+                                         request->add_session_ids().end());
+            std::vector<std::string> refusals;
+            if (!db_.AddToGroup(group.group_id, ids, refusals)) {
+                std::string message = "nothing was added:";
+                for (const auto& line : refusals) message += "\n  " + line;
+                return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, message);
+            }
+        }
+        if (request->has_name()) db_.RenameGroup(group.group_id, request->name());
+        if (request->has_status()) {
+            db_.FinishGroup(group.group_id, request->status(), request->output_path());
+        }
+        if (request->has_retention_class()) {
+            db_.SetGroupRetention(group.group_id, request->retention_class());
+        }
+        const auto fresh = db_.GetGroup(group.group_id);
+        if (!fresh) return grpc::Status(grpc::StatusCode::NOT_FOUND, "the group vanished");
+        *response = Describe(*fresh);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    return grpc::Status::OK;
+}
+
+grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext* context,
+                                             const v1::GroupRef* request,
+                                             v1::DeleteGroupResponse* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    session::GroupRecord group;
+    if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
+    std::vector<std::string> ids;
+    try {
+        session::ListSessionsFilter members;
+        members.group_id = group.group_id;
+        members.include_pruned = true;
+        std::set<std::string> seen;
+        for (const auto& member : db_.ListSessions(members)) {
+            for (const auto& id : db_.SubtreeIds(member.session_id, /*include_launched=*/true)) {
+                if (seen.insert(id).second) ids.push_back(id);
+            }
+        }
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    if (auto status = DeleteReserved(ids); !status.ok()) return status;
+    try {
+        db_.MarkGroupDeleted(group.group_id);
+    } catch (const std::exception& e) {
+        return Internal(e);
+    }
+    for (const auto& id : ids) response->add_deleted_session_ids(id);
+    return grpc::Status::OK;
+}
+
+}  // namespace minimal::rpc
