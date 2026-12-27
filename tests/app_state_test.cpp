@@ -551,6 +551,20 @@ TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "
     CHECK(resumed_focused);
 }
 
+TEST_CASE("an unnamed tab's display name is empty, not core's placeholder", "[app_state]") {
+    // GetAllTabs substituted the English "new session", against TabStatus's
+    // documented "" until named; the views supply their own fallback.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options());
+    const auto tabs = app.GetAllTabs();
+    REQUIRE(tabs.size() == 1);
+    CHECK(tabs.front().tab_id == tab);
+    CHECK(tabs.front().display_name.empty());
+}
+
 TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state][pause]") {
     // The /pause // /resume guard. The state lookup must be TAB-keyed
     // (GetDetails matches tab.info.tab_id): the typed command used to feed it

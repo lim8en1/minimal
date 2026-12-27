@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <string_view>
 
 #include <ftxui/screen/terminal.hpp>
 
@@ -108,6 +109,8 @@ namespace {
 // " │ ", the separator rendered between adjacent tab cells so labels can
 // never fuse into one run-together string.
 constexpr int kSeparatorWidth = 3;  // NOLINT(readability-magic-numbers): the columns of " │ "
+// The label of a tab whose session has no name yet.
+constexpr std::string_view kUnnamedLabel = "new session";
 
 // Digits in a 1-based tab index, for the label prefix's width.
 int DigitWidth(std::size_t n) { return static_cast<int>(std::to_string(n).size()); }
@@ -122,7 +125,10 @@ std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::
     const std::string prefix = std::to_string(index) + " ";
     // The name is a session's (a /rename, a titler's): a newline in it would
     // turn the one-row bar into two.
-    const std::string name = StripControlChars(tab.display_name);
+    // An unnamed session (before its first turn's naming lands) reads as
+    // what it is, never as its raw id.
+    const std::string name =
+        tab.display_name.empty() ? std::string(kUnnamedLabel) : StripControlChars(tab.display_name);
     std::string label = prefix + TruncateUtf8Columns(name, name_cap);
     int width = DigitWidth(index) + 1 +
                 std::min<int>(static_cast<int>(name_cap),

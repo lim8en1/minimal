@@ -2889,12 +2889,10 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.tab_id = tab.info.tab_id;
         snap.session_id = tab.info.session_id;
         snap.has_session = tab.stream != nullptr;
-        // A session with no name yet (before the first turn's default naming
-        // event lands) rendered its RAW session id as the tab label -- a
-        // 16-char ULID fragment that resize repaints then left behind as
-        // junk lines. A stable placeholder reads as "not named yet", which
-        // is what it is.
-        snap.display_name = ss.display_name.empty() ? std::string("new session") : ss.display_name;
+        // "" until the session is named (TabStatus's documented contract):
+        // the placeholder an unnamed tab shows is each view's own text, not
+        // a name core makes up.
+        snap.display_name = ss.display_name;
         snap.state = ss.state;
         snap.is_subagent = tab.info.parent_session_id.has_value();
         snap.view_only = tab.info.view_only;
