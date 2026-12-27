@@ -439,7 +439,7 @@ TEST_CASE("the sessions view: ctrl+k picks a class; → opens a row's children",
     }
 
     minimal_test::SendEvent(component, ftxui::Event::CtrlK);
-    REQUIRE(Eventually([&] { return frame().find("keep this session") != std::string::npos; }));
+    REQUIRE(Eventually([&] { return frame().find("keep session: session 0") != std::string::npos; }));
     REQUIRE(Eventually([&] { return frame().find("runs") != std::string::npos; }));
     minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // runs
     (void)frame();
