@@ -18,6 +18,9 @@ namespace {
 constexpr std::string_view kStreamingTruncationMarker =
     "\n··· live text truncated -- the full text is in the transcript ···\n";
 
+// How a delivered signal's user row opens (the server's WrapSignal frame).
+constexpr std::string_view kSignalFrameOpening = "<signal ";
+
 // Appends to a capped flat accumulation: truncate once, append the marker,
 // drop further deltas (appending past the cap would make it decorative).
 void AppendFlatCapped(std::string& buffer, bool& truncated, std::string_view text) {
@@ -68,6 +71,13 @@ std::string PublishToolOutput(const ToolExecutionState& row, std::size_t cap) {
     return out;
 }
 }  // namespace
+
+bool IsServerWrittenUserText(std::string_view text) {
+    static constexpr std::array<std::string_view, 3> kTags = {"<task-result", "<final-round>",
+                                                              "<turn-end>"};
+    return std::any_of(kTags.begin(), kTags.end(),
+                       [text](std::string_view tag) { return text.starts_with(tag); });
+}
 
 // --- PendingPrompts ------------------------------------------------------------
 
@@ -299,6 +309,7 @@ std::vector<ToolExecutionState> ToolRunTracker::Copy(bool include_output) const 
         t.started = row.started;
         t.is_error = row.is_error;
         t.is_background = row.is_background;
+        t.backgroundable = row.backgroundable;
         if (include_output) {
             if (row.buffered_output == nullptr || row.output_dirty) {
                 row.buffered_output = std::make_shared<const std::string>(
@@ -485,10 +496,14 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
 // Retire optimistic echoes whose persisted row just landed. Entries pair with
 // their rows in FIFO order (the server queue is FIFO; each entry produces
 // exactly one text-bearing user row when its turn pops), so the applied
-// page's text-bearing USER rows newer than the OLDEST entry's baseline retire
-// entries front-to-back, one row per entry. Rows the baseline filter excludes
-// are the running turn's output (assistant rows) and injected
-// tool-result-only user rows -- neither is an echo's row.
+// page's typed USER rows newer than the OLDEST entry's baseline retire
+// entries front-to-back, one row per entry. Not an echo's row: the running
+// turn's output (assistant rows), injected tool-result-only user rows, and
+// the user rows the server writes itself or delivers framed -- a task's
+// result, a final-round or turn-end notice, a signal (WrapSignal's
+// `<signal ...>` frame). Counting those retired an echo before its row came.
+// (Another client's message to the same session still counts: nothing on
+// the row says whose it was.)
 void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
     if (echoes_.empty()) return;
     const std::int64_t oldest_baseline = echoes_.front().baseline_seq;
@@ -497,10 +512,12 @@ void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
         if (stored.seq() <= oldest_baseline) continue;
         if (stored.message().role() != v1::ROLE_USER) continue;
         for (const auto& block : stored.message().content()) {
-            if (block.has_text() && !block.text().text().empty()) {
+            if (!block.has_text() || block.text().text().empty()) continue;
+            const std::string& text = block.text().text();
+            if (!IsServerWrittenUserText(text) && !text.starts_with(kSignalFrameOpening)) {
                 ++user_text_rows;
-                break;
             }
+            break;
         }
     }
     const auto retire_count = std::min(user_text_rows, echoes_.size());

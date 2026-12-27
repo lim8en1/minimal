@@ -1181,13 +1181,6 @@ const char* ErrorCategoryName(v1::LlmErrorCategory category) {
     }
 }
 
-// The openings of the User-role notices the server writes itself (a
-// detached task's result, a bounded loop's final round, a required-tool
-// turn's end: llm/message.hpp kTaskResultTag, kFinalRoundTag, kTurnEndTag).
-// The server's rewind predicate refuses them; the client's count mirrors it.
-constexpr std::array<std::string_view, 3> kMachineWrittenUserTags = {
-    "<task-result", "<final-round>", "<turn-end>"};
-
 }  // namespace
 
 std::string ErrorEventText(const v1::ErrorEvent& error) {
@@ -2718,9 +2711,7 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
         bool typed_text = false;
         for (const auto& block : stored.message().content()) {
             if (!block.has_text() || block.text().text().empty()) continue;
-            const std::string& text = block.text().text();
-            typed_text = std::none_of(kMachineWrittenUserTags.begin(), kMachineWrittenUserTags.end(),
-                                      [&text](std::string_view tag) { return text.starts_with(tag); });
+            typed_text = !IsServerWrittenUserText(block.text().text());
             break;
         }
         if (!typed_text) continue;
