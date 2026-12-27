@@ -131,12 +131,12 @@ TEST_CASE("InterpolateEnv's failure names the variable, never config text", "[mc
         return what;
     };
     CHECK(failure("Bearer ${MISSING}") == "references an unset variable 'MISSING'");
-    const std::string unclosed = failure("Bearer ${sk-live-123");
-    CHECK(unclosed.find("sk-live") == std::string::npos);
-    CHECK(unclosed.find("never closes") != std::string::npos);
-    const std::string unnamed = failure("${:-sk-live-123}");
-    CHECK(unnamed.find("sk-live") == std::string::npos);
-    CHECK(unnamed.find("no variable name") != std::string::npos);
+    CHECK(failure("Bearer ${sk-live-123") == "has a '${' that never closes");
+    CHECK(failure("${:-sk-live-123}") == "has a '${...}' marker with no variable name");
+    // A well-formed marker whose "name" is not spelled like a variable is
+    // likely the value pasted in: described, not echoed.
+    CHECK(failure("Bearer ${sk-live-123}") ==
+          "has a '${...}' marker whose name is not an environment variable name");
 }
 
 TEST_CASE("InterpolateEnv supports ${NAME:-default}", "[mcp_naming]") {
@@ -178,5 +178,12 @@ TEST_CASE("InterpolateEnv warns on a bare $VAR without changing its passthrough 
     // An incidental '$' not shaped like an identifier (e.g. a price) never warns.
     warnings.clear();
     CHECK(InterpolateEnv("$5.00", lookup, nullptr, on_bare_var) == std::optional<std::string>("$5.00"));
+    CHECK(warnings.empty());
+
+    // A lowercase run may be an inline secret, not a variable: the warning
+    // would log it.
+    warnings.clear();
+    CHECK(InterpolateEnv("Bearer $sk_live_abc123", lookup, nullptr, on_bare_var) ==
+          std::optional<std::string>("Bearer $sk_live_abc123"));
     CHECK(warnings.empty());
 }

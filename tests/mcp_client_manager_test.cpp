@@ -379,7 +379,8 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
                                minimal::common::DefaultLogger());
         std::string connect_error = "untouched";
         CHECK_FALSE(fresh.EnsureAlive("fake", connect_error));
-        CHECK(connect_error.find("MINIMAL_TEST_MARKER_VAR") != std::string::npos);
+        CHECK(connect_error.find("MCP server 'fake': env 'MCP_FAKE_MARKER' references an unset "
+                                 "variable 'MINIMAL_TEST_MARKER_VAR'") != std::string::npos);
         std::remove(path.c_str());
     }
 
@@ -396,7 +397,8 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
                                minimal::common::DefaultLogger());
         std::string connect_error = "untouched";
         CHECK_FALSE(fresh.EnsureAlive("fake", connect_error));
-        CHECK(connect_error.find("MINIMAL_TEST_MARKER_VAR") != std::string::npos);
+        CHECK(connect_error.find("MCP server 'fake': env 'MCP_FAKE_MARKER' references an unset "
+                                 "variable 'MINIMAL_TEST_MARKER_VAR'") != std::string::npos);
         std::remove(path.c_str());
         ::unsetenv("MINIMAL_TEST_MARKER_VAR");
     }

@@ -10,6 +10,18 @@ bool IsIdentChar(char c, bool first) {
     return !first && std::isdigit(static_cast<unsigned char>(c));
 }
 
+// An environment variable's conventional spelling, `[A-Z_][A-Z0-9_]*`: the
+// one shape a diagnostic may repeat. Anything else after a `$` or inside
+// `${...}` may be the secret itself written inline (`$sk_live_...`).
+bool IsEnvName(std::string_view name) {
+    if (name.empty()) return false;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const auto c = static_cast<unsigned char>(name[i]);
+        if (c != '_' && !std::isupper(c) && (i == 0 || !std::isdigit(c))) return false;
+    }
+    return true;
+}
+
 // Reports every `$NAME`-shaped run in `segment` (a plain-text stretch that
 // contains no `${` marker) to `on_bare_var`. Bounded to the segment itself --
 // a `$` at the very end of a segment with its identifier spilling into the
@@ -23,7 +35,8 @@ void ScanBareVars(std::string_view segment, const BareVarWarning& on_bare_var) {
         if (start >= segment.size() || !IsIdentChar(segment[start], /*first=*/true)) continue;
         std::size_t end = start + 1;
         while (end < segment.size() && IsIdentChar(segment[end], /*first=*/false)) ++end;
-        on_bare_var(segment.substr(start, end - start));
+        const std::string_view name = segment.substr(start, end - start);
+        if (IsEnvName(name)) on_bare_var(name);
         i = end - 1;
     }
 }
@@ -82,7 +95,12 @@ std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup&
                 pos = close + 1;
                 continue;
             }
-            // Unset variable: the caller surfaces which one.
+            // Unset variable: the caller surfaces which one -- by name only
+            // when it is spelled like one.
+            if (!IsEnvName(name)) {
+                return fail("has a '${...}' marker whose name is not an environment variable "
+                            "name");
+            }
             return fail("references an unset variable '" + std::string(name) + "'");
         }
         out.append(*value);
