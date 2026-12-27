@@ -195,6 +195,9 @@ TEST_CASE("ParseCommandFile: $ARGUMENTS is a load error naming {args}", "[comman
     CHECK_THROWS_WITH(ParseCommandFile(dir.path() / "review.md", true),
                       Catch::Matchers::ContainsSubstring("write {args}") &&
                           Catch::Matchers::ContainsSubstring("--migrate-config"));
+    // A whole token only: a longer word was never the argument list.
+    std::ofstream(dir.path() / "word.md") << "Keep $ARGUMENTSX and $ARGUMENTS_2.\n";
+    CHECK_NOTHROW(ParseCommandFile(dir.path() / "word.md", true));
 }
 
 TEST_CASE("commands-md: a dollar sign and a backticked bang are prose", "[commands_md]") {

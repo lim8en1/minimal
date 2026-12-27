@@ -21,6 +21,20 @@ namespace minimal::commands_md {
 
 namespace {
 
+// Whether `body` holds `$ARGUMENTS` as a whole token (not followed by a word
+// character).
+bool HasArgumentsToken(const std::string& body) {
+    constexpr std::string_view kArguments = "$ARGUMENTS";
+    for (auto at = body.find(kArguments); at != std::string::npos;
+         at = body.find(kArguments, at + 1)) {
+        const std::size_t after = at + kArguments.size();
+        if (after >= body.size()) return true;
+        const auto next = static_cast<unsigned char>(body[after]);
+        if (std::isalnum(next) == 0 && next != '_') return true;
+    }
+    return false;
+}
+
 // --- frontmatter decode ----------------------------------------------------------
 
 std::string RequireScalar(const YAML::Node& node, const std::string& what) {
@@ -206,8 +220,9 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
 
     // Once a spelling this plugin rewrote at load; left in a file now it
     // would reach the model as the literal word, and the command would run
-    // without the argument it was written for.
-    if (parsed.body.find("$ARGUMENTS") != std::string::npos) {
+    // without the argument it was written for. A whole token only, as the
+    // rewrite was: `$ARGUMENTSX` was never it.
+    if (HasArgumentsToken(parsed.body)) {
         throw std::runtime_error("command '" + spec.name +
                                  "': $ARGUMENTS is not substituted; write {args} "
                                  "(`minimal-server --migrate-config` rewrites the config dir's "
