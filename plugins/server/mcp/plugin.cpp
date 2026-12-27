@@ -77,9 +77,12 @@ Config LoadOrEmpty(const PluginRegistrationContext& context, const char* file, L
     try {
         return load(minimal::common::ConfigDir() / file);
     } catch (const std::exception& e) {
-        // The loader's message already names the file (config_reader.hpp's
-        // verbatim rule): no second prefix.
-        Warn(context, std::string(e.what()) + "; nothing from it is configured");
+        // The loader's own errors already name the file (config_reader.hpp's
+        // verbatim rule): no second prefix. Anything else -- ConfigDir()
+        // with no $HOME, say -- gets one.
+        std::string message = e.what();
+        if (message.find(file) == std::string::npos) message = std::string(file) + ": " + message;
+        Warn(context, message + "; nothing from it is configured");
         return Config{};
     }
 }

@@ -83,7 +83,7 @@ std::vector<std::string> ValidateMcpConfig(const config::McpsConfig& servers,
     for (const auto& entry : channels.entries) {
         if (!entry.enabled) continue;
         if (!CommandResolves(entry.command)) {
-            out.push_back("channel '" + entry.name + "': command '" + entry.command +
+            out.push_back("channels.json: channel '" + entry.name + "': command '" + entry.command +
                           "' does not resolve on PATH");
         }
         // The internal source is not addressable as a config channel: an
@@ -91,12 +91,12 @@ std::vector<std::string> ValidateMcpConfig(const config::McpsConfig& servers,
         // would collide with cross-session routing, so the manager skips it.
         // Named here so the user is not left guessing why it never fires.
         if (entry.name == config::kReservedInternalChannelName) {
-            out.push_back("channel '" + entry.name +
+            out.push_back("channels.json: channel '" + entry.name +
                           "' is reserved for internal cross-session signals; the channel will "
                           "not be configured");
         }
         if (servers.Find(entry.name) != nullptr) {
-            out.push_back("channel '" + entry.name +
+            out.push_back("channels.json: channel '" + entry.name +
                           "' is also an mcps.json server name; the channel is skipped and the "
                           "MCP server keeps the name");
         }

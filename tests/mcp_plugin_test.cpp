@@ -97,7 +97,8 @@ TEST_CASE("ValidateMcpConfig: per transport, disabled skipped, channel conflicts
     CHECK(Mentions(warnings, "'my.server': name cannot prefix tool names"));
     CHECK(Mentions(warnings, "'bad__name': name cannot be namespaced"));
     CHECK_FALSE(Mentions(warnings, "'good-stdio': name"));
-    CHECK(Mentions(warnings, "channel 'ci': command"));
+    // Labelled by file like the server warnings above.
+    CHECK(Mentions(warnings, "channels.json: channel 'ci': command"));
     CHECK(Mentions(warnings, "also an mcps.json server name"));
 }
 

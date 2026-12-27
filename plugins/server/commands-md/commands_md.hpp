@@ -101,11 +101,12 @@ struct CommandDir {
 // time instead (commands::ProjectMayShadow).
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(const std::vector<CommandDir>& dirs);
 
-// How many commands LoadCommands(dirs) would offer, without parsing: the same
-// regular, nearest-wins *.md files, minus untypeable names. A file whose
-// frontmatter is malformed still counts (finding that out means parsing it).
-// Backs the trust prompt's content count, which must not promise more than a
-// grant enables. Never throws.
+// How many commands LoadCommands(dirs) would offer, without reading them: the
+// same regular, nearest-wins *.md files, minus untypeable names. So it can
+// over-count by the files LoadCommands then fails on -- malformed
+// frontmatter, or a file that cannot be read (permissions, over the size
+// cap): finding either out means reading it, which the trust prompt must not
+// do for content it has not been allowed to load. Never throws.
 std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs);
 
 // What LoadCommands(dirs) would read, summarized at stat level: each existing
