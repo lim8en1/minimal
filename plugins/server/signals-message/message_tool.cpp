@@ -1,5 +1,6 @@
 #include "message_tool.hpp"
 
+#include <cctype>
 #include <optional>
 #include <string>
 #include <utility>
@@ -66,7 +67,8 @@ public:
     // not sent), and approving it lands text in another session's context:
     // the base disclosure -- the tool name alone -- asked for approval of a
     // blank. Recipient and content, each folded onto one line (a newline
-    // could forge lines in the dialog) and capped: both are the model's.
+    // could forge lines in the dialog, a control character drive the
+    // terminal) and capped: both are the model's.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
@@ -74,8 +76,10 @@ public:
             const auto it = input.is_object() ? input.find(key) : input.end();
             std::string text =
                 it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
+            // Every control character, not only line breaks: an ESC could
+            // drive the operator's terminal.
             for (char& c : text) {
-                if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+                if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
             }
             if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
                 text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
