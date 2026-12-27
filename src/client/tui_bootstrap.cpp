@@ -167,7 +167,20 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
         for (const auto& record : records) {
             if (record.ok()) out.loaded_plugins.push_back(record.name);
             plugins::ClientPluginInfo info;
-            info.id = record.file.filename().string();
+            // Its id is its file name, as client-plugins.json names it --
+            // qualified by provenance when a bundled and a user plugin share
+            // the name (the file keys entries by both): keyed by the name
+            // alone the second overwrote the first, and a toggle could
+            // write the other plugin's entry.
+            const std::string file = record.file.filename().string();
+            const bool shared_name =
+                std::count_if(records.begin(), records.end(), [&file](const auto& other) {
+                    return other.file.filename().string() == file;
+                }) > 1;
+            info.id = shared_name ? file + (record.provenance == plugins::Provenance::Bundled
+                                                ? " (bundled)"
+                                                : " (user)")
+                                  : file;
             info.name = record.name.empty() ? record.file.stem().string() : record.name;
             info.enabled = record.status != plugins::LoadStatus::Disabled;
             info.enabled_in_file = info.enabled;
@@ -182,7 +195,7 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
                 }
                 if (distinct.empty()) info.provides.erase(label);
             }
-            out.client_plugin_provenance[info.id] = record.provenance;
+            out.client_plugin_entries[info.id] = {file, record.provenance};
             out.client_plugins.push_back(std::move(info));
         }
 

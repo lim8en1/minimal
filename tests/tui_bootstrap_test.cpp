@@ -183,7 +183,8 @@ TEST_CASE("the TUI lists its client plugins, marking the ones it cannot start wi
         CHECK(plugin.enabled_in_file);
         CHECK_FALSE(plugin.provides.empty());
         CHECK_FALSE(plugin.required.empty());   // each holds a slot or core's prompt kinds
-        CHECK(env.client_plugin_provenance.count(plugin.id) == 1);
+        REQUIRE(env.client_plugin_entries.count(plugin.id) == 1);
+        CHECK(env.client_plugin_entries.at(plugin.id).file == plugin.id);   // unshared: the file
     }
 }
 

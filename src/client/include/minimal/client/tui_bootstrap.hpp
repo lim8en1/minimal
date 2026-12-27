@@ -89,9 +89,13 @@ struct TuiEnvironment {
     // input, at startup and on every /theme switch.
     std::vector<std::string> loaded_plugins;
     // Every client plugin found, loaded or not (HostUi::ClientPlugins), and
-    // each one's provenance by id: what a toggle writes its entry under.
+    // the client-plugins.json entry each id stands for: what a toggle writes.
     std::vector<plugins::ClientPluginInfo> client_plugins;
-    std::map<std::string, common::PluginProvenance> client_plugin_provenance;
+    struct ClientPluginEntry {
+        std::string file;
+        common::PluginProvenance provenance = common::PluginProvenance::User;
+    };
+    std::map<std::string, ClientPluginEntry> client_plugin_entries;
     plugins::AttentionState attention_state;
     // Concrete type: tui_app.cpp attaches the (later-constructed) AppState
     // after BuildTuiEnvironment returns -- see host_seams.hpp for why the
