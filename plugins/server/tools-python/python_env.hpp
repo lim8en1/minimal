@@ -43,8 +43,8 @@ struct EnvPlan {
     std::string system_python;          // settings.python (resolved on PATH at launch)
     // The DECLARED contract: package specs plus "requirements:<path>" entries.
     std::vector<std::string> declared;
-    // True when the session wants the venv: anything declared, or the venv
-    // already exists. False means "no declared contract, no venv" -> bare
+    // True when the session wants the venv: anything declared, or the venv's
+    // interpreter already exists. False means "no declared contract, no venv" -> bare
     // system python.
     bool wants_venv = false;
 };

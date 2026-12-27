@@ -144,7 +144,7 @@ public:
             "{tool:python_interrupt} (stop it), {tool:python_input} (feed stdin). The "
             "environment is shared per project: "
             "<project_root>/.venv, created on demand when the agent preset declares packages. "
-            "The interpreter starts on .venv/bin/python when .venv exists or the preset "
+            "The interpreter starts on .venv/bin/python when it exists or the preset "
             "declares packages, on system python otherwise; its [started ...] note says which. "
             "A missing package "
             "(ModuleNotFoundError): install it into that venv from the project root -- `uv pip "

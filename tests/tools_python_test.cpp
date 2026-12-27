@@ -2302,6 +2302,20 @@ TEST_CASE("python slice: a package spec the installer would read as an option is
     CHECK_THROWS_WITH(ParseSlice(&editable), ContainsSubstring("'-e'"));
 }
 
+TEST_CASE("MakeEnvPlan: a half-made .venv without its interpreter is not a venv",
+          "[tools_python][env]") {
+    // Regression: intent keyed on the .venv directory, so a failed `python -m
+    // venv` (no ensurepip) left every later bare session retrying the same
+    // failing creation instead of running on system python.
+    TempDir dir;
+    const PythonSettings settings;
+    std::filesystem::create_directories(dir.path() / ".venv" / "bin");
+    CHECK_FALSE(MakeEnvPlan(dir.path(), PythonSlice{}, settings).wants_venv);
+
+    std::ofstream(dir.path() / ".venv" / "bin" / "python") << "";
+    CHECK(MakeEnvPlan(dir.path(), PythonSlice{}, settings).wants_venv);
+}
+
 TEST_CASE("python_exec disclosure shows the code, not just its first line",
           "[tools_python][tool][disclosure]") {
     ToolFixture f;
