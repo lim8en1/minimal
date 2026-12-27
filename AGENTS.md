@@ -32,13 +32,16 @@ you changed.
 
 ## Conventions
 
-- New capability goes in a plugin unless it is a mechanism the core must own.
-  Each plugin owns its config schema (`plugins.d/<name>.json`), its
-  permission policy and its UI.
+- New capability goes in a plugin unless it is a mechanism the core must own;
+  anything that can be switched off is a plugin. Each plugin owns its config
+  schema (`plugins.d/<name>.json`), its permission policy and its UI. The
+  placement rules and the non-goals are in ARCHITECTURE.md ("Core vs. plugin
+  surface", "Non-goals").
 - No speculative extension points: add one together with its first real
   consumer.
 - Pre-2.0: remove obsolete code paths outright instead of keeping
-  compatibility shims.
+  compatibility shims; an old config shape is converted by
+  `--migrate-config` (ARCHITECTURE.md, "Bundled assets").
 - Match the surrounding code's naming, comment density and idioms; comments
   say why. New behaviour comes with tests under `tests/`.
 - User-facing config, commands or plugin surface changes update
