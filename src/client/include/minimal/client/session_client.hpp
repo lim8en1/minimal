@@ -607,11 +607,13 @@ public:
     // on this same stream. Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
-    // `until_idle`: a submitted turn is followed past its TurnCompletedEvent,
-    // as RunTurn's `until_idle` -- for a prompt command whose turn starts
-    // detached work: the run ends only when `on_event` returns false (headless
-    // does at the server's SessionIdleEvent, or at a turn that started none),
-    // the session ends, or TurnHandle::Terminate() is called.
+    // `until_idle`: a submitted turn is followed past its TurnCompletedEvent
+    // to the server's SessionIdleEvent -- for a prompt command whose turn
+    // starts detached work. Unlike RunTurn's `until_idle`, which leaves the
+    // stop at idle to `on_event`, this ends at SessionIdleEvent itself.
+    // Either way `on_event` returning false, the session ending, or
+    // TurnHandle::Terminate() ends it sooner (headless returns false at a
+    // turn that started no detached work).
     // `on_handle`: as RunTurn's. Cancel interrupts the session's turn -- the
     // one the command submitted, once it runs -- and Terminate ends the
     // session, whichever phase the command is in.

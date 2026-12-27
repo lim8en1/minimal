@@ -22,7 +22,7 @@ enum class ModalId : std::size_t {
     kPluginModal,      // a plugin view with placement Modal (one slot)
     kQuitConfirm,      // quit / tab-close while work is in flight
     kTrustConfirm,     // startup: trust the project directory? (startup_trust.hpp)
-    // The next two are pending kinds mutually exclusive in SessionState.
+    // The next three are SessionState's pending prompts, shown one at a time.
     kPluginPrompt,     // a server tool's plugin prompt
     kConfirmation,     // the server's confirmation request
     kPermission,       // topmost: nothing may preempt the security prompt

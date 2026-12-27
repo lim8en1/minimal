@@ -1418,17 +1418,31 @@ std::string AppState::ResumeTab(const std::string& session_id) {
     {   // register under a lock, then drop it before starting the reader thread
         std::lock_guard lk(mtx_);
         TabEntry* found = FindTabBySession(session_id);
-        if (found != nullptr && live && found->stream == nullptr && !found->info.view_only &&
-            found->pending_create.resume_session_id == session_id && !found->ensuring) {
+        if (shutting_down_.load(std::memory_order_acquire)) {
+            // Quit's teardown latched during the Open RPC: AttachTab's rule
+            // (see there) -- registering now would leave a stream no
+            // teardown detaches. Dropped; the session stays resumable.
+            duplicate = true;
+        } else if (found != nullptr && live && found->stream == nullptr &&
+                   !found->info.view_only &&
+                   found->pending_create.resume_session_id == session_id && !found->ensuring &&
+                   found->pending.empty()) {
             // Two concurrent resumes of one id, and the one that registered
             // first FAILED: its tab is the visible error placeholder below.
             // Cancelling this live stream as a duplicate left that dead tab
             // and the session detached on the server; the live stream takes
-            // the placeholder's place instead, on a fresh state.
+            // the placeholder's place instead, on a fresh state that keeps
+            // whatever agent or model the user staged on the placeholder.
+            // (Not while sends are queued on it: they belong to its own
+            // retry, which drains them.)
+            auto fresh = std::make_shared<SessionState>(session_id);
+            ApplyUiBounds(*fresh);
+            const auto& placeholder = *found->info.state;
+            fresh->SetDesiredAgentPreset(placeholder.DesiredAgentPreset());
+            fresh->SetDesiredModel(placeholder.DesiredModel(), placeholder.DesiredModelIsDefault());
             found->stream = stream;
             found->pending_create = {};
-            found->info.state = std::make_shared<SessionState>(session_id);
-            ApplyUiBounds(*found->info.state);
+            found->info.state = std::move(fresh);
             registered = found->info.tab_id;
         } else if (found != nullptr) {
             // A duplicate slipped through the race window (two concurrent
@@ -2078,12 +2092,21 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
             }
         }
         SendChatTurn(sessioned, text);
-        // After the send: submitting a turn clears the tab's notice.
-        for (const auto& name : unsupported) {
+        // After the send: submitting a turn clears the tab's notice. One
+        // notice for both picks, or the second would overwrite the first.
+        if (!unsupported.empty()) {
+            std::string picks;
+            std::string commands;
+            for (const auto& name : unsupported) {
+                picks += (picks.empty() ? "" : " and ") + name;
+                commands += (commands.empty() ? "/" : " or /") + name;
+            }
             v1::CommandResult notice;
             notice.set_status(v1::COMMAND_STATUS_ERROR);
-            notice.set_message("the " + name + " you picked was not applied: this server offers no /" +
-                               name + " command to switch a running session");
+            notice.set_message("the " + picks + " you picked " +
+                               (unsupported.size() == 1 ? "was" : "were") +
+                               " not applied: this server offers no " + commands +
+                               " command to switch a running session");
             if (auto state = GetState(sessioned)) state->OnCommandResult(notice);
         }
         return;

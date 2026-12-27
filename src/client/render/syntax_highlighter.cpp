@@ -466,8 +466,11 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
     if (!cached_prefix.empty()) {
         // The walk visits the straddling nodes (each contains skip_before,
         // so they nest: one ancestor chain) before any node starting at or
-        // after skip_before. The cached prefix goes between the two, which
-        // is where a full walk's preorder puts it.
+        // after skip_before. The cached prefix goes between the two: every
+        // straddling ancestor ahead of its cached descendants, which is the
+        // order the reverse paint needs. (Not a strict preorder: a cached
+        // span outside the chain's outermost node lands after it too, but
+        // the two do not overlap, so neither paints over the other.)
         const auto after_chain =
             std::find_if(spans.begin(), spans.end(), [skip_before](const HighlightSpan& span) {
                 return span.start_byte >= skip_before;
