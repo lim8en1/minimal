@@ -28,9 +28,10 @@
 //     action never ran. The permission substrate remains the boundary; a
 //     broken hook degrades, never widens.
 //
-//   - FIRST BLOCK WINS. Actions run in declared order; the first exit-2
-//     short-circuits the rest. Running expensive hooks after the decision is
-//     made buys nothing.
+//   - FIRST BLOCK WINS. Actions run in declared order; on a veto-capable
+//     point the first exit-2 short-circuits the rest. Running expensive hooks
+//     after the decision is made buys nothing. An observe-only point has no
+//     decision: every matching action runs.
 //
 //   - FILTERS MATCH DECLARED FIELDS EXACTLY. A point declares which payload
 //     fields are filterable; a filter referencing anything else is a
@@ -238,16 +239,23 @@ private:
         std::chrono::milliseconds timeout = config::kDefaultHookTimeout;
         // (field, expected value), ANDed, exact match on string payload fields.
         std::vector<std::pair<std::string, std::string>> filter;
+        // A filter names a field the point does not declare filterable: the
+        // action never matches, as the startup warning says -- the payload
+        // may still carry that field (model-controlled input, say), and
+        // matching on it would make an undeclared field a filter surface.
+        bool never_matches = false;
     };
 
     struct PointEntry {
         HookPointSpec spec;
-        std::vector<Action> actions;  // declared order; first Block wins
+        std::vector<Action> actions;  // declared order; first Block wins (veto points)
     };
 
     const PointEntry* FindEntry(std::string_view point) const;
-    // Runs every mapped action that passes the filter, in order. Returns the
-    // first block reason, or nullopt.
+    // Runs every mapped action that passes the filter, in order, until the
+    // emission is cancelled. Returns the first block reason, or nullopt; a
+    // veto-capable point stops at it, an observe-only one runs every action
+    // and returns it only to be logged.
     std::optional<std::string> RunActions(const PointEntry& entry, nlohmann::json payload,
                                           const std::function<bool()>& is_cancelled) const;
     static bool FilterMatches(const Action& action, const nlohmann::json& payload);
