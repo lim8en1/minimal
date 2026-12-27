@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -184,6 +185,28 @@ TEST_CASE("Incremental parse correctly categorizes content appended after the ca
     const auto pieces = Resolve(grown, highlighter.HighlightCode(grown, "python"));
     CHECK(HasPiece(pieces, HighlightCategory::Keyword, "return"));
     CHECK(HasPiece(pieces, HighlightCategory::Number, "1"));
+}
+
+TEST_CASE("Incremental parse keeps a deeper node's colour inside a node the append extended") {
+    // The cached prefix spans went in ahead of the walk's, so an ancestor
+    // straddling the unchanged prefix (a string the append extended) landed
+    // AFTER its cached descendants, and the reverse paint let the ancestor
+    // win: the expansion inside turned to String. Painted, the incremental
+    // answer must be the full parse's.
+    const auto painted = [](std::string_view code, const std::vector<HighlightSpan>& spans) {
+        std::vector<std::tuple<HighlightCategory, uint32_t, uint32_t>> out;
+        for (const auto& span : ApplySpanOverrides(code, spans)) {
+            out.emplace_back(span.category, span.start_byte, span.end_byte);
+        }
+        return out;
+    };
+    const std::string base = "echo \"a $((1+2)) b\n";
+    const std::string grown = base + "c\"\n";
+    const SyntaxHighlighter incremental(TestTheme(), Bundled());
+    incremental.HighlightCode(base, "bash");
+    const auto streamed = incremental.HighlightCode(grown, "bash");
+    const SyntaxHighlighter fresh(TestTheme(), Bundled());
+    CHECK(painted(grown, streamed) == painted(grown, fresh.HighlightCode(grown, "bash")));
 }
 
 TEST_CASE("Highlight caches by (language, code) without cross-contaminating entries") {
