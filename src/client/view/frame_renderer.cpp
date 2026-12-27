@@ -43,6 +43,9 @@ plugins::TabStatus FocusedTabStatus(const std::string& focused,
     status.permission_mode = details.permission_mode;
     status.desired_permission_mode = details.desired_permission_mode;
     status.paused = details.paused;
+    status.retention_class = details.retention_class;
+    status.retention_seconds = details.retention_seconds;
+    status.retention_unknown = details.retention_unknown;
     status.cancel_requested = details.cancel_requested;
     status.live_view_truncated = details.live_view_truncated;
     for (const auto& tab : tabs) {

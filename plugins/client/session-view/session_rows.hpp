@@ -4,6 +4,8 @@
 // no FTXUI. Moved here with the pickers from client core.
 
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -18,7 +20,34 @@ enum class PickerSort { kRecent, kName };
 struct PickerRow {
     std::string label;        // display text
     std::string session_id;   // empty => the synthetic "+ new session" row
+                              // kGroupRowPrefix + id => a run group's row
 };
+
+// A group row's id: the prefix and the group's ULID (never a session id,
+// which has no prefix).
+inline constexpr const char* kGroupRowPrefix = "group:";
+
+// The run groups of the picker's project, and which are unfolded (their
+// members fetched). Rows: each group (▸/▾ plus its one-line summary) with its
+// unfolded members indented below it, ahead of the sessions.
+struct PickerGroups {
+    std::vector<v1::GroupSummary> groups;
+    std::set<std::string> expanded;
+    std::map<std::string, std::vector<v1::SessionSummary>> members;
+    std::string project_root;  // members from elsewhere are labelled with theirs
+};
+
+// A retention class's duration for the ctrl+k chooser: "forever" (-1),
+// "when it ends" (0), else "7d" / "12h" / "90m".
+std::string RetentionClassDetail(std::int64_t seconds);
+
+// "review main · 22 sessions · 1 failed · partial · report.md".
+std::string GroupSummaryLine(const v1::GroupSummary& group);
+
+// The retention badge a row carries: "" for keep (and a run record shows
+// "rec"), "?" for a class the server no longer defines, "end" for a class-0
+// session still around, else the time left ("5d", "3h", "due").
+std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_unix_ms);
 
 // Builds the picker's row list: a synthetic "+ new session" row first --
 // ALWAYS, regardless of filter or sort, because the escape hatch to start
@@ -37,9 +66,14 @@ struct PickerRow {
 // server-side), the name padded to the widest shown (capped), the message
 // count right-aligned, then the age relative to `now_unix_ms` ("2h ago";
 // a date past a week). 0 = the system clock -- tests pass a fixed now.
+//
+// Past the age a row may carry " · <retention badge>", " · +N" (children:
+// subagents and launched runs, opened with →) and, for a group member
+// homed elsewhere, " · part of <group> (<home dir>)".
 std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& sessions,
                                        const std::string& filter, PickerSort sort,
-                                       std::int64_t now_unix_ms = 0);
+                                       std::int64_t now_unix_ms = 0,
+                                       const PickerGroups& groups = {});
 
 // "just now" / "5m ago" / "3h ago" / "2d ago", then "YYYY-MM-DD" (local) past
 // a week; "" for an unknown (<= 0) timestamp.

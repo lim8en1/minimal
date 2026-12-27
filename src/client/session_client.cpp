@@ -340,6 +340,15 @@ SessionClient::Answer<v1::PruneSessionsResponse> SessionClient::PruneSessions(
     return answer;
 }
 
+SessionClient::Answer<v1::ListRetentionClassesResponse> SessionClient::ListRetentionClasses() {
+    grpc::ClientContext context;
+    context.set_deadline(In(kUnaryDeadline));
+    Answer<v1::ListRetentionClassesResponse> answer;
+    answer.status = stub_->ListRetentionClasses(&context, v1::ListRetentionClassesRequest{},
+                                                &answer.response);
+    return answer;
+}
+
 SessionClient::Answer<v1::CreateGroupResponse> SessionClient::CreateGroup(
     const v1::CreateGroupRequest& request) {
     grpc::ClientContext context;

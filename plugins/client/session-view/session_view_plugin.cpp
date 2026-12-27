@@ -19,8 +19,9 @@ void minimal_client_plugin_register_views(plugins::ViewRegistry& registry,
         context.client_api == nullptr || context.focus == nullptr) {
         return;
     }
-    const minimal::session_view::Seams seams{context.ui, context.actions, context.widgets,
-                                             context.client_api, context.focus};
+    const minimal::session_view::Seams seams{
+        context.ui, context.actions, context.widgets, context.client_api, context.focus,
+        std::make_shared<minimal::session_view::ChildrenTarget>()};
     registry.Register(std::make_unique<minimal::session_view::SessionsView>(seams));
     registry.Register(std::make_unique<minimal::session_view::SubagentsView>(seams));
 }

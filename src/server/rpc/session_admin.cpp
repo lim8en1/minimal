@@ -245,6 +245,21 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
+grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext* context,
+                                                      const v1::ListRetentionClassesRequest*,
+                                                      v1::ListRetentionClassesResponse* response) {
+    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
+    auto* keep = response->add_classes();
+    keep->set_name(std::string(config::kRetentionKeep));
+    keep->set_seconds(-1);
+    for (const auto& [name, seconds] : settings_.sessions.retention.classes) {
+        auto* entry = response->add_classes();
+        entry->set_name(name);
+        entry->set_seconds(seconds);
+    }
+    return grpc::Status::OK;
+}
+
 grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
                                              const v1::CreateGroupRequest* request,
                                              v1::CreateGroupResponse* response) {

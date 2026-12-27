@@ -98,6 +98,9 @@ void SessionState::FillCommonLocked(Snapshot& s) const {
     s.permission_mode = permission_mode_;
     s.paused = paused_;
     s.context_window_tokens = context_window_tokens_;
+    s.retention_class = retention_class_;
+    s.retention_seconds = retention_seconds_;
+    s.retention_unknown = retention_unknown_;
     for (const auto& row : command_runs_.rows()) {
         if (row.started) {
             s.running_command = row.tool_name;
@@ -225,6 +228,13 @@ void SessionState::OnSessionMetadata(const v1::SessionMetadataEvent& metadata) {
     // partial renames fill it in too), so it applies unconditionally; there
     // is no partial event that leaves it stale.
     paused_ = metadata.paused();
+    // Only a full emission carries the class (a rename's partial event has
+    // none); an empty field is "not stated", not "no class".
+    if (!metadata.retention_class().empty()) {
+        retention_class_ = metadata.retention_class();
+        retention_seconds_ = metadata.retention_seconds();
+        retention_unknown_ = metadata.retention_unknown();
+    }
 }
 
 void SessionState::SetSessionId(std::string session_id) {

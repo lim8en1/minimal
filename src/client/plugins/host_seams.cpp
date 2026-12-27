@@ -123,6 +123,8 @@ public:
         if (query.limit > 0) options.limit = query.limit;
         options.before_updated_at = query.before_updated_at;
         options.before_id = query.before_id;
+        options.roots_only = query.roots_only;
+        options.group_id = query.group_id;
         auto result = client_->ListSessions(options);
         if (!result.status.ok()) {
             if (error != nullptr) *error = result.status.error_message();
@@ -131,27 +133,91 @@ public:
         return std::move(result.response);
     }
 
-    std::optional<std::vector<v1::SessionSummary>> ListSubagents(
+    std::optional<std::vector<v1::SessionSummary>> ListChildren(
         const std::string& parent_session_id, std::string* error) override {
         if (client_ == nullptr) {
             if (error != nullptr) *error = "not connected to a server";
             return std::nullopt;
         }
-        // Every page, filtered as it arrives: one 200-row page silently
-        // dropped the children of any session older than the 200 most
-        // recently updated. include_all_dirs: the GROUP's own project root
-        // governs where its children live, not this client's cwd.
+        // Filtered by the server (children_of, either edge), every page:
+        // the old client-side scan paged through every stored session to
+        // find a handful of children.
         SessionClient::ListSessionsOptions options;
         options.include_all_dirs = true;
-        options.include_subagents = true;
-        auto result = client_->ListAllSessions(options, [&](const v1::SessionSummary& row) {
-            return row.parent_session_id() == parent_session_id;
-        });
+        options.children_of = parent_session_id;
+        auto result = client_->ListAllSessions(options);
         if (!result.status.ok()) {
             if (error != nullptr) *error = result.status.error_message();
             return std::nullopt;
         }
         return std::move(result.sessions);
+    }
+
+    std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string* error) override {
+        if (client_ == nullptr) {
+            if (error != nullptr) *error = "not connected to a server";
+            return std::nullopt;
+        }
+        auto result = client_->ListRetentionClasses();
+        if (!result.status.ok()) {
+            if (error != nullptr) *error = result.status.error_message();
+            return std::nullopt;
+        }
+        return std::move(result.response);
+    }
+
+    std::optional<v1::SessionSummary> SetSessionRetention(const std::string& session_id,
+                                                          const std::string& retention_class,
+                                                          std::string* error) override {
+        if (client_ == nullptr) {
+            if (error != nullptr) *error = "not connected to a server";
+            return std::nullopt;
+        }
+        auto result = client_->UpdateSessionRetention(session_id, retention_class);
+        if (!result.status.ok()) {
+            if (error != nullptr) *error = result.status.error_message();
+            return std::nullopt;
+        }
+        return std::move(result.response);
+    }
+
+    std::optional<v1::ListGroupsResponse> ListGroups(bool include_all_dirs,
+                                                     std::string* error) override {
+        if (client_ == nullptr) {
+            if (error != nullptr) *error = "not connected to a server";
+            return std::nullopt;
+        }
+        auto result = client_->ListGroups(include_all_dirs ? std::string() : CurrentProjectRootOrEmpty(),
+                                          include_all_dirs);
+        if (!result.status.ok()) {
+            if (error != nullptr) *error = result.status.error_message();
+            return std::nullopt;
+        }
+        return std::move(result.response);
+    }
+
+    bool SetGroupRetention(const std::string& group_id, const std::string& retention_class,
+                           std::string* error) override {
+        if (client_ == nullptr) {
+            if (error != nullptr) *error = "not connected to a server";
+            return false;
+        }
+        v1::UpdateGroupRequest request;
+        request.mutable_group()->set_ref(group_id);
+        request.set_retention_class(retention_class);
+        const auto result = client_->UpdateGroup(request);
+        if (!result.status.ok() && error != nullptr) *error = result.status.error_message();
+        return result.status.ok();
+    }
+
+    bool DeleteGroup(const std::string& group_id, std::string* error) override {
+        if (client_ == nullptr) {
+            if (error != nullptr) *error = "not connected to a server";
+            return false;
+        }
+        const auto result = client_->DeleteGroup(group_id, CurrentProjectRootOrEmpty());
+        if (!result.status.ok() && error != nullptr) *error = result.status.error_message();
+        return result.status.ok();
     }
 
     bool DeleteSession(const std::string& session_id, std::string* error) override {

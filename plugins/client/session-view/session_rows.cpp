@@ -22,6 +22,27 @@ std::string DisplayName(const v1::SessionSummary& session) {
     return name.empty() ? std::string("(unnamed)") : name;
 }
 
+std::string BaseName(const std::string& path) {
+    const auto slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// The tail a session row may carry past its age (see BuildPickerRows).
+std::string Extras(const v1::SessionSummary& session, std::int64_t now_unix_ms,
+                   const std::string& project_root) {
+    std::string out;
+    const std::string badge = RetentionBadge(session, now_unix_ms);
+    if (!badge.empty()) out += "  · " + badge;
+    if (session.child_count() > 0) out += "  · +" + std::to_string(session.child_count());
+    if (!session.group_name().empty() && session.group_project_root() != session.project_root()) {
+        out += "  · part of " + StripControlChars(session.group_name()) + " (" +
+               BaseName(session.group_project_root()) + ")";
+    } else if (!project_root.empty() && session.project_root() != project_root) {
+        out += "  · " + BaseName(session.project_root());
+    }
+    return out;
+}
+
 std::string Label(const v1::SessionSummary& session, std::size_t name_width,
                   std::int64_t now_unix_ms) {
     // S5.4: "live" marks a session with a Session object still running
@@ -38,7 +59,8 @@ std::string Label(const v1::SessionSummary& session, std::size_t name_width,
         count.insert(0, kMessageCountColumnWidth - count.size(), ' ');
     }
     return std::string(LiveMarker(session.is_live())) + name + std::string(pad, ' ') + "  " +
-           count + "  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms);
+           count + "  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
+           Extras(session, now_unix_ms, "");
 }
 
 }  // namespace
@@ -66,9 +88,55 @@ std::string RelativeAge(std::int64_t unix_ms, std::int64_t now_unix_ms) {
     return buffer;
 }
 
+std::string RetentionClassDetail(std::int64_t seconds) {
+    if (seconds < 0) return "forever";
+    if (seconds == 0) return "when it ends";
+    using std::chrono::duration_cast;
+    const std::chrono::seconds span(seconds);
+    if (span % std::chrono::days(1) == std::chrono::seconds::zero()) {
+        return std::to_string(duration_cast<std::chrono::days>(span).count()) + "d";
+    }
+    if (span % std::chrono::hours(1) == std::chrono::seconds::zero()) {
+        return std::to_string(duration_cast<std::chrono::hours>(span).count()) + "h";
+    }
+    return std::to_string(duration_cast<std::chrono::minutes>(span).count()) + "m";
+}
+
+std::string GroupSummaryLine(const v1::GroupSummary& group) {
+    std::string line = StripControlChars(group.name()) + " · " +
+                       std::to_string(group.member_count()) +
+                       (group.member_count() == 1 ? " session" : " sessions");
+    if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
+    if (group.live_count() > 0) line += " · " + std::to_string(group.live_count()) + " live";
+    line += " · " + group.status();
+    if (!group.output_path().empty()) line += " · " + StripControlChars(group.output_path());
+    return line;
+}
+
+std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_unix_ms) {
+    if (session.pruned_at_unix_ms() > 0) return "rec";
+    if (session.retention_unknown()) return "?";
+    if (session.expires_at_unix_ms() == 0) return "";  // keep, or a subagent
+    // Class 0: expires the moment it ends -- "end" says that better than a
+    // countdown already at zero.
+    if (session.expires_at_unix_ms() <= session.updated_at_unix_ms()) return "end";
+    const std::int64_t left_ms = session.expires_at_unix_ms() - now_unix_ms;
+    if (left_ms <= 0) return "due";
+    using std::chrono::duration_cast;
+    const std::chrono::milliseconds left(left_ms);
+    if (left < std::chrono::hours(1)) {
+        return std::to_string(std::max<std::int64_t>(
+                   1, duration_cast<std::chrono::minutes>(left).count())) + "m";
+    }
+    if (left < std::chrono::days(1)) {
+        return std::to_string(duration_cast<std::chrono::hours>(left).count()) + "h";
+    }
+    return std::to_string(duration_cast<std::chrono::days>(left).count()) + "d";
+}
+
 std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& sessions,
                                        const std::string& filter, PickerSort sort,
-                                       std::int64_t now_unix_ms) {
+                                       std::int64_t now_unix_ms, const PickerGroups& groups) {
     now_unix_ms = NowUnixMsOr(now_unix_ms);
     const std::string lowered_filter = ToLower(filter);
 
@@ -108,7 +176,43 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
     for (const auto* session : matched) {
         name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(*session)));
     }
+    for (const auto& [group_id, members] : groups.members) {
+        if (groups.expanded.count(group_id) == 0) continue;
+        for (const auto& member : members) {
+            name_width = std::max(name_width, Utf8ColumnWidth(DisplayName(member)));
+        }
+    }
     name_width = std::min(name_width, kNameColumnCap);
+    // Groups first: a run's sessions fold into one row each, so the list
+    // starts with what happened, then the sessions people started.
+    for (const auto& group : groups.groups) {
+        const bool open = groups.expanded.count(group.group_id()) != 0;
+        const auto found = groups.members.find(group.group_id());
+        const bool any_member_matches =
+            open && found != groups.members.end() &&
+            std::any_of(found->second.begin(), found->second.end(), [&](const auto& member) {
+                return MatchesFilter(lowered_filter, {member.name(), member.session_id()});
+            });
+        if (!MatchesFilter(lowered_filter, {group.name(), group.group_id(), group.output_path()}) &&
+            !any_member_matches) {
+            continue;
+        }
+        rows.push_back(PickerRow{std::string(open ? "▾ " : "▸ ") + GroupSummaryLine(group),
+                                 kGroupRowPrefix + group.group_id()});
+        if (!open || found == groups.members.end()) continue;
+        for (const auto& member : found->second) {
+            std::string name = DisplayName(member);
+            if (Utf8ColumnWidth(name) > name_width) name = TruncateUtf8Columns(name, name_width);
+            const std::size_t pad = name_width - std::min(name_width, Utf8ColumnWidth(name));
+            rows.push_back(PickerRow{
+                "    " + std::string(LiveMarker(member.is_live())) + name +
+                    std::string(pad, ' ') + "  " +
+                    RelativeAge(member.updated_at_unix_ms(), now_unix_ms) +
+                    (member.outcome().failure().empty() ? "" : "  · failed") +
+                    Extras(member, now_unix_ms, groups.project_root),
+                member.session_id()});
+        }
+    }
     for (const auto* session : matched) {
         rows.push_back(PickerRow{Label(*session, name_width, now_unix_ms), session->session_id()});
     }
@@ -139,10 +243,26 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
     // (picker_model.cpp): the live dot scans down the column; ended rows
     // indent to align. State vocabulary is deliberately coarse -- the wire
     // summary carries is_live only (see the header).
-    const std::string state = session.is_live() ? "running" : "ended";
+    // A launched run (a `minimal -p` the session's process started) says
+    // so; a subagent is the plain case. The outcome follows the state: ✓ a
+    // result, ✗ a failure, … cut off (tokens, a plugin, a cancel).
+    const std::string kind = session.parent_session_id().empty() ? "run " : "";
+    std::string state = session.is_live() ? "running" : "ended";
+    if (!session.is_live()) {
+        const auto& outcome = session.outcome();
+        if (!outcome.failure().empty()) {
+            state += " ✗";
+        } else if (outcome.stop_reason() == "end_turn") {
+            state += " ✓";
+        } else if (!outcome.stop_reason().empty()) {
+            state += " …";
+        }
+    }
     std::string count = std::to_string(session.message_count()) + " msgs";
-    return std::string(LiveMarker(session.is_live())) + SubagentName(session) + "  ·  " + count +
-           "  ·  " + state + "  ·  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms);
+    const std::string badge = RetentionBadge(session, now_unix_ms);
+    return std::string(LiveMarker(session.is_live())) + kind + SubagentName(session) + "  ·  " +
+           count + "  ·  " + state + "  ·  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
+           (badge.empty() ? "" : "  ·  " + badge);
 }
 
 }  // namespace

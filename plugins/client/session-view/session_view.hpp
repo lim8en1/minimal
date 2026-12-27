@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include <ftxui/component/component.hpp>
@@ -28,12 +29,21 @@ inline constexpr const char* kSessionsViewId = "sessions";
 inline constexpr const char* kSubagentsViewId = "subagents";
 
 // The host seams the views use (non-null; host-owned).
+// The session the picker's → asks the children view to list (the view
+// otherwise lists the focused session's). Shared by the two views of this
+// plugin; taken (cleared) by the children view when it opens.
+struct ChildrenTarget {
+    std::mutex mtx;
+    std::string session_id;
+};
+
 struct Seams {
     plugins::HostUi* ui;
     plugins::HostActions* actions;
     const plugins::WidgetKit* widgets;
     plugins::ClientApi* api;
     plugins::FocusProvider* focus;
+    std::shared_ptr<ChildrenTarget> children_target = nullptr;
 };
 
 struct SessionsState;

@@ -297,17 +297,66 @@ public:
         int limit = 0;  // 0: the server's page size
         std::optional<std::int64_t> before_updated_at;
         std::optional<std::string> before_id;
+        // The picker's top level: a launched run and a group member fold
+        // under their launcher or group (in their own project).
+        bool roots_only = false;
+        // One run group's members, from any project (include_all_dirs is
+        // implied).
+        std::string group_id;
     };
     virtual std::optional<v1::ListSessionsResponse> ListSessions(const SessionQuery& query,
                                                                  std::string* error) = 0;
-    // Every session `parent_session_id` spawned, live or ended, across all
-    // pages. Blocking.
-    virtual std::optional<std::vector<v1::SessionSummary>> ListSubagents(
+    // Every child of `parent_session_id` -- the subagents it spawned and the
+    // runs its processes launched -- live or ended, from any project, every
+    // page (the server filters). Blocking.
+    virtual std::optional<std::vector<v1::SessionSummary>> ListChildren(
         const std::string& parent_session_id, std::string* error) = 0;
-    // Deletes a stored session (its transcript and its subagents'),
-    // permanently. Blocking. False, with `error`, when the server refused --
-    // a session that is open somewhere stays.
+    // Deletes a stored session (its transcript, its subagents' and the runs
+    // it launched), permanently. Blocking. False, with `error`, when the
+    // server refused -- a set with anything open in it stays.
     virtual bool DeleteSession(const std::string& session_id, std::string* error) = 0;
+
+    // --- session management (retention classes, run groups) ---------------
+    // Defaulted: a host without them answers "unavailable", and a view
+    // degrades to the plain list.
+
+    // The retention classes the server defines, keep first: name -> seconds
+    // (-1 kept forever, 0 purged when the session ends). Blocking.
+    virtual std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string* error) {
+        if (error != nullptr) *error = "retention is not available";
+        return std::nullopt;
+    }
+    // Sets a session's retention class (a subagent: its root's). The row as
+    // it now stands. Blocking.
+    virtual std::optional<v1::SessionSummary> SetSessionRetention(
+        const std::string& session_id, const std::string& retention_class, std::string* error) {
+        (void)session_id;
+        (void)retention_class;
+        if (error != nullptr) *error = "retention is not available";
+        return std::nullopt;
+    }
+    // This client's project's run groups (every project's with
+    // include_all_dirs), newest activity first. Blocking.
+    virtual std::optional<v1::ListGroupsResponse> ListGroups(bool include_all_dirs,
+                                                             std::string* error) {
+        (void)include_all_dirs;
+        if (error != nullptr) *error = "groups are not available";
+        return std::nullopt;
+    }
+    // A group's class, and every member's. Blocking.
+    virtual bool SetGroupRetention(const std::string& group_id, const std::string& retention_class,
+                                   std::string* error) {
+        (void)group_id;
+        (void)retention_class;
+        if (error != nullptr) *error = "groups are not available";
+        return false;
+    }
+    // Deletes every member of a group (the group's record stays). Blocking.
+    virtual bool DeleteGroup(const std::string& group_id, std::string* error) {
+        (void)group_id;
+        if (error != nullptr) *error = "groups are not available";
+        return false;
+    }
 
     // Streams the subscription to `on_payload` on the CALLING thread (blocking
     // until the server closes the stream or the callback returns false).
