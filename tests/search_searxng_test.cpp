@@ -1,13 +1,15 @@
 // search-searxng: SearXNG's JSON API as a tools-web search backend. The
 // parser on its own (fixtures), and end to end through the host's web_search
 // against a real loopback server -- the request it builds, the auth it sends,
-// and what the model reads.
+// and what the model reads. One gated case talks to a live instance.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -377,4 +379,152 @@ TEST_CASE("web_search over searxng: the built plugins find each other, whatever 
     const auto result = tool->execute({{"query", "q"}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text == "1. T\nhttps://e.com\n\n");
+}
+
+namespace {
+
+// Sets `name` (or, with nullptr, unsets it) for one scope, then restores it.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        if (const char* old = std::getenv(name)) old_ = old;
+        if (value != nullptr) ::setenv(name, value, 1);
+        else ::unsetenv(name);
+    }
+    ~ScopedEnv() {
+        if (old_) ::setenv(name_.c_str(), old_->c_str(), 1);
+        else ::unsetenv(name_.c_str());
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    std::string name_;
+    std::optional<std::string> old_;
+};
+
+// What the live case runs against, from the same variables a SearXNG env
+// file (and `/secret import`) uses; nullopt unless all three are set and
+// non-empty. `basic` is user:password, handed to tools-web by env reference.
+struct LiveSearxng {
+    std::string api_url;  // <SEARXNG_URL>/search?format=json
+    std::string basic;
+};
+
+std::optional<LiveSearxng> LiveSearxngFromEnv() {
+    const auto get = [](const char* name) {
+        const char* value = std::getenv(name);
+        return std::string(value != nullptr ? value : "");
+    };
+    std::string url = get("SEARXNG_URL");
+    const std::string user = get("SEARXNG_USER");
+    const std::string password = get("SEARXNG_PASSWORD");
+    if (url.empty() || user.empty() || password.empty()) return std::nullopt;
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    // SearXNG picks its output by `format`; the URL may already be /search.
+    if (!url.ends_with("/search")) url += "/search";
+    return LiveSearxng{url + "?format=json", user + ":" + password};
+}
+
+}  // namespace
+
+TEST_CASE("the live SearXNG case runs only with SEARXNG_URL, SEARXNG_USER and SEARXNG_PASSWORD",
+          "[search_searxng]") {
+    const char* kUrl = "SEARXNG_URL";
+    const char* kUser = "SEARXNG_USER";
+    const char* kPassword = "SEARXNG_PASSWORD";
+    {
+        ScopedEnv url(kUrl, nullptr);
+        ScopedEnv user(kUser, nullptr);
+        ScopedEnv password(kPassword, nullptr);
+        CHECK_FALSE(LiveSearxngFromEnv().has_value());
+    }
+    // Any one missing or empty: skipped. An exported empty variable is no
+    // credential, and the case would fail instead of skipping.
+    for (const char* absent : {kUrl, kUser, kPassword}) {
+        for (const char* value : {static_cast<const char*>(nullptr), ""}) {
+            CAPTURE(absent, value == nullptr);
+            ScopedEnv url(kUrl, "https://searx.example.com");
+            ScopedEnv user(kUser, "fakeuser");
+            ScopedEnv password(kPassword, "fakepassword");
+            ScopedEnv missing(absent, value);
+            CHECK_FALSE(LiveSearxngFromEnv().has_value());
+        }
+    }
+    ScopedEnv url(kUrl, "https://searx.example.com/");
+    ScopedEnv user(kUser, "fakeuser");
+    ScopedEnv password(kPassword, "fake:pass word");
+    const auto live = LiveSearxngFromEnv();
+    REQUIRE(live.has_value());
+    CHECK(live->api_url == "https://searx.example.com/search?format=json");
+    CHECK(live->basic == "fakeuser:fake:pass word");
+    ScopedEnv at_search(kUrl, "https://searx.example.com/searx/search");
+    CHECK(LiveSearxngFromEnv()->api_url == "https://searx.example.com/searx/search?format=json");
+}
+
+// ONE search against a real SearXNG behind basic auth, through the built
+// tools-web.so and search-searxng.so: no retry, nothing that probes the
+// instance's limiter. The credentials reach tools-web as an env reference
+// (env:SEARXNG_BASIC, set here from SEARXNG_USER and SEARXNG_PASSWORD) and
+// never appear in a check, a message or the output.
+TEST_CASE("live SearXNG web search answers one query through the built plugins",
+          "[search_searxng][live]") {
+    const auto live = LiveSearxngFromEnv();
+    if (!live) SKIP("set SEARXNG_URL, SEARXNG_USER and SEARXNG_PASSWORD -- no live SearXNG to talk to");
+    ScopedEnv basic("SEARXNG_BASIC", live->basic.c_str());
+
+    tools::ToolRegistry tools;
+    llm::ProviderFactoryRegistry providers;
+    plugins::ServiceRegistry services;
+    plugins::PluginLoader loader{
+        plugins::HostRegistries{.tools = &tools, .providers = &providers, .services = &services}};
+    const auto candidate = [](const char* name, nlohmann::json config) {
+        common::PluginFileCandidate out;
+        out.file = std::filesystem::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / name /
+                   (std::string(name) + ".so");
+        out.provenance = common::PluginProvenance::Bundled;
+        out.enabled = true;
+        out.config = std::move(config);
+        return out;
+    };
+    const auto records = loader.LoadAll(
+        {candidate("tools-web", {{"search", {{"api_url", live->api_url},
+                                             {"backend", "searxng"},
+                                             {"options", {{"auth", "basic"}}},
+                                             {"api_key", "env:SEARXNG_BASIC"}}}}),
+         candidate("search-searxng", nlohmann::json::object())});
+    REQUIRE(records.size() == 2);
+    for (const auto& record : records) {
+        INFO(record.error);
+        REQUIRE(record.error.empty());
+    }
+    services.Seal();
+
+    const auto tool = tools.Find("web_search");
+    REQUIRE(tool != nullptr);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    const auto result = tool->execute({{"query", "minimal agent harness"}, {"max_results", 3}}, ctx);
+    // Compared as positions, so a failure prints numbers, never the text.
+    CHECK(result.content_text.find(live->basic) == std::string::npos);
+    INFO(result.content_text);
+    REQUIRE_FALSE(result.is_error);
+
+    // 1-3 numbered rows ("N. title\nurl[\nsnippet]\n\n"), each with a URL.
+    int rows = 0;
+    std::size_t at = 0;
+    while (true) {
+        const std::string number = std::to_string(rows + 1) + ". ";
+        if (result.content_text.compare(at, number.size(), number) != 0) break;
+        const auto title_end = result.content_text.find('\n', at);
+        REQUIRE(title_end != std::string::npos);
+        const auto url_end = result.content_text.find('\n', title_end + 1);
+        const std::string url = result.content_text.substr(title_end + 1, url_end - title_end - 1);
+        CHECK((url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0));
+        ++rows;
+        const auto next = result.content_text.find("\n\n", title_end);
+        if (next == std::string::npos) break;
+        at = next + 2;
+    }
+    CHECK(rows >= 1);
+    CHECK(rows <= 3);
 }
