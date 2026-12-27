@@ -15,9 +15,15 @@
 //   * The spawned server is a peer of one started by hand, not a child the
 //     client manages: double-fork + setsid detaches it fully, and its lifetime
 //     is governed by the same reaper settings as any other server.
-//   * Startup failure is diagnosed by the probe timing out, never by reading
-//     the child's exit -- the double-fork means the spawner cannot see it.
-//     The log path in the failure message is the intended diagnostic.
+//   * The double fork means the spawner cannot wait() for the server, so its
+//     exit is seen through a liveness pipe instead: the server holds the
+//     write end (--spawn-status-fd) and never writes, so EOF is its exit. A
+//     server that dies during startup is reported at once with the FATAL
+//     lines it logged; one that neither exits nor binds is reported when the
+//     startup budget runs out. Either way the message names the spawn log.
+//   * Readiness is a raw connect() to the socket file, then one gRPC
+//     handshake: gRPC alone cannot tell a missing socket from a slow one and
+//     retries until its deadline, which every cold start used to wait out.
 
 #include <chrono>
 #include <functional>
@@ -56,7 +62,11 @@ std::string LocateServerBinary();
 // `<socket>.spawn.lock`, and a client that waited for it re-probes before
 // spawning. Unserialized, two runs that both found no server each started
 // one, and the loser died on plugins.db's lock while its client reported a
-// failed start beside a server that was coming up.
+// failed start beside a server that was coming up. The wait for that lock and
+// for our own spawn share one budget, `options.startup_timeout`.
+//
+// A socket file that refuses connections is a dead server's leftover: it is
+// spawned over at once (the new server replaces the file).
 bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                          const std::function<void(const std::string&)>& progress = {},
                          bool* spawned = nullptr);

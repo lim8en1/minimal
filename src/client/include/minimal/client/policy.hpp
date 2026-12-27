@@ -17,15 +17,25 @@ namespace minimal::client {
 
 // --- server connection ----------------------------------------------------------
 
-// Probe for an already-running server before spawning one: the common case,
-// answered in well under this.
+// The gRPC handshake with a server whose socket already accepted a raw
+// connect: a live server answers in well under this. (No socket, or a refused
+// one, is decided by the raw connect alone -- gRPC would retry a dead target
+// until this deadline.)
 inline constexpr std::chrono::milliseconds kServerProbeTimeout = std::chrono::seconds(2);
-// A spawned server must become reachable within this: a cold start (plugins,
+// A spawned server must become reachable within this -- one budget for
+// waiting on another client's spawn and for our own: a cold start (plugins,
 // database, provider discovery kicked off) takes seconds; this reports a
 // server that will never come up without leaving the user staring for long.
 inline constexpr std::chrono::milliseconds kServerStartupTimeout = std::chrono::seconds(25);
-// Readiness poll while waiting for a spawned server.
-inline constexpr std::chrono::milliseconds kServerStartupPoll{250};
+// The raw-connect cadence while waiting for a spawned server (or another
+// client's spawn lock): a connect to a unix socket costs microseconds, so
+// this only bounds how late a server that just bound is noticed.
+inline constexpr std::chrono::milliseconds kServerSpawnPollInterval{50};
+// The spawned server closes every descriptor above its status pipe up to
+// this (or the soft open-file limit, if lower) before exec: whatever a client
+// thread opened meanwhile must not live on in the server. Above any client's
+// real descriptor count, and a bounded number of close() calls post-fork.
+inline constexpr int kSpawnInheritedFdCeiling = 4096;
 // The channel's connect wait once a server is known reachable.
 inline constexpr std::chrono::seconds kChannelConnectTimeout{5};
 
