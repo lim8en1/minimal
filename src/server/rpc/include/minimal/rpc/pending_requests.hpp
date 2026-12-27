@@ -149,7 +149,10 @@ public:
     // finds no slot (and gets the broadcast) or finds one whose broadcast is
     // already queued (and the replay dedups against it); and an answer's
     // PromptResolved can never be queued ahead of the prompt itself. It must
-    // not call back into this object.
+    // not call back into this object. If it throws, the slot is removed and
+    // the exception propagates (no Registration is returned): a subscriber it
+    // already reached holds a prompt nothing will answer -- acceptable for
+    // what can throw there (allocation failure), and the turn fails anyway.
     static constexpr std::size_t kAnyKind = std::variant_npos;
     [[nodiscard]] Registration Register(std::string request_id,
                                         std::optional<v1::ServerEvent> prompt = std::nullopt,

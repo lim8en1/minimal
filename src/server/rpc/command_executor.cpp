@@ -69,7 +69,9 @@ bool CommandExecutor::TryPost(Task task, std::string key, Task on_timeout) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (stopping_ || items_.size() >= max_backlog_) return false;
-        if (abandoned_ >= options_.max_abandoned) return false;
+        // abandoned_ > 0 first: with max_abandoned 0 (no stuck thread
+        // tolerated) an idle pool must still take work.
+        if (abandoned_ > 0 && abandoned_ >= options_.max_abandoned) return false;
         if (!key.empty()) {
             std::size_t& held = per_key_[key];
             if (held >= options_.max_per_key) return false;
