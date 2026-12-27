@@ -1,5 +1,7 @@
 #include "python_settings.hpp"
 
+#include <filesystem>
+
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 
@@ -74,6 +76,21 @@ PythonSlice ParseSlice(const nlohmann::json* tool_config) {
         }
     }
     slice.requirements = reader.StringList("requirements");
+    // A requirements file is read by the installer, options and all
+    // (--index-url, -e): only the project's own files may be named, never one
+    // outside it. Absolute and `..`-escaping paths are refused here; a path
+    // a symlink carries out of the project is refused at install time
+    // (EnsurePackages), where the project root is known.
+    // (StringList already refused an empty entry.)
+    for (const auto& path : slice.requirements) {
+        const std::filesystem::path normal = std::filesystem::path(path).lexically_normal();
+        const bool escapes =
+            path.front() == '-' || normal.is_absolute() ||
+            normal.has_root_name() || (!normal.empty() && *normal.begin() == "..");
+        if (escapes) {
+            reader.Fail("requirements", "'" + path + "' is not a path inside the project");
+        }
+    }
     reader.Finish();
     return slice;
 }
