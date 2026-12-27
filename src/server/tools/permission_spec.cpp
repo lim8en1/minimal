@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <tuple>
 
 namespace minimal::tools {
 namespace {
@@ -29,7 +30,7 @@ PermissionMode ParseMode(const nlohmann::json& value, std::string_view where) {
 
 std::vector<std::string> ParseGlobs(const nlohmann::json& value, std::string_view where) {
     std::vector<std::string> out;
-    if (value.is_string()) {
+    if (value.is_string() && !value.get<std::string>().empty()) {
         out.push_back(value.get<std::string>());
     } else if (value.is_array()) {
         for (const auto& item : value) {
@@ -39,7 +40,9 @@ std::vector<std::string> ParseGlobs(const nlohmann::json& value, std::string_vie
             out.push_back(item.get<std::string>());
         }
     } else {
-        Fail(where, "expected a glob or a list of globs, got " + value.dump());
+        // An empty glob matches nothing: as `deny` it would silently replace
+        // the spec's default denies with a dead pattern.
+        Fail(where, "expected a non-empty glob or a list of globs, got " + value.dump());
     }
     return out;
 }
@@ -179,13 +182,21 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
         // Most specific first: preset tool, preset plugin, operator tool,
         // operator plugin.
         std::vector<std::pair<const ToolSliceKeys*, std::string_view>> layers;
+        // `out_of_workdir` candidates, in the same order. A refining rule
+        // takes the plugin-level one too, in its own layer's place: it is the
+        // plugin's only path rule (bash has none of its own). Consulting the
+        // plugin level only after every tool-level entry let an operator's
+        // tool-level key beat a preset's plugin-level one.
+        std::vector<std::pair<const RuleKeys*, std::string_view>> outside_layers;
         auto add = [&](const StandardSlice* slice, std::string_view source) {
             if (slice == nullptr) return;
             if (auto it = slice->tools.find(tool.tool); it != slice->tools.end()) {
                 layers.emplace_back(&it->second, source);
+                if (it->second.outside) outside_layers.emplace_back(&*it->second.outside, source);
             }
             // A refining rule's plugin-level keys are its sibling's (mode_of).
             if (tool.mode_of.empty()) layers.emplace_back(&slice->plugin, source);
+            if (slice->plugin.outside) outside_layers.emplace_back(&*slice->plugin.outside, source);
         };
         add(preset_slice, "preset");
         add(operator_slice, operator_source);
@@ -200,25 +211,7 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
             // `out_of_workdir` is one key: the first layer that sets it wins whole.
             const RuleKeys* outside = nullptr;
             std::string_view source = default_source;
-            for (const auto& [keys, layer_source] : layers) {
-                if (keys->outside) {
-                    outside = &*keys->outside;
-                    source = layer_source;
-                    break;
-                }
-            }
-            // A refining rule may take it from the plugin level too: it is
-            // the plugin's only path rule (bash has none of its own).
-            if (outside == nullptr && !tool.mode_of.empty()) {
-                for (const StandardSlice* slice : {preset_slice, operator_slice}) {
-                    if (slice != nullptr && slice->plugin.outside) {
-                        outside = &*slice->plugin.outside;
-                        source = slice == preset_slice ? std::string_view("preset")
-                                                       : std::string_view(operator_source);
-                        break;
-                    }
-                }
-            }
+            if (!outside_layers.empty()) std::tie(outside, source) = outside_layers.front();
             const RuleKeys none;
             std::vector<std::pair<const RuleKeys*, std::string_view>> one{
                 {outside != nullptr ? outside : &none, source}};

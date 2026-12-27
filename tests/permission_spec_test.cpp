@@ -144,6 +144,10 @@ TEST_CASE("slice validation names the offending key", "[permission_spec]") {
                    ContainsSubstring("non-empty glob strings"));
         CHECK_THAT(ParseError(MixedSpec(), json{{"allow", {""}}}),
                    ContainsSubstring("non-empty glob strings"));
+        // The scalar shorthand too: an empty `deny` would replace the
+        // spec's default denies with a glob that matches nothing.
+        CHECK_THAT(ParseError(MixedSpec(), json{{"deny", ""}}),
+                   ContainsSubstring("where.deny: expected a non-empty glob"));
     }
     SECTION("a slice that is neither a mode nor an object") {
         CHECK_THAT(ParseError(MixedSpec(), json::array()),
@@ -334,6 +338,25 @@ TEST_CASE("a refining rule follows its sibling until it is set itself", "[permis
     CHECK(own.at("bash_redirect").call.source == "preset");
     CHECK(own.at("bash_redirect").outside->mode == PermissionMode::AlwaysDeny);
     CHECK(own.at("bash").call.mode == PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("a preset's plugin-level out_of_workdir beats the operator's tool-level one",
+          "[permission_spec]") {
+    // preset tool > preset plugin > operator tool > operator plugin holds for
+    // a refining rule's outside fold too: the operator's tool-level allow
+    // used to be consulted before the preset's plugin-level deny.
+    const PermissionSpec bash = minimal::tools_bash::MakePermissionSpec();
+    const StandardSlice op = ParseStandardSlice(
+        bash, json{{"bash_redirect", {{"out_of_workdir", "allow"}}}}, "op");
+    const StandardSlice preset =
+        ParseStandardSlice(bash, json{{"out_of_workdir", "deny"}}, "preset");
+    const auto rules = ResolveSpec(bash, "tools-bash", &op, &preset);
+    CHECK(rules.at("bash_redirect").outside->mode == PermissionMode::AlwaysDeny);
+    CHECK(rules.at("bash_redirect").outside->source == "preset");
+
+    // With no preset key the operator's tool-level entry still governs.
+    const auto alone = ResolveSpec(bash, "tools-bash", &op, nullptr);
+    CHECK(alone.at("bash_redirect").outside->mode == PermissionMode::AlwaysAllow);
 }
 
 TEST_CASE("the allow-only section says what the rules decide", "[permission_spec]") {
