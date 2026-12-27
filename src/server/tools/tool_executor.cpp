@@ -307,13 +307,17 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
 
     // An Ask an `ask` PATTERN produced is a demand to be asked about this
     // invocation: session grants must not satisfy it (grants are blanket per
-    // binary; the pattern is not).
+    // binary; the pattern is not). The outside rule's ask patterns too, for
+    // a path outside the project.
+    const auto ask_pattern = [&](const PermissionPolicy& policy) {
+        return policy.ask_pattern_matches(rule_key, subjects, subject_is_path) ||
+               (outside && policy.outside_ask_pattern_matches(rule_key, outside_path));
+    };
     Verdict verdict;
     verdict.ask_grantable =
         claimant != nullptr ||
-        (!write_restricts && !policy_.ask_pattern_matches(rule_key, subjects, subject_is_path) &&
-         !(policy_ceiling_ &&
-           policy_ceiling_->ask_pattern_matches(rule_key, subjects, subject_is_path)));
+        (!write_restricts && !ask_pattern(policy_) &&
+         !(policy_ceiling_ && ask_pattern(*policy_ceiling_)));
     verdict.confinement_checked = checked;
     verdict.inside_project_root = checked && inside;
 
@@ -558,12 +562,21 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     if (!own_rules && !ceiling_rules) return nullptr;
 
     // The call's own subject, exactly as Explain computed it: the canonical
-    // path, the raw one when it does not resolve, none when absent.
+    // path, the raw one when it does not resolve, none when absent. Outside
+    // the project when it resolves there or not at all, as the gate folds it.
     std::optional<std::string> root_subject;
+    bool root_outside = false;
     if (auto typed = tool.ExtractPath(input)) {
         const ConfineResult confined = confine(ctx.project_root, *typed, /*must_exist=*/false);
         root_subject = confined.ok ? confined.absolute_path.string() : *typed;
+        root_outside = !confined.ok || confined.outside_project_root;
     }
+    // A walked file is outside when it does not sit under the canonical root.
+    // The walk yields canonical paths under its (confined) root without
+    // following links, so a lexical test is exact.
+    std::error_code root_ec;
+    const std::filesystem::path canonical_root =
+        std::filesystem::weakly_canonical(ctx.project_root, root_ec);
 
     // A snapshot, not a reference: the predicate runs inside execute(),
     // possibly on a pool thread, while the worker may swap policies
@@ -578,23 +591,47 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
     // `ask` file is approved exactly as a direct call to it would be, and
     // under allow-only it is withheld.
     const PermissionRunMode run_mode = run_mode_.load(std::memory_order_relaxed);
-    auto resolve = [own, ceiling, key, run_mode](const std::optional<std::string>& subject) {
+    struct Judged {
+        PermissionMode mode;
+        bool ask_pattern;  // an `ask` pattern names this subject
+    };
+    // The gate's own folds, per subject: the call rule, the outside rule for
+    // a subject outside the project, the parent's ceiling over both.
+    auto judge = [own, ceiling, key, run_mode](const std::optional<std::string>& subject,
+                                               bool outside) {
         PatternSubjects subjects;
         subjects.whole = subject;
-        PermissionMode mode = own->mode_for(key, subjects, /*subject_is_path=*/true);
-        if (ceiling) {
-            mode = most_restrictive(mode, ceiling->mode_for(key, subjects, /*subject_is_path=*/true));
+        const std::optional<std::filesystem::path> absolute =
+            outside && subject ? std::optional<std::filesystem::path>(*subject) : std::nullopt;
+        Judged judged{PermissionMode::AlwaysAllow, false};
+        for (const PermissionPolicy* policy : {own.get(), ceiling.get()}) {
+            if (policy == nullptr) continue;
+            judged.mode =
+                most_restrictive(judged.mode, policy->mode_for(key, subjects, /*subject_is_path=*/true));
+            judged.ask_pattern =
+                judged.ask_pattern || policy->ask_pattern_matches(key, subjects, true);
+            if (outside) {
+                judged.mode = most_restrictive(judged.mode, policy->outside_mode_for(key, absolute));
+                judged.ask_pattern =
+                    judged.ask_pattern || policy->outside_ask_pattern_matches(key, absolute);
+            }
         }
-        return apply_run_mode(mode, run_mode);
+        judged.mode = apply_run_mode(judged.mode, run_mode);
+        return judged;
     };
     // A file is permitted when its mode is no stricter than the call's own:
     // the approval the call got (a prompt answered, a rule that allowed it)
     // covers every file the rules treat alike, and nothing a rule treats
     // more strictly -- a deny pattern, or an ask pattern that would have
-    // prompted for that file by name.
-    const PermissionMode reference = resolve(root_subject);
-    return [resolve, reference](const std::filesystem::path& absolute) {
-        return resolve(absolute.string()) >= reference;
+    // prompted for that file by name. The last needs its own test: an ask
+    // pattern's file resolves to Ask, which an approved Ask call equals.
+    const Judged reference = judge(root_subject, root_outside);
+    return [judge, reference, canonical_root](const std::filesystem::path& absolute) {
+        const std::filesystem::path relative = absolute.lexically_relative(canonical_root);
+        const bool outside = relative.empty() || *relative.begin() == "..";
+        const Judged file = judge(absolute.string(), outside);
+        if (file.mode < reference.mode) return false;
+        return !(file.mode == PermissionMode::Ask && file.ask_pattern && !reference.ask_pattern);
     };
 }
 

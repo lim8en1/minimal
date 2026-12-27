@@ -1333,6 +1333,69 @@ TEST_CASE("a ceiling's ask pattern is not satisfied by seeded grants",
     CHECK(checker.seen.size() == 1);
 }
 
+TEST_CASE("an outside ask pattern is never satisfied by a held grant",
+          "[tool_executor][patterns][grants][invariant]") {
+    // The out_of_workdir rule's ask pattern is the same demand to be asked
+    // about that path as a call-rule one: a grant minted from an earlier
+    // outside read must not carry a read of a path the pattern names.
+    testing::TempDir dir;
+    const auto base = std::filesystem::canonical(dir.path());
+    std::filesystem::create_directories(base / "root");
+    std::filesystem::create_directories(base / "shared");
+    std::filesystem::create_directories(base / "keys");
+
+    Fixture f;
+    auto& read = f.AddTool("read");
+    read.set_path_key("path");
+    read.set_disclosure(Disclosing({"read:outside"}));
+    GrantingPermissionChecker checker;
+
+    tools::PermissionPolicy policy = Rules({{"read", PermissionMode::AlwaysAllow}});
+    policy.tools["read"].outside->patterns.push_back(
+        {(base / "keys" / "**").string(), PermissionMode::Ask});
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context(base / "root");
+
+    CHECK_FALSE(
+        executor.Run("t1", "read", {{"path", (base / "shared" / "a").string()}}, ctx).is_error);
+    REQUIRE(checker.seen.size() == 1);  // outside ask: prompted, grant minted
+    CHECK_FALSE(
+        executor.Run("t2", "read", {{"path", (base / "shared" / "b").string()}}, ctx).is_error);
+    CHECK(checker.seen.size() == 1);  // the grant answers the rule's own ask
+    CHECK_FALSE(
+        executor.Run("t3", "read", {{"path", (base / "keys" / "id").string()}}, ctx).is_error);
+    CHECK(checker.seen.size() == 2);  // ...never the pattern's
+}
+
+TEST_CASE("an unresolved outside path is judged by the outside rule's patterns too",
+          "[tool_executor][patterns][out_of_workdir]") {
+    // A path that cannot be resolved could be any path: with `default: allow`
+    // and a deny pattern, letting it through on the mode alone would let it
+    // reach exactly what the deny names.
+    testing::TempDir dir;
+    const auto base = std::filesystem::canonical(dir.path());
+    std::filesystem::create_directories(base / "root");
+    std::filesystem::create_directory_symlink("loop", base / "root" / "loop");
+
+    Fixture f;
+    auto& write = f.AddTool("write");
+    write.set_path_key("path");
+    UnreachablePermissionChecker checker;
+
+    tools::PermissionPolicy policy =
+        Rules({{"write", PermissionMode::AlwaysAllow}}, /*outside=*/PermissionMode::AlwaysAllow);
+    policy.tools["write"].outside->patterns.push_back({"/etc/**", PermissionMode::AlwaysDeny});
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context(base / "root");
+
+    const auto block = executor.Run("t1", "write", {{"path", "loop/x"}}, ctx);
+    CHECK(block.is_error);
+    CHECK(write.calls.empty());
+    // A resolved outside path the pattern does not name is still allowed.
+    CHECK_FALSE(
+        executor.Run("t2", "write", {{"path", (base / "elsewhere").string()}}, ctx).is_error);
+}
+
 // --- policy swap ---------------------------------------------------------------------
 
 TEST_CASE("SetPolicies replaces the gate a preset switch installs",

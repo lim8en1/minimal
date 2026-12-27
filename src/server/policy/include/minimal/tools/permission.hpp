@@ -171,7 +171,9 @@ struct PermissionPolicy {
 
     // The outside-the-project fold for a path-bearing tool: the tool's
     // `outside` rule against `absolute` (nullopt = the path did not resolve:
-    // only the rule's mode applies). Ask when the tool has no such rule.
+    // the rule's mode, tightened by any ask or deny pattern of the rule,
+    // since the path could be one of theirs). Ask when the tool has no such
+    // rule.
     PermissionMode outside_mode_for(std::string_view key,
                                     const std::optional<std::filesystem::path>& absolute,
                                     PermissionReason* reason = nullptr) const;
@@ -184,8 +186,15 @@ struct PermissionPolicy {
     bool ask_pattern_matches(std::string_view key, const PatternSubjects& subjects,
                              bool subject_is_path) const;
 
-    // True when the tool's call rule carries pattern rules (here or in
-    // operator_only) -- only then is a pattern subject worth computing.
+    // ask_pattern_matches for the tool's `outside` rule: an `ask` pattern
+    // there matches `absolute` (nullopt = unresolved, which any ask pattern
+    // may cover). The same demand to be asked about that path.
+    bool outside_ask_pattern_matches(std::string_view key,
+                                     const std::optional<std::filesystem::path>& absolute) const;
+
+    // True when the tool's call or outside rule carries pattern rules (here
+    // or in operator_only) -- only then is a pattern subject worth computing,
+    // or a per-file check of a walk.
     bool has_patterns(std::string_view key) const;
 };
 

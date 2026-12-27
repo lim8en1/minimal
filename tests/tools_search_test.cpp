@@ -1385,11 +1385,46 @@ TEST_CASE("executor: a subagent ceiling's path rules withhold files too",
     CHECK(text.find("1 file(s) withheld") != std::string::npos);
 }
 
+TEST_CASE("executor: an approved outside walk still withholds what the outside rule denies",
+          "[tools_search][permissions][integration]") {
+    // Rooted outside the project, a walk's files are outside too: the
+    // out_of_workdir deny pattern must withhold them as it would refuse a
+    // direct call, not only the call rule's patterns.
+    RulesFixture f;
+    testing::TempDir elsewhere;
+    const auto outside = std::filesystem::canonical(elsewhere.path());
+    std::filesystem::create_directories(outside / "vault");
+    std::ofstream(outside / "open.txt") << "needle\n";
+    std::ofstream(outside / "vault" / "key.txt") << "needle\n";
+
+    const auto spec = tools_search::MakePermissionSpec();
+    const nlohmann::json slice = {
+        {"grep",
+         {{"default", "allow"},
+          {"out_of_workdir", {{"default", "allow"}, {"deny", {(outside / "vault" / "**").string()}}}}}}};
+    const auto operator_slice =
+        tools::ParseStandardSlice(spec, slice, "plugins.d/tools-search.json");
+    tools::PermissionPolicy policy;
+    policy.tools = tools::ResolveSpec(spec, "tools-search", &operator_slice, nullptr);
+
+    testing::UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, policy, tools::PermissionModels{},
+                                 tools::PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto text = TextOf(
+        executor.Run("t1", "grep", {{"pattern", "needle"}, {"path", outside.string()}}, ctx));
+    CHECK(text.find("open.txt") != std::string::npos);
+    CHECK(text.find("key.txt") == std::string::npos);
+    CHECK(text.find("1 file(s) withheld") != std::string::npos);
+}
+
 TEST_CASE("executor: an approved ask-mode call covers files the rules treat alike",
           "[tools_search][permissions][integration]") {
     // The call's own mode is ask (grep's default: ask) and the user approved it:
-    // files whose mode is also plain ask are covered by that approval; only
-    // a rule STRICTER than the call (a deny) withholds.
+    // files whose mode is also plain ask are covered by that approval. A rule
+    // STRICTER than the call (a deny) withholds, and so does an ask pattern:
+    // it demands a prompt for that file by name, which approving the tree
+    // was not -- though both resolve to ask.
     RulesFixture f;
     testing::AlwaysAllowPermissionChecker checker;
     const auto policy = f.Policy("ask");
@@ -1400,7 +1435,12 @@ TEST_CASE("executor: an approved ask-mode call covers files the rules treat alik
     const auto text = TextOf(executor.Run("t1", "grep", {{"pattern", "needle"}}, ctx));
     CHECK(checker.seen.size() == 1);
     CHECK(text.find("a.txt") != std::string::npos);
-    CHECK(text.find("confidential/plan.txt") != std::string::npos);
+    CHECK(text.find("confidential/plan.txt") == std::string::npos);
     CHECK(text.find("secrets/key.txt") == std::string::npos);
     CHECK(text.find(".env") == std::string::npos);
+
+    // Rooted at the file itself the call was asked about it by name.
+    const auto named = TextOf(executor.Run(
+        "t2", "grep", {{"pattern", "needle"}, {"path", "confidential/plan.txt"}}, ctx));
+    CHECK(named.find("confidential/plan.txt") != std::string::npos);
 }
