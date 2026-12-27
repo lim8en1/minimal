@@ -102,23 +102,31 @@ public:
         const std::string key(query.permission_key);
         const std::string toolset = ToolsetOf(key);
 
+        // The operator's words name where each rule is written; the model's
+        // only what it governs (tools::model_rule_text).
+        const std::string tool_subject = "`" + key + "`";
+        const std::string toolset_subject = "the `" + toolset + "` toolset";
         // The operator's whole answer.
-        tools::PermissionAnswer answer{policy.default_mode,
-                                       tools::rule_text("sdk-tools default", key,
-                                                        policy.default_mode)};
+        tools::PermissionAnswer answer{
+            policy.default_mode, tools::rule_text("sdk-tools default", key, policy.default_mode),
+            tools::model_rule_text(tool_subject, policy.default_mode)};
         if (const auto* mode = Find(policy.operator_tools, key)) {
-            answer = {*mode, tools::rule_text("plugins.d/sdk-tools.json", key, *mode)};
+            answer = {*mode, tools::rule_text("plugins.d/sdk-tools.json", key, *mode),
+                      tools::model_rule_text(tool_subject, *mode)};
         } else if (const auto* set_mode = Find(policy.operator_toolsets, toolset)) {
             answer = {*set_mode,
-                      tools::rule_text("plugins.d/sdk-tools.json toolset", toolset, *set_mode)};
+                      tools::rule_text("plugins.d/sdk-tools.json toolset", toolset, *set_mode),
+                      tools::model_rule_text(toolset_subject, *set_mode)};
         }
         // The preset's answer, when it speaks.
         std::optional<tools::PermissionAnswer> preset;
         if (const auto* mode = Find(policy.preset_tools, key)) {
-            preset = tools::PermissionAnswer{*mode, tools::rule_text("preset", key, *mode)};
+            preset = tools::PermissionAnswer{*mode, tools::rule_text("preset", key, *mode),
+                                             tools::model_rule_text(tool_subject, *mode)};
         } else if (const auto* set_mode = Find(policy.preset_toolsets, toolset)) {
             preset = tools::PermissionAnswer{
-                *set_mode, tools::rule_text("preset sdk-tools toolset", toolset, *set_mode)};
+                *set_mode, tools::rule_text("preset sdk-tools toolset", toolset, *set_mode),
+                tools::model_rule_text(toolset_subject, *set_mode)};
         }
         // Deny < Ask < Allow: an untrusted preset only ever narrows.
         if (preset && (policy.preset_trusted || preset->mode < answer.mode)) {

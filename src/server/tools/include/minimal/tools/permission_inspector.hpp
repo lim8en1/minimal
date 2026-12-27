@@ -21,6 +21,8 @@ namespace minimal::tools {
 // The gate's answer for one call, before any prompt.
 struct PermissionVerdict {
     PermissionMode mode = PermissionMode::Ask;
+    // The rule that decided, in the operator's words (the prompt, the log,
+    // /permissions): may name the config file or preset it is written in.
     std::string reason;
     // False when an operator-written `ask` pattern (this policy's or the
     // ceiling's) matched: that Ask always reaches the checker, grants or not.
@@ -29,6 +31,10 @@ struct PermissionVerdict {
     // Execute's re-check. checked=false when the fold never ran.
     bool confinement_checked = false;
     bool inside_project_root = false;
+    // `reason` in the model's words (a denial's tool result): never names
+    // configuration (docs/PLUGINS.md "What a tool tells the model"). Last,
+    // so positional initialisers of the fields above keep their meaning.
+    std::string model_reason;
 };
 
 // A plugin's request to gate something that is not a tool call (an inbound

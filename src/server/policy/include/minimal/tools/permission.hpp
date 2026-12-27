@@ -136,6 +136,16 @@ struct ToolRule {
     bool staged = false;
 };
 
+// The rule behind a permission answer, in both registers, kept in one value
+// so the two can never be swapped: `text` is the operator's and may say
+// where the rule is written (the prompt, the log, /permissions); `model` is
+// what a denial shows the model and names no config file, preset or key
+// (model_rule_text; docs/PLUGINS.md "What a tool tells the model").
+struct PermissionReason {
+    std::string text;
+    std::string model;
+};
+
 // What ToolExecutor consults for every tool no plugin permission MODEL
 // claims: the per-tool rules the plugins' permission specs produced for one
 // preset (tools::PermissionSpec, permission_spec.hpp). A tool absent from the
@@ -155,16 +165,16 @@ struct PermissionPolicy {
     //     an allow rule, and the tool must vouch for the decomposition
     //     (allow_eligible).
     // No winner -> the rule's mode. `reason` receives the rule that decided,
-    // in the words the prompt and a denial show.
+    // in both registers (PermissionReason).
     PermissionMode mode_for(std::string_view key, const PatternSubjects& subjects,
-                            bool subject_is_path, std::string* reason = nullptr) const;
+                            bool subject_is_path, PermissionReason* reason = nullptr) const;
 
     // The outside-the-project fold for a path-bearing tool: the tool's
     // `outside` rule against `absolute` (nullopt = the path did not resolve:
     // only the rule's mode applies). Ask when the tool has no such rule.
     PermissionMode outside_mode_for(std::string_view key,
                                     const std::optional<std::filesystem::path>& absolute,
-                                    std::string* reason = nullptr) const;
+                                    PermissionReason* reason = nullptr) const;
 
     // True when an `ask` pattern rule for this tool matches the whole
     // subject or any stage. An operator-written ask is a demand to be asked
@@ -183,5 +193,13 @@ struct PermissionPolicy {
 // explanations. Exposed so plugin permission models name their rules the
 // same way core does.
 std::string rule_text(std::string_view where, std::string_view key, PermissionMode mode);
+
+// The same rule in the words a denial shows the MODEL: what it governs and
+// what it says, never where it is written -- no config file, preset or key
+// name (docs/PLUGINS.md "What a tool tells the model"). The model can act on
+// "a rule denies `bash`" (try another way, or tell the user); it can do
+// nothing with "plugins.d/tools-bash.json". `subject` is the model's words
+// for what the rule governs ("`bash`", "the `github` toolset").
+std::string model_rule_text(std::string_view subject, PermissionMode mode);
 
 }  // namespace minimal::tools

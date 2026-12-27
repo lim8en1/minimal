@@ -6,8 +6,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include <spdlog/sinks/base_sink.h>
-
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +25,7 @@
 #include "fetch_tool.hpp"
 #include "host_permission_model.hpp"
 #include "html_text.hpp"
+#include "log_capture.hpp"
 #include "loopback_http_server.hpp"
 #include "temp_dir.hpp"
 #include "search_tool.hpp"
@@ -739,40 +738,7 @@ void CheckNoConfigDetail(const std::string& text) {
     }
 }
 
-// The warn-level lines the DefaultLogger writes while one is alive.
-class CapturingSink final : public spdlog::sinks::base_sink<std::mutex> {
-public:
-    std::vector<std::string> Lines() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return lines_;
-    }
-
-protected:
-    void sink_it_(const spdlog::details::log_msg& msg) override {
-        lines_.emplace_back(msg.payload.data(), msg.payload.size());
-    }
-    void flush_() override {}
-
-private:
-    std::vector<std::string> lines_;
-};
-
-struct LogCapture {
-    std::shared_ptr<CapturingSink> sink = std::make_shared<CapturingSink>();
-    std::shared_ptr<spdlog::logger> previous = spdlog::default_logger();
-
-    LogCapture() {
-        spdlog::set_default_logger(std::make_shared<spdlog::logger>(
-            "capture", std::static_pointer_cast<spdlog::sinks::sink>(sink)));
-    }
-    ~LogCapture() { spdlog::set_default_logger(previous); }
-
-    std::size_t Count(const std::string& fragment) {
-        std::size_t count = 0;
-        for (const auto& line : sink->Lines()) count += line.find(fragment) != std::string::npos;
-        return count;
-    }
-};
+using minimal::testing::LogCapture;
 
 }  // namespace
 

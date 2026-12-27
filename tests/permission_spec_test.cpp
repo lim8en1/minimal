@@ -279,12 +279,12 @@ TEST_CASE("resolved rules decide calls through PermissionPolicy", "[permission_s
     PermissionPolicy policy;
     policy.tools = ResolveSpec(minimal::tools_fs::MakePermissionSpec(), "tools-fs", nullptr,
                                nullptr);
-    std::string why;
+    PermissionReason why;
     CHECK(policy.mode_for("read", Path("/proj/.env"), true, &why) == PermissionMode::AlwaysDeny);
-    CHECK(why == "pattern `**/.env`=deny");
+    CHECK(why.text == "pattern `**/.env`=deny");
     CHECK(policy.mode_for("read", Path("/proj/main.cpp"), true, &why) ==
           PermissionMode::AlwaysAllow);
-    CHECK(why == "tools-fs default: read=allow");
+    CHECK(why.text == "tools-fs default: read=allow");
     CHECK(policy.outside_mode_for("read", std::filesystem::path("/etc/hosts")) ==
           PermissionMode::Ask);
 }
@@ -474,10 +474,10 @@ TEST_CASE("BuildPolicy layers operator and preset slices per plugin", "[permissi
     SECTION("an untrusted preset may only narrow what the operator allows") {
         const PermissionPolicy untrusted = models.BuildPolicy(operator_slices, preset_slices, false);
         REQUIRE(untrusted.operator_only != nullptr);
-        std::string why;
+        PermissionReason why;
         // The preset widened bash to allow: the operator's ask holds.
         CHECK(untrusted.mode_for("bash", Command("ls"), false, &why) == PermissionMode::Ask);
-        CHECK_THAT(why, ContainsSubstring("project preset may only narrow"));
+        CHECK_THAT(why.text, ContainsSubstring("project preset may only narrow"));
         // The operator's own carve-out still allows.
         CHECK(untrusted.mode_for("bash", Command("git status"), false) ==
               PermissionMode::AlwaysAllow);

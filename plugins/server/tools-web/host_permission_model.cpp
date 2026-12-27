@@ -97,30 +97,33 @@ std::optional<Match> BestMatch(const std::map<std::string, Rule>& rules, const s
 
 struct Answer {
     PermissionMode mode;
-    std::string why;
+    std::string why;        // the operator's: names the preset and the default key
+    std::string model_why;  // the model's: the host and what the rule says
     bool from_preset = false;  // a preset's own host rule or default decided
 };
 
 Answer Decide(const std::map<std::string, Rule>& rules,
               const std::optional<PermissionMode>& default_mode, bool default_from_preset,
               const std::optional<std::string>& host) {
+    const std::string subject = host ? "host `" + *host + "`" : std::string("this call");
     if (host) {
         if (const auto match = BestMatch(rules, *host)) {
             return {match->rule.mode,
                     std::string(match->rule.from_preset ? "preset: " : "") + "host " + *host +
                         " matches `" + match->glob +
                         "`=" + std::string(tools::mode_name(match->rule.mode)),
-                    match->rule.from_preset};
+                    tools::model_rule_text(subject, match->rule.mode), match->rule.from_preset};
         }
     }
     if (default_mode) {
         return {*default_mode,
                 std::string(default_from_preset ? "preset: " : "") +
                     "tools-web default=" + std::string(tools::mode_name(*default_mode)),
-                default_from_preset};
+                tools::model_rule_text(subject, *default_mode), default_from_preset};
     }
     return {kDefaultHostMode,
-            "tools-web default=" + std::string(tools::mode_name(kDefaultHostMode)), false};
+            "tools-web default=" + std::string(tools::mode_name(kDefaultHostMode)),
+            tools::model_rule_text(subject, kDefaultHostMode), false};
 }
 
 class HostPermissionModel final : public tools::PermissionModel {
@@ -164,7 +167,7 @@ public:
             const Answer global = Decide(layer.global_rules, layer.global_default, false, host);
             if (global.mode < answer.mode) answer = global;
         }
-        return {answer.mode, answer.why};
+        return {answer.mode, answer.why, answer.model_why};
     }
 
     nlohmann::json DescribeSlice() const override {
