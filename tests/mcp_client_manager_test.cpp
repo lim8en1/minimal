@@ -17,6 +17,7 @@
 #include "minimal/tools/tool_registry.hpp"
 #include "support/deadline.hpp"
 #include "support/fake_http_mcp_server.hpp"
+#include "support/log_capture.hpp"
 
 using minimal::config::LoadMcpsConfig;
 using minimal::mcp::McpClientManager;
@@ -191,6 +192,37 @@ TEST_CASE("McpClientManager: a tool call respawns a server that died mid-session
     CHECK_FALSE(second.is_error);  // respawned by the call above, this one works
     CHECK(second.content_text == "hi");
     CHECK(fixture.manager->StatusOf("fake").generation == before.generation + 1);
+}
+
+TEST_CASE("McpClientManager: a failed restart on a tool call leaves the reason to the log",
+          "[mcp_manager]") {
+    // Why the restart failed (here an unset env variable) is the operator's:
+    // the model reads that the server is unavailable and what it can do
+    // (docs/PLUGINS.md "What a tool tells the model").
+    nlohmann::json entry = StdioEntry("fake", "die_after_ms:1500");
+    entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_RESTART_VAR}"}};
+    Fixture fixture(nlohmann::json::array({entry}));
+    ::setenv("MINIMAL_TEST_RESTART_VAR", "set", 1);
+    std::string error;
+    REQUIRE(fixture.manager->EnsureAlive("fake", error));
+    auto echo_tool = fixture.registry.Find("mcp__fake__echo");
+    REQUIRE(echo_tool != nullptr);
+    ::unsetenv("MINIMAL_TEST_RESTART_VAR");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // outlive the scripted death
+    minimal::testing::LogCapture log;
+    minimal::tools::ToolContext ctx(minimal::common::DefaultLogger());
+    CHECK(echo_tool->execute(nlohmann::json{{"text", "hi"}}, ctx).is_error);  // finds it dead
+
+    const auto refused = echo_tool->execute(nlohmann::json{{"text", "hi"}}, ctx);  // restart fails
+    CHECK(refused.is_error);
+    CAPTURE(refused.content_text);
+    CHECK(refused.content_text.find("'fake' is not available") != std::string::npos);
+    CHECK(refused.content_text.find("tell the user") != std::string::npos);
+    CHECK(refused.content_text.find("MINIMAL_TEST_RESTART_VAR") == std::string::npos);
+    CHECK(refused.content_text.find("env") == std::string::npos);
+    CHECK(refused.content_text.find("mcps.json") == std::string::npos);
+    CHECK(log.Count("MINIMAL_TEST_RESTART_VAR") >= 1);
 }
 
 TEST_CASE("McpClientManager: a server that cannot start is a surfaced error", "[mcp_manager]") {
