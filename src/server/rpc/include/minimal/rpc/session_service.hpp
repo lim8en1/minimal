@@ -39,7 +39,6 @@
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
-#include "minimal/rpc/auth_interceptor.hpp"
 #include "minimal/rpc/command_executor.hpp"
 #include "minimal/rpc/event_broadcaster.hpp"
 #include "minimal/rpc/pending_requests.hpp"
@@ -63,8 +62,6 @@ public:
     // Registries read from `registries`, all optional:
     //   commands            -- null: every command invocation answers "not
     //                          available" rather than being dropped.
-    //   auth_providers      -- null: the pass-through default (no
-    //                          authentication), matching the local-only topology.
     //   mention_resolvers   -- null: SuggestPaths uses the core-default
     //                          PrefixMentionResolver.
     //   services            -- the sealed PluginCall/PluginSubscribe dispatch
@@ -263,8 +260,6 @@ private:
     const commands::ProjectCommandSource* project_commands_ = nullptr;
     // Borrowed and optional: null = ListAgentPresets answers empty (see setter).
     const agent::AgentPresetRegistry* presets_ = nullptr;
-    // Borrowed and optional: absent = pass-through (see auth_provider.hpp).
-    const AuthProviderRegistry* auth_providers_ = nullptr;
     // Borrowed and optional: null falls back to the core default resolver.
     const agent::MentionResolverRegistry* mention_resolvers_ = nullptr;
     // Borrowed and optional: null = the generic plugin channel is not offered.

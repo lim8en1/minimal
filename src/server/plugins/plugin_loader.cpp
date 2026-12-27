@@ -2,7 +2,6 @@
 
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
-#include "minimal/rpc/auth_provider.hpp"
 
 #include <dlfcn.h>
 
@@ -50,8 +49,6 @@ using RegisterProjectCommandsFn = void (*)(commands::CommandRegistry&,
 using ProjectCommandsFingerprintFn = void (*)(const std::filesystem::path&, std::string&);
 using DescribeProjectContentFn = void (*)(const std::filesystem::path&,
                                           std::vector<config::ProjectContentCount>&);
-using RegisterAuthProviderFn =
-    void (*)(rpc::AuthProviderRegistry&, const PluginRegistrationContext&);
 using RegisterMentionResolverFn =
     void (*)(agent::MentionResolverRegistry&, const PluginRegistrationContext&);
 using RegisterContextContributorsFn =
@@ -283,10 +280,6 @@ void PluginLoader::BuildTargets() {
     AddTarget(targets_, "minimal_plugin_register_session_observer", "observer", registries_.observers,
               [](const agent::SessionObserverRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.CountOwnedBy(plugin), "session lifecycle");
-              });
-    AddTarget(targets_, "minimal_plugin_register_auth_provider", "auth", registries_.auth_providers,
-              [](const rpc::AuthProviderRegistry& registry, const std::string& plugin) {
-                  return Repeat(registry.OwnedBy(plugin) ? 1 : 0, "connection policy");
               });
     AddTarget(targets_, "minimal_plugin_register_context_contributors", "context",
               registries_.context_contributors,

@@ -383,7 +383,6 @@ object code.
   title or source is omitted), so the model always sees where one ends.
   Preset prompt appendices (`AddPromptAppendix`) return the same sections
   and get the same frame
-- `minimal_plugin_register_auth_provider` — (exclusive)
 - `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions
 - `minimal_plugin_register_permission_models` — the permissions of the
   plugin's OWN tools: a declarative spec or a permission model (one per

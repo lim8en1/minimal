@@ -40,7 +40,6 @@ add_subdirectory(net)
 add_subdirectory(store)
 add_subdirectory(session)
 add_subdirectory(policy)
-add_subdirectory(auth)
 add_subdirectory(config)
 add_subdirectory(sidecar)
 add_subdirectory(hooks)
@@ -72,7 +71,6 @@ target_include_directories(minimal_server_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/preset/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/agent/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/commands/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/auth/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/rpc/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/session/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/store/include"

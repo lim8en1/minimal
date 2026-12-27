@@ -147,10 +147,9 @@ grpc::Status SessionServiceImpl::ResolveGroup(const v1::GroupRef& ref,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext*,
                                                const v1::UpdateSessionRequest* request,
                                                v1::SessionSummary* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -192,10 +191,9 @@ grpc::Status SessionServiceImpl::UpdateSession(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext*,
                                                const v1::PruneSessionsRequest* request,
                                                v1::PruneSessionsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     agent::RetentionSweeper* sweeper = sessions_.retention_sweeper();
     if (sweeper == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "retention is not running on this server");
@@ -237,10 +235,9 @@ grpc::Status SessionServiceImpl::PruneSessions(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext*,
                                                       const v1::ListRetentionClassesRequest*,
                                                       v1::ListRetentionClassesResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     auto* keep = response->add_classes();
     keep->set_name(std::string(config::kRetentionKeep));
     keep->set_seconds(-1);
@@ -252,10 +249,9 @@ grpc::Status SessionServiceImpl::ListRetentionClasses(grpc::ServerContext* conte
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext*,
                                              const v1::CreateGroupRequest* request,
                                              v1::CreateGroupResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     const std::string project = agent::CanonicalProjectPath(request->project_root());
     if (project.empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT,
@@ -319,9 +315,8 @@ grpc::Status SessionServiceImpl::CreateGroup(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext* context, const v1::GroupRef* request,
+grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext*, const v1::GroupRef* request,
                                           v1::GroupSummary* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     session::GroupRecord group;
     if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
     try {
@@ -332,10 +327,9 @@ grpc::Status SessionServiceImpl::GetGroup(grpc::ServerContext* context, const v1
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext*,
                                             const v1::ListGroupsRequest* request,
                                             v1::ListGroupsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     std::optional<std::string> project;
     if (!request->include_all_dirs()) {
         if (request->project_root().empty()) {
@@ -356,10 +350,9 @@ grpc::Status SessionServiceImpl::ListGroups(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext*,
                                              const v1::UpdateGroupRequest* request,
                                              v1::GroupSummary* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     session::GroupRecord group;
     if (auto status = ResolveGroup(request->group(), group); !status.ok()) return status;
     // Validate every change before applying any.
@@ -422,10 +415,9 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::DeleteGroup(grpc::ServerContext*,
                                              const v1::GroupRef* request,
                                              v1::DeleteGroupResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     session::GroupRecord group;
     if (auto status = ResolveGroup(*request, group); !status.ok()) return status;
     // Tombstone FIRST: from here no session can join (CreateSession and

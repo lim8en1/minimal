@@ -78,7 +78,6 @@ SessionServiceImpl::SessionServiceImpl(agent::SessionRegistry& sessions,
       permission_advisors_(registries.permission_advisors),
       logger_(logger) {
     commands_ = registries.commands;
-    auth_providers_ = registries.auth_providers;
     mention_resolvers_ = registries.mention_resolvers;
     services_ = registries.services;
     project_commands_ = options.project_commands;
@@ -114,9 +113,8 @@ std::chrono::milliseconds SessionServiceImpl::client_idle_for() const {
 // with nothing attached -- the TUI before its first session -- sends these so
 // the reaper's idle exit can tell "nobody is here" from "somebody is here
 // with nothing to show for it yet". Touch nothing but the timestamp.
-grpc::Status SessionServiceImpl::Ping(grpc::ServerContext* context, const v1::PingRequest*,
+grpc::Status SessionServiceImpl::Ping(grpc::ServerContext*, const v1::PingRequest*,
                                       v1::PingResponse*) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     last_ping_steady_ms_.store(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
@@ -125,12 +123,10 @@ grpc::Status SessionServiceImpl::Ping(grpc::ServerContext* context, const v1::Pi
     return grpc::Status::OK;
 }
 
-// Build identity (see ServerInfo in the proto). Authenticated like every other
-// RPC: the pid is not something an unauthenticated caller needs.
-grpc::Status SessionServiceImpl::GetServerInfo(grpc::ServerContext* context,
+// Build identity (see ServerInfo in the proto).
+grpc::Status SessionServiceImpl::GetServerInfo(grpc::ServerContext*,
                                                const v1::GetServerInfoRequest*,
                                                v1::ServerInfo* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     response->set_version(common::Version());
     response->set_abi_tag(common::AbiTag());
     response->set_pid(static_cast<std::int64_t>(::getpid()));
@@ -163,10 +159,9 @@ grpc::Status ToStatus(const agent::LaunchError& error) {
 
 // An exception leaving an RPC handler is UB, so every throw below the launch
 // functions is mapped here; LaunchError already carries the status it means.
-grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
                                                const v1::CreateSessionRequest* request,
                                                v1::CreateSessionResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     agent::LaunchRequest launch;
     launch.session_id = request->session_id();
     launch.name = request->name();
@@ -220,10 +215,9 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ForkSession(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ForkSession(grpc::ServerContext*,
                                              const v1::ForkSessionRequest* request,
                                              v1::ForkSessionResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     agent::ForkRequest fork;
     fork.source_session_id = request->source_session_id();
     fork.name = request->name();
@@ -562,10 +556,8 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
 }
 
 grpc::Status SessionServiceImpl::OpenSession(
-    grpc::ServerContext* context,
+    grpc::ServerContext*,
     grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     // OpenSession carries no request message: the stream is named by the
     // session_id on its first ClientEvent (deliberately redundant on every
     // message rather than bound once via metadata). So attach happens on the
@@ -796,11 +788,9 @@ void SessionServiceImpl::ReleaseClientSlot() {
     }
 }
 
-grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext*,
                                              const v1::GetMessagesRequest* request,
                                              v1::GetMessagesResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -882,10 +872,9 @@ grpc::Status SessionServiceImpl::GetMessages(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext*,
                                             const v1::GetSessionRequest* request,
                                             v1::SessionSummary* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -911,11 +900,9 @@ grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
                                               const v1::ListSessionsRequest* request,
                                               v1::ListSessionsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     session::ListSessionsFilter filter;
     // Children and group members are listed across projects, so neither
     // needs a project.
@@ -970,11 +957,9 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext*,
                                                   const v1::ListAgentPresetsRequest* request,
                                                   v1::ListAgentPresetsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
     for (const auto& summary : presets_->ListAvailable(request->project_root())) {
         auto* proto_summary = response->add_presets();
@@ -987,11 +972,9 @@ grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
                                             const v1::ListModelsRequest* request,
                                             v1::ListModelsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
     const auto& providers = presets_->providers();
     if (const auto fallback = presets_->DefaultModel()) {
@@ -1027,11 +1010,9 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext*,
                                               const v1::SuggestPathsRequest* request,
                                               v1::SuggestPathsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     // Two scopes, mutually exclusive by contract (see the proto comment):
     // a session id, whose project root is looked up (live row first, database
     // fallback), or a bare project root for a SESSIONLESS tab -- a tab that
@@ -1095,11 +1076,9 @@ grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext* context,
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext*,
                                             const v1::PluginCallRequest* request,
                                             v1::PluginCallResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (services_ == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the plugin channel is not offered");
     }
@@ -1166,11 +1145,9 @@ grpc::Status SessionServiceImpl::PluginCall(grpc::ServerContext* context,
     return grpc::Status(grpc::StatusCode::INTERNAL, "unreachable outcome");
 }
 
-grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
                                               const v1::ListCommandsRequest* request,
                                               v1::ListCommandsResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     // No registry wired: an empty list is the honest answer ("nothing to
     // autocomplete"), not an error -- the same session still answers an
     // invocation with "the /-command subsystem is not available".
@@ -1241,10 +1218,8 @@ class NullConfirmationBroker final : public commands::ConfirmationBroker {
 }  // namespace
 
 grpc::Status SessionServiceImpl::RunSessionlessCommand(
-    grpc::ServerContext* context, const v1::RunSessionlessCommandRequest* request,
+    grpc::ServerContext*, const v1::RunSessionlessCommandRequest* request,
     v1::RunSessionlessCommandResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     // Answered, never a gRPC error: the client maps the result onto its notice
     // line exactly like an on-stream command outcome, so refusals travel as
     // COMMAND_STATUS_ERROR payloads.
@@ -1270,11 +1245,9 @@ grpc::Status SessionServiceImpl::RunSessionlessCommand(
     return grpc::Status::OK;
 }
 
-grpc::Status SessionServiceImpl::DeleteSession(grpc::ServerContext* context,
+grpc::Status SessionServiceImpl::DeleteSession(grpc::ServerContext*,
                                                const v1::DeleteSessionRequest* request,
                                                v1::DeleteSessionResponse* response) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (request->session_id().empty()) {
         return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "session_id is required");
     }
@@ -1335,8 +1308,6 @@ void SessionServiceImpl::EmitSessionMetadata(
 grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
                                                  const v1::PluginCallRequest* request,
                                                  grpc::ServerWriter<v1::PluginCallResponse>* writer) {
-    if (const auto auth = EnsureAuthenticated(auth_providers_, context); !auth.ok()) return auth;
-
     if (services_ == nullptr) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the plugin channel is not offered");
     }

@@ -423,10 +423,6 @@ static int RunServer(int argc, char** argv) {
     // points -- the observe-only hook points need no dispatch machinery of
     // their own, by design.
     observers.Register(std::make_shared<minimal::hooks::HookObserverBridge>(hook_dispatcher));
-    // Exclusive: at most one plugin provides the connection policy. An empty
-    // registry is the pass-through default -- no authentication, matching the
-    // local-only single-user topology.
-    minimal::rpc::AuthProviderRegistry auth_providers;
     minimal::agent::MentionResolverRegistry mention_resolvers(minimal::common::DefaultLogger());
     // Additive across plugins: sections pre-filled into each session's system
     // context (context_contributor.hpp). Configured from settings.json below,
@@ -568,7 +564,6 @@ static int RunServer(int argc, char** argv) {
         .providers = &providers,
         .commands = &commands,
         .observers = &observers,
-        .auth_providers = &auth_providers,
         .permission_advisors = &permission_advisors,
         .permission_models = &permission_models,
         .tool_sources = &tool_sources,

@@ -15,7 +15,6 @@
 //   minimal_plugin_register_commands            -- "/"-commands
 //   minimal_plugin_register_services            -- cross-plugin pull services
 //   minimal_plugin_register_mention_resolver    -- "@"-mentions (exclusive)
-//   minimal_plugin_register_auth_provider       -- (exclusive)
 //   minimal_plugin_register_permission_advisor  -- auto-answers Ask decisions
 //   minimal_plugin_register_model_catalogs      -- lazy model discovery
 //   minimal_plugin_register_compaction_strategies

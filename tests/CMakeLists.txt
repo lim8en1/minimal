@@ -140,7 +140,6 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     event_broadcaster_test.cpp
     event_translator_test.cpp
     command_executor_test.cpp
-    auth_test.cpp
     wire_permission_checker_test.cpp
     wire_confirmation_broker_test.cpp
     wire_plugin_prompt_broker_test.cpp

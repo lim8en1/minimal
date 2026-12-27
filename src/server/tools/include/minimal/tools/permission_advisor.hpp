@@ -138,9 +138,8 @@ private:
 
 // Keyed by plugin name; permissions.json's "advisor" field selects one by that
 // name. At most one advisor per plugin: a second registration from the same
-// plugin is refused with a warning and the first stays in force (the
-// AuthProviderRegistry pattern -- a plugin registering twice is a plugin bug,
-// not a configuration choice).
+// plugin is refused with a warning and the first stays in force (a plugin
+// registering twice is a plugin bug, not a configuration choice).
 //
 // Attribution follows the ToolRegistry window pattern: the loader opens a
 // scoped window around each plugin's registration callback so registrations

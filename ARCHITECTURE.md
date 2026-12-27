@@ -70,7 +70,7 @@ minimal/
                 #   the plugin config endpoint. Harness code -- distinct from the
                 #   top-level plugins/, which is what gets loaded.
       rpc/      # SessionService impl, server, pending_requests, event_broadcaster,
-                #   wire_permission_checker, proto_convert, auth_interceptor
+                #   wire_permission_checker, proto_convert
       config/   # loaders (config_bundle), frontmatter, providers, secrets, project trust
       sidecar/  # child-process core plugins build on (docs/PLUGINS.md, "The sidecar core")
       startup/  # sanity_check, config_migration (--migrate-config)
@@ -1072,13 +1072,12 @@ extern "C" {
   // --- Exclusive: one global choice. First plugin (by plugins.json order) wins;
   //     a second registration logs a warning and is ignored. ---
   void minimal_plugin_register_mention_resolver(MentionResolverRegistry&);
-  void minimal_plugin_register_auth_provider(AuthProviderRegistry&);
 }
 ```
 
 The ABI header has **two halves**, and both are frozen surface:
 
-- **Extension points** plugins *implement*: `Tool`, `Command`, provider factory, `SessionObserver`, service provider, `PermissionAdvisor`, `PermissionModel`, `ToolSource`, hook points, `MentionResolver`, `AuthProvider`, and the shutdown hook.
+- **Extension points** plugins *implement*: `Tool`, `Command`, provider factory, `SessionObserver`, service provider, `PermissionAdvisor`, `PermissionModel`, `ToolSource`, hook points, `MentionResolver`, and the shutdown hook.
 - **Utilities** plugins *consume*: `path_confinement`, `file_access`, `atomic_write`, `HttpClient`, `Logger`, `ConfigDir()`, `SessionReader` (read-only history access), the frontmatter parser, `PluginStorage` (§ Plugin storage), the `PluginRpcHandler` calling convention — and the `ServiceRegistry` pointer carried on `PluginRegistrationContext`, which is the consumer side of the service channel (§ Cross-plugin services). `ConfigDir()` is the newest addition: a plugin whose data ships as a seeded config file (the `providers.json` treatment — user-editable text, never compiled in) needs the same directory resolution the server uses, which is exactly the cost-tracker plugin's `cost-rates.json`.
 
 A plugin also *reports*: `PluginRegistrationContext::report_warning` hands the startup sanity check a problem the plugin found in its own configuration (the mcp plugin's `mcps.json`/`channels.json`), printed under the plugin's name beside core's findings.
@@ -1179,7 +1178,7 @@ The sanctioned way a plugin persists state across restarts, and the reason it is
 
 The `PluginCall` server half (session_service.cpp) is the *transport* side of this: it resolves `plugin_name + ".rpc"` through the sealed `ServiceRegistry` and maps the outcome to statuses (`NOT_FOUND` = plugin disabled or absent, `INVALID_ARGUMENT` = bad request or handler refusal, `INTERNAL` = handler threw). Core defines the calling convention (`plugin_rpc.hpp`) but neither payload nor semantics — a web or mobile frontend consumes the same unary RPC the TUI would.
 
-### `MentionResolver` and `AuthProvider`
+### `MentionResolver`
 
 ```cpp
 class MentionResolver {
@@ -1192,16 +1191,7 @@ public:
 
 Core default: `PrefixMentionResolver` — **case-sensitive prefix match, listing exactly one directory** (the deepest complete component in the prefix) and filtering its entries, precisely like bash path completion. It never walks recursively: a repo with `node_modules`/`.git` would make every debounced keystroke expensive, contradicting the low-CPU goal. Descent happens only when the user types `/`. A plugin can replace this wholesale — fuzzy matching is the obvious candidate, and is deliberately *not* built in.
 
-```cpp
-class AuthProvider {
-public:
-    // Called once per incoming connection, before any SessionService method runs.
-    // false -> gRPC UNAUTHENTICATED.
-    virtual bool Authenticate(const grpc::ServerContext&) const = 0;
-};
-```
-
-Default is no authentication, matching the local-only topology. `src/server/rpc/auth_interceptor.{hpp,cpp}` delegates to a registered `AuthProvider` if any, else passes everything through. A shared-token implementation ships as an example plugin, keeping the auth-free default the actual default. This does **not** reopen shared/remote-server support.
+There is no authentication seam: the server listens only on an owner-only unix socket in the user's own data directory, so the filesystem permission is the access control, and the local-only topology above is the security assumption that makes that enough. A shared or remote server would need far more than a connection check and stays out of scope.
 
 ### Core vs. plugin surface
 

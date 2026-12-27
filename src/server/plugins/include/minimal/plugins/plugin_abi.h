@@ -78,12 +78,6 @@
 #include "minimal/tools/tool_source.hpp"
 #include "minimal/plugins/service_registry.hpp"
 
-// Defined in minimal/rpc/auth_provider.hpp, which pulls gRPC in; only the one
-// plugin that registers an auth provider includes that header.
-namespace minimal::rpc {
-class AuthProviderRegistry;
-}
-
 // --- Half 1: extension points plugins implement -----------------------------
 
 namespace minimal::plugins {
@@ -402,13 +396,6 @@ void minimal_plugin_register_round_gates(minimal::agent::RoundGateRegistry&,
 void minimal_plugin_register_round_guards(minimal::agent::RoundGuardRegistry&,
                                           const minimal::plugins::PluginRegistrationContext&);
 
-
-// Exclusive: one global choice. First registration wins; a second logs a
-// warning and is ignored (the registry enforces this). The default is NO
-// authentication -- an empty registry passes everything through, matching the
-// local-only single-user topology (ARCHITECTURE.md).
-void minimal_plugin_register_auth_provider(minimal::rpc::AuthProviderRegistry&,
-                                           const minimal::plugins::PluginRegistrationContext&);
 
 // OPTIONAL, additive: contributes a permission advisor, keyed by the plugin's
 // name. permissions.json's "advisor" field selects one by that name; an

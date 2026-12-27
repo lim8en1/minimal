@@ -37,9 +37,6 @@ class StreamGuardRegistry;
 class RoundGateRegistry;
 class RoundGuardRegistry;
 }  // namespace minimal::agent
-namespace minimal::rpc {
-class AuthProviderRegistry;
-}  // namespace minimal::rpc
 namespace minimal::hooks {
 class HookDispatcher;
 }  // namespace minimal::hooks
@@ -56,7 +53,6 @@ struct HostRegistries {
     llm::ProviderFactoryRegistry* providers = nullptr;
     commands::CommandRegistry* commands = nullptr;
     agent::SessionObserverRegistry* observers = nullptr;
-    rpc::AuthProviderRegistry* auth_providers = nullptr;
     tools::PermissionAdvisorRegistry* permission_advisors = nullptr;
     tools::PermissionModelRegistry* permission_models = nullptr;
     tools::ToolSourceRegistry* tool_sources = nullptr;
