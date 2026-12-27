@@ -621,7 +621,8 @@ To search with it, select the brave backend in tools-web:
   Anything else is read as dotenv, `KEY=VALUE` lines, into an object of
   strings that the formats read the same way:
   - `KEY` is `[A-Za-z_][A-Za-z0-9_]*`, optionally after `export `. Blank
-    lines and `#` comments are skipped.
+    lines and `#` comments are skipped. Lines end with LF or CRLF; a lone
+    CR refuses the file.
   - A value in single quotes is literal. In double quotes, `\"`, `\\` and
     `\n` are unescaped, and other backslashes are kept. Only whitespace or a
     `#` comment may follow the closing quote.

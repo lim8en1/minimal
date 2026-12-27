@@ -847,6 +847,10 @@ private:
             next += 2;
         }
         if (words.size() <= next) return CommandResult::Error("usage: " + std::string(Usage()));
+        // A trailing --type with no format after it: not part of the path.
+        if (!type && words.size() > next + 1 && words.back() == "--type") {
+            return CommandResult::Error("usage: " + std::string(Usage()));
+        }
         std::string given = PathArgument(args, next);
         // `--type <format>` after the path, too: taken off the path's end
         // rather than read as part of a file name.
@@ -860,6 +864,17 @@ private:
                 }
             }
         }
+
+        // Before the file is touched: with no format to read it as, whether
+        // it exists is beside the point.
+        const auto importers = Importers();
+        if (importers.empty()) {
+            return CommandResult::Error(
+                "no loaded plugin imports secret files, so there is no format to read " + given +
+                " as; store the key with /secret set");
+        }
+        std::vector<std::string> known;
+        for (const auto& named : importers) known.push_back(named.type);
 
         std::string error;
         const auto path = ResolvePath(context, given, error);
@@ -908,15 +923,6 @@ private:
                                             dotenv_error + ")");
             }
             document = std::move(*parsed);
-        }
-
-        const auto importers = Importers();
-        std::vector<std::string> known;
-        for (const auto& named : importers) known.push_back(named.type);
-        if (importers.empty()) {
-            return CommandResult::Error(
-                "no loaded plugin imports secret files, so there is no format to read " + shown +
-                " as; store the key with /secret set");
         }
 
         const NamedImporter* chosen = nullptr;
@@ -977,8 +983,12 @@ private:
                                         "host; nothing was stored");
         }
         // The result is shown to every client of the session: a next step
-        // quoting the key would show it.
-        if (std::any_of(secret.next_steps.begin(), secret.next_steps.end(), [&](const auto& line) {
+        // quoting the key would show it. A value too short to be told from
+        // the words a next step is made of ("json", "basic") is not checked:
+        // it would refuse a valid token by coincidence, and the importer's
+        // own rule (next steps are built from non-secret fields) still holds.
+        if (secret.value.size() >= kMinQuotedSecretCheckBytes &&
+            std::any_of(secret.next_steps.begin(), secret.next_steps.end(), [&](const auto& line) {
                 return line.find(secret.value) != std::string::npos;
             })) {
             return CommandResult::Error("the " + chosen->type +
