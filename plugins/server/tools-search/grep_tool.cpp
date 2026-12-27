@@ -580,12 +580,14 @@ public:
                        "asked)\n");
         }
         if (clamped) {
-            run.Append("(head_limit clipped to the configured grep_max_results=" +
-                       std::to_string(S().grep_max_results) + ")\n");
+            // The caps' values, never their setting names: the model can
+            // ask for less, not edit plugins.d.
+            run.Append("(head_limit clipped to the maximum of " +
+                       std::to_string(S().grep_max_results) + " results)\n");
         }
         if (context_clamped) {
-            run.Append("(context_before/context_after clipped to the configured "
-                       "grep_max_context_lines=" + std::to_string(max_context) + ")\n");
+            run.Append("(context_before/context_after clipped to the maximum of " +
+                       std::to_string(max_context) + " line(s))\n");
         }
         if (stats.skipped_entries > 0) {
             run.Append("(" + std::to_string(stats.skipped_entries) +

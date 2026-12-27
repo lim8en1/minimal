@@ -317,8 +317,10 @@ public:
                    ". No paging: narrow pattern or path, or raise head_limit up to the cap.)\n";
         }
         if (clamped) {
-            out += "(head_limit clipped to the configured glob max_results=" +
-                   std::to_string(S().glob_max_results) + ")\n";
+            // The cap's value, never its setting name: the model can lower
+            // head_limit, not edit plugins.d.
+            out += "(head_limit clipped to the maximum of " +
+                   std::to_string(S().glob_max_results) + " results)\n";
         }
         for (const auto& note : notes) out += "(" + note + ")\n";
         return ToolResult{false, out};
