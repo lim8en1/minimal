@@ -833,6 +833,9 @@ message SessionSummary {
   // Of child_count, the runs this session launched: what a delete takes
   // beyond its own subagents, which a confirmation names before it runs.
   int32 launched_count = 24;
+  // The group's display title, empty when it has none: shown in place of
+  // group_name, which stays what a command line takes.
+  string group_title = 25;
 }
 
 // What a session's last turn came to: the run record's content, kept when a
@@ -867,6 +870,13 @@ message GroupSummary {
   int32 live_count = 13;
   // Deleted: the members are gone, the row is the record.
   int64 deleted_at_unix_ms = 14;
+  // What lists show in place of `name`, empty when there is none (show the
+  // name). `name` stays the identity people type; the title is generated
+  // from the first member's first message, or set with `group title`.
+  string title = 15;
+  // "" never titled | observer (generated) | explicit (the user's; a
+  // generated title never replaces it).
+  string title_source = 16;
 }
 
 // A group by reference: its ULID, "name" (in project_root) or
@@ -908,7 +918,8 @@ message ListGroupsResponse {
 // Changes to a group; unset fields are left alone.
 message UpdateGroupRequest {
   GroupRef group = 1;
-  // `minimal group rename`: a new public name, same collision rule.
+  // `minimal group rename`: a new public name, same collision rule. The
+  // display title stays as it is.
   optional string name = 2;
   // `minimal group finish`: ok | partial | failed.
   optional string status = 3;
@@ -917,6 +928,9 @@ message UpdateGroupRequest {
   optional string retention_class = 5;
   // `minimal group add`: root sessions joining, all or nothing.
   repeated string add_session_ids = 6;
+  // `minimal group title`: the display title, the user's ("" clears it). The
+  // name is unchanged; a generated title never replaces this one.
+  optional string title = 7;
 }
 
 message DeleteGroupResponse {

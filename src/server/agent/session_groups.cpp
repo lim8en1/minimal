@@ -1,11 +1,13 @@
 #include "minimal/agent/session_groups.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <ctime>
 #include <filesystem>
 #include <system_error>
 
 #include "minimal/common/clock.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/session/policy.hpp"
 
 namespace minimal::agent {
@@ -83,6 +85,25 @@ static bool IsGroupSlug(std::string_view name) {
 
 bool IsValidGroupName(std::string_view name) {
     return IsGroupSlug(name) && name.size() <= static_cast<std::size_t>(session::kGroupNameMaxChars);
+}
+
+std::optional<std::string> NormalizeGroupTitle(std::string_view title, std::string& error) {
+    std::size_t begin = 0;
+    std::size_t end = title.size();
+    while (begin < end && common::IsAsciiSpace(title[begin])) ++begin;
+    while (end > begin && common::IsAsciiSpace(title[end - 1])) --end;
+    const std::string trimmed(title.substr(begin, end - begin));
+    if (std::any_of(trimmed.begin(), trimmed.end(),
+                    [](char c) { return std::iscntrl(static_cast<unsigned char>(c)) != 0; })) {
+        error = "a group title is one line of text: no control characters";
+        return std::nullopt;
+    }
+    if (common::CountCodePoints(trimmed) > static_cast<std::size_t>(session::kGroupTitleMaxChars)) {
+        error = "a group title is at most " + std::to_string(session::kGroupTitleMaxChars) +
+                " characters";
+        return std::nullopt;
+    }
+    return trimmed;
 }
 
 std::string QualifiedGroupName(const session::GroupRecord& group,

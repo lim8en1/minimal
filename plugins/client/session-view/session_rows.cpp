@@ -44,7 +44,8 @@ std::string Extras(const v1::SessionSummary& session, std::int64_t now_unix_ms,
     if (session.child_count() > 0) out += "  · +" + std::to_string(session.child_count());
     if (!session.group_name().empty() && !session.group_project_root().empty() &&
         session.group_project_root() != session.project_root()) {
-        out += "  · part of " + StripControlChars(session.group_name()) + " (" +
+        out += "  · part of " +
+               GroupDisplayName(session.group_title(), session.group_name()) + " (" +
                BaseName(session.group_project_root()) + ")";
     } else if (!project_root.empty() && session.project_root() != project_root) {
         out += "  · " + BaseName(session.project_root());
@@ -111,8 +112,13 @@ std::string RetentionClassDetail(std::int64_t seconds) {
     return std::to_string(duration_cast<std::chrono::minutes>(span).count()) + "m";
 }
 
+std::string GroupDisplayName(const std::string& title, const std::string& name) {
+    std::string shown = StripControlChars(title);
+    return shown.empty() ? StripControlChars(name) : shown;
+}
+
 std::string GroupSummaryLine(const v1::GroupSummary& group) {
-    std::string line = StripControlChars(group.name()) + " · " +
+    std::string line = GroupDisplayName(group.title(), group.name()) + " · " +
                        std::to_string(group.member_count()) +
                        (group.member_count() == 1 ? " session" : " sessions");
     if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
@@ -198,7 +204,8 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         const bool has_members = open && found != groups.members.end();
         const bool any_member_matches =
             has_members && std::any_of(found->second.begin(), found->second.end(), member_matches);
-        if (!MatchesFilter(lowered_filter, {group.name(), group.group_id(), group.output_path()}) &&
+        if (!MatchesFilter(lowered_filter,
+                           {group.title(), group.name(), group.group_id(), group.output_path()}) &&
             !any_member_matches) {
             continue;
         }

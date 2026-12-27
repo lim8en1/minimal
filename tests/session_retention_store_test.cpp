@@ -105,7 +105,8 @@ TEST_CASE("v12 -> v13 keeps every row and message and backfills top-level rows a
     REQUIRE(RawScalar(path, "PRAGMA user_version;") == "12");
 
     SessionDatabase db(path);
-    CHECK(RawScalar(path, "PRAGMA user_version;") == "13");
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
     CHECK(RawScalar(path, "SELECT COUNT(*) FROM sessions;") == "2");
     CHECK(RawScalar(path, "SELECT COUNT(*) FROM messages;") == "2");
     const auto root = db.GetSession(root_id);
@@ -712,4 +713,172 @@ TEST_CASE("a deleted group takes no members and no changes; the tombstone can be
     const auto empty = db.CreateGroup(request);
     CHECK(db.DeleteEmptyGroup(empty.group_id));
     CHECK_FALSE(db.GetGroup(empty.group_id));
+}
+
+TEST_CASE("v13 -> v14 keeps every group and member and leaves them untitled",
+          "[session][migrations][groups]") {
+    TempDir dir;
+    const auto path = dir.path() / "v13.db";
+    std::string member_id;
+    std::string group_id;
+    {
+        // A real v13 database, written through the store at v13 (whose
+        // statements need no v14 column), then stamped 13.
+        OpenOptions v13;
+        v13.migrations.emplace();
+        for (const auto& migration : DefaultMigrations()) {
+            if (migration.version <= 13) v13.migrations->push_back(migration);
+        }
+        { SessionDatabase db(path, v13); }
+        RawExec(path, "PRAGMA user_version = 13;");
+        group_id = "01GROUP000000000000000000A";
+        member_id = "01MEMBER00000000000000000B";
+        RawExec(path,
+                "INSERT INTO groups (id, name, project_root, tool, status, created_at, updated_at)"
+                " VALUES ('" + group_id + "', 'review-main', '/p', 'minimal-review', 'ok', 1, 7);"
+                "INSERT INTO sessions (id, name, project_root, agent_preset, created_at,"
+                " updated_at, message_count, group_id, retention_class, retention_source)"
+                " VALUES ('" + member_id + "', 'planner', '/p', 'review', 2, 5, 1, '" +
+                    group_id + "', 'runs', 'group');"
+                "INSERT INTO messages (session_id, seq, role, content_json, created_at)"
+                " VALUES ('" + member_id + "', 0, 'user', '{}', 2);");
+    }
+    REQUIRE(RawScalar(path, "PRAGMA user_version;") == "13");
+
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    CHECK(RawScalar(path, "SELECT COUNT(*) FROM messages;") == "1");
+    const auto group = db.GetGroup(group_id);
+    REQUIRE(group);
+    CHECK(group->name == "review-main");
+    CHECK(group->tool == "minimal-review");
+    CHECK(group->status == "ok");
+    CHECK(group->updated_at_unix_ms == 7);
+    CHECK(group->member_count == 1);
+    CHECK(group->title.empty());
+    CHECK(group->title_source.empty());  // never titled: a namer may title it
+    const auto member = db.GetSession(member_id);
+    REQUIRE(member);
+    CHECK(member->group_id == std::optional<std::string>(group_id));
+    CHECK(member->group_name == "review-main");
+    CHECK(member->group_title.empty());
+    CHECK(member->retention_class == std::optional<std::string>("runs"));
+    CHECK(db.FirstGroupMember(group_id) == std::optional<std::string>(member_id));
+}
+
+TEST_CASE("groups: a generated title lands once and never over the user's",
+          "[session][groups]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "review-main";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    CHECK(group.title.empty());
+    CHECK(group.title_source.empty());
+
+    SECTION("generated first, then the user's") {
+        const auto before = db.GetGroup(group.group_id)->updated_at_unix_ms;
+        CHECK(db.SetGroupTitleIfUntitled(group.group_id, "Review the main branch"));
+        auto stored = db.GetGroup(group.group_id);
+        CHECK(stored->title == "Review the main branch");
+        CHECK(stored->title_source == "observer");
+        CHECK(stored->name == "review-main");  // the slug never moves
+        CHECK(stored->updated_at_unix_ms == before);  // not activity
+        // Once: a second generated title is refused.
+        CHECK_FALSE(db.SetGroupTitleIfUntitled(group.group_id, "Something else"));
+        CHECK(db.GetGroup(group.group_id)->title == "Review the main branch");
+        // The user's replaces it.
+        CHECK(db.UpdateGroupTitle(group.group_id, "Main review"));
+        stored = db.GetGroup(group.group_id);
+        CHECK(stored->title == "Main review");
+        CHECK(stored->title_source == "explicit");
+    }
+    SECTION("the user's first: a generated one never replaces it") {
+        CHECK(db.UpdateGroupTitle(group.group_id, "Main review"));
+        CHECK_FALSE(db.SetGroupTitleIfUntitled(group.group_id, "Generated"));
+        CHECK(db.GetGroup(group.group_id)->title == "Main review");
+    }
+    SECTION("a user who cleared the title keeps it cleared") {
+        CHECK(db.UpdateGroupTitle(group.group_id, ""));
+        CHECK_FALSE(db.SetGroupTitleIfUntitled(group.group_id, "Generated"));
+        const auto stored = db.GetGroup(group.group_id);
+        CHECK(stored->title.empty());
+        CHECK(stored->title_source == "explicit");
+    }
+    SECTION("a rename changes the name only") {
+        CHECK(db.SetGroupTitleIfUntitled(group.group_id, "Review the main branch"));
+        CHECK(db.RenameGroup(group.group_id, "review-2") == std::optional<std::string>("review-2"));
+        CHECK(db.GetGroup(group.group_id)->title == "Review the main branch");
+    }
+    SECTION("unknown and deleted groups are refused") {
+        CHECK_FALSE(db.UpdateGroupTitle("01NOPE", "x"));
+        CHECK_FALSE(db.SetGroupTitleIfUntitled("01NOPE", "x"));
+        REQUIRE(db.MarkGroupDeleted(group.group_id));
+        CHECK_FALSE(db.UpdateGroupTitle(group.group_id, "x"));
+        CHECK_FALSE(db.SetGroupTitleIfUntitled(group.group_id, "x"));
+    }
+}
+
+TEST_CASE("groups: the first member is the earliest top-level session, and members carry "
+          "the group title",
+          "[session][groups]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.name = "review-main";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    CHECK_FALSE(db.FirstGroupMember(group.group_id));
+
+    const auto first =
+        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+                         Links("headless", "runs", std::nullopt, group.group_id));
+    // A subagent of the first is no member of its own.
+    db.CreateSession("", first.session_id, "/p", "explore", std::nullopt,
+                     Links("subagent", std::nullopt, std::nullopt, group.group_id));
+    const auto second =
+        db.CreateSession("", std::nullopt, "/other", "review", std::nullopt,
+                         Links("headless", "runs", std::nullopt, group.group_id));
+    CHECK(db.FirstGroupMember(group.group_id) == std::optional<std::string>(first.session_id));
+
+    REQUIRE(db.SetGroupTitleIfUntitled(group.group_id, "Review the main branch"));
+    CHECK(db.GetSession(second.session_id)->group_title == "Review the main branch");
+    ListSessionsFilter filter;
+    filter.group_id = group.group_id;
+    for (const auto& row : db.ListSessions(filter)) {
+        CHECK(row.group_title == "Review the main branch");
+    }
+    // A new member reports it at creation too.
+    const auto third =
+        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+                         Links("headless", "runs", std::nullopt, group.group_id));
+    CHECK(third.group_title == "Review the main branch");
+
+    // A first member whose transcript was purged has no message to title
+    // from: the next one stands in.
+    RawExec(dir.path() / "s.db", "UPDATE sessions SET pruned_at = 1 WHERE id = '" +
+                                     first.session_id + "';");
+    CHECK(db.FirstGroupMember(group.group_id) == std::optional<std::string>(second.session_id));
+}
+
+TEST_CASE("groups: a listing is newest activity first, whatever the member counts",
+          "[session][groups]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "s.db");
+    NewGroup request;
+    request.project_root = "/p";
+    request.name = "busy";
+    const auto busy = db.CreateGroup(request);
+    for (int i = 0; i < 2; ++i) {
+        db.CreateSession("", std::nullopt, "/p", "review", std::nullopt,
+                         Links("headless", "runs", std::nullopt, busy.group_id));
+    }
+    request.name = "fresh";
+    const auto fresh = db.CreateGroup(request);  // no members, but the newest
+    const auto listed = db.ListGroups(std::string("/p"), false);
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[0].group_id == fresh.group_id);
+    CHECK(listed[1].group_id == busy.group_id);
 }

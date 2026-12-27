@@ -375,6 +375,12 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
                             "unknown retention class '" + request->retention_class() +
                                 "'; defined are " + settings_.sessions.retention.Describe());
     }
+    std::optional<std::string> title;
+    if (request->has_title()) {
+        std::string error;
+        title = agent::NormalizeGroupTitle(request->title(), error);
+        if (!title) return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+    }
     if (group.deleted_at_unix_ms) {
         return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
                             "group '" + group.name + "' was deleted");
@@ -391,6 +397,10 @@ grpc::Status SessionServiceImpl::UpdateGroup(grpc::ServerContext* context,
             }
         }
         if (request->has_name()) db_.RenameGroup(group.group_id, request->name());
+        if (title && !db_.UpdateGroupTitle(group.group_id, *title)) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                "group '" + group.name + "' was deleted");
+        }
         if (request->has_status()) {
             db_.FinishGroup(group.group_id, request->status(), request->output_path());
         }

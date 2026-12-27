@@ -41,7 +41,12 @@ struct PickerGroups {
 // "when it ends" (0), else "7d" / "12h" / "90m".
 std::string RetentionClassDetail(std::int64_t seconds);
 
-// "review main · 22 sessions · 1 failed · partial · report.md".
+// What a group is shown as: its display title, or its public name when it
+// has none (the filter still matches the name). Control characters dropped.
+std::string GroupDisplayName(const std::string& title, const std::string& name);
+
+// "Fix the login bug · 22 sessions · 1 failed · partial · report.md" -- the
+// title, else the name, first.
 std::string GroupSummaryLine(const v1::GroupSummary& group);
 
 // The retention badge a row carries: "" for keep (and a run record shows

@@ -214,6 +214,43 @@ TEST_CASE("picker rows: groups come first and unfold to their members",
     CHECK(rows[1].session_id == "group:01GROUP");
 }
 
+TEST_CASE("picker rows: a group shows its title, else its name; the filter matches both",
+          "[session_view][groups]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    minimal::v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_title("Review of main\x1b[31m");
+    group.set_member_count(2);
+    group.set_status("ok");
+    groups.groups.push_back(group);
+    groups.project_root = "/p";
+
+    auto rows = BuildPickerRows({}, "", PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].label == "▸ Review of main[31m · 2 sessions · ok");
+    // Typed by its name, found by it still.
+    rows = BuildPickerRows({}, "review-main", PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 2);
+    rows = BuildPickerRows({}, "of main", PickerSort::kRecent, kNow, groups);
+    REQUIRE(rows.size() == 2);
+
+    // No title: the name, as before titles existed.
+    groups.groups[0].clear_title();
+    rows = BuildPickerRows({}, "", PickerSort::kRecent, kNow, groups);
+    CHECK(rows[1].label == "▸ review-main · 2 sessions · ok");
+
+    // A member listed in another project names its group by title too.
+    auto member = Session("s4", "node b", "/b", kNow - 4000);
+    member.set_group_name("review");
+    member.set_group_title("Review of main");
+    member.set_group_project_root("/repos/a");
+    rows = BuildPickerRows({member}, "", PickerSort::kRecent, kNow);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].label.find("· part of Review of main (a)") != std::string::npos);
+}
+
 TEST_CASE("picker rows: server strings are made safe, a listed member is not listed twice",
           "[session_view][groups]") {
     constexpr int64_t kNow = 1'700'000'000'000;
