@@ -17,6 +17,7 @@
 #include "minimal/tools/path_confinement.hpp"
 #include "tree_walker.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/tools/policy.hpp"
 
 namespace minimal::tools_search {
@@ -149,7 +150,7 @@ struct GrepRun {
     // the walker's own counts, never silently folded into "no matches".
     int skipped_oversize = 0;   // grew past max_file_bytes between stat and read
     int skipped_by_rules = 0;   // withheld by the operator's path rules
-    int skipped_unreadable = 0; // a read error mid-file
+    int skipped_unreadable = 0; // could not be opened (not a symlink), or a read error mid-file
     std::string out;
 
     bool BudgetLeft() const { return emitted < head_limit; }
@@ -227,8 +228,11 @@ struct GrepRun {
                     path_prefix + rel_path + (is_match ? ":" : "-") + std::to_string(line + 1) + ":";
                 auto text = lines[line];
                 if (static_cast<int>(text.size()) > max_line_length) {
-                    text = text.substr(0, max_line_length);
-                    rendered += std::string(text) + " [...truncated]\n";
+                    // Cut on a code-point boundary: a byte cut mid-sequence
+                    // reaches the model as U+FFFD.
+                    rendered +=
+                        common::TruncateUtf8Bytes(text, static_cast<std::size_t>(max_line_length)) +
+                        " [...truncated]\n";
                 } else {
                     rendered += std::string(text) + "\n";
                 }
@@ -335,7 +339,7 @@ public:
 
     // See GlobTool::Disclose: names the pattern and the search root instead
     // of just the word "grep".
-    PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext&) const override {
+    PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
         if (!input.contains("pattern") || !input.at("pattern").is_string()) {
             disclosure.summary = "grep: <invalid input>";
@@ -347,7 +351,8 @@ public:
         if (input.contains("path") && input.at("path").is_string()) {
             path = input.at("path").get<std::string>();
         }
-        disclosure.summary = "grep: " + pattern + " in " + path;
+        disclosure.summary =
+            "grep: " + pattern + " in " + DisclosedSearchRoot(ctx.project_root, path);
         return disclosure;
     }
 
@@ -415,16 +420,20 @@ public:
         // results", search_settings.hpp). It was parsed, tested -- and read by
         // nothing, so `head_limit: 2000000000` in content mode accumulated
         // unboundedly, bounded only by the walk timeout.
-        int head_limit = S().grep_default_head_limit;
+        // A cap the model asked past is disclosed; the configured default
+        // sitting over the ceiling is configuration, applied silently (glob's
+        // rule) -- the model asked for nothing, so "clipped" would mislead it.
+        int head_limit = std::min(S().grep_default_head_limit, S().grep_max_results);
         bool clamped = false;
         if (input.contains("head_limit")) {
             const int requested =
                 ClampedInt(input.at("head_limit"), 0, std::numeric_limits<int>::max());
-            if (requested > 0) head_limit = requested;
-        }
-        if (head_limit > S().grep_max_results) {
-            head_limit = S().grep_max_results;
-            clamped = true;
+            if (requested > S().grep_max_results) {
+                head_limit = S().grep_max_results;
+                clamped = true;
+            } else if (requested > 0) {
+                head_limit = requested;
+            }
         }
 
         if (input.contains("offset") && !input.at("offset").is_number_integer()) {
@@ -576,8 +585,8 @@ public:
         }
         if (run.skipped_by_rules > 0) {
             run.Append("(" + std::to_string(run.skipped_by_rules) +
-                       " file(s) withheld by permission rules; grep one directly by path to be "
-                       "asked)\n");
+                       " file(s) withheld by permission rules; naming one as `path` asks for it, "
+                       "unless a rule refuses it outright)\n");
         }
         if (clamped) {
             // The caps' values, never their setting names: the model can
@@ -634,7 +643,14 @@ private:
         // symlink now" and the file is skipped like any other unreadable
         // candidate.
         const int fd = ::open(entry.absolute_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) return true;  // unreadable mid-walk / symlinked: skip quietly
+        if (fd < 0) {
+            // ELOOP is the symlink veto above and ENOENT a file deleted
+            // mid-walk: neither hides content, so neither is counted. Any
+            // other failure (EACCES on a chmod-000 file) leaves a file
+            // unsearched, and a bare "No matches" would read as covering it.
+            if (errno != ELOOP && errno != ENOENT) run.skipped_unreadable += 1;
+            return true;
+        }
         // The walker's size check is a stat taken before this open; a file
         // still being appended to (a live log) can be past the cap by now.
         // The read is bounded too, and crossing the cap skips the WHOLE file
@@ -672,7 +688,10 @@ private:
         ::close(fd);
         if (!sniffed && LooksBinary(text)) return true;
 
-        if (prefilter &&
+        // A CRLF file opts out of the pre-filter: (?m)`$` matches only before
+        // `\n`, so `TODO$` would miss `TODO\r\n` there although the per-line
+        // pass (which drops the CR) matches it -- a false negative.
+        if (prefilter && text.find('\r') == std::string::npos &&
             !re2::RE2::PartialMatch(re2::StringPiece(text.data(), text.size()), *prefilter)) {
             return true;  // no line can match: skip the split and per-line pass
         }
@@ -690,6 +709,12 @@ private:
                 }
                 lines.emplace_back(text.data() + start, nl - start);
                 start = nl + 1;
+            }
+            // CRLF files: one trailing CR is part of the line break, not the
+            // line -- kept, it defeats `$` anchors and puts a raw control
+            // character into the output.
+            for (auto& line : lines) {
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             }
         }
 

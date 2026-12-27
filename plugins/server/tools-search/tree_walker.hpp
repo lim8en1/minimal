@@ -108,4 +108,11 @@ WalkStats WalkTree(const std::filesystem::path& root, const WalkOptions& options
 // a different file. A file-valued root contributes its parent directory.
 std::string OutputPathPrefix(const tools::ConfineResult& resolved, bool root_is_dir);
 
+// The search root as a permission prompt names it: the typed path, plus where
+// it really resolves when that differs (a `..` or a symlink on the way) -- an
+// outside-workdir approval must name the directory actually walked, as
+// tools-fs's read/write/edit prompts do. `typed` "." for the default root.
+std::string DisclosedSearchRoot(const std::filesystem::path& project_root,
+                                const std::string& typed);
+
 }  // namespace minimal::tools_search

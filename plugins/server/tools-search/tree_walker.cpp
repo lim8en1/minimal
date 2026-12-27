@@ -117,7 +117,12 @@ struct State {
         }
         std::error_code gi_ec;
         const auto gitignore = dir / ".gitignore";
-        if (!std::filesystem::is_regular_file(gitignore, gi_ec) || gi_ec) return std::nullopt;
+        // symlink_status: the walk never follows a symlink, and a symlinked
+        // .gitignore would read (and apply) a file from anywhere.
+        if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(gitignore, gi_ec)) ||
+            gi_ec) {
+            return std::nullopt;
+        }
         std::ifstream in(gitignore, std::ios::binary);
         if (!in) return std::nullopt;
         // Size first, then a bounded read: seek-and-tell is what keeps the
@@ -211,12 +216,10 @@ struct State {
             stats_.skipped_errors += 1;
             return frame;
         }
-        for (; it != end; it.increment(iter_ec)) {
-            if (iter_ec) {
-                // Stopped being readable mid-listing; keep what we have.
-                stats_.skipped_errors += 1;
-                break;
-            }
+        // A failing increment(ec) also moves the iterator to end, so the
+        // error is read after each step, not at the top of the next pass
+        // (where the loop condition would already have ended the listing).
+        for (; it != end;) {
             if (options.is_cancelled && options.is_cancelled()) {
                 stop = Stop::kCancelled;
                 return frame;
@@ -234,9 +237,16 @@ struct State {
                     withheld += 1;
                 }
                 stats_.skipped_entries += withheld;
+                if (iter_ec) stats_.skipped_errors += 1;  // the remainder is a lower bound
                 break;
             }
             frame.children.push_back(it->path());
+            it.increment(iter_ec);
+            if (iter_ec) {
+                // Stopped being readable mid-listing; keep what we have.
+                stats_.skipped_errors += 1;
+                break;
+            }
         }
         std::sort(frame.children.begin(), frame.children.end());
         return frame;
@@ -386,6 +396,19 @@ std::string OutputPathPrefix(const tools::ConfineResult& resolved, bool root_is_
     std::string prefix = dir.generic_string();
     if (prefix.empty() || prefix.back() != '/') prefix += '/';
     return prefix;
+}
+
+std::string DisclosedSearchRoot(const std::filesystem::path& project_root,
+                                const std::string& typed) {
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::weakly_canonical(project_root, ec);
+    if (ec) return typed;
+    const auto resolved = tools::confine(project_root, typed, /*must_exist=*/false);
+    if (!resolved.ok) return typed;
+    auto direct = (root / std::filesystem::path(typed)).lexically_normal();
+    if (!direct.has_filename() && direct.has_parent_path()) direct = direct.parent_path();
+    if (resolved.absolute_path == direct) return typed;
+    return typed + " (resolves to " + resolved.absolute_path.string() + ")";
 }
 
 }  // namespace minimal::tools_search
