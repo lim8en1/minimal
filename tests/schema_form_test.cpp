@@ -855,6 +855,36 @@ TEST_CASE("form rows: an object list shows a row per item, masked, and an add ro
     CHECK(item["url"] == "https://c");
 }
 
+TEST_CASE("schema form: Enter on a list holding a secret never puts the key in the editor",
+          "[schema_form][object_list][security]") {
+    // The list's own row (not an item, not the add row) fell through to
+    // kEdit, and EditText dumped its literal value -- every item's api_key
+    // on screen. The rows mask it; the editor must not undo that.
+    const auto rows = client::BuildFormRows(kListDescribe);
+    REQUIRE(rows.size() == 5);
+    REQUIRE(rows[0].holds_secret);
+    CHECK(client::EditText(rows[0]).find("sk-live") == std::string::npos);
+
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    std::vector<std::pair<std::string, std::string>> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        {.on_set = [&](const std::string& path, const std::string& text) {
+             sets.emplace_back(path, text);
+         }},
+        theme);
+    (void)minimal_test::RenderFrame(form, 100, 30);
+    minimal_test::SendEvent(form, ftxui::Event::Return);   // the list's own row
+    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    CHECK(frame.find("sk-live") == std::string::npos);
+    CHECK(frame.find("holds a secret") != std::string::npos);
+    // Nothing was opened, so nothing typed can replace the list.
+    Type(form, "x");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    CHECK(sets.empty());
+}
+
 TEST_CASE("schema form: an item opens as its own form and saves the whole list on leaving",
           "[schema_form][object_list]") {
     const auto theme = TestTheme();

@@ -237,7 +237,10 @@ std::string NextValueText(const FormRow& row) {
 }
 
 std::string EditText(const FormRow& row) {
-    if (row.field.value("secret", false)) return {};
+    // A structured value holding an item's secret (an object list's or map's
+    // own row) would dump the literal key into the editor: the rows mask it,
+    // so the editor must too.
+    if (row.field.value("secret", false) || row.holds_secret) return {};
     if (row.value.is_string()) return row.value.get<std::string>();
     if (row.value.is_null()) return {};
     return row.value.dump();

@@ -68,7 +68,9 @@ FormAction ActionFor(const FormRow& row, bool can_pick = false);
 std::string NextValueText(const FormRow& row);
 
 // kEdit: the editor's starting text -- a string as is, anything else as JSON.
-// A secret starts empty: its literal is never put back on screen.
+// A secret starts empty: its literal is never put back on screen. So does a
+// value holding one (FormRow::holds_secret: a list whose items carry a key),
+// which the form refuses to open in the editor at all.
 std::string EditText(const FormRow& row);
 
 // Whether Enter in the editor saves `text`. An empty secret is a cancel, not
