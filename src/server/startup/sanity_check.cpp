@@ -701,10 +701,13 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                                                               "tool -- the plugin has none"));
             }
         }
+        const auto keys_by_plugin = inputs_.registries.tools->PermissionKeysByPlugin();
         for (const auto& [preset_name, raw] : presets_) {
             try {
-                const nlohmann::json slices = agent::PresetPermissionSlices(*models, raw);
-                (void)models->BuildPolicy(operators, slices, /*preset_trusted=*/true);
+                const nlohmann::json slices =
+                    agent::PresetPermissionSlices(*models, raw, keys_by_plugin);
+                (void)models->BuildPolicy(operators, slices, /*preset_trusted=*/true,
+                                          keys_by_plugin);
                 (void)models->Bind(operators, slices, /*preset_trusted=*/true);
             } catch (const std::exception& e) {
                 results.push_back(
