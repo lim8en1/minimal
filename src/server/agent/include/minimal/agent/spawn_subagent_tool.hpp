@@ -44,8 +44,9 @@ public:
     const tools::ToolSpec& spec() const override { return spec_; }
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override;
 
-    // Execute-gated, so a human approves each spawn; showing the task's first
-    // line is what makes that approval informed. No grants offered: a spawn is
+    // Allowed by default (agent/permission.hpp); when the operator gates
+    // spawns, a human approves each one, and showing the task's first line is
+    // what makes that approval informed. No grants offered: a spawn is
     // a one-off act, not a repeatable binary.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override;

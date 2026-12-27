@@ -43,7 +43,8 @@ namespace minimal::agent {
 
 struct StreamGuardRequest {
     std::string session_id;
-    // The request's model ("<provider>/<model>" as the preset names it).
+    // The request's model as the backend knows it (the preset's model key,
+    // the id sent on the wire) -- not the "<provider>/<model>" reference.
     std::string model;
 };
 
