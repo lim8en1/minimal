@@ -443,3 +443,12 @@ TEST_CASE("ParseAgentPresetFrontmatter: retention names a class, never a duratio
     CHECK_THROWS_AS(Parse("---\nname: node\nretention: 7 days\n---\nbody\n"),
                     std::runtime_error);
 }
+
+TEST_CASE("ParseAgentPresetFrontmatter: a duration is refused even when slug-shaped",
+          "[agent_preset_frontmatter][retention]") {
+    for (const char* value : {"7d", "90m", "12h", "2w", "0"}) {
+        INFO(value);
+        CHECK_THROWS_AS(Parse(std::string("---\nname: node\nretention: ") + value + "\n---\nb\n"),
+                        std::runtime_error);
+    }
+}

@@ -31,6 +31,8 @@ std::optional<std::int64_t> ParseRetentionDuration(std::string_view text) {
         default: return std::nullopt;
     }
     const std::string_view digits = text.substr(0, text.size() - 1);
+    // from_chars takes a sign; a duration has none ("-0d" is not "0").
+    if (digits.empty() || digits.front() < '0' || digits.front() > '9') return std::nullopt;
     std::int64_t count = 0;
     const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), count);
     if (ec != std::errc() || end != digits.data() + digits.size() || count < 0) {
