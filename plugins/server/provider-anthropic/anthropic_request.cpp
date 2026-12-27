@@ -305,7 +305,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
                     AppendStringValue(item, *record.data);
                     item += '}';
                     append_block(std::move(item));
-                } else if (record.signature && !record.signature->empty()) {
+                } else if (record.signature) {
                     item = R"({"type":"thinking","thinking":)";
                     AppendStringValue(item, thinking->text);
                     item += R"(,"signature":)";

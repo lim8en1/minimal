@@ -380,13 +380,20 @@ TEST_CASE("anthropic thinking: the signature and redacted data live in provider_
     CHECK(ReadThinkingRecord(redacted).data == std::optional<std::string>("blob"));
     CHECK_FALSE(ReadThinkingRecord(redacted).signature);
 
-    // Unsigned: no record at all.
+    // Unsigned, or an empty signature or blob: no record at all.
     CHECK_FALSE(SignedThinking("r", std::nullopt).provider_data);
+    CHECK_FALSE(SignedThinking("r", std::string()).provider_data);
+    CHECK_FALSE(RedactedThinking("").provider_data);
+
+    // Bytes that are not UTF-8 are replaced, never thrown.
+    const llm::ThinkingBlock mangled = SignedThinking("r", std::string("sig\xff"));
+    REQUIRE(mangled.provider_data);
+    CHECK(ReadThinkingRecord(mangled).signature == std::optional<std::string>("sig\xef\xbf\xbd"));
 
     // What this plugin did not write reads as no record.
     for (const std::string& foreign : {std::string(R"([{"type":"reasoning.text","signature":"s"}])"),
                                       std::string("not json"), std::string(R"({"signature":7})"),
-                                      std::string()}) {
+                                      std::string(R"({"signature":"","data":""})"), std::string()}) {
         CAPTURE(foreign);
         llm::ThinkingBlock block{"r"};
         block.provider_data = foreign;

@@ -12,10 +12,22 @@ namespace {
 constexpr const char* kSignatureKey = "signature";
 constexpr const char* kDataKey = "data";
 
+// Only a non-empty string is a record: an empty signature verifies nothing
+// and an empty blob replays nothing.
 std::optional<std::string> StringField(const nlohmann::json& record, const char* key) {
     const auto field = record.find(key);
-    if (field == record.end() || !field->is_string()) return std::nullopt;
+    if (field == record.end() || !field->is_string() || field->get_ref<const std::string&>().empty()) {
+        return std::nullopt;
+    }
     return field->get<std::string>();
+}
+
+// The record as text. The API's bytes went through a lenient parse, so they
+// may not be valid UTF-8: replaced, not thrown, as the request builder does
+// (a mangled signature is refused by the API, not by a crash here).
+std::string Dump(const char* key, std::string value) {
+    return nlohmann::json{{key, std::move(value)}}.dump(-1, ' ', false,
+                                                        nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace
@@ -23,13 +35,13 @@ std::optional<std::string> StringField(const nlohmann::json& record, const char*
 llm::ThinkingBlock SignedThinking(std::string text, std::optional<std::string> signature) {
     llm::ThinkingBlock block;
     block.text = std::move(text);
-    if (signature) block.provider_data = nlohmann::json{{kSignatureKey, std::move(*signature)}}.dump();
+    if (signature && !signature->empty()) block.provider_data = Dump(kSignatureKey, std::move(*signature));
     return block;
 }
 
 llm::ThinkingBlock RedactedThinking(std::string data) {
     llm::ThinkingBlock block;
-    block.provider_data = nlohmann::json{{kDataKey, std::move(data)}}.dump();
+    if (!data.empty()) block.provider_data = Dump(kDataKey, std::move(data));
     return block;
 }
 

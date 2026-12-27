@@ -82,7 +82,7 @@ the listing.
 - Thinking replay: a `thinking` block's signature and a `redacted_thinking`
   block's data blob are kept in the block's opaque `provider_data`, as a JSON
   object of the wire field (`{"signature": "..."}` or `{"data": "..."}`;
-  `anthropic_thinking.hpp`). Core stores it and never reads it. The request
+  `anthropic_thinking.hpp`). Core stores it and never interprets it. The request
   builder sends a block back only when it has one of the two and the block's
   `producer` is the request's model (a block stored before blocks were
   stamped has no producer and goes back too); an unsigned block, or one a

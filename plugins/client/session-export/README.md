@@ -10,8 +10,9 @@
     and `~/` means your home directory. A `.txt` extension writes plain text;
     anything else writes markdown. An existing file is only replaced on a
     second Enter.
-  - **Export thinking** (off by default) and **export tool calls** (on by
-    default). Turning tool calls off also drops their results, and a turn that
+  - **Export thinking** (off by default; reasoning the model's platform
+    kept but showed no text of reads `(redacted)`) and **export tool calls**
+    (on by default). Turning tool calls off also drops their results, and a turn that
     had nothing else in it disappears with them. **One line per call** (off by
     default; shown while tool calls are on) writes each call as the chat's
     collapsed row reads -- `✓ bash $ make test  4.2s`, `✓ edit src/a.cpp  +2

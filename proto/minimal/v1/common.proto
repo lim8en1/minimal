@@ -19,8 +19,9 @@ message ThinkingBlock {
   // shape only that provider reads, so it stays off the wire.
   reserved 2, 3;
   reserved "signature", "data";
-  // Reasoning whose text the platform withheld: the server keeps an opaque
-  // record of it but there is no text to show. Clients render a placeholder.
+  // No text, but the server holds a provider's record of the reasoning
+  // (redacted, encrypted or omitted from display): there was reasoning, and
+  // nothing readable to show of it. A client may render a placeholder.
   bool redacted = 4;
 }
 

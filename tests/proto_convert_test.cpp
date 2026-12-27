@@ -1,5 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "minimal/rpc/proto_convert.hpp"
 #include "proto_inverse.hpp"
 #include "minimal/proto/struct_json.hpp"
@@ -94,8 +98,11 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
     }
 
     SECTION("thinking: the replay state stays on the server") {
-        for (const std::string& data : {std::string(R"([{"type":"reasoning.encrypted","data":"blob"}])"),
-                                       std::string(R"({"signature":"sig-abc"})")}) {
+        // Each record with a payload no other field holds: no piece of it
+        // may cross, not just the whole string.
+        for (const auto& [data, payload] : std::vector<std::pair<std::string, std::string>>{
+                 {R"([{"type":"reasoning.encrypted","data":"blob-xyz"}])", "blob-xyz"},
+                 {R"({"signature":"sig-abc"})", "sig-abc"}}) {
             CAPTURE(data);
             llm::ThinkingBlock block{"reasoning"};
             block.producer = "glm-5.3";
@@ -103,7 +110,7 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
             const auto proto = ToProto(llm::ContentBlock{block});
             const auto wire = proto.SerializeAsString();
             CHECK(wire.find("glm-5.3") == std::string::npos);
-            CHECK(wire.find(data) == std::string::npos);
+            CHECK(wire.find(payload) == std::string::npos);
             CHECK_FALSE(proto.thinking().redacted());  // it has text to show
             CHECK(std::get<llm::ThinkingBlock>(RoundTrip(llm::ContentBlock{block})).text ==
                   "reasoning");
@@ -117,7 +124,9 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         const auto proto = ToProto(llm::ContentBlock{block});
         CHECK(proto.thinking().redacted());
         CHECK(proto.thinking().text().empty());
-        CHECK(proto.SerializeAsString().find("encrypted-blob") == std::string::npos);
+        const auto wire = proto.SerializeAsString();
+        CHECK(wire.find("encrypted-blob") == std::string::npos);
+        CHECK(wire.find("claude-x") == std::string::npos);
         // No text and no record: nothing withheld, just an empty block.
         CHECK_FALSE(ToProto(llm::ContentBlock{llm::ThinkingBlock{}}).thinking().redacted());
     }

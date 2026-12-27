@@ -24,7 +24,32 @@ using minimal::testing::TempDir;
 
 namespace {
 
-constexpr int kPreviousVersion = SessionDatabase::kSchemaVersion - 1;
+// The migration's own version, named rather than derived from
+// kSchemaVersion: a later migration must not move the fixture past it.
+constexpr int kMigrationVersion = 15;
+constexpr int kPreviousVersion = kMigrationVersion - 1;
+
+// The default migrations before this one, for a fixture at kPreviousVersion.
+OpenOptions Previous() {
+    OpenOptions options;
+    options.migrations.emplace();
+    for (const auto& migration : DefaultMigrations()) {
+        if (migration.version < kMigrationVersion) options.migrations->push_back(migration);
+    }
+    return options;
+}
+
+// This migration alone: run again over rows it already rewrote.
+OpenOptions ThisMigrationOnly() {
+    OpenOptions options;
+    options.migrations.emplace();
+    for (const auto& migration : DefaultMigrations()) {
+        if (migration.version == kMigrationVersion) options.migrations->push_back(migration);
+    }
+    REQUIRE(options.migrations->size() == 1);
+    REQUIRE(options.migrations->front().rewrite != nullptr);
+    return options;
+}
 
 std::string RawScalar(const std::filesystem::path& path, const std::string& sql) {
     sqlite3* db = nullptr;
@@ -124,13 +149,8 @@ TEST_CASE("the thinking-record migration moves every block's signature and data 
         // A real database one version back: the default migrations up to it,
         // stamped with it (a custom list records the binary's target
         // version, not its own last).
-        OpenOptions previous;
-        previous.migrations.emplace();
-        for (const auto& migration : DefaultMigrations()) {
-            if (migration.version <= kPreviousVersion) previous.migrations->push_back(migration);
-        }
         {
-            SessionDatabase db(path, previous);
+            SessionDatabase db(path, Previous());
             id = db.CreateSession("old", std::nullopt, "/p", "build").session_id;
             broken_id = db.CreateSession("broken", std::nullopt, "/p", "build").session_id;
         }
@@ -233,7 +253,7 @@ TEST_CASE("the thinking-record migration moves every block's signature and data 
 
     // Run again over the migrated rows (the version stamped back): a no-op.
     RawExec(path, "PRAGMA user_version = " + std::to_string(kPreviousVersion) + ";");
-    { SessionDatabase again(path); }
+    { SessionDatabase again(path, ThisMigrationOnly()); }
     CHECK(RawScalar(path, "PRAGMA user_version;") ==
           std::to_string(SessionDatabase::kSchemaVersion));
     CHECK(Snapshot(path) == after);
@@ -247,13 +267,8 @@ TEST_CASE("the thinking-record migration keeps a block's own provider_data over 
     const auto path = dir.path() / "previous.db";
     std::string id;
     {
-        OpenOptions previous;
-        previous.migrations.emplace();
-        for (const auto& migration : DefaultMigrations()) {
-            if (migration.version <= kPreviousVersion) previous.migrations->push_back(migration);
-        }
         {
-            SessionDatabase db(path, previous);
+            SessionDatabase db(path, Previous());
             id = db.CreateSession("old", std::nullopt, "/p", "build").session_id;
         }
         RawExec(path, "PRAGMA user_version = " + std::to_string(kPreviousVersion) + ";");
