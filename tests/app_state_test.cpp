@@ -652,6 +652,55 @@ TEST_CASE("FindRewindTargetSeq resolves the Nth user turn back", "[app_state][re
     CHECK_FALSE(app.FindRewindTargetSeq(sid, 3).has_value());   // only two user turns exist
 }
 
+TEST_CASE("FindRewindTargetSeq skips a user row the server writes itself",
+          "[app_state][rewind]") {
+    // The client's copy of the server's rewind predicate counted every
+    // text-bearing User row; the server's refuses the machine-written
+    // notices (a detached task's result, a final round, a turn end), so
+    // /rewind N named a turn the server would not rewind to. Typed here as a
+    // message: the row is the same shape whoever wrote it.
+    ClientFixture fixture;
+    fixture.ScriptSteps({testing::TextResponse("first reply"), testing::TextResponse("second reply")});
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("rewind-notices"));
+    app.SubmitChatTurn(tab, "first message");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle && t.has_session && t.turns_ended >= 1;
+    }));
+    app.SubmitChatTurn(tab, "<final-round>\nnot something a user typed");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle && t.turns_ended >= 2;
+    }));
+    const auto sid = SessionIdOf(app, tab);
+
+    // Settle a page holding both user rows (see the case above).
+    const auto both_rows = [](const SessionState::Snapshot& details) {
+        int users = 0;
+        if (!details.scrollback_page) return false;
+        for (const auto& stored : *details.scrollback_page) {
+            if (stored.message().role() == v1::ROLE_USER) ++users;
+        }
+        return users >= 2;
+    };
+    const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
+    while (std::chrono::steady_clock::now() < deadline && !both_rows(app.GetDetails(tab))) {
+        app.RequestScrollback(sid, /*newest=*/true);
+        std::this_thread::sleep_for(50ms);
+    }
+    const auto details = app.GetDetails(tab);
+    REQUIRE(both_rows(details));
+    std::optional<int64_t> first_seq;
+    for (const auto& stored : *details.scrollback_page) {
+        if (stored.message().role() != v1::ROLE_USER) continue;
+        if (stored.message().content(0).text().text() == "first message") first_seq = stored.seq();
+    }
+    REQUIRE(first_seq.has_value());
+    CHECK(app.FindRewindTargetSeq(sid, 1) == first_seq);
+    CHECK_FALSE(app.FindRewindTargetSeq(sid, 2).has_value());
+}
+
 TEST_CASE("FindRewindTargetSeq refuses once the window is trimmed",
           "[app_state][rewind]") {
     // Regression: a trimmed window's front is not the true newest message

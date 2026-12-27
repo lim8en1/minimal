@@ -11,6 +11,7 @@
 #include <climits>
 #include <iterator>
 #include <memory>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -1179,6 +1180,13 @@ const char* ErrorCategoryName(v1::LlmErrorCategory category) {
         default: return nullptr;
     }
 }
+
+// The openings of the User-role notices the server writes itself (a
+// detached task's result, a bounded loop's final round, a required-tool
+// turn's end: llm/message.hpp kTaskResultTag, kFinalRoundTag, kTurnEndTag).
+// The server's rewind predicate refuses them; the client's count mirrors it.
+constexpr std::array<std::string_view, 3> kMachineWrittenUserTags = {
+    "<task-result", "<final-round>", "<turn-end>"};
 
 }  // namespace
 
@@ -2690,12 +2698,13 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
     // GetMessages returns -- see ApplyScrollbackPage), so a forward scan
     // already walks from the newest message backward.
     //
-    // The predicate is the SERVER's IsRewindTarget (agent/transcript_rewinder.cpp),
-    // mirrored here field-for-field: role User carrying ANY non-empty
-    // TextBlock. Counting bare User rows as well would let /rewind N target
-    // an injected subagent completion (User role, tool-result blocks only) --
-    // a position the server refuses to rewind to, and one the user could
-    // never re-enter as a prompt.
+    // The predicate is the SERVER's IsRewindTarget (agent/transcript_rewinder.cpp
+    // -> IsUserTextMessage), mirrored here: role User whose FIRST non-empty
+    // TextBlock is not a machine-written notice. Counting bare User rows as
+    // well would let /rewind N target an injected subagent completion (User
+    // role, tool-result blocks only), and counting the notices a detached
+    // task's result or a bounded loop's last round -- each a position the
+    // server refuses to rewind to, and one the user never typed.
     const auto snapshot = state->TakeSnapshot();
     // A trimmed window's front is NOT the true newest message (the sliding
     // window evicts from the newest end once scrollback_max_messages_ is
@@ -2706,14 +2715,15 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
     int remaining = n;
     for (const auto& stored : *snapshot.scrollback_page) {
         if (stored.message().role() != v1::ROLE_USER) continue;
-        bool text_bearing = false;
+        bool typed_text = false;
         for (const auto& block : stored.message().content()) {
-            if (block.has_text() && !block.text().text().empty()) {
-                text_bearing = true;
-                break;
-            }
+            if (!block.has_text() || block.text().text().empty()) continue;
+            const std::string& text = block.text().text();
+            typed_text = std::none_of(kMachineWrittenUserTags.begin(), kMachineWrittenUserTags.end(),
+                                      [&text](std::string_view tag) { return text.starts_with(tag); });
+            break;
         }
-        if (!text_bearing) continue;
+        if (!typed_text) continue;
         if (--remaining == 0) return stored.seq();
     }
     return std::nullopt;
