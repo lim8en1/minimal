@@ -11,8 +11,11 @@ third-party plugin uses; the tools are not structurally privileged.
   ToolExecutor classifies out-of-workdir access, so the rule cannot drift per tool.
 - `read` windows are clamped to a hard ceiling (the result footer says when the ceiling cut lines off);
   `limit: 0` means the ceiling, not "the whole file".
-- `write` and `edit create` create missing parent directories (the confined path
-  is already inside the project root, so this cannot escape it).
+- `write` and `edit create` create missing parent directories, only where the
+  permission check judged the file to be (the confined path: in the project, or
+  at an outside path the operator approved).
+- `edit create` replaces an existing file whole; its permission prompt says
+  "overwrites" then, "creates" only for a new file.
 - `edit view` takes `view_range: [start, end]`; `end: -1` means "to the end of
   the file" (still under the read ceiling).
 - In a file whose every line ends in CRLF, `insert` and `str_replace` write
