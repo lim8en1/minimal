@@ -954,8 +954,9 @@ mistakes, not a sandbox. It does not cover what a program writes by itself:
 `rm -rf *` or `git checkout .` run unasked, in the project or outside it — only
 a shell redirect is judged as a write. Nor is it a network fence: `curl`,
 `scp`, `ssh` run. A deny also matches the whole command line, so `rm -r x &&
-ls /` is refused with `rm -r /`. The complete fix for all of this is an OS
-sandbox around the shell, which minimal does not have yet.
+ls /` is refused with `rm -r /`. Only an OS sandbox around the shell would
+catch all of this, and minimal deliberately has none (ARCHITECTURE.md,
+"Command patterns are not a sandbox").
 
 The read-only presets give `bash` **no program that reads a path it is
 given**: files are read with `read`, `grep` and `glob`, which deny the dotenv

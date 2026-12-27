@@ -11,6 +11,9 @@ Security problems go through private reporting instead -- see
   Most new capability belongs in a plugin, not in `src/`
   ([docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md),
   [docs/PLUGINS.md](docs/PLUGINS.md); `scripts/new-plugin.sh` scaffolds one).
+- A new extension point ships with its first real consumer, and some
+  features are deliberately not built: check ARCHITECTURE.md's "Core vs.
+  plugin surface" and "Non-goals" before proposing either.
 - Plugins build against the SDK headers only (`scripts/sdk_headers.txt`,
   `scripts/client_sdk_headers.txt`), plus the contract headers of a host plugin
   they name with `USES` ([docs/PLUGINS.md, "Extending another

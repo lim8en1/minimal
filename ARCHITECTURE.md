@@ -12,7 +12,7 @@ Local-first, memory/CPU-efficient, extensible plugin-based agent harness (genera
 ## Distribution
 
 - **License: Apache 2.0.**
-- **Server topology: local-only, one server per user.** Each team member installs and runs the binary on their own machine — no shared/remote server in v1. This is a *security* assumption, not just a deployment default: the bash tool, path confinement, and permission checker all assume the server acts on behalf of one trusted local user on their own filesystem. A shared/remote server (multiple people connecting to one instance) would need per-connection auth and a much stricter tool-sandboxing model, and is explicitly out of scope until revisited. A single local server does serve multiple concurrent clients.
+- **Server topology: local-only, one server per user.** Each team member installs and runs the binary on their own machine — no shared/remote server in v1. This is a *security* assumption, not just a deployment default: the bash tool, path confinement, and permission checker all assume the server acts on behalf of one trusted local user on their own filesystem. A shared/remote server (multiple people connecting to one instance) would need per-connection auth and real containment around tools, which minimal does not have (§ *Permission model*, "Command patterns are not a sandbox"), and is explicitly out of scope until revisited. A single local server does serve multiple concurrent clients.
 - **Dependency management**: vcpkg manifest mode (`vcpkg.json`) so `cmake --build .` works for any contributor without bespoke local setup. All of grpc, protobuf, curl, sqlite3, nlohmann-json, ftxui, yaml-cpp, md4c, tree-sitter (core), re2, spdlog, and catch2 are present in the registry — verified, not assumed. The curated `tree-sitter-<lang>` **grammars** are vendored via `FetchContent`, since vcpkg packages the core library but not the per-language parsers — `tree-sitter-bash` is the first in the tree (the bash tool's command scanner), and the rest arrive with client-side highlighting.
 - **Config paths must be platform-aware** — see Config section below.
 
@@ -805,6 +805,10 @@ Step 2 must be a *fold*, not a substitution. If `out_of_workdir` replaced the to
 
 **Bash is excluded from out-of-workdir gating.** There is no reliable way to determine which paths an arbitrary command touches without parsing shell semantics. Bash reaches outside `project_root` freely — absolute paths, `..`, and `cd` alike — and the operator-approval model is what governs it instead. An accepted asymmetry, not an oversight: its spec declares it pathless, so an `out_of_workdir` key on tools-bash is a load error rather than a rule that never fires.
 
+**Command patterns are not a sandbox.** Bash's allow/ask/deny patterns and its grants decide what runs without a prompt and show the operator what they approve; they do not contain what a program does once it runs (`tee`, an interpreter, or a git hook writes where it likes). Pattern completeness is therefore not chased, and there is no OS-level sandbox: it is ruled out, not pending. A preset that must not reach a path gets no bash program that takes one — the read-only presets allow only programs that name no file (docs/CONFIGURATION.md lists them). The command scanner still owes its own contract: when it reports a scan complete, the programs it names and the write targets it gives are right (§ *Consent scoping*).
+
+**Bundled presets work out of the box.** A preset's normal work runs without a prompt: each bundled preset sets its plugins' slices for what its job needs (docs/CONFIGURATION.md, "Permissions", has the table), and a prompt is left for what goes beyond the job, such as a write outside the project. The agent's own internals are never gated: its memory, its checklist and messages between sessions default to allow in their plugins' specs. `helper` is the default preset (the seeded `settings.json` `default_agent_preset`).
+
 **Every verdict carries its reason, twice.** `ToolExecutor::Explain` returns the mode *and* the rule that decided it, in two registers that every fold tightening the mode replaces together, so both always explain the final answer. `PermissionVerdict::reason` is the operator's: `ModeRule::source` names the layer ("tools-fs default", "plugins.d/tools-bash.json", "preset"), as in `preset: write=deny`. It rides `PermissionRequest.reason` on the wire (the prompt answers "why am I asked?"), the server log line for each denial, and `/permissions check`, which is `Explain` as a dry run: no prompt, no hook, nothing executed. `PermissionVerdict::model_reason` is what a denial's tool result carries: the same rule without where it is written (``a rule denies `write` ``, a pattern, `outside the project: …`, `parent session: …`), so the model learns the call is not worth retrying without reading a config file, preset or key name (docs/PLUGINS.md, "What a tool tells the model"). A plugin model supplies both (`PermissionAnswer::why` and `model_why`); `PermissionPolicy::mode_for` fills both into one `PermissionReason`. `PermissionRequest.plugin` names the tool's owner ("" for core's own), which the prompt shows next to the tool name, since a tool name alone does not say whose rules are in play. `/permissions` lists every spec-governed tool's resolved rule with its source (`DescribeRules`), each model's `Describe` of its layer, and the held grants.
 
 **Permission run mode** — session-level, orthogonal to `PermissionPolicy`, wrapping its output:
@@ -1199,7 +1203,7 @@ Default is no authentication, matching the local-only topology. `src/server/rpc/
 
 **The rule.** Core plus one provider plugin is the minimal harness: a text-only LLM shell that boots from config defaults. Everything else is a plugin, and every plugin can be disabled alone without core knowing it existed — *load-bearing for the default experience does not make something core*; shipping enabled covers that. Something is core only when it
 
-1. **enforces or composes** what other parts rely on — the permission gate *pipeline* (operator kill switches, the subagent ceiling, run modes, grants, prompts, fail-closed), persistence, cancellation, process/fd hygiene. Plugins own the *policy* that pipeline applies to their own subjects (per-host for web, per-server for MCP), never the pipeline;
+1. **enforces or composes** what other parts rely on — the permission gate *pipeline* (operator kill switches, the subagent ceiling, run modes, grants, prompts, fail-closed), persistence, cancellation, process/fd hygiene. Plugins own the *policy* that pipeline applies to their own subjects (per-host for web; per-server, per-transport and per-tool for MCP; per-skill for skills), never the pipeline (§ *Permission model*);
 2. **arbitrates between plugins** — registries, name resolution and collisions, reserved namespaces, load and rollback;
 3. **is the shared vocabulary** — messages, the tool/command/provider contracts, events, the wire protocol;
 4. **runs the loop** — the turn engine and *when* compaction triggers (a strategy is pluggable).
@@ -1209,9 +1213,15 @@ Default is no authentication, matching the local-only topology. `src/server/rpc/
 1. Can core run without it — even if it adds value, makes things easier, or opens new workflows? Yes → plugin.
 2. If not: is it interchangeable — could a user write their own (a provider, a chat view, widgets that redefine how the standard ones look)? Yes → a slot core defines, with a bundled plugin as the default; a *required* slot left empty refuses startup, as no provider does. No → core.
 
-Plugins are trusted, in-process code built from source: a plugin can do anything the host can. Core therefore enforces robustness and ordering — collisions, layering, fail-closed defaults, throw containment — never distrust; "a plugin could misuse X" is no argument for keeping X in core.
+**Core is always on; a plugin is the off switch.** Nothing in core can be turned off, so a feature that can be is a plugin, and disabling the plugin is how it is turned off: no core setting toggles it, and nothing of it remains while the plugin is disabled — no subscription, no state, no tool, no prompt text. A core settings key that switches a feature off means the feature is misplaced. Cross-session messages are the worked case: the `sessions` subscription every session holds is a default the `signals-message` plugin registers, not a core setting, so with the plugin disabled no session subscribes (§ *Signals*).
+
+**Plugins are trusted, in-process code built from source**: a plugin can do anything the host can (§ *Server plugins*: `dlopen` admits no sandbox). Core therefore enforces robustness and ordering — collisions, layering, fail-closed defaults, throw containment — never distrust. "A plugin could misuse or spoof X" is no argument for keeping X in core or for narrowing a seam; a seam that is awkward to use correctly gets an SDK helper, not less plugin control.
+
+**Seams arrive with their first consumer.** An extension point, hook or feature is added in the same change as its first real consumer — the service registry came with `/restart-shell`, round guards with `repetition-guard` — never ahead of a use case. An idea with no use case is parked (§ *Deferred / open items*, `docs/EXTENSIBILITY.md` §7), not designed; § *Non-goals* lists what is deliberately not built at all.
 
 Core never names a plugin, a plugin's tool, or a plugin's directory layout: a plugin that needs core to know something about it declares it through a seam (a reserved namespace, `ToolSource::ReconnectHint`, `Tool::Summary`, `minimal_plugin_describe_project_content`, the `DISABLED_BY_DEFAULT` marker, the `.rpc` handler PluginCall reaches).
+
+**Text the model reads names no configuration.** Tool descriptions, tool results and errors, and every brief a session is given say only what the model can act on (retry, call another tool, tell the user); they never name a config file, key, path or secret, or list the loaded plugins. Operator-facing text — the server log, `/`-command output, config checks — may name anything. Core holds its own text to the same rule; the full statement is `docs/PLUGINS.md`, "What a tool tells the model".
 
 **The SDK.** `scripts/sdk_headers.txt` (v0, unstable) lists the core headers a plugin may include: the ABI, the types its hooks take, and shared utilities. `scripts/client_sdk_headers.txt` is the client plugins' equivalent: one directory, `minimal/client/sdk/` (the ABI, the seam headers -- `host`, `render`, `views`, `widgets`, `prompt_editor`, `chat`, `registries` -- the render and widget contracts, the shared helpers, and `sdk/policy.hpp`), plus the wire types and a list of common utilities; nothing else under `minimal/client/` is SDK. The `plugin_conformance` test fails on any other include. The `plugin_matrix` test runs the real binaries with no plugins (must refuse to start), with only `provider-openai` (must complete a turn), and with each bundled plugin disabled in turn (must still complete one).
 
@@ -1631,6 +1641,8 @@ There are three flush points and one loop: turn start (before the seed), after e
 - **messages** = the compacted view, never the raw persisted history.
 - **tools** = registered tools ∩ (the preset's `tools:` entries ∪ the tools of each `plugins:` entry, expanded at resolve from `ToolRegistry::PermissionKeysByPlugin`), + the active tool groups of the preset's `tool_sources` (MCP servers), + the tools a plugin implies for the preset at resolve (`PresetExtensionRegistry::AddImpliedTools`: the node plugin's `submit_result` and `report_failure` for a preset with an output schema, which cannot end its task without them), + the skills plugin's `skill` tool unless its per-preset definition withholds it, + `SpawnSubagentTool` **iff `parent_session_id` is null**. An implied tool is offered, not permitted: its calls go through the permission rules like any other, so a `deny` still refuses them.
 
+**Prompt text that changes only with config is rendered once.** Content that depends only on the preset or on plugin configuration — a plugin's standing instructions, the memory index, project instructions — is a context contributor's section, asked for once per session and frozen there (*Project context*, below), not text a request path rebuilds every turn: the inputs do not change, and a rebuild risks the cached prefix on every call for nothing.
+
 Two requirements that are easy to miss and expensive to get wrong:
 
 **Tool lifecycle events.** The loop brackets each `ToolExecutor::run` with a `ToolLifecycleEvent` (started, then finished-with-`is_error`), surfaced as `ToolExecutionEvent`. The finish is emitted even when the tool failed: a client that showed a tool as started must always see it finish, or its running-tools panel accumulates entries that never clear. It deliberately carries **no summary line** — producing one means calling `Tool::Disclose()`, which for bash resolves `argv[0]` against the session `PATH`. That is worth paying when a human is about to be asked a question, not on every call of an already-allowed tool; rendering from `tool_name` + `input` is the client's job.
@@ -1776,17 +1788,26 @@ install.
 
 `update-config` replaces files; it never rewrites what a user wrote. A change of
 config *format* is therefore a separate, explicit step that runs after it:
-`minimal-server --migrate-config [--dry-run]` (`startup/config_migration.{hpp,cpp}`)
-converts a config dir written for the category permission model —
-`permissions.json`, presets' `allowed_tools`/`permission_mode`/`permission:`/
-`plugin_permissions` — into plugin slices and `tools:`/`plugins:` entries. It
-does not reinterpret: for every tool a preset exposes it resolves the old rules
-the way the category engine did (a frozen table of the old categories lives in
-the migrator, so it outlives the engine) and writes only the difference from
-what the new specs plus the migrated operator slices give. Each rewritten file
-is backed up as `<file>.pre-migrate`, and what cannot be carried exactly is
-reported rather than dropped. Pre-2.0 only: deleted with the category model's
-last users.
+`minimal-server --migrate-config [--dry-run]` (`startup/config_migration.{hpp,cpp}`).
+
+**Pre-2.0 there are no compatibility shims.** When a format or behaviour
+changes, the code that served the old one is removed outright, not kept behind
+a fallback or a warning, and `--migrate-config` converts the old shape once.
+It is the one migration tool, so no core path or plugin carries a reader for a
+shape it no longer speaks. It holds frozen data about historical shapes — the
+category permission model (`permissions.json`, presets'
+`allowed_tools`/`permission_mode`/`permission:`/`plugin_permissions`), provider
+platform keys that became dialects and options, the removed opencode
+compatibility — and never calls into or tracks live plugin code. It does not
+reinterpret: for every tool a preset exposes it resolves the old rules the way
+the category engine did (a frozen table of the old categories lives in the
+migrator, so it outlives the engine) and writes only the difference from what
+the new specs plus the migrated operator slices give. Each rewritten file is
+backed up as `<file>.pre-migrate`, what cannot be carried exactly is reported
+rather than dropped, and a project's own files are reported, never rewritten
+(docs/CONFIGURATION.md, "Upgrading from `permissions.json`" and "Coming from
+opencode", list each conversion). It is deleted with the last shape it
+converts.
 
 **`providers.json` seeds with no providers**, with `providers.example.json` beside it. It is
 the one thing seeding cannot do for you: a `base_url` that is right on the machine
@@ -1807,6 +1828,8 @@ variable the install rule uses, so overriding one moves both.
 ## Config
 
 **Path resolution** (`src/common/config_paths.cpp`): `MINIMAL_CONFIG_DIR` env override → else platform default. Linux/macOS: `$XDG_CONFIG_HOME/minimal` or `~/.config/minimal` (terminal-tool convention, matching `git`/`gh`/`rg`, not macOS's GUI `~/Library/Application Support`). `%APPDATA%\minimal` is reserved for when Windows support lands (2.x) — see Deferred; it is not a supported target today.
+
+**What minimal keeps in a project lives under `<project>/.minimal/`** (`common::ProjectLocalDir`): core's `agents/` and `tool-output/`, and one subdirectory per plugin (`commands/`, `skills/`, `memory/`, ...) — never a bare `<project>/<x>` a repository may already use for its own files. Files minimal only reads where another tool put them (`AGENTS.md`, a `.claude/skills/` tree) stay where they are.
 
 **Config is read once at startup; there is no hot-reload.** This is a decision, not an omission. Reloading raises questions with no clean answers — does a tightened permission apply to an in-flight tool call? does an edited system prompt apply retroactively, invalidating the cached prefix? what happens to a session whose provider was swapped underneath it? — in exchange for little, because a restart is cheap: sessions live in SQLite and resume from their transcript, and the server exits on its own once nothing holds it up (§ *Session lifetime*). The one exception is a plugin setting its schema declares live, which the plugin takes without a restart (`minimal_plugin_reconfigure`).
 
@@ -2081,6 +2104,19 @@ Checks: every config file parses; at least one usable `providers.json` entry exi
 Two checks specifically for the naming model: warn when a preset's `tools:` or `plugins:` entry resolves to **nothing** registered (catches typos and entries stranded by a disabled plugin) — and warn when a bare permission key is **ambiguous** because two plugins provide that original name; the intended rule is then undefined and must be written in qualified `plugin.name` form. (Not-loaded skills are the skills plugin's to report; it logs each with its reason at load.)
 
 **Severity splits by provenance**: a failed **bundled** plugin is **Fatal** — losing `tools-fs` or `provider-openai` is a useless harness, not a degraded one — while a failed **user** plugin, or one bad `mcps.json` entry the mcp plugin reports, is a **Warning** that disables just that piece.
+
+## Non-goals
+
+Deliberately not built — not deferred, and not gaps to fill. Each was weighed against what already covers it:
+
+- **Open or extensible tool categories.** A plugin's permission model already rules its tools in their own shape (§ *Permission model*, "Why there are no categories").
+- **A replaceable agent loop.** The parent/subagent model on the one loop covers most alternative shapes; a pluggable loop is maintenance with no need behind it.
+- **Nested subagents and swarms.** Each level multiplies the observability, permission and UI cost; subagents stay one level deep (§ *Subagents*).
+- **Client-defined tools in core.** No need shown: the wire declares no client tool, and a client that serves tools does it through the `sdk-tools` plugin over the generic plugin channel.
+- **Timer or scheduled triggers in core.** A scheduled event already arrives as a signal, from an MCP channel or a producer plugin on `core.signals` (§ *Signals*).
+- **Multimodal content.** Text-only is deliberate: the provider half is small, but attaching, commanding and rendering images or documents is a large UX cost for the value.
+- **Temporary per-turn context injection** (context sent for one turn and never persisted). Much complexity, no clear value; contributions stay persisted or per-session (§ *Deferred / open items*, "Event pipelines").
+- **Structured final output from the provider** (a response-format mode). Not a priority: a preset that needs a typed result ends its turn through a tool (`ToolResult::turn_result`; the `node` plugin's `submit_result`).
 
 ## Deferred / open items
 
