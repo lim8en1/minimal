@@ -334,8 +334,57 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while NO client is attached to the session (an attached client is waited for indefinitely); `0` = wait forever |
 | `sessions.initial_attach_guard_seconds` | int | `10` | guard for sessions that never attach a client |
+| `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
+| `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal -p`), `launched` (a run another session's process started). A name no class defines is **fatal** |
 | `server.idle_shutdown_seconds` | int | `5` | exit after this long with zero attached clients and no live session still doing work (a detached-but-busy session holds the server until it finishes); `0` = never (daemon) |
 | `server.discovery_warmup_timeout_seconds` | int | `15` | wall-clock budget for the background warm-up of `discover: true` providers started right after the server begins listening, so the `/model` picker lists discovered models without a manual ctrl+r; startup never waits on the fetch, and a fetch exceeding the budget keeps running in the background; `0` = disabled (static models only until ctrl+r or first use) |
+
+### Session retention
+
+Stored sessions do not accumulate forever. Each session row carries a
+retention **class**, fixed when it is created and changed only on purpose
+(`/retention`, `ctrl+k` in the session picker, `minimal sessions retention`,
+`minimal group retention`). The class names a duration in
+`sessions.retention_classes`; the duration is looked up when the server
+sweeps, so editing a class re-tunes every session in it.
+
+Which class a new session gets, first match wins:
+
+1. `--retention CLASS` (headless);
+2. the preset's `retention: CLASS` frontmatter -- **global presets only**: a
+   project-local preset's `retention:` is ignored with a notice (a repository
+   does not decide how long your transcripts live);
+3. its run group's class (`minimal group create --retention`, or the
+   `--retention` of the run that created the group with `--group new:...`);
+4. `sessions.retention_defaults`, by how it started: `launched` when its
+   process was started by another session (`MINIMAL_SESSION_ID` or
+   `--parent`), else `headless` or `interactive`.
+
+An unknown class from a flag or a preset refuses the session start. A class
+the settings no longer define (removed after the fact) keeps the session; the
+picker shows `?`. A subagent has no class of its own: it lives and goes with
+its root. A fork is `keep`. Resuming never changes the class. Every session
+stored before retention existed is `keep`.
+
+**Expiry.** The server sweeps at start, whenever a session closes, and every
+15 minutes. A session expires once nothing in it is live and its class's
+duration has passed since its last activity (`0`: as soon as it ends). An
+expired session is **purged**: its transcript, compactions and tool-output
+spills go, and the row stays as a **run record** -- name, preset, model,
+links and the last turn's outcome (`minimal sessions show`). A run record
+cannot be resumed or forked. Cost history (cost-tracker) is not touched.
+A run group expires as a unit, and **never while running**: its members are
+kept until `minimal group finish` (or, for a group abandoned with nothing live
+and no activity for a day, until the server closes it as `done`), then all go
+together once every member's class has run out -- a `keep` member keeps the
+whole group. A sweep that expires many sessions at once is logged; preview a
+class edit with `minimal sessions prune --dry-run`.
+
+`minimal sessions prune` runs the sweep now: `--dry-run` lists what would go,
+`--older-than DUR` overrides the classes, `--class C` (repeatable) picks
+classes (`keep` only when named, and then only with `--yes`), `--preset P`
+narrows by preset, `--all-dirs` covers every project, `--records` deletes run
+records instead.
 
 ### `provider_retry.*`
 
@@ -1273,6 +1322,7 @@ ascending by order, ties by id:
 | right | 10 | `model` | session-status |
 | right | 20 | `agent` | session-status |
 | right | 30 | `permission_mode` | session-status |
+| right | 35 | `retention` | session-status |
 | right | 40 | `paused` | session-status |
 
 `tokens` is what the model received in the most recent request — input plus
@@ -1282,6 +1332,9 @@ are counted there and never sent back) — over the model's
 compaction and rewind (a rewind keeps the figure until the next request
 reports the shorter context). A `~` marks a bytes/4 estimate: a backend that reports
 no usage, or the size after a compaction until the next report.
+
+`retention` is the session's retention class and its duration (`runs · 7d`,
+`scratch · at end`), empty for `keep`; see [Session retention](#session-retention).
 
 An empty segment takes its separator with it; when the bar overflows, whole
 segments drop lowest-priority first (`version`, `session` … `permission_mode`
@@ -1476,6 +1529,11 @@ shows through.
   as possibly incomplete; a headless run that ends there exits 2). A
   `permission:` block is refused (a load error naming the replacement):
   write the rules as slices on the `tools:`/`plugins:` entries.
+- **`retention: CLASS`** -- the retention class a session started on this
+  preset is kept under (`keep`, or a `sessions.retention_classes` name; a
+  duration is refused at load). An undefined class refuses the session start.
+  Ignored, with a notice, in a project-local preset. See
+  [Session retention](#session-retention).
 - **`parameters:`** — provider request parameters for this preset, a map
   passed through verbatim and overriding the model config's values
   (`parameters: {reasoning_effort: high, seed: 7}`). A top-level
