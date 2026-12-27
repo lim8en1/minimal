@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -179,6 +182,37 @@ TEST_CASE("a failed write leaves the in-memory set unchanged", "[project_trust]"
     CHECK_FALSE(trust.Trust(repo, error));
     CHECK_FALSE(error.empty());
     CHECK_FALSE(trust.Allows(repo));
+}
+
+TEST_CASE("a grant waits out another server's write, and leaves no lock file behind",
+          "[project_trust]") {
+    // Regression: the write borrowed the database's non-blocking lock, so a
+    // second server answering at the same moment failed with a 'database in
+    // use' error, and a trusted_projects.json.lock stayed in the config dir.
+    TempDir tmp;
+    const fs::path repo = MakeRepo(tmp.path, "repo");
+    const fs::path config = tmp.path / "config";
+    fs::create_directories(config);
+    const fs::path state = config / "trusted_projects.json";
+
+    // Another server mid-write: it holds the config dir's lock for a moment.
+    const int held = ::open(config.c_str(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(held >= 0);
+    REQUIRE(::flock(held, LOCK_EX | LOCK_NB) == 0);
+    std::thread release([held] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        ::close(held);
+    });
+
+    ProjectTrust trust(state, ProjectLocalMode::kTrusted);
+    std::string error;
+    CHECK(trust.Trust(repo, error));
+    CHECK(error.empty());
+    release.join();
+    CHECK(trust.Allows(repo));
+    for (const auto& entry : fs::directory_iterator(config)) {
+        CHECK(entry.path().filename() == "trusted_projects.json");
+    }
 }
 
 TEST_CASE("concurrent grants all land", "[project_trust]") {

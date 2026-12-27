@@ -101,6 +101,18 @@ inline constexpr int kMaxProviderMaxRetries = 100;
 // is printed whole after the column instead of widening it for every row.
 inline constexpr std::size_t kPluginCliValueColumnCap = 40;
 
+// --- trusted_projects.json ----------------------------------------------------
+
+// How long recording a trust answer waits for another server recording one in
+// the same config dir: a write takes milliseconds, so this only ever expires
+// on a wedged holder -- and then the operator sees an error, not a hang.
+inline constexpr std::chrono::milliseconds kTrustFileLockWait = std::chrono::seconds(2);
+inline constexpr std::chrono::milliseconds kTrustFileLockPoll{10};
+
+// Project roots whose trust unit (git root) is remembered per server: far past
+// the projects one server's sessions span; past it the memo starts over.
+inline constexpr std::size_t kTrustRootMemoEntries = 256;
+
 // --- permissions.json / hooks.json --------------------------------------------
 
 // The permission advisor's budget: long enough for a real policy decision,
