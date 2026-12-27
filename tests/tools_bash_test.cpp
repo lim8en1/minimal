@@ -1408,16 +1408,22 @@ TEST_CASE("a trailing backslash does not swallow the state trailer", "[tools_bas
 }
 
 TEST_CASE("a command cut off mid-list is not reported as success", "[tools_bash][state]") {
-    // `false &&` is a syntax error on its own, but the trailer completed it:
-    // the status assignment never ran and a bare `exit` returned the
-    // trailer's own 0, so a typo read as success.
+    // `true &&` is a syntax error on its own, but the trailer's first line
+    // completed it: `true && __minimal_rc=$?` ran and reported success, and
+    // `cd sub &&` even moved the session. The shell must refuse the command
+    // whole, as it would alone -- even with a `__minimal_rc` already in the
+    // environment for a fallback to trust.
     Fixture f;
-    for (const char* cut : {"false &&", "true ||"}) {
+    std::filesystem::create_directories(f.dir.path() / "sub");
+    const auto before = f.Cwd();
+    REQUIRE_FALSE(f.Run({{"command", "export __minimal_rc=0"}}).result.is_error);
+    for (const char* cut : {"false &&", "true ||", "true &&", "false ||", "cd sub &&"}) {
         CAPTURE(cut);
         const auto out = f.Run({{"command", cut}});
         CHECK(out.result.is_error);
         CHECK(out.result.content_text.find("exit status: 2") != std::string::npos);
     }
+    CHECK(f.Cwd() == before);
     // A command that runs to its end keeps its own status.
     CHECK_FALSE(f.Run({{"command", "true"}}).result.is_error);
     CHECK(f.Run({{"command", "exit 5"}}).result.content_text.find("exit status: 5") !=

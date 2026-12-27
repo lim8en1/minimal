@@ -70,15 +70,20 @@ std::string WrapCommand(const std::string& command) {
     // which is exactly the state this trailer exists to capture correctly.
     // The path itself is resolved once (EnvProgram): hardcoding /usr/bin/env
     // dropped every cd/export on a host that keeps env elsewhere.
-    // `${__minimal_rc-2}`, not a bare `$__minimal_rc`: a command that ends
-    // mid-list (`false &&`, `true ||`) is a syntax error on its own, but the
-    // trailer completes it, the assignment never runs, and a bare `exit`
-    // returned the trailer's own 0. 2 is what sh exits with on the syntax
-    // error the command alone would have been.
+    // The command sits in a `{ ...\n}` group the trailer cannot reach into.
+    // Appended bare, a command cut off mid-list (`true &&`, `cd sub &&`,
+    // `false ||`) -- a syntax error on its own -- took the trailer's first
+    // line as its missing operand: `cd sub && __minimal_rc=$?` ran the cd and
+    // reported success. Now the closing brace lands where the operand was
+    // expected, the shell refuses the whole group before running any of it
+    // and exits 2, as the command alone would have. The group runs in the
+    // current shell, so cd/export still reach the trailer. Reaching the
+    // trailer means the assignment ran, so the exit status is always the
+    // command's own, never an inherited `__minimal_rc`.
     const bool trailing_backslash = !command.empty() && command.back() == '\\';
-    return command + (trailing_backslash ? "\n\n" : "\n") +
-           "__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() + "' -0; } >&" +
-           std::to_string(kStateFd) + "\nexit ${__minimal_rc-2}\n";
+    return "{ " + command + (trailing_backslash ? "\n\n" : "\n") +
+           "}\n__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() + "' -0; } >&" +
+           std::to_string(kStateFd) + "\nexit \"$__minimal_rc\"\n";
 }
 
 std::string ComposeResult(const std::string& output, const std::string& footer,
