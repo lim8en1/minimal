@@ -509,53 +509,11 @@ public:
 
     std::string_view write_rule() const override { return kRedirectRule; }
 
-    // The directories a command's relative paths may be opened in: the
-    // session's cwd, and -- when the command moves with literal `cd`s --
-    // every directory they lead to from any directory reached so far (a
-    // subshell's cd, a conditional one, a later one: each is judged, the
-    // strictest answer wins). nullopt when a cd cannot be followed.
-    std::optional<std::vector<std::filesystem::path>> CandidateDirs(
-        const ScanResult& scan, const std::filesystem::path& cwd) const {
-        std::vector<std::filesystem::path> dirs{cwd};
-        if (!scan.cwd_moves) return dirs;
-        if (!scan.complete || !scan.cd_targets_known) return std::nullopt;
-        for (const auto& target : scan.cd_targets) {
-            const std::size_t reached = dirs.size();
-            for (std::size_t i = 0; i < reached; ++i) {
-                auto next = (dirs[i] / target).lexically_normal();
-                if (std::find(dirs.begin(), dirs.end(), next) == dirs.end()) {
-                    dirs.push_back(std::move(next));
-                }
-            }
-            if (dirs.size() > kMaxCdCandidates) return std::nullopt;
-        }
-        return dirs;
-    }
-
-    // `targets` placed where the shell may open them: an absolute one as it
-    // is, a relative one in each candidate directory. False when a relative
-    // one has no known directory.
-    static bool Place(const std::vector<std::string>& targets,
-                      const std::optional<std::vector<std::filesystem::path>>& dirs,
-                      std::vector<std::filesystem::path>& out) {
-        bool placed = true;
-        for (const auto& target : targets) {
-            const std::filesystem::path path(target);
-            if (path.is_absolute()) {
-                out.push_back(path);
-            } else if (dirs) {
-                for (const auto& dir : *dirs) out.push_back(dir / path);
-            } else {
-                placed = false;
-            }
-        }
-        return placed;
-    }
-
-    // The redirect targets, resolved where the shell will open them
-    // (CandidateDirs). When any target is unknown (`> ~/x`, `> $OUT`, after
-    // a `cd $D`) the call is reported as writing where it cannot say: the
-    // executor then judges it as a write outside the project, so `bash:
+    // The redirect targets (and a known reader's output files), resolved
+    // against the session's cwd -- where the command starts; a `cd` in it is
+    // not followed (README, "Known limits"). When any target is unknown (`>
+    // ~/x`, `> $OUT`) the call is reported as writing where it cannot say:
+    // the executor then judges it as a write outside the project, so `bash:
     // allow` alone never waves it through (PatternAllowEligible is false
     // for it too). The literal targets are reported beside it all the same:
     // each is judged on its own and can only tighten the verdict, so `echo a
@@ -569,23 +527,22 @@ public:
         if (!scan.writes_files) return {};
         FileWrites writes;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
-        const bool placed =
-            Place(scan.write_targets, CandidateDirs(scan, state.cwd), writes.paths);
-        writes.unresolved = !scan.write_targets_known || !placed;
+        for (const auto& target : scan.write_targets) {
+            writes.paths.push_back(state.cwd / target);  // an absolute target replaces
+        }
+        writes.unresolved = !scan.write_targets_known;
         return writes;
     }
 
     std::string_view read_rule() const override { return kReadRule; }
 
-    // The files the call reads (ScanResult::read_targets), resolved where
-    // the shell will open them (CandidateDirs); for a path the scan could
-    // not name, the call is reported as reading where it cannot say. A
-    // recursive read's directory is one path like any other: what lies
-    // under it is not enumerated. A walk could not see a hard link to a
-    // secret under another name, the directory symlinks `grep -R` follows,
-    // or a file created between the check and the run, and it cost every
-    // recursive command a tree walk first. The grep tool is the search that
-    // judges each file it opens.
+    // The files the call names as reads (ScanResult::read_targets),
+    // resolved against the session's cwd as the writes are; for a path the
+    // scan could not name, the call is reported as reading where it cannot
+    // say (judged by bash_read's `out_of_workdir`: allowed unless a preset
+    // confines bash's reads). A recursive read's directory is one path like
+    // any other: what lies under it is not enumerated. The grep tool is the
+    // search that judges each file it opens.
     FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -596,9 +553,7 @@ public:
         reads.unresolved = !scan.read_targets_known;
         if (scan.read_targets.empty()) return reads;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
-        if (!Place(scan.read_targets, CandidateDirs(scan, state.cwd), reads.paths)) {
-            reads.unresolved = true;
-        }
+        for (const auto& target : scan.read_targets) reads.paths.push_back(state.cwd / target);
         return reads;
     }
 

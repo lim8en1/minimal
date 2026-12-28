@@ -1114,46 +1114,47 @@ command: under `review` (`default: ask`) `git diff > out.txt` asks though
 `bash: allow`, or is denied where `bash` is. `bash_redirect`
 takes only its own keys, never the plugin-level ones. A redirect that is not
 allowed outright is never covered by a session grant. A target the shell
-computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) or a redirect after a
-`cd` the scan cannot follow (`cd $D`, `cd -`, `pushd +1`) could be anywhere:
-it is judged as a write outside the project to an unknown path — so it asks
-even under `bash: allow` (its `out_of_workdir`) — and no allow rule acts on
-the command. The literal targets beside it are still judged each on its
-own, so `echo a > .env && echo b > $OUT` is denied for `.env`. After a
-literal `cd` (`cd build && make > log`) a relative target is judged in
-every directory the shell may be in by then — the start, and each `cd`
-target from each directory reached — and the strictest answer stands.
+computes (`> $OUT`, `> ~/x`, `> *.log`, `> {a,b}`) could be anywhere: it is
+judged as a write outside the project to an unknown path — so it asks even
+under `bash: allow` (its `out_of_workdir`) — and no allow rule acts on the
+command. The literal targets beside it are still judged each on its own, so
+`echo a > .env && echo b > $OUT` is denied for `.env`. A relative target is
+judged where the command starts: a `cd` in the command is not followed
+(`cd /tmp && echo x > f` is judged as `f` in the project). The output files
+of the readers below are writes too: `sort -o f`, `uniq in out`, `find
+-fprint f`, and find's `-delete` as a write of its start paths.
 
-A file a command **reads** that no stage's pattern can vouch for is judged
-by the `bash_read` rule as the `read` tool judges a path: an input
-redirect's target (`head < f`), and the path operands of the programs the
-scanner knows only read — `cat`, `grep`, `head`, `tail`, `wc`, `ls`,
-`find`, `sort`, `uniq`, `cut` (`grep -r x src` reads `src`; `ls` and `find`
-with no path read the working directory; options, patterns and counts are
-not paths). In the project it is allowed, the dotenv files are denied, and
-outside the project `out_of_workdir` applies (ask by default). A path the
-shell computes (`cat $F`, `cat ../*`, `cat .e*`, `~/x`) is judged as
-outside, with no path to match; after a `cd`, a relative path is placed as
-a redirect target is. The rule judges **the paths the command names, not
-every file it may reach**: a **recursive read** — `grep -r x src`, or a
-reader handed `{}` by `find src -exec` — is judged as a read of `src`
-itself, and nothing under it is enumerated (`grep -r x .env` is still
-denied; `grep -rn x .` in a project holding a `.env` is not). A check that
-walked the tree would still miss a hard link to a secret under another
-name, the directory symlinks `grep -R` follows and a file created between
-the check and the run. The `grep` tool is the protected route for a search:
-it judges each file it opens. For ask/deny rules every recursive grep —
-`-R`, `-nr`, `--recursive`, `-d recurse`, a flag after the pattern — is also
-spelled `grep -r <operands>`, so one `"grep -r*"` names them all. A
-wrapper's program is analyzed (`command cat f`, `env X=1 grep x f`,
-`sudo cat f`); the operands `xargs` adds from its input are not.
-These programs' write and run forms are what they are: `sort -o f`, `uniq
-in out` and `find -fprint f` write a file (judged by `bash_redirect`),
-`find -delete` writes where no word says, and `find -exec cmd {} ;` runs
-`cmd`, a stage of its own. `bash_read` takes only its own keys, never
-bash's plugin-level command globs, but the plugin-level `out_of_workdir`
-applies to it as to `bash_redirect`. A program the scanner does not know is
-not judged by what it reads (`python x.py /etc/hosts`): not a sandbox.
+A file a command **names as a read** is judged by the `bash_read` rule as
+the `read` tool judges a path: an input redirect's target (`head < f`), and
+the path operands of the programs the scanner knows only read — `cat`,
+`grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` (`grep -r
+x src` reads `src`; `ls` and `find` with no path read the working directory;
+options, patterns and counts are not paths). In the project it is allowed
+and the dotenv files are denied. Outside the project, and for a path the
+shell computes (`cat $F`, `cat ../*`, `cat .e*`, `~/x`; a wildcard in the
+last component, `src/*.cpp`, is judged by its directory), `bash_read`'s own
+`out_of_workdir` applies: **allow** by default, so these reads never ask
+under a working preset, and **deny** in the bundled read-only presets. A
+**recursive read** is judged as a read of the directory it names, and
+nothing under it is enumerated (`grep -r x .env` is denied; `grep -rn x .`
+in a project holding a `.env` is not): the `grep` tool is the protected
+route for a search, judging each file it opens. For ask/deny rules every
+recursive grep — `-R`, `-nr`, `--recursive`, `-d recurse`, a flag after the
+pattern — is also spelled `grep -r <operands>`, so one `"grep -r*"` names
+them all. `bash_read` takes only its own keys, never bash's plugin-level
+command globs, but the plugin-level `out_of_workdir` applies to it as to
+`bash_redirect`.
+
+**Known limits.** The bash rules judge what a command names, not what it may
+reach — a guard against mistakes, kept small on purpose, not a sandbox (see
+the tools-bash README, "Known limits"). Not seen: what a program reads or
+writes by itself (`python x.py /etc/hosts`, `cp`, `tee`); a reader behind a
+wrapper (`env cat f`, `xargs grep x`) or run by find's `-exec`; a reader's
+rarer options (`--files0-from`, sort's `--compress-program`, an abbreviated
+long option); the directory a `cd` moves to; what a computed word expands
+to, beyond being judged as an unknown path; what lies under a directory a
+recursive read is given. The protected routes for files are the `read`,
+`grep`, `grep_files` and `glob` tools.
 
 A word the shell brace-expands (`{a,b}`) or an **incomplete** parse
 (`$X args`, `eval "$CMD"`) also makes allow rules inert for the whole command,
@@ -1162,8 +1163,7 @@ the command slot are demoted (their real program is the stage, and a
 `NAME=value` after them is its env prefix: `time FOO=1 sudo x`); a quoted
 spelling (`'time' make`) is not a keyword and stays in the stage. **ask/deny rules also see normalized
 spellings** of every stage — the stage without its env prefix, words
-unquoted (`$'…'` and `$"…"` too, `$'…'`'s C escapes decoded, a
-backslash-newline joined), the program by its basename, and wrapper programs (`sudo`, `env`,
+unquoted (`$'…'` and `$"…"` too, a backslash-newline joined), the program by its basename, and wrapper programs (`sudo`, `env`,
 `command`, `builtin`, `exec`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`,
 `ionice`, `xargs`) peeled off with their flags (`command -v x` only looks `x`
 up, so it is not peeled), git's global options dropped before its
@@ -1202,7 +1202,7 @@ lists the keys.
 | | `glob` | allow | path | `out_of_workdir`: ask. No dotenv deny: glob lists names, never content |
 | `tools-bash` | `bash` | ask | command line and stages | no `out_of_workdir`: what a command touches cannot be known |
 | | `bash_redirect` | bash's mode | path | a rule, not a tool: judges each file a command writes with `>`, `>>`, `>|`, `&>` (on any fd) ([Bash stages](#the-standard-slice)). Patterns match the target's canonical absolute path; outside the project, `out_of_workdir` (ask, or bash's mode where stricter) folds in, even when bash is allowed; a target the shell computes (`> ~/x`, `> $OUT`) is judged as outside. Denies `**/.env`, `**/.env.*` as for `write` |
-| | `bash_read` | allow | path | a rule, not a tool: judges each file a command reads that no stage names — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)) — the paths the command names, not every file it may reach (`grep -r`'s directory, not what is under it). As for `read`: patterns match the canonical absolute path, `out_of_workdir` (ask) outside the project, a path the shell computes is judged as outside, denies `**/.env`, `**/.env.*`. Takes only its own keys, and the plugin-level `out_of_workdir` |
+| | `bash_read` | allow | path | a rule, not a tool: judges each file a command names as a read — an input redirect's target, the path operands of `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`, `cut` ([Bash stages](#the-standard-slice)) — the paths the command names, not every file it may reach (`grep -r`'s directory, not what is under it). Patterns match the canonical absolute path; denies `**/.env`, `**/.env.*`; its own `out_of_workdir` is **allow** (outside the project, and a path the shell computes, judged as outside), until a layer sets one. Takes only its own keys, and the plugin-level `out_of_workdir` |
 | `tools-python` | `python_exec`, `python_interrupt`, `python_restart`, `python_input` | ask | — | |
 | | `python_tasks`, `python_output` | allow | — | reading what a run printed changes nothing |
 | `memory` | `memory_read` | allow | — | |
@@ -1229,7 +1229,7 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|
-| `helper` (the default), `build`, `general` | allow in the project; outside it, writes and reads (`read`, `grep`, `glob`, and bash's readers) ask; dotenv denied | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or of the home dir itself (`~`, `~/`, `~/*`, `$HOME`; a project under it is not), a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
+| `helper` (the default), `build`, `general` | allow in the project; outside it, writes and reads (`read`, `grep`, `grep_files`, `glob`) ask; dotenv denied | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or of the home dir itself (`~`, `~/`, `~/*`, `$HOME`; a project under it is not), a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
 | `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below) and any file outside the project, which are denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |

@@ -26,9 +26,11 @@ inline constexpr std::string_view kReadRule = "bash_read";
 // default, not the answer a bash allow pattern gave the command -- so a
 // config that never names it is unchanged there; outside the project it
 // asks (or is denied, where bash is) even when bash itself is allowed. A
-// target the shell computes (`> ~/x`, `> $OUT`, one after a `cd`, any in a
-// command the scan could not fully read) is judged as outside, with no path
-// to match.
+// target the shell computes (`> ~/x`, `> $OUT`, any in a command the scan
+// could not fully read) is judged as outside, with no path to match. A
+// relative target is judged where the command starts: a `cd` in it is not
+// followed. The files a known reader's flags write (`sort -o f`, find's
+// -delete) are judged here too.
 //
 // bash's brief note tells the model how the gate reads a command line --
 // the scanner's stages, env prefixes, redirects and what it cannot read --
@@ -41,16 +43,16 @@ inline tools::BriefNote ShellBriefNote() {
                 "`$(...)` or backtick substitution (backticks inside double quotes included). A "
                 "variable set in front of a command (`VAR=x cmd`) is part of that command, so "
                 "`VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command "
-                "of its own. A redirect into a file (`>`, `>>`, `&>`) is a write: its target "
-                "path must also be allowed by the shell's redirect rule above. A filter on a "
+                "of its own. A redirect into a file (`>`, `>>`, `&>`), `sort -o f` and find's "
+                "`-delete` are writes: the path must also be allowed by the shell's redirect "
+                "rule above. A filter on a "
                 "pipe that reads no file (`| grep x`, `| head -n 20`, `| wc -l`, `| sort`, "
                 "`| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, "
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "
                 "`< f`, is a read: its path must also be allowed by the shell's read rule "
                 "above (for `grep -r`, the directory it is given). A path the shell "
-                "computes (`> $OUT`, `cat $F`, `~/x`), a path after a `cd` it cannot follow "
-                "(`cd $D`), and a command that cannot be read in full (`eval`, a command held "
-                "in a variable) are denied.",
+                "computes (`> $OUT`, `cat $F`, `~/x`) and a command that cannot be read in "
+                "full (`eval`, a command held in a variable) are denied.",
             .denied = "Shell rules are checked against each command in a pipeline or a `&&`, "
                       "`||` or `;` list and each `$(...)` or backtick substitution: a denied "
                       "pattern on any part denies the whole command, and an exception holds "
@@ -62,9 +64,12 @@ inline tools::BriefNote ShellBriefNote() {
 // the programs the scan knows only read -- cat, grep, head, tail, wc, ls,
 // find, sort, uniq, cut (`grep x f`, `ls d`; their working directory when
 // they read one with no operand). The paths the command names, not every
-// file it may reach: `grep -r x src` is judged as a read of `src`. It is the read tool's rule for bash:
-// allowed in the project, the dotenv files denied, `out_of_workdir`
-// outside it. Its own keys only: bash's plugin-level keys are command
+// file it may reach: `grep -r x src` is judged as a read of `src`, and a
+// relative path where the command starts (a `cd` in it is not followed).
+// Allowed in the project, the dotenv files denied; outside it allowed by
+// default too -- bash is no sandbox, and asking there would only stall
+// everyday work -- until a layer sets `out_of_workdir` (the read-only
+// presets deny it). Its own keys only: bash's plugin-level keys are command
 // globs, never matched against a path -- but the plugin-level
 // `out_of_workdir` applies to it as to bash_redirect. A path the shell
 // computes (`cat $F`, `< $F`, `cat ../*`) is judged as outside, with no
@@ -73,13 +78,23 @@ inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;
     const std::vector<std::string> dotenv{"**/.env", "**/.env.*"};
-    return {.tools = {{"bash", PermissionMode::Ask, PatternSubjectKind::kCommand,
-                       /*path_confined=*/false, /*deny=*/{}, /*mode_of=*/{}, ShellBriefNote()},
-                      {std::string(kRedirectRule), PermissionMode::Ask, PatternSubjectKind::kPath,
-                       true, dotenv, "bash"},
-                      {std::string(kReadRule), PermissionMode::AlwaysAllow,
-                       PatternSubjectKind::kPath, /*path_confined=*/true, dotenv, /*mode_of=*/{},
-                       /*brief_note=*/{}, /*own_keys_only=*/true}},
+    return {.tools = {{.tool = "bash",
+                       .mode = PermissionMode::Ask,
+                       .patterns = PatternSubjectKind::kCommand,
+                       .brief_note = ShellBriefNote()},
+                      {.tool = std::string(kRedirectRule),
+                       .mode = PermissionMode::Ask,
+                       .patterns = PatternSubjectKind::kPath,
+                       .path_confined = true,
+                       .deny = dotenv,
+                       .mode_of = "bash"},
+                      {.tool = std::string(kReadRule),
+                       .mode = PermissionMode::AlwaysAllow,
+                       .patterns = PatternSubjectKind::kPath,
+                       .path_confined = true,
+                       .deny = dotenv,
+                       .own_keys_only = true,
+                       .out_of_workdir = PermissionMode::AlwaysAllow}},
             .out_of_workdir = PermissionMode::Ask};
 }
 

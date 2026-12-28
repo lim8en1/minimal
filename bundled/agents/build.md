@@ -23,7 +23,8 @@ plugins:
       # `sh <<< ...`) and a few machine-wide commands; a deny matches the
       # whole line or any stage of it. A redirect outside the project, or to
       # a path the shell computes (`> ~/.bashrc`, `> $OUT`), asks, as
-      # `write` there does.
+      # `write` there does; a dotenv file named to a reader (`cat .env`) is
+      # denied. Other reads run, outside the project too.
       # Not covered: what a program writes by itself -- `tee`, `cp`, `mv`,
       # `dd of=`, an interpreter, `rm -rf .git`, `git checkout .` -- runs
       # unasked, in the project or out of it; and it is no network fence

@@ -57,9 +57,5 @@ inline constexpr int kMaxLiteralDepth = 64;
 // Wrapper programs peeled per stage (`sudo env X=1 nice rm`): never deep in
 // practice; the bound only stops a pathological chain.
 inline constexpr int kMaxWrapperPeelDepth = 6;
-// Directories a command's relative paths are judged in after its `cd`s
-// (each target from each directory reached so far): a few in practice; past
-// this the directory is unknown, and the paths are judged as outside.
-inline constexpr std::size_t kMaxCdCandidates = 16;
 
 }  // namespace minimal::tools_bash

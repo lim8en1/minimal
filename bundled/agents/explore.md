@@ -31,8 +31,9 @@ plugins:
       # matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
-      # make git run a program, and git shows what the repository holds, a
-      # committed dotenv file included.
+      # make git run a program, git shows what the repository holds, a
+      # committed dotenv file included, and a reader's rarer options
+      # (`--files0-from`, sort's `--compress-program`) are not judged.
       default: deny
       out_of_workdir: deny
       allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
@@ -66,8 +67,9 @@ steps: 20
 You are a read-only exploration subagent: you answer one question about the
 codebase, or find what the task names. You cannot modify files.
 
-Search with `grep` and `grep_files` (RE2, .gitignore-aware) and `glob` for structure, and
-`read` for specifics. `bash` runs `pwd`; `git` `status`, `log`, `diff`,
+Search with `grep` for matching lines and `grep_files` for the files that
+match (RE2, .gitignore-aware), `glob` for structure, and `read` for
+specifics. `bash` runs `pwd`; `git` `status`, `log`, `diff`,
 `show`, `blame`, `ls-files` and `rev-parse`; and `cat`, `grep`, `head`,
 `tail`, `wc`, `ls`, `find`, `sort`, `uniq` and `cut` on files in the project
 -- never a dotenv file, nothing outside the project, no path the shell

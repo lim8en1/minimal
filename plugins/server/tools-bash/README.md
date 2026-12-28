@@ -87,33 +87,6 @@ outside 0-100) is a config error.
 }
 ```
 
-Reads are the other exception: a file a command reads that no stage's
-pattern can vouch for is judged by **`bash_read`** as the `read` tool judges
-a path -- an input redirect's target (`head < f`), and the path operands of
-the programs the scanner knows only read: `cat`, `grep`, `head`, `tail`,
-`wc`, `ls`, `find`, `sort`, `uniq`, `cut` (reader_operands.hpp; `ls` and
-`find` with no path, and `grep -r` with none, read the working directory).
-In the project a read is allowed, a dotenv file denied, and outside the
-project `out_of_workdir` applies; a path the shell computes (`cat $F`,
-`cat ../*`) is judged as outside. These are the paths the command names,
-not every file it may reach: a recursive read (`grep -r x src`, a reader
-handed `{}` by `find src -exec`) is judged as a read of `src`, and nothing
-under it is enumerated -- a walk would still miss a hard link to a secret
-under another name, the directory symlinks `grep -R` follows and a file
-created between the check and the run. The grep tool is the protected route
-for a search. Every recursive grep (`-R`, `-nr`, `--recursive`, `-d
-recurse`) is also spelled `grep -r <operands>` for ask and deny patterns, so
-`"grep -r*"` names them all; the bundled read-only presets deny it, and
-find's `-exec`. A wrapper's program is analyzed too (`command cat f`, `sudo cat
-f`); what `xargs` adds from its input is not. Their write and run forms count as what
-they are: `sort -o f`, `uniq in out`, `find -fprint f` and `find -delete`
-are writes, and the command `find -exec` names is a stage of its own.
-`bash_read` takes only its own tool-level keys -- bash's plugin-level keys
-are command globs -- but the plugin-level `out_of_workdir` applies to it.
-A **filter on a pipe** -- `grep`, `head`, `tail`, `wc`, `sort`, `uniq` or
-`cut` after a pipeline's first stage, reading only its standard input --
-needs no allow of its own; ask and deny patterns still match it.
-
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
@@ -156,24 +129,47 @@ allowed, as a `write` there does, unless `bash` is stricter. `/dev/null` and fd 
 are not writes, and on a command the scanner reads in full they are cut from
 the whole line patterns match too (`git diff 2> /dev/null` has no `/…`
 argument). A target the shell computes (`> $OUT`, `> ~/x`, `> *.log`,
-`> {a,b}`) or a redirect after a `cd` the scan cannot follow (`cd $D`)
-cannot be resolved: it could be anywhere, so it is judged as a write
-outside the project to an unknown path (it asks even under `bash: allow`),
-and no allow acts on that command at all; the literal targets beside it are
-still judged each on its own. After a literal `cd` a relative target is
-judged in every directory the shell may be in. Nor does an allow act on a
-command with a word the shell brace-expands (`{a,b}`), since the program
-gets other words than the line spells. A redirect that is not allowed outright always
-asks (or is denied): a session grant on a program never covers where its
-output goes.
+`> {a,b}`) cannot be resolved: it could be anywhere, so it is judged as a
+write outside the project to an unknown path (it asks even under `bash:
+allow`), and no allow acts on that command at all; the literal targets beside
+it are still judged each on its own. A relative target is judged where the
+command starts: a `cd` in the command is not followed. Nor does an allow act
+on a command with a word the shell brace-expands (`{a,b}`), since the program
+gets other words than the line spells. A redirect that is not allowed
+outright always asks (or is denied): a session grant on a program never
+covers where its output goes. The output files of the readers below count as
+writes too: `sort -o f`, `uniq in out`, `find -fprint f`, and find's
+`-delete` as a write of its start paths.
+
+Reads are the other exception: a file a command names as a read is judged by
+**`bash_read`** as the `read` tool judges a path -- an input redirect's
+target (`head < f`), and the path operands of the programs the scanner knows
+only read: `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`,
+`cut` (reader_operands.hpp; `ls` and `find` with no path, and `grep -r` with
+none, read the working directory). In the project a read is allowed and a
+dotenv file denied. Outside the project, and for a path the shell computes
+(`cat $F`, `cat ../*`; a wildcard in the last component, `src/*.cpp`, is
+judged by its directory), `bash_read`'s `out_of_workdir` applies: **allow**
+by default, so a working preset's everyday reads never ask; the bundled
+read-only presets set `out_of_workdir: deny`. A recursive read (`grep -r x
+src`) is judged as a read of `src`, and nothing under it is enumerated; every
+recursive grep (`-R`, `-nr`, `--recursive`, `-d recurse`) is also spelled
+`grep -r <operands>` for ask and deny patterns, so `"grep -r*"` names them
+all, and the read-only presets deny it -- the `grep` tool is the search that
+judges each file it opens. `bash_read` takes only its own tool-level keys --
+bash's plugin-level keys are command globs -- but the plugin-level
+`out_of_workdir` applies to it. A **filter on a pipe** -- `grep`, `head`,
+`tail`, `wc`, `sort`, `uniq` or `cut` after a pipeline's first stage, reading
+only its standard input -- needs no allow of its own; ask and deny patterns
+still match it.
 
 | Key | Default |
 |---|---|
 | `default` / `bash` | `ask` |
 | `allow` / `ask` / `deny` | none -- glob lists over command lines (`"git status"`, `"rm *"`) |
 | `bash_redirect` | `bash`'s mode, deny `**/.env`, `**/.env.*` -- path globs (`"**/out/**"`) |
-| `bash_read` | `allow`, deny `**/.env`, `**/.env.*` -- path globs; its own keys only |
-| `out_of_workdir` | `ask` (for `bash_redirect`, `bash`'s mode where that is stricter) -- redirect targets and reads outside the project |
+| `bash_read` | `allow`, deny `**/.env`, `**/.env.*`, `out_of_workdir: allow` -- path globs; its own keys only |
+| `out_of_workdir` | `ask` (for `bash_redirect`, `bash`'s mode where that is stricter; `bash_read` keeps its own `allow` until a layer sets it) -- writes and reads outside the project |
 
 Plugin-level `default`/`allow`/`ask`/`deny` are `bash`'s; `bash_redirect`
 takes only its own keys (and `out_of_workdir` from either level). So under a
@@ -208,6 +204,34 @@ Set by the operator in `plugins.d/tools-bash.json` `"permissions"`, or per
 preset (`plugins: - tools-bash: {...}`, or `tools: - bash: {...}`).
 Defaults: [permission.hpp](permission.hpp); stage matching, normalized
 spellings and layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
+## Known limits
+
+The bash rules judge what a command **names**, not what it may reach. They
+are a guard against obvious mistakes, not a sandbox, and they are kept small
+on purpose: every special case covered is one more to maintain, and a rule
+that asks on everyday work only pushes users to bypass mode, which switches
+everything off. The protected routes for files are the `read`, `grep`,
+`grep_files` and `glob` tools, which judge each path they open. Not seen by
+the bash rules:
+
+- what a program reads or writes by itself: an interpreter, `cp`, `tee`,
+  `make`, a git config's external diff;
+- a reader behind a wrapper (`env cat f`, `xargs grep x`, `sudo cat f`) or
+  run by find's `-exec` -- the read-only presets allow no wrapper and deny
+  `-exec`;
+- a reader's rarer options: anything outside its small option table
+  (`--files0-from`, sort's `--compress-program`, an abbreviated long option)
+  is a flag, and its value may be read as an operand;
+- a `cd` in the command: relative paths are judged where it starts;
+- what a computed word expands to (`$F`, `$(...)`, `~/x`): judged as an
+  unknown path outside the project -- allowed by `bash_read` by default,
+  denied in the read-only presets, asked for by `bash_redirect`;
+- what lies under a directory a recursive read is given.
+
+These are accepted limits: closing them would mean parsing every program's
+options and following the shell's state, which this plugin does not aim to
+do.
 
 ## Notes
 
