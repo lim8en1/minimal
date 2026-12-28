@@ -105,11 +105,14 @@ void ToolRegistry::AddReadRoots(ReadRootsSource source) {
 namespace {
 
 // `path` is `root` or lies under it (both lexically normal and absolute).
+// An empty component -- a trailing separator on either -- names nothing.
 bool IsWithin(const std::filesystem::path& path, const std::filesystem::path& root) {
     auto p = path.begin();
-    for (auto r = root.begin(); r != root.end(); ++r, ++p) {
-        if (r->empty()) continue;  // a trailing separator
-        if (p == path.end() || *p != *r) return false;
+    for (const auto& component : root) {
+        if (component.empty()) continue;
+        while (p != path.end() && p->empty()) ++p;
+        if (p == path.end() || *p != component) return false;
+        ++p;
     }
     return true;
 }
@@ -128,7 +131,10 @@ std::vector<std::filesystem::path> ToolRegistry::ReadRootsFor(
     const auto refuse = [this](const std::string& plugin, const std::filesystem::path& root,
                                std::string_view why) {
         const std::lock_guard<std::mutex> lock(refused_mutex_);
-        if (!refused_roots_.insert(plugin + '\0' + root.string()).second) return;
+        if (!refused_roots_.insert(plugin + '\0' + root.string() + '\0' + std::string(why))
+                 .second) {
+            return;
+        }
         common::DefaultLogger().warn("plugin '{}': read root '{}' ignored -- {}", plugin,
                                      root.string(), why);
     };
@@ -153,6 +159,10 @@ std::vector<std::filesystem::path> ToolRegistry::ReadRootsFor(
             if (ec) {
                 ec.clear();
                 canonical = root.lexically_normal();
+            }
+            // `/x/` and `/x` are one directory.
+            if (!canonical.has_filename() && canonical != canonical.root_path()) {
+                canonical = canonical.parent_path();
             }
             // Overlaps are expected (two plugins naming one directory): once each.
             if (std::find(out.begin(), out.end(), canonical) == out.end()) {

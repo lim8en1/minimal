@@ -146,7 +146,7 @@ Reads are the other exception: a file a command names as a read is judged by
 target (`head < f`), and the path operands of the programs the scanner knows
 only read: `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`,
 `cut` (reader_operands.hpp; `ls` and `find` with no path, and `grep -r` with
-none, read the working directory; a leading `~` is the session's
+none, read the working directory; a reader's operand starting `~/` is under the session's
 `$HOME`). In the project a read is allowed and a dotenv file denied. A path
 named outside the project (`cat ../other/x`, `ls ~`, `tail /var/log/x`,
 `find / -name x`) folds in `out_of_workdir`: **ask** by default, as the
@@ -245,8 +245,9 @@ the bash rules:
 - what a computed word expands to (`$F`, `$(...)`, `~user/x`, `cat ../*`,
   `< ~/x`): a read from one runs unless `out_of_workdir` denies (the
   read-only presets), a write to one asks (`bash_redirect`); so `cat "$F"`
-  with `F=/etc/passwd` runs unasked in a working preset -- only a path the
-  command names asks;
+  with `F=/etc/passwd` or `F=.env`, and `cat .e*`, run unasked in a working
+  preset -- only a path the command names is judged, the dotenv deny
+  included;
 - what lies under a directory a recursive read is given;
 - a symlink: a path is judged where it resolves, so a link from a skill
   directory to elsewhere is outside the read root.
