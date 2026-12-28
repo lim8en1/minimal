@@ -16,9 +16,9 @@ bool IsValidStopCode(std::string_view code) {
 std::string CheckedStopCode(const std::string& plugin, const std::string& code,
                             common::Logger& logger) {
     if (code.empty() || IsValidStopCode(code)) return code;
-    logger.warn("plugin '{}' gave a malformed stop code; dropped (codes are [a-z0-9_]+, at most "
-                "{} characters)",
-                plugin, kMaxStopCodeChars);
+    logger.warn("plugin '{}' gave a malformed stop code '{}'; dropped (codes are [a-z0-9_]+, at "
+                "most {} characters)",
+                plugin, code.substr(0, kMaxStopCodeChars), kMaxStopCodeChars);
     return {};
 }
 

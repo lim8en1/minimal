@@ -227,7 +227,8 @@ message ErrorEvent {
   // Set on the error announcing that a plugin stopped the turn (the one
   // before a STOP_REASON_GUARDED TurnCompletedEvent): the plugin, and its
   // stop code -- a stable id the plugin owns for why, empty when it gave
-  // none. `message` is prose for a person; scripts match on these.
+  // none or gave a malformed one (core drops it). `message` is prose for a
+  // person; scripts match on these.
   string plugin = 5;
   string code = 6;
 }

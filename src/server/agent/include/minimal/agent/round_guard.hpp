@@ -73,8 +73,8 @@ struct RoundCall {
 struct RoundStop {
     // Why, for the user: shown after "the turn was stopped".
     std::string reason;
-    // A stable id the plugin owns for this kind of stop ("" = none)
-    // (agent/stop_code.hpp).
+    // A stable id the plugin owns for this kind of stop ("" = none):
+    // [a-z0-9_]+, at most 48 characters; core drops a malformed one.
     std::string code;
 };
 

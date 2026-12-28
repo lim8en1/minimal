@@ -424,7 +424,9 @@ the stop carries a **stable code** the plugin owns
 - `jsonl`: `"stop_code": "cost-tracker.group_budget"` on the `error` line and
   on the `turn_completed` line.
 
-A plugin that gives no code prints as `<plugin>` alone. A code is
+A plugin that gives no code prints as `<plugin>` alone. This is the run's
+own turn; a subagent's stop reaches its parent as a failed tool result (jsonl
+also carries the child's lines, under its own `session_id`). A code is
 `[a-z0-9_]+`, at most 48 characters; core drops a malformed one (with a
 warning) and the stop stands. The bundled codes:
 
@@ -433,7 +435,7 @@ warning) and the stop stands. The bundled codes:
 | `cost-tracker.run_budget` | the run's spend reached its `max_usd` (or `max_session_usd`) |
 | `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept) |
 | `cost-tracker.group_budget` | the run group's spend reached `group_max_usd` |
-| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, an unpriced or unreadable history) |
+| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, the server cannot tell groups apart or keeps no cost history, a model or turn with no price, an unreadable history) |
 | `repetition-guard.repeated_response` | a response was cut off repeating the same block of text or thinking |
 | `repetition-guard.repeated_round` | the turn was stopped after the same tool calls returned the same results round after round |
 

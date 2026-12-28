@@ -62,8 +62,8 @@ struct StreamStop {
     // streamed to the client, so the live view keeps them until the
     // transcript is next loaded -- by design, the trim is for the model.
     std::function<void(std::string&)> trim;
-    // A stable id the plugin owns for this kind of stop ("" = none)
-    // (agent/stop_code.hpp).
+    // A stable id the plugin owns for this kind of stop ("" = none):
+    // [a-z0-9_]+, at most 48 characters; core drops a malformed one.
     std::string code;
 };
 

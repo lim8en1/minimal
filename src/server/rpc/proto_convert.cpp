@@ -344,7 +344,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 // terminator itself, the one event a client must not lose.
                 completed->set_result_json(Clean(value.result_json));
                 completed->set_result_failure(Clean(value.result_failure));
-                completed->set_stop_plugin(value.stop_plugin);
+                completed->set_stop_plugin(Clean(value.stop_plugin));
                 completed->set_stop_code(value.stop_code);
             } else if constexpr (std::is_same_v<T, agent::SessionNotice>) {
                 auto* notice = out.mutable_notice();
@@ -365,7 +365,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 error->set_category(v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
                 error->set_message(Clean(value.message));
                 error->set_is_retryable(false);
-                error->set_plugin(value.stop_plugin);
+                error->set_plugin(Clean(value.stop_plugin));
                 error->set_code(value.stop_code);
             } else if constexpr (std::is_same_v<T, agent::TurnQueued>) {
                 auto* queued = out.mutable_turn_queued();
