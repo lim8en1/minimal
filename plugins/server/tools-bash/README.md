@@ -15,8 +15,7 @@ registering `bash`.
   and the operator may grant them for the session. Command pattern rules
   match per **stage** (see Permissions below).
 - **Background bash**: the same command string through the same gate, but the
-  call returns immediately. The model-facing flag is `detach=true`
-  (`run_in_background` stays as an accepted alias). Tasks are killable
+  call returns immediately: `detach=true`, the one name for it. Tasks are killable
   (`kill -- -PID` from a later call) and killed when the session ends; a
   process-global SIGKILL sweep at server exit is the last-resort backstop.
 - **ctrl+alt+b**: the operator can move a running FOREGROUND command to the

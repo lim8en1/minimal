@@ -1568,21 +1568,12 @@ TEST_CASE("detach acks immediately and runs as a background task",
     }));
 }
 
-TEST_CASE("run_in_background remains an accepted alias of detach",
-          "[tools_bash][background]") {
+TEST_CASE("detach is the one name for the background mode", "[tools_bash][background]") {
     Fixture f;
-    f.settings.background_max_timeout_ms = 60000;
-
-    const auto out = f.Run({{"command", "sleep 30"}, {"run_in_background", true}});
-
-    CHECK_FALSE(out.result.is_error);
-    CHECK(out.elapsed_ms < 2000);
-    CHECK(out.result.content_text.find("running detached as task bg-") != std::string::npos);
-    f.lifetime.reset();
-    REQUIRE(WaitFor([&] {
-        const auto live = f.background.List("s1");
-        return live.empty() || ReachedTerminal(live.front().state);
-    }));
+    auto tool = tools_bash::MakeBashTool(f.settings, f.store, f.background);
+    const auto& properties = tool->spec().definition.input_schema["properties"];
+    CHECK(properties.contains("detach"));
+    CHECK_FALSE(properties.contains("run_in_background"));
 }
 
 TEST_CASE("a non-boolean detach is rejected like the other flag checks",

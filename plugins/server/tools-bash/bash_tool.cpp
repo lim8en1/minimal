@@ -386,10 +386,7 @@ public:
                      ResultDelivery("") + " " + kNoPolling +
                      " For mid-run output, redirect it to a file in the command and read that "
                      "file. The task is killed when the session ends; stop it sooner with "
-                     "kill -- -PID."}}},
-              {"run_in_background",
-               {{"type", "boolean"},
-                {"description", "Alias of detach (same behavior). Prefer detach."}}}}},
+                     "kill -- -PID."}}}}},
             {"required", nlohmann::json::array({"command"})}};
     }
 
@@ -512,8 +509,8 @@ public:
     // Bash keeps the interface default for path confinement: there is no sound
     // way to know which paths an arbitrary command touches. A background
     // command is the same command string through the same shell, so disclosure
-    // and the grant conjunction are identical either way -- run_in_background
-    // changes WHEN the operator waits, never WHAT is being approved.
+    // and the grant conjunction are identical either way -- detach changes
+    // WHEN the operator waits, never WHAT is being approved.
     PermissionDisclosure Disclose(const nlohmann::json& input,
                                   const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
@@ -570,18 +567,9 @@ public:
             restart = input.at("restart").get<bool>();
         }
 
-        bool run_in_background = false;
-        if (input.contains("run_in_background")) {
-            if (!input.at("run_in_background").is_boolean()) {
-                return Reject(ctx, started, "run_in_background must be a boolean", command);
-            }
-            run_in_background = input.at("run_in_background").get<bool>();
-        }
-
-        // The same mode under both names: `detach` is the model-facing name
-        // (named for the mental model agents arrive with), `run_in_background`
-        // the accepted alias for the post-trained habit. Either selects the
-        // background path; no interaction if both appear.
+        // One name for the background mode: a second spelling (an alias once
+        // kept for a post-trained habit) let a model send both with
+        // conflicting values.
         bool detach = false;
         if (input.contains("detach")) {
             if (!input.at("detach").is_boolean()) {
@@ -589,7 +577,7 @@ public:
             }
             detach = input.at("detach").get<bool>();
         }
-        const bool background = run_in_background || detach;
+        const bool background = detach;
 
         // One snapshot for the whole call: a reconfigure lands between calls.
         const std::shared_ptr<const BashSettings> settings = live_->Get();
