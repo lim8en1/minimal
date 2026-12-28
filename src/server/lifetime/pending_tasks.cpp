@@ -11,7 +11,7 @@ struct PendingTasks::Shared {
     mutable std::mutex mutex;
     mutable std::condition_variable cancelled_cv;
     std::map<std::uint64_t, Entry> entries;  // ordered by id: oldest first
-    std::uint64_t next_id = 1;
+    std::uint64_t next_id = 1;  // 0 is a handle not yet registered
     bool cancelled = false;
 };
 
@@ -25,6 +25,9 @@ public:
     }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
+
+    // Under shared_->mutex, as the entry for `id` goes in.
+    void Register(std::uint64_t id) { id_ = id; }
 
     bool cancel_requested() const override {
         const std::lock_guard lock(shared_->mutex);
@@ -46,19 +49,20 @@ PendingTasks::PendingTasks() : shared_(std::make_shared<Shared>()) {}
 PendingTasks::~PendingTasks() = default;
 
 std::unique_ptr<PendingTask> PendingTasks::Begin(std::string name) {
-    std::uint64_t id = 0;
-    {
-        const std::lock_guard lock(shared_->mutex);
-        id = shared_->next_id++;
-    }
-    // The handle first, outside the lock (its destructor takes it): an
-    // allocation that throws leaves nothing registered, and once the entry
-    // is in, the handle that ends it already exists.
-    auto handle = std::make_unique<Handle>(shared_, id);
+    // The handle first, outside the lock (its destructor takes it, and runs
+    // after the guard below on a throw): an allocation that throws leaves
+    // nothing registered, and once the entry is in, the handle that ends it
+    // already exists.
+    auto handle = std::make_unique<Handle>(shared_, 0);
     const std::lock_guard lock(shared_->mutex);
+    // The id and the start time are taken with the insert, under one lock:
+    // a listing sees entries in id order with their start times in the same
+    // order, never a later id that went in first.
+    const std::uint64_t id = shared_->next_id++;
     shared_->entries.emplace(
         id, Entry{id, std::move(name), shared_->cancelled ? State::kCancelling : State::kRunning,
                   std::chrono::system_clock::now()});
+    handle->Register(id);
     return handle;
 }
 

@@ -51,7 +51,13 @@ bool CallGate::CommitDrain(const std::function<bool()>& still_idle) {
     {
         const std::lock_guard lock(mutex_);
         if (state_ != State::kDraining) return false;  // a call cancelled it, or closed
-        committed = in_flight_ == 0 && (!still_idle || still_idle());
+        try {
+            committed = in_flight_ == 0 && (!still_idle || still_idle());
+        } catch (...) {
+            // Not stuck draining: the next idle exit would never begin.
+            state_ = State::kServing;
+            throw;
+        }
         state_ = committed ? State::kClosed : State::kServing;
     }
     if (committed) closed_cv_.notify_all();

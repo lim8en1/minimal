@@ -65,11 +65,14 @@ public:
         std::function<bool()> holds;
         // The spawn lock: take it without waiting (true when taken), and let
         // it go when the drain does not commit -- which must be a no-op once
-        // a shutdown by signal holds it for good. Empty: no lock.
+        // a shutdown by signal holds it for good. Both or neither (the
+        // constructor refuses one alone: a lock taken and never let go).
+        // Empty: no lock.
         std::function<bool()> take_spawn_lock;
         std::function<void()> release_spawn_lock;
         // Fired once the exit is committed, from the housekeeping thread;
-        // must not block (production: Server::RequestShutdown).
+        // must not block (production: Server::RequestShutdown). From then on
+        // a tick does nothing: the server is going.
         std::function<void()> on_exit;
         // Called every tick, after the idle check. Empty: no periodic work.
         std::function<void()> periodic_checkpoint;
@@ -82,6 +85,8 @@ public:
     };
 
     // Starts ticking immediately; "awaiting first client" starts now.
+    // Throws std::invalid_argument for a spawn lock that is taken but never
+    // let go (take_spawn_lock without release_spawn_lock, or the reverse).
     explicit ServerHousekeeping(Config config);
     ~ServerHousekeeping();
 

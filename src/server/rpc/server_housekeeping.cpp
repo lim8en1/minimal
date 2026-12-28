@@ -1,5 +1,7 @@
 #include "minimal/rpc/server_housekeeping.hpp"
 
+#include <exception>
+#include <stdexcept>
 #include <utility>
 
 #include "minimal/common/logger.hpp"
@@ -7,6 +9,11 @@
 namespace minimal::rpc {
 
 ServerHousekeeping::ServerHousekeeping(Config config) : config_(std::move(config)) {
+    if (static_cast<bool>(config_.take_spawn_lock) !=
+        static_cast<bool>(config_.release_spawn_lock)) {
+        throw std::invalid_argument(
+            "ServerHousekeeping: take_spawn_lock and release_spawn_lock go together");
+    }
     // Only where an idle exit can happen: a daemon (or a server without a
     // gate) has no first client to wait for.
     if (config_.tasks != nullptr && ExitEnabled()) {
@@ -34,6 +41,9 @@ bool ServerHousekeeping::Holds() const {
 }
 
 void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
+    // The exit is committed: the gate is closed and the server going, and
+    // its teardown -- not a tick -- closes the stores.
+    if (exiting()) return;
     auto* gate = config_.gate;
     if (awaiting_first_client_ != nullptr) {
         if (gate->admitted() > 0) {
@@ -45,7 +55,7 @@ void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
             awaiting_first_client_.reset();
         }
     }
-    if (!exiting() && ExitEnabled()) {
+    if (ExitEnabled()) {
         // A call admitted since the last tick -- even one already over --
         // restarts the grace here: the gaps between a client's calls, or
         // between one headless run and the next, are not idleness.
@@ -82,7 +92,17 @@ void ServerHousekeeping::TryExit() {
     exiting_.store(true, std::memory_order_release);
     common::DefaultLogger().info("idle for {} ms with no client, session or pending task; exiting",
                                  config_.idle_grace.count());
-    if (config_.on_drain_committed) config_.on_drain_committed();
+    // The gate is closed: from here on_exit has to run, or the server
+    // refuses every call and never goes.
+    if (config_.on_drain_committed) {
+        try {
+            config_.on_drain_committed();
+        } catch (const std::exception& error) {
+            common::DefaultLogger().error("idle exit: on_drain_committed threw: {}", error.what());
+        } catch (...) {
+            common::DefaultLogger().error("idle exit: on_drain_committed threw");
+        }
+    }
     config_.on_exit();
 }
 

@@ -9,6 +9,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -271,6 +272,54 @@ TEST_CASE("a shutdown by signal waits, boundedly, for a client holding the spawn
         CHECK_FALSE(exiting.HoldUntilExit(started + 100ms, 10ms));
         CHECK(std::chrono::steady_clock::now() - started >= 100ms);
     }
+}
+
+TEST_CASE("a spawn lock taken but never let go is refused at construction",
+          "[server_housekeeping][drain]") {
+    Harness h;
+    auto take_only = h.Config();
+    take_only.take_spawn_lock = [] { return true; };
+    CHECK_THROWS_AS(ServerHousekeeping(std::move(take_only)), std::invalid_argument);
+    auto release_only = h.Config();
+    release_only.release_spawn_lock = [] {};
+    CHECK_THROWS_AS(ServerHousekeeping(std::move(release_only)), std::invalid_argument);
+}
+
+TEST_CASE("once the exit committed, a tick does nothing", "[server_housekeeping]") {
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config());
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));
+    REQUIRE(housekeeping.exiting());
+    const int checkpoints = h.checkpoints;
+    housekeeping.Tick(h.At(2s));
+    housekeeping.Tick(h.At(3s));
+    CHECK(h.checkpoints == checkpoints);
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a committed exit runs on_exit even when on_drain_committed throws",
+          "[server_housekeeping][drain]") {
+    // The gate is closed by then: without on_exit the server would refuse
+    // every call and never go.
+    Harness h;
+    auto config = h.Config();
+    config.on_drain_committed = [] { throw std::runtime_error("seam failed"); };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    housekeeping.Tick(h.At(1100ms));
+    CHECK(h.gate.state() == CallGate::State::kClosed);
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a throwing still_idle leaves the gate serving, not stuck draining",
+          "[server_housekeeping][drain]") {
+    CallGate gate;
+    REQUIRE(gate.BeginDrain(gate.admitted()));
+    CHECK_THROWS(gate.CommitDrain([]() -> bool { throw std::runtime_error("holds failed"); }));
+    CHECK(gate.state() == CallGate::State::kServing);
+    // ... so the next idle exit can begin.
+    CHECK(gate.BeginDrain(gate.admitted()));
 }
 
 TEST_CASE("something that starts to hold during the drain stops the commit",

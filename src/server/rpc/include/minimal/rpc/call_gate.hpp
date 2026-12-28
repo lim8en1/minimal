@@ -76,8 +76,10 @@ public:
     // and went since then is activity too); false otherwise.
     bool BeginDrain(std::uint64_t admitted_seen);
     // draining -> closed when no call cancelled the drain and `still_idle()`
-    // (asked under the gate's lock) holds; otherwise back to serving. True
-    // when the drain committed.
+    // holds; otherwise back to serving. True when the drain committed.
+    // `still_idle` runs under the gate's lock, so that no call is admitted
+    // between its answer and the commit: it must not call back into this
+    // gate. A throw from it leaves the gate serving and propagates.
     bool CommitDrain(const std::function<bool()>& still_idle);
     // draining -> serving (the drain gave up on its own).
     void AbortDrain();
