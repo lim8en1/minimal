@@ -96,7 +96,7 @@ A shell command is allowed only when every command in it matches an allowed patt
 
 - `read`: allowed, except paths matching `**/.env`, `**/.env.*`; outside the project: denied
 
-Rules set above this session (the operator's for a project preset, the parent session's for a subagent) may deny more than these say.
+Rules set above this session (the operator's, for a project preset) may deny more than these say.
 )brief");
     // The redirect rule alone does not carry the shell's note.
     CHECK(permissions_brief::DescribeAllowOnly(policy, {"bash_redirect", "read"}, {}, false) ==
@@ -126,7 +126,7 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 
 Shell rules are checked against each command in a pipeline or a `&&`, `||` or `;` list and each `$(...)` or backtick substitution: a denied pattern on any part denies the whole command, and an exception holds only when every part matches it.
 
-Rules set above this session (the operator's for a project preset, the parent session's for a subagent) may deny more than these say.
+Rules set above this session (the operator's, for a project preset) may deny more than these say.
 )brief");
     CHECK(permissions_brief::DescribeDenied(policy, {"nobody"}, {kSkills, kPreloaded}, false) ==
           R"brief(These tool calls are denied by rule, and no prompt can approve them: a denied call stays denied however it is rephrased. Work within them, or say what they keep you from doing. Calls not listed may run or be put to the user.
@@ -159,7 +159,7 @@ In a line of `<name>=<mode>` entries, the mode is the rule for whatever the name
 
 A shell command is allowed only when every command in it matches an allowed pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each `$(...)` or backtick substitution (backticks inside double quotes included). A variable set in front of a command (`VAR=x cmd`) is part of that command, so `VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command of its own. A redirect into a file (`>`, `>>`, `&>`) is a write: its target path must also be allowed by the shell's redirect rule above. A target the shell computes (`> $OUT`, `> ~/x`), a redirect after a `cd` in the same command, a redirect from a file (`< f`), and a command that cannot be read in full (`eval`, a command held in a variable) are denied.
 
-Rules set above this session (the operator's for a project preset, the parent session's for a subagent) may deny more than these say.
+Rules set above this session (the operator's, for a project preset) may deny more than these say.
 )brief");
     CHECK(permissions_brief::DescribeDenied(policy, kAllKeys, {kWeb, kGlobs}, false) ==
           R"brief(These tool calls are denied by rule, and no prompt can approve them: a denied call stays denied however it is rephrased. Work within them, or say what they keep you from doing. Calls not listed may run or be put to the user.

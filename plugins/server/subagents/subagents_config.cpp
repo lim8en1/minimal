@@ -26,8 +26,9 @@ SubagentsConfig ParseSubagentsConfig(const nlohmann::json& config) {
                      "enforced once max_depth is above 1.",
                      config::ApplyPolicy::kLive});
     reader.Describe("default_model",
-                    {.doc = "<provider>/<model> for a child whose preset declares no model and "
-                            "whose spawn names none; empty = the parent's model.",
+                    {.doc = "<provider>/<model> for a child whose spawn names no model, whose "
+                            "parent chose none with /subagent-model, and whose preset declares "
+                            "none; empty = the parent's model then.",
                      .apply = config::ApplyPolicy::kLive,
                      .format = config::FieldFormat::kModelRef,
                      .empty_label = "the parent's model"});

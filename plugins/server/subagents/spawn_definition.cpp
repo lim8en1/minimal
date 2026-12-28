@@ -103,10 +103,15 @@ std::string NodeLines(const node::ContractService* contracts, const nlohmann::js
         return lines;
     }
     budget = 0;  // in order: a later, shorter schema is not listed past a longer one
-    return contract->input_schema
-               ? "\n  takes JSON `input` (its schema is not listed here: call without `input` "
-                 "and the refusal quotes it)"
-               : "\n  answers in JSON";
+    std::string note;
+    if (contract->input_schema) {
+        note = "\n  takes JSON `input` (its schema is not listed here: call without `input` "
+               "and the refusal quotes it)";
+    }
+    if (contract->output_schema) {
+        note += contract->input_schema ? "; answers in JSON" : "\n  answers in JSON";
+    }
+    return note;
 }
 
 }  // namespace
@@ -146,6 +151,13 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
                         ctx.preset_key, entry);
                 }
             }
+        }
+
+        // A list naming only presets that do not exist (and not this one):
+        // every call would be refused, so the tool is not offered.
+        if (listed.empty() && !Allows(allowed, ctx.preset_key)) {
+            def.name.clear();
+            return def;
         }
 
         // The default line names the preset KEY (preset_key), not the

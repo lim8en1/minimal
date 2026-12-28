@@ -32,7 +32,7 @@ public:
             const auto violations = schemas_->Get(schema)->Validate(input);
             return violations.empty() ? std::string() : FormatViolations(violations);
         } catch (const std::exception& e) {
-            return std::string("the input schema is not usable: ") + e.what();
+            return std::string("the input schema is not a valid draft-7 schema: ") + e.what();
         }
     }
 

@@ -54,9 +54,12 @@ public:
         const std::string& text = args.positional.front();
         const std::string& session_id = context.session().session_id();
         if (text == "inherit") {
-            // Back to the default: children inherit the parent's model.
+            // Back to the default order: the child preset's own model, else
+            // the plugin's default_model, else the parent's.
             if (!choices_->Set(session_id, std::nullopt)) return NotSaved();
-            return CommandResult::Ok("subagent model: inherit (same as parent)");
+            return CommandResult::Ok(
+                "subagent model: inherit (the child preset's model, else the configured default, "
+                "else this session's)");
         }
         const auto ref = common::SplitModelRef(text);
         if (!ref) {

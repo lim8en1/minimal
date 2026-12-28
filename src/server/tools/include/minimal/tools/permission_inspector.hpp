@@ -57,11 +57,14 @@ public:
     // Explain by tool name, for the /permissions dry run: nullopt when no such
     // tool is registered. `grants_satisfy` (optional) reports whether the
     // grants held right now would answer a resulting Ask without a prompt.
+    // `preset_tool_config` (optional) is the session preset's whole
+    // tool_config: when ctx.tool_config is unset, the tool's own slice is
+    // taken from it by the tool's config namespace, as the live gate does.
     // SESSION WORKER ONLY: it reads the grant set calls mutate.
-    virtual std::optional<PermissionVerdict> Explain(const std::string& tool_name,
-                                                     const nlohmann::json& input,
-                                                     const ToolContext& ctx,
-                                                     bool* grants_satisfy = nullptr) const = 0;
+    virtual std::optional<PermissionVerdict> Explain(
+        const std::string& tool_name, const nlohmann::json& input, const ToolContext& ctx,
+        bool* grants_satisfy = nullptr,
+        const nlohmann::json* preset_tool_config = nullptr) const = 0;
 
     // The session's grants, sorted; and their revocation (one -- true if it
     // was held -- or all). SESSION WORKER ONLY.

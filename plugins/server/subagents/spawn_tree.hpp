@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "subagents_config.hpp"
 
@@ -52,18 +53,32 @@ public:
     void Release(const std::shared_ptr<Node>& ticket);
 
     // The session `session_id` ended: if it was a child of this tree, its
-    // place in the tree goes. No-op for any other session.
+    // place in the tree goes. No-op for any other session -- except that a
+    // child can end before its spawn's Started runs (its tab closed during
+    // the start): while any admitted child is not yet started, an id Forget
+    // did not find is remembered, so a late Started does not enter it.
     void Forget(const std::string& session_id);
+
+    // Testing seam: whether `session_id` has a place in the tree.
+    bool KnowsForTesting(const std::string& session_id) const;
 
     // Testing seams: what is counted now, in all and under one root.
     std::size_t LiveForTesting() const;
     std::int64_t LiveUnderRootForTesting(const std::string& root_id) const;
 
 private:
+    // The ticket is no longer pending a start (under mu_).
+    void Settle(Node& ticket);
+
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::int64_t> per_parent_;
     std::unordered_map<std::string, std::int64_t> per_root_;
     std::unordered_map<std::string, std::shared_ptr<Node>> by_child_;
+    // Admitted tickets neither Started nor Released yet, and the ids Forget
+    // saw meanwhile that were not in the tree (cleared once none is
+    // pending, so it holds only what ended during a start).
+    std::int64_t unstarted_ = 0;
+    std::unordered_set<std::string> ended_before_start_;
 };
 
 struct SpawnTree::Node {
@@ -72,6 +87,7 @@ struct SpawnTree::Node {
     std::string child_id;  // set by Started
     int depth = 0;
     bool released = false;  // under SpawnTree::mu_
+    bool settled = false;   // Started or Released: no longer unstarted_ (under mu_)
 };
 
 }  // namespace minimal::subagents

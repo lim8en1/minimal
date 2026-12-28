@@ -63,7 +63,8 @@ tool_config:
     packages: [numpy]            # ensured into the per-project venv
   subagents:
     # Who this preset may spawn with spawn_subagent (the subagents plugin;
-    # preset keys = file stems). Absent or ["*"] = any; [] withholds the tool.
+    # preset keys = file stems). ["*"] = any, started without asking; absent
+    # = any, but each start asks first; [] withholds the tool.
     allowed: [explore, general]
 
 # --- provider request parameters -------------------------------------------

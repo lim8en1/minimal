@@ -126,8 +126,12 @@ std::string TargetOf(const tools::PermissionQuery& query) {
 
 class SpawnPermissionModel final : public tools::PermissionModel {
 public:
+    // The permission key is the tool's original name, or
+    // "subagents.spawn_subagent" when another plugin also provides that name
+    // (name resolution).
     bool Claims(std::string_view permission_key) const override {
-        return permission_key == kSpawnToolName;
+        return permission_key == kSpawnToolName ||
+               permission_key == std::string(kPluginName) + "." + kSpawnToolName;
     }
 
     tools::PermissionLayer BuildLayer(const nlohmann::json& operator_slice,

@@ -214,6 +214,8 @@ TEST_CASE("subagents config: refuses what cannot be meant", "[subagents][config]
     // 0 used to turn spawning off; disabling the plugin does that now.
     CHECK_THROWS(subagents::ParseSubagentsConfig({{"max_concurrent", 0}}));
     CHECK_THROWS(subagents::ParseSubagentsConfig({{"max_depth", 0}}));
+    CHECK_THROWS(subagents::ParseSubagentsConfig({{"max_per_run", 0}}));
+    CHECK_THROWS(subagents::ParseSubagentsConfig({{"max_per_run", -1}}));
     CHECK_THROWS_WITH(subagents::ParseSubagentsConfig({{"default_model", "no-slash"}}),
                       ContainsSubstring("default_model"));
     CHECK_THROWS(subagents::ParseSubagentsConfig({{"unknown", 1}}));
@@ -263,6 +265,17 @@ tools::PermissionAnswer SpawnVerdict(const nlohmann::json& operator_slice,
 }
 
 }  // namespace
+
+TEST_CASE("the spawn model claims its tool under the plugin-qualified key too",
+          "[subagents][permission]") {
+    // Name resolution keys the tool "subagents.spawn_subagent" when another
+    // plugin also provides spawn_subagent: unclaimed, its rules (an
+    // operator's deny included) would never be asked.
+    const auto model = subagents::MakeSpawnPermissionModel();
+    CHECK(model->Claims("spawn_subagent"));
+    CHECK(model->Claims("subagents.spawn_subagent"));
+    CHECK_FALSE(model->Claims("other.spawn_subagent"));
+}
 
 TEST_CASE("a trusted preset with no allow-list asks per target; its explicit list allows",
           "[subagents][permission]") {
@@ -445,7 +458,7 @@ TEST_CASE("the spawn tree: depth, per-parent and per-run limits", "[subagents][t
     // A depth-2 child spawns nothing at max_depth 2.
     const auto too_deep = tree.Admit("c", limits);
     CHECK_FALSE(too_deep.ticket);
-    CHECK_THAT(too_deep.refusal, ContainsSubstring("cannot spawn subagents"));
+    CHECK(too_deep.refusal == "a subagent at this depth cannot spawn subagents");
 
     CHECK(tree.LiveUnderRootForTesting("root") == 3);
     // Releasing frees the slots, once: a second release changes nothing.
@@ -477,6 +490,32 @@ TEST_CASE("the spawn tree: at max_depth 1 a child spawns nothing, and the per-ru
     const auto nested = tree.Admit("a", limits);
     CHECK_FALSE(nested.ticket);
     CHECK(nested.refusal == "a subagent cannot spawn subagents");
+}
+
+TEST_CASE("the spawn tree: a child that ends before its start is announced never enters it",
+          "[subagents][tree]") {
+    // Its tab closed during the start: the session-ended Forget runs before
+    // Started. A late Started must not re-enter it, or its node (and depth)
+    // would outlive the session for good.
+    subagents::SpawnTree tree;
+    subagents::SubagentsConfig limits;
+    limits.max_concurrent = 10;
+    auto a = tree.Admit("root", limits);
+    REQUIRE(a.ticket);
+    tree.Forget("a");
+    tree.Started(a.ticket, "a");
+    CHECK_FALSE(tree.KnowsForTesting("a"));
+    CHECK(tree.DepthOf("a") == 0);
+    tree.Release(a.ticket);
+    CHECK(tree.LiveForTesting() == 0);
+
+    // Once nothing is pending a start, a Forget for an unknown session
+    // remembers nothing: a later child reusing nothing of it starts normally.
+    tree.Forget("unrelated");
+    auto b = tree.Admit("root", limits);
+    REQUIRE(b.ticket);
+    tree.Started(b.ticket, "unrelated");
+    CHECK(tree.KnowsForTesting("unrelated"));
 }
 
 // --- the definition builder ---------------------------------------------------------
