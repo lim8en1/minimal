@@ -2958,12 +2958,17 @@ TEST_CASE("`minimal sessions list` shows when a group started and an unfinished 
         REQUIRE(at != std::string::npos);
         return run.out.substr(at, run.out.find('\n', at) - at);
     };
-    // Started just now: today's clock time leads ("group <id>  13:42 · ...").
+    // Started just now: today's clock time leads ("group <id>  13:42 · ...")
+    // -- or the date, when the run straddled local midnight.
     const std::string open = line_of(interrupted.group_id);
     INFO(open);
-    const std::string time = open.substr(("group " + interrupted.group_id + "  ").size(), 5);
-    CHECK(time[2] == ':');
-    CHECK(open.find(time + " · interrupted · 0 sessions · unfinished") != std::string::npos);
+    const std::string lead = "group " + interrupted.group_id + "  ";
+    const auto tail = open.find(" · interrupted · 0 sessions · unfinished");
+    REQUIRE(tail != std::string::npos);
+    REQUIRE(tail > lead.size());
+    const std::string started = open.substr(lead.size(), tail - lead.size());
+    CHECK(((started.size() == 5 && started[2] == ':') ||
+           (started.size() == 10 && started[4] == '-' && started[7] == '-')));
     CHECK(line_of(finished.group_id).find(" · finished · 0 sessions · ok") != std::string::npos);
 
     // Display only: the stored status is what scripts read.

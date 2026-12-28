@@ -403,8 +403,9 @@ group leaves that group's title as it is, and says so on stderr when it is
 not the one asked for; `--json` output carries `title`.
 
 Lists lead each group with when it started (`13:42` today, else
-`2026-12-27`). Groups the session picker shows under the same title (each
-rerun of a tool titled by its request) carry their id's last four characters,
+`2026-12-27`). Groups the session picker shows under the same label -- the
+title, or the name of an untitled group (each rerun of a tool titled by its
+request; two projects' `review`) -- carry their id's last four characters,
 `#7k2q`; `minimal sessions list` prints the id and the name already. A
 group's status is `running` until `minimal group finish` sets `ok`,
 `partial` or `failed` (or the server closes an abandoned one as `done`);
