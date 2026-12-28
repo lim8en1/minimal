@@ -194,12 +194,15 @@ TEST_CASE("MetadataCatalogRegistry: a catalog removed with its plugin is forgott
     (void)registry.LookupForQuery(query);
     (void)registry.LookupForQuery(query);
     CHECK(capture.Count("failed (broken)") == 1);  // once per catalog
+    // A fallback's report names the plugin that registered it.
+    CHECK(capture.Count("of plugin 'first' failed") == 1);
 
     registry.RemoveByAttribution("first");
     registry.SetAttribution("second");
     REQUIRE(registry.RegisterFallback(catalog));  // the same address, a new registration
     (void)registry.LookupForQuery(query);
     CHECK(capture.Count("failed (broken)") == 2);
+    CHECK(capture.Count("of plugin 'second' failed") == 1);
 }
 
 TEST_CASE("MetadataCatalogRegistry: a catalog another plugin still holds stays reported",
