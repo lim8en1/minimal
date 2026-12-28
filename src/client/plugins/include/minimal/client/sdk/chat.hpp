@@ -17,7 +17,7 @@
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/sdk/registries.hpp"
 #include "minimal/client/sdk/theme.hpp"
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client::plugins {
 

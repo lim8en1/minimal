@@ -14,6 +14,7 @@
 #include "ftxui_harness.hpp"
 #include "minimal/client/sdk/task_worker.hpp"
 #include "model_selector.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal;
 using namespace std::chrono_literals;

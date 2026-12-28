@@ -17,6 +17,7 @@
 #include "memory_view_model.hpp"
 #include "minimal/client/sdk/json_fields.hpp"
 #include "widget_kit_fixture.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal::memory_view;
 using namespace std::chrono_literals;

@@ -6,6 +6,7 @@
 #include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::selection_view {
 

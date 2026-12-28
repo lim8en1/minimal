@@ -16,6 +16,7 @@
 #include "minimal/proto/struct_json.hpp"
 #include "minimal/client/policy.hpp"
 #include "minimal/common/count_format.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {
 

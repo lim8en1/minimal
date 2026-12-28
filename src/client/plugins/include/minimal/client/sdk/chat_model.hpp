@@ -23,7 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 #include "minimal/client/sdk/policy.hpp"
 
 namespace minimal::client {
@@ -282,7 +282,7 @@ RowWindowSelection SelectRowWindow(const std::vector<RowSpan>& spans,
 struct CommandNotice {
     std::string message;
     bool is_error = false;
-    v1::CommandDisplay display = v1::COMMAND_DISPLAY_STATUS;
+    v1::CommandDisplay display = v1::kCommandDisplayStatus;
     std::string view_hint;
     // Counts down in SessionState::TickNotice; the notice clears itself at
     // zero. Every construction site leaves this at its default -- one

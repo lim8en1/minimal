@@ -16,6 +16,7 @@
 #include "export_render.hpp"
 #include "export_view.hpp"
 #include "transcript_fetch.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal::session_export;
 namespace v1 = minimal::v1;

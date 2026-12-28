@@ -14,6 +14,7 @@
 #include "minimal/client/policy.hpp"
 #include "session_view.hpp"
 #include "widget_kit_fixture.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 using namespace minimal;
 using namespace std::chrono_literals;

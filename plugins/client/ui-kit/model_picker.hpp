@@ -12,7 +12,7 @@
 
 #include "minimal/client/sdk/theme.hpp"
 #include "filterable_menu.hpp"
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client::ui_kit {
 

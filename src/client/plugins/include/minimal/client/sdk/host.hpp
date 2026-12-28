@@ -21,7 +21,7 @@
 
 #include "minimal/client/sdk/command_catalog_entry.hpp"
 #include "minimal/client/sdk/subscribe_outcome.hpp"
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client::plugins {
 
@@ -338,31 +338,21 @@ public:
 
     // --- session management (retention classes, run groups) ---------------
     // Defaulted: a host without them answers "unavailable", and a view
-    // degrades to the plain list.
+    // degrades to the plain list. The three that return a wire type are
+    // defined in client core (host_seams.cpp): an optional of one needs the
+    // complete type, which this header only forward-declares.
 
     // The retention classes the server defines, keep first: name -> seconds
     // (-1 kept forever, 0 purged when the session ends). Blocking.
-    virtual std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string* error) {
-        if (error != nullptr) *error = "retention is not available";
-        return std::nullopt;
-    }
+    virtual std::optional<v1::ListRetentionClassesResponse> RetentionClasses(std::string* error);
     // Sets a session's retention class (a subagent: its root's). The row as
     // it now stands. Blocking.
     virtual std::optional<v1::SessionSummary> SetSessionRetention(
-        const std::string& session_id, const std::string& retention_class, std::string* error) {
-        (void)session_id;
-        (void)retention_class;
-        if (error != nullptr) *error = "retention is not available";
-        return std::nullopt;
-    }
+        const std::string& session_id, const std::string& retention_class, std::string* error);
     // This client's project's run groups (every project's with
     // include_all_dirs), newest activity first. Blocking.
     virtual std::optional<v1::ListGroupsResponse> ListGroups(bool include_all_dirs,
-                                                             std::string* error) {
-        (void)include_all_dirs;
-        if (error != nullptr) *error = "groups are not available";
-        return std::nullopt;
-    }
+                                                             std::string* error);
     // A group's class, and every member's. Blocking.
     virtual bool SetGroupRetention(const std::string& group_id, const std::string& retention_class,
                                    std::string* error) {

@@ -14,7 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/theme.hpp"
-#include "minimal/v1/session_service.pb.h"
+#include "minimal/v1/fwd.hpp"
 
 namespace minimal::client::plugins {
 
@@ -23,7 +23,7 @@ namespace minimal::client::plugins {
 // What a prompt renderer answers with -- the PluginPromptResponse minus the
 // request id, which the host fills in. `answer` is sent only with ANSWERED.
 struct PromptReply {
-    v1::PromptOutcome outcome = v1::PROMPT_OUTCOME_DISMISSED;
+    v1::PromptOutcome outcome = v1::kPromptOutcomeDismissed;
     nlohmann::json answer = nullptr;
     // With DISMISSED: the user closed the prompt to stop -- the host cancels
     // the turn right after relaying the dismissal (an Escape that closes a

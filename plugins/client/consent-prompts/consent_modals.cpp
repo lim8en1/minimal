@@ -11,6 +11,7 @@
 #include <ftxui/screen/box.hpp>
 #include <ftxui/screen/terminal.hpp>
 #include "policy.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::consent_prompts {
 

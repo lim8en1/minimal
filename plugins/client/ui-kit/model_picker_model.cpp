@@ -6,6 +6,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/count_format.hpp"
 #include "minimal/common/model_ref.hpp"
+#include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client::ui_kit {
 
