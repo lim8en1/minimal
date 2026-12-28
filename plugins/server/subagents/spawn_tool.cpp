@@ -10,6 +10,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -138,9 +139,16 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
                     : tools::BackgroundTaskEvent::State::kCompleted;
 }
 
-// The line a blocking spawn's answer ends with: the child's id, the one a
-// continue names.
-std::string ChildTrailer(const std::string& child_id) { return "[subagent " + child_id + "]"; }
+// What a spawn's answer or acknowledgement ends with: its own last line, set
+// off by a blank one so a JSON answer above it stays whole, saying how to
+// continue the child -- under the name the model calls this tool by. Only
+// the template is rendered: the id is data.
+std::string ContinueLine(const tools::ToolContext& ctx, const std::string& child_id) {
+    return "\n\n" +
+           ctx.ResolveToolReferences(
+               "[to continue this child: {tool:spawn_subagent} with session_id \"") +
+           child_id + "\"]";
+}
 
 // A tool result in full (the brace form leaves fields to a warning).
 tools::ToolResult Answer(bool is_error, std::string text) {
@@ -432,13 +440,15 @@ public:
                 std::lock_guard<std::mutex> lock(spawn->mu);
                 task_id = spawn->TaskId();
             }
-            return Answer(false, "subagent " + start.child_id +
-                               (spawn->continued ? " continued" : " started") +
-                               "; when it finishes, its result arrives as a separate "
-                               "<task-result> message -- at your next turn if this one has "
-                               "ended by then, or inside this turn by waiting on task " +
-                               task_id +
-                               ctx.ResolveToolReferences(" with {tool:wait_task}, if you have it."));
+            return Answer(false, std::string("subagent ") +
+                                     (spawn->continued ? "continued" : "started") +
+                                     "; when it finishes, its result arrives as a separate "
+                                     "<task-result> message -- at your next turn if this one "
+                                     "has ended by then, or inside this turn by waiting on task " +
+                                     task_id +
+                                     ctx.ResolveToolReferences(
+                                         " with {tool:wait_task}, if you have it.") +
+                                     ContinueLine(ctx, start.child_id));
         }
 
         // Blocking: wait here -- a tool call, which may block -- polling the
@@ -455,9 +465,9 @@ public:
         const ChildResult result = ResultOf(future.get());
         ctx.logger.info("session {}: blocking subagent {} done ({})", ctx.session_id,
                         start.child_id, result.is_error ? "error" : "ok");
-        // The child's id rides the answer, last: what a later call continues
-        // it by (`session_id`), whatever the answer says.
-        return Answer(result.is_error, result.text + "\n\n" + ChildTrailer(start.child_id));
+        // The way to continue the child rides the answer, last, whatever the
+        // answer says.
+        return Answer(result.is_error, result.text + ContinueLine(ctx, start.child_id));
     }
 
     // Gated per target preset (spawn_permission_model.hpp); when a rule asks,

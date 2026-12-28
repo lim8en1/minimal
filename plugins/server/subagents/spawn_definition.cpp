@@ -50,8 +50,7 @@ tools::ToolSpec SpawnSpec() {
           {"session_id",
            {{"type", "string"},
             {"description",
-             "Continue this child instead of starting one: its id, which ends a blocking "
-             "call's answer and opens a non-blocking call's acknowledgement. Omitted: a new "
+             "The id of a child to continue instead of starting one. Omitted: a new "
              "child."}}},
           {"blocking",
            {{"type", "boolean"},

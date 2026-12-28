@@ -77,9 +77,9 @@ using namespace std::chrono_literals;
 
 namespace {
 
-// A blocking spawn's answer without the "[subagent <id>]" line it ends with.
+// A spawn's answer without the continue line it ends with.
 std::string AnswerOf(const std::string& text) {
-    const auto at = text.rfind("\n\n[subagent ");
+    const auto at = text.rfind("\n\n[to continue this child: ");
     return at == std::string::npos ? text : text.substr(0, at);
 }
 
@@ -381,12 +381,13 @@ struct SubagentFixture {
     config::SettingsConfig settings;    // borrowed by child_sessions
 };
 
-// "subagent <id> started; ..." -- the id a non-blocking spawn returns.
+// '... with session_id "<id>"]' -- the id a spawn's last line names.
 std::string ChildIdOf(const tools::ToolResult& result) {
-    constexpr std::string_view kHead = "subagent ";
-    if (result.is_error || result.content_text.rfind(kHead, 0) != 0) return {};
-    const auto end = result.content_text.find(' ', kHead.size());
-    return result.content_text.substr(kHead.size(), end - kHead.size());
+    constexpr std::string_view kHead = "with session_id \"";
+    const auto at = result.content_text.rfind(kHead);
+    if (result.is_error || at == std::string::npos) return {};
+    const auto from = at + kHead.size();
+    return result.content_text.substr(from, result.content_text.find('"', from) - from);
 }
 
 const llm::Message* FirstUserMessage(std::span<const llm::Message> messages) {
