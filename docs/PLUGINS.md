@@ -807,7 +807,7 @@ death terminates the work, and cancelling the turn that started it does not.
 `tools-bash` (background tasks) is the worked example.
 
 A tool whose call can run long may also let the operator move a running call
-to the background (alt+b): override `Tool::backgroundable()` to return true
+to the background (ctrl+alt+b): override `Tool::backgroundable()` to return true
 and poll `ToolContext::BackgroundRequested()` while waiting -- true means a
 `BackgroundToolCalls` landed after this call started. Stop waiting, hand the
 work to a background task (the same registry and handles as above), and return

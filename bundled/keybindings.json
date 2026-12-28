@@ -10,9 +10,9 @@
   "tab.goto.7": "alt+7",
   "tab.goto.8": "alt+8",
   "tab.goto.9": "alt+9",
-  "group.previous": "alt+left",
-  "group.next": "alt+right",
-  "tab.filter_group": "alt+f",
+  "group.previous": "alt+,",
+  "group.next": "alt+.",
+  "tab.filter_group": "alt+v",
   "tab.filter_agents": "alt+o",
   "jump.attention": "alt+a",
   "session.picker": "ctrl+o",
@@ -25,7 +25,7 @@
   "chat.load_older": "pageup",
   "notice.dismiss": "alt+x",
   "turn.cancel": "escape",
-  "turn.background": "alt+b",
+  "turn.background": "ctrl+alt+b",
   "session.pause": "alt+p",
   "app.quit": "ctrl+q"
 }

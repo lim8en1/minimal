@@ -19,7 +19,7 @@ registering `bash`.
   (`run_in_background` stays as an accepted alias). Tasks are killable
   (`kill -- -PID` from a later call) and killed when the session ends; a
   process-global SIGKILL sweep at server exit is the last-resort backstop.
-- **alt+b**: the operator can move a running FOREGROUND command to the
+- **ctrl+alt+b**: the operator can move a running FOREGROUND command to the
   background. The model gets the output so far plus the same acknowledgment
   `detach` gives; the live process continues as a task under the background
   ceiling (minus the time already run). At the task limit the command keeps
@@ -34,7 +34,7 @@ The model is told not to poll for it. Inside a detached task, redirect output
 to a file to follow it mid-run. A detached task starts in the session's cwd
 and env, but its own `cd`/`export` are not adopted (it reports after later
 foreground calls may have changed them); nor are those of a command the
-user moved to the background (alt+b). A bare `nohup cmd &` in a FOREGROUND
+user moved to the background (ctrl+alt+b). A bare `nohup cmd &` in a FOREGROUND
 call is the one trap: the grandchild inherits
 the output pipe, which would hold the call to its deadline. The drain fails
 fast only when the grandchild is quiet — once the shell exits, a pipe still
@@ -47,7 +47,7 @@ group is killed as timed out; the tool description says both.
 - **Where the shell is**: cwd and env persist across calls. While the cwd is
   anywhere but the project root (and on the call that returns to it), every
   result the tool returns ends with `[cwd: <path>; project_root: <path>]` --
-  a rejected, hook-blocked, timed-out, cancelled, detached or alt+b-moved
+  a rejected, hook-blocked, timed-out, cancelled, detached or ctrl+alt+b-moved
   call's too -- so a `cd` many calls back never leaves the model running
   commands somewhere it forgot about. A call core refuses before the tool
   runs (a permission denial, a `core.pre_tool_use` block, a cancel before
@@ -89,7 +89,7 @@ outside 0-100) is a config error.
 | `max_timeout_s` | `600` | Ceiling on the model-supplied `timeout`. A model may ask for longer than the default (a build is not `ls`) but not without bound. |
 | `background_max_timeout_s` | `21600` (6 h) | Detached tasks' own ceiling — generous, because long-running work (a build, a test suite, a headless agent run) is the point of the mode. A task with no `timeout` gets this ceiling itself. |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
-| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; an alt+b-moved command's background part goes to `<tool_use_id>-background.txt`, and its result says the file starts at the move). A foreground command the user tried to move while the task limit was full keeps one file for its whole output. Live streaming is uncapped (lossy by design). |
+| `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; an ctrl+alt+b-moved command's background part goes to `<tool_use_id>-background.txt`, and its result says the file starts at the move). A foreground command the user tried to move while the task limit was full keeps one file for its whole output. Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
 | `memory_max_percent` | `50` | Per-command memory ceiling, percent of RAM, enforced through a systemd scope on Linux; `0` = none. |
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |

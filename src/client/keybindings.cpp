@@ -30,14 +30,18 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"tab.goto.7", "alt+7"},
         {"tab.goto.8", "alt+8"},
         {"tab.goto.9", "alt+9"},
-        {"group.previous", "alt+left"},
-        {"group.next", "alt+right"},
-        // Tab-bar filters (keybinding_dispatch.hpp's FilterTabs): alt+f
+        // Not alt+left/right: global actions dispatch BEFORE the prompt
+        // editor, and those are its word motion (macOS Option+arrow). alt+,
+        // and alt+. read as < and >; not alt+[ / alt+]: after ESC those open
+        // a CSI / OSC sequence the terminal parser waits to complete.
+        {"group.previous", "alt+,"},
+        {"group.next", "alt+."},
+        // Tab-bar filters (keybinding_dispatch.hpp's FilterTabs): alt+v
         // shows only the focused tab's group, alt+o only the agent (root)
         // tabs. The active filter pressed again returns to all. Plain
         // alt+letters: single-candidate encodings, unclaimed by any other
-        // core action.
-        {"tab.filter_group", "alt+f"},
+        // core action and by the editor (alt+f is its word-right).
+        {"tab.filter_group", "alt+v"},
         {"tab.filter_agents", "alt+o"},
         {"jump.attention", "alt+a"},
         {"session.picker", "ctrl+o"},
@@ -60,9 +64,10 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"notice.dismiss", "alt+x"},
         {"turn.cancel", "escape"},
         // Move the running tool calls to the background (bash, python_exec):
-        // the turn continues, their results arrive later. alt+b is unclaimed
-        // by the prompt editor (no word-motion bindings).
-        {"turn.background", "alt+b"},
+        // the turn continues, their results arrive later. Not alt+b: that is
+        // the editor's word-left (macOS Option+left sends ESC b). ctrl+alt+b
+        // pairs with the other ctrl+alt chords and shadows no editing key.
+        {"turn.background", "ctrl+alt+b"},
         {"app.quit", "ctrl+q"},
     };
     return kDefaults;

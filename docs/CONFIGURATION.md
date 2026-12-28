@@ -1331,12 +1331,24 @@ action; an empty string (`""`) unbinds the action. Unknown action names are **ke
 register runtime ids (a view's id, or its `client-plugins.json` alias when one
 renames it). Bundled actions (see `bundled/keybindings.json`):
 `tab.next`, `tab.previous`, `tab.goto.1` … `tab.goto.9` (`alt+1` … `alt+9`, the
-number the tab bar shows), `group.previous`, `group.next`, `jump.attention`,
-`session.picker`, `agent.picker`, `model.picker`,
+number the tab bar shows), `group.previous` / `group.next` (`alt+,` /
+`alt+.`), `tab.filter_group` (`alt+v`), `tab.filter_agents` (`alt+o`),
+`jump.attention`, `session.picker`, `agent.picker`, `model.picker`,
 `permission.cycle`, `panel.focus.next`, `panel.focus.prev`,
 `tab.close`, `chat.load_older`, `notice.dismiss` (`alt+x`: closes the error
-notice, like clicking its `[x]`), `turn.cancel`, `turn.background`,
+notice, like clicking its `[x]`), `turn.cancel`, `turn.background`
+(`ctrl+alt+b`: moves the running tool calls to the background),
 `session.pause`, `app.quit`.
+
+Global actions see a key before the prompt does, so no default binding uses a
+prompt-editing key. Earlier versions shipped `turn.background` on `alt+b`,
+`tab.filter_group` on `alt+f` and `group.previous` / `group.next` on
+`alt+left` / `alt+right` — the prompt's word keys, which is why macOS
+Option+arrow did not move by word. A `keybindings.json` written by such a
+version (the first run seeds one) still names those keys, and the file
+always wins over the defaults: the startup warning names each clash. To get
+word motion back, set the four actions to the new defaults above (or delete
+their lines).
 
 Notices above the prompt come in two kinds. A **temporary** one (a command's
 result, a cancelled command) clears itself once you carry on working. An
@@ -1345,8 +1357,9 @@ a transcript that keeps failing to refresh) is **persistent**: it stays,
 marked `[x]`, until you close it -- so a failure that happened while you were
 away is still there to read.
 The prompt editor and the chat view declare their own actions, bound the same
-way -- the bundled editor: `prompt.newline`, `prompt.undo`, `prompt.redo`,
-`prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,
+way -- the bundled editor: `prompt.newline`, `prompt.word_left`,
+`prompt.word_right`, `prompt.delete_word_left`, `prompt.delete_word_right`,
+`prompt.undo`, `prompt.redo`, `prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,
 `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`, `chat.toggle_collapse`,
 `chat.toggle_collapse_all`, `chat.toggle_thinking_fold`,
 `chat.toggle_tool_fold`, `chat.toggle_timestamps`, `chat.copy` (`alt+y`: the
@@ -1364,7 +1377,11 @@ terminal's "Use Option as Meta Key" setting (Terminal.app, iTerm2 — default
 "Normal" left/right Option key —, Ghostty, Alacritty, and WezTerm all send
 these glyphs out of the box). The glyph is then claimed by the binding and
 no longer typeable; on non-US layouts whose plain keys send those characters
-(ß on German), rebind rather than fight it.
+(ß on German), rebind rather than fight it. `alt+` with punctuation
+(`alt+,`, `alt+.`) is matched as ESC + the character only — its glyphs (≤,
+≥, …) stay typeable, so those bindings need Option configured as Meta/Alt.
+`ctrl+alt+` chords need that setting too. `alt+[` and `alt+]` do not parse:
+after ESC they begin a terminal escape sequence.
 
 macOS keyboard-shortcut collisions: the defaults deliberately avoid two keys
 macOS claims before the terminal ever sees them. `⌃↑`/`⌃↓` are bound
@@ -1407,6 +1424,18 @@ into one step per word (a typed space, a caret jump or a pause over a second
 starts a new one); a whole paste, a kill line (`ctrl+u`/`ctrl+k`), an
 accepted completion and a history recall are one step each. Up to 100 steps;
 submitting clears them. Not `ctrl+z` — that is the terminal's suspend key.
+
+Prompt word editing, readline's keys: `prompt.word_left` / `prompt.word_right`
+(defaults `alt+b` / `alt+f`) move the caret a word, `prompt.delete_word_left`
+(`alt+backspace`) and `prompt.delete_word_right` (`alt+d`) delete one. A word
+is a run of letters and digits; punctuation, spaces and line breaks separate
+words, so motion and deletion cross lines. Whatever those four are bound to,
+`alt+left` / `alt+right` and `ctrl+left` / `ctrl+right` also move by word and
+`ctrl+backspace` deletes one (on terminals that tell it apart from
+backspace: kitty keyboard protocol or xterm modifyOtherKeys). macOS
+terminals send Option+left/right either as `alt+b` / `alt+f` (ESC b / ESC f)
+or as `alt+left` / `alt+right`; both work. Option+Delete is `alt+backspace`
+once Option is configured as Alt/Meta (see Prompt newline above).
 
 Prompt clear (`prompt.clear`, default `ctrl+alt+u`): empties the whole
 prompt wherever the caret is (`ctrl+u`/`ctrl+k` kill only one side of it).

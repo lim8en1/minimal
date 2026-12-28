@@ -599,7 +599,7 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         return true;
     }
     if (ctx.keymap.Matches("turn.background", event)) {
-        // alt+b: stop WAITING on the running tool calls without stopping
+        // turn.background: stop WAITING on the running tool calls without stopping
         // them -- each backgroundable one acks to the model at once and
         // reports its result later, the turn carries on. A direct wire event
         // like pause (no confirmation: nothing is lost). Answered on the

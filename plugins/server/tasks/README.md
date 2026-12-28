@@ -1,7 +1,7 @@
 # tasks
 
 Background tasks -- work started by a tool call that outlives the call (a
-detached or alt+b-moved `bash` command, an async or demoted `python_exec`
+detached or ctrl+alt+b-moved `bash` command, an async or demoted `python_exec`
 request, a non-blocking `spawn_subagent` child): the operator's view of them,
 and the model's way to wait for them inside its turn. The client half is
 [tasks-view](../../client/tasks-view/).

@@ -98,7 +98,7 @@ struct ToolExecutionState {
     // (a live background row reopens under the same tool_use_id after its
     // ack, and closes only on ITS OWN terminal BackgroundTaskEvent).
     bool is_background = false;
-    // ToolExecutionEvent.backgroundable (started event): alt+b can move this
+    // ToolExecutionEvent.backgroundable (started event): turn.background can move this
     // running foreground call to the background.
     bool backgroundable = false;
 };

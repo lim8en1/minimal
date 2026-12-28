@@ -27,7 +27,7 @@ session-lifecycle observer.
 - **Command**: `/python` — inspect or restart the session's interpreter.
 - **Lifetime contract**: unlike background bash, nothing SYNCHRONOUS ever
   kills the interpreter — it is shared session state. A sync wait reaching
-  `sync_wait_ceiling_s` (or the operator pressing alt+b) DEMOTES to async
+  `sync_wait_ceiling_s` (or the operator pressing ctrl+alt+b) DEMOTES to async
   instead of killing anything; kills are
   always explicit (interrupt with kill, `/python restart`, session terminate,
   server exit). The one destructive timer is the request's own opt-in
