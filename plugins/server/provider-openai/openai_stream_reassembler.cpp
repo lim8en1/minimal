@@ -9,6 +9,7 @@
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/llm/policy.hpp"
+#include "minimal/llm/tool_arguments.hpp"
 
 namespace minimal::provider_openai {
 namespace {

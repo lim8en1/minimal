@@ -27,6 +27,7 @@
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/llm/turn_notices.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;

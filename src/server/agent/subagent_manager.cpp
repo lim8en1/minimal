@@ -11,6 +11,7 @@
 #include "minimal/agent/policy.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/common/utf8.hpp"
+#include "minimal/llm/turn_notices.hpp"
 
 namespace minimal::agent {
 namespace {

@@ -21,6 +21,7 @@
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/provider_resolver.hpp"
 #include "minimal/agent/session.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"

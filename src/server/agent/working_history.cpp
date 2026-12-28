@@ -8,6 +8,7 @@
 
 #include "minimal/agent/context_compactor.hpp"
 #include "minimal/agent/injection_queue.hpp"
+#include "minimal/llm/turn_notices.hpp"
 
 namespace minimal::agent {
 

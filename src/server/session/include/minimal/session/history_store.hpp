@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include "minimal/llm/message.hpp"
 #include "minimal/session/stored_message.hpp"

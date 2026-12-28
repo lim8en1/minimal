@@ -30,6 +30,7 @@
 
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/llm/message.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/sidecar/policy.hpp"
 #include "minimal/sidecar/signal_testing.hpp"
 #include "minimal/tools/tool.hpp"

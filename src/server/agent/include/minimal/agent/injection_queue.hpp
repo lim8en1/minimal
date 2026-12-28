@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "minimal/llm/message.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/agent/policy.hpp"
 

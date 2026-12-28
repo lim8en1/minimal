@@ -21,6 +21,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "log_capture.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/tool.hpp"
 #include "temp_dir.hpp"
 

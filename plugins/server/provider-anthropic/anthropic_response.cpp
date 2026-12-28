@@ -10,6 +10,7 @@
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/policy.hpp"
+#include "minimal/llm/tool_arguments.hpp"
 
 namespace minimal::provider_anthropic {
 namespace {
