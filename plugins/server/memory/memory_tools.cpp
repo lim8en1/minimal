@@ -30,15 +30,13 @@ std::string StringField(const nlohmann::json& input, const char* key) {
     return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
-// `pinned` as given: absent or null is false (null is how a model spells an
-// omitted optional field), any other non-boolean is nullopt. Never
-// json::value("pinned", false), which throws type_error on a non-boolean: a
-// gated save is disclosed before execute validates it, so the throw replaced
-// the tool's own error with a generic "tool failed".
+// `pinned` as given: required, so absent, null or a non-boolean is nullopt.
+// Never json::value("pinned", false), which throws type_error on a
+// non-boolean: a gated save is disclosed before execute validates it, so the
+// throw replaced the tool's own error with a generic "tool failed".
 std::optional<bool> PinnedField(const nlohmann::json& input) {
     const auto it = input.find("pinned");
-    if (it == input.end() || it->is_null()) return false;
-    if (!it->is_boolean()) return std::nullopt;
+    if (it == input.end() || !it->is_boolean()) return std::nullopt;
     return it->get<bool>();
 }
 
@@ -84,8 +82,8 @@ std::string NamesOf(const std::vector<Entry>& entries) {
 // is unique within what memory_save writes, yet a global and a project entry
 // can still share one (the global saved while another project was bound, or
 // a hand edit): matching by name alone read -- or DELETED -- whichever the
-// scan listed first. The optional `scope` and `type` narrow the match, and a
-// name still ambiguous is refused, naming the candidates.
+// scan listed first. So name, scope and type are all required, and together
+// they name one file.
 struct Picked {
     std::size_t index = 0;
     std::string error;  // empty: `index` is the entry
@@ -95,47 +93,42 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input)
     const std::string name = StringField(input, "name");
     const std::string scope = StringField(input, "scope");
     const std::string type = StringField(input, "type");
-    std::vector<std::size_t> found;
+    if (name.empty()) return {0, "name is required: the entry's name as the Memory section lists it"};
+    if (scope != "project" && scope != "global") {
+        return {0, "scope is required: \"project\", or \"global\" for an entry marked (global)"};
+    }
+    if (type != "fact" && type != "skill") return {0, "type is required: \"fact\" or \"skill\""};
     for (std::size_t i = 0; i < visible.size(); ++i) {
         const Entry& e = visible[i];
+        if (e.name == name && scope == ScopeName(e.scope) && type == TypeName(e.type)) {
+            return {i, {}};
+        }
+    }
+    std::string others;
+    for (const auto& e : visible) {
         if (e.name != name) continue;
-        if (!scope.empty() && scope != ScopeName(e.scope)) continue;
-        if (!type.empty() && type != TypeName(e.type)) continue;
-        found.push_back(i);
+        others += std::string(others.empty() ? "" : ", ") + TypeName(e.type) + " (" +
+                  ScopeName(e.scope) + ")";
     }
-    if (found.size() == 1) return {found.front(), {}};
-    if (found.empty()) {
-        return {0, "no saved entry named \"" + name + "\"" +
-                       (scope.empty() ? "" : " in scope " + scope) +
-                       (type.empty() ? "" : " of type " + type) + "; " + NamesOf(visible)};
+    if (!others.empty()) {
+        return {0, "no " + type + " named \"" + name + "\" in scope " + scope + "; that name is a " +
+                       others};
     }
-    std::string candidates;
-    for (const std::size_t i : found) {
-        candidates += std::string(candidates.empty() ? "" : ", ") + TypeName(visible[i].type) +
-                      " (" + ScopeName(visible[i].scope) + ")";
-    }
-    return {0, "\"" + name + "\" names " + std::to_string(found.size()) + " entries: " +
-                   candidates + " -- pass scope (and type) to choose one"};
+    return {0, "no saved entry named \"" + name + "\"; " + NamesOf(visible)};
 }
 
-// memory_read / memory_forget's input: the name, and the two optional
-// narrowers PickNamed applies.
+// memory_read / memory_forget's input: the three fields that name one entry.
 nlohmann::json NamedEntrySchema() {
     return {{"type", "object"},
             {"properties",
-             {{"name", {{"type", "string"}}},
+             {{"name",
+               {{"type", "string"}, {"description", "The entry's name as the Memory section lists it"}}},
               {"scope",
                {{"type", "string"},
                 {"enum", {"project", "global"}},
-                {"description", "Required when the name is saved in both scopes: a name "
-                                "matching more than one entry is refused, the error naming "
-                                "each entry's type and scope."}}},
-              {"type",
-               {{"type", "string"},
-                {"enum", {"fact", "skill"}},
-                {"description", "Required when the name still matches more than one entry "
-                                "within the scope."}}}}},
-            {"required", {"name"}}};
+                {"description", "global for an entry the Memory section marks (global)"}}},
+              {"type", {{"type", "string"}, {"enum", {"fact", "skill"}}}}}},
+            {"required", {"name", "scope", "type"}}};
 }
 
 // Why `entry`, a skill, may not be saved under its name: a skill already
@@ -185,9 +178,10 @@ public:
             "this session, or anything the project's files, docs or git history already "
             "record. Among the entries this session can see, a name identifies one entry "
             "across types and scopes: saving under an existing entry's name replaces it when "
-            "type and scope match, and is refused otherwise. If the entry does not fit the budget, nothing is saved and the error "
-            "says what to shorten or lists the costliest saved entries: make room or tell the "
-            "user.";
+            "type and scope match, and is refused otherwise. Returns the saved entry's name, "
+            "type, scope and token cost, and the budget used. If the entry does not fit the "
+            "budget, nothing is saved and the error says what to shorten or lists the costliest "
+            "saved entries: make room or tell the user.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -231,11 +225,11 @@ public:
               {"pinned",
                {{"type", "boolean"},
                 {"description",
-                 "Facts only. true: the full body is shown in every session in place of the "
-                 "description line, so the body must state the rule on its own -- for "
-                 "standing rules and preferences that apply to most work. The whole body then "
-                 "counts against the budget, not just the description line."}}}}},
-            {"required", {"type", "scope", "name", "description", "body"}}};
+                 "true: the full body is shown in every session in place of the description "
+                 "line, so the body must state the rule on its own -- for standing rules and "
+                 "preferences that apply to most work; the whole body then counts against the "
+                 "budget. false for every other fact, and for every skill."}}}}},
+            {"required", {"type", "scope", "name", "description", "body", "pinned"}}};
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
@@ -291,7 +285,7 @@ public:
                          " bytes -- keep the durable point, or split it into entries");
         }
         const auto pinned = PinnedField(input);
-        if (!pinned) return Error("pinned must be true or false");
+        if (!pinned) return Error("pinned is required: true or false (false for a skill)");
         entry.pinned = *pinned;
         if (entry.pinned && entry.type == EntryType::kSkill) {
             return Error("pinned applies to facts only; a skill is loaded when needed");
@@ -371,7 +365,8 @@ public:
         spec_.name = kMemoryReadToolName;
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "The full text of a saved entry, by the name the Memory section lists it under.";
+            "The full text of a saved entry, named as the Memory section lists it. Returns JSON: "
+            "name, type, scope, description, body, and pinned for a pinned fact.";
         spec_.definition.input_schema = NamedEntrySchema();
     }
 
@@ -409,8 +404,9 @@ public:
         spec_.name = "memory_forget";
         spec_.definition.name = spec_.name;
         spec_.definition.description =
-            "Delete a saved entry -- fact or skill -- by name: when it is wrong or outdated, or "
-            "to make room in the budget. No future session will see it.";
+            "Delete a saved entry -- fact or skill -- named as the Memory section lists it: when "
+            "it is wrong or outdated, or to make room in the budget. No future session will see "
+            "it. Returns the forgotten entry's name, type and scope, and the budget left.";
         spec_.definition.input_schema = NamedEntrySchema();
     }
 
@@ -420,9 +416,8 @@ public:
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         tools::PermissionDisclosure disclosure;
-        const std::string scope = StringField(input, "scope");
-        disclosure.summary =
-            "forget " + StringField(input, "name") + (scope.empty() ? "" : " (" + scope + ")");
+        disclosure.summary = "forget " + StringField(input, "type") + " " +
+                             StringField(input, "name") + " (" + StringField(input, "scope") + ")";
         disclosure.complete = true;
         return disclosure;
     }

@@ -66,6 +66,8 @@ tools::ToolSpec MakeSpec() {
         std::to_string(kMaxHeaderChars) +
         " characters), shown as its title and naming it in the result.";
     question_schema["properties"]["options"]["type"] = "array";
+    question_schema["properties"]["options"]["minItems"] = 1;
+    question_schema["properties"]["options"]["maxItems"] = kMaxOptions;
     question_schema["properties"]["options"]["items"] = option_schema;
     question_schema["properties"]["multiple"]["type"] = "boolean";
     question_schema["properties"]["multiple"]["description"] =
@@ -79,6 +81,8 @@ tools::ToolSpec MakeSpec() {
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["questions"]["type"] = "array";
+    schema["properties"]["questions"]["minItems"] = 1;
+    schema["properties"]["questions"]["maxItems"] = kMaxQuestions;
     schema["properties"]["questions"]["items"] = question_schema;
     schema["required"] = nlohmann::json::array({"questions"});
     spec.definition.input_schema = std::move(schema);

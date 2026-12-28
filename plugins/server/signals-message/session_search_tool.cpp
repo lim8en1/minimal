@@ -49,7 +49,7 @@ public:
              {{"pattern",
                {{"type", "string"},
                 {"description", "Case-insensitive regex (ECMAScript) matched against each "
-                                "session's name and id. Omit to filter by neither."}}},
+                                "session's name and id. Omitted: no name filter."}}},
               {"project",
                {{"type", "boolean"},
                 {"description", "true (default): only sessions in your project. false: every "
