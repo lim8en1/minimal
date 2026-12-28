@@ -3319,3 +3319,56 @@ TEST_CASE("an overflow resync snapshots what is owed, queued and open, and repla
     REQUIRE(transport.pending().Resolve(
         *request_id, rpc::PermissionAnswer{tools::PermissionDecision::Allow, {}}));
 }
+
+TEST_CASE("a core switch is answered under its request_id, a refusal included",
+          "[session][core_switch]") {
+    // The fixture wires no preset registry: the switch runs on the worker
+    // and answers why it cannot apply, and the answer settles what is owed.
+    SessionFixture fixture;
+    fixture.Start();
+    auto& transport = testing::Transport(*fixture.session);
+    transport.in_flight().Accepted("sw-1");
+    agent::QueuedSelection selection;
+    selection.request_id = "sw-1";
+    selection.target = agent::QueuedSelection::Target::kAgentPreset;
+    selection.value = "other";
+    REQUIRE(fixture.session->SubmitSelection(selection));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    std::optional<v1::CommandResult> answer;
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_command_result()) answer = event.command_result();
+    }
+    REQUIRE(answer.has_value());
+    CHECK(answer->request_id() == "sw-1");
+    CHECK(answer->status() == v1::COMMAND_STATUS_ERROR);
+    CHECK(transport.in_flight().Snapshot().empty());
+
+    // A malformed model ref is answered by name.
+    transport.in_flight().Accepted("sw-2");
+    selection.request_id = "sw-2";
+    selection.target = agent::QueuedSelection::Target::kModel;
+    selection.value = "no-slash";
+    REQUIRE(fixture.session->SubmitSelection(selection));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    answer.reset();
+    for (const auto& event : fixture.DrainQueue()) {
+        if (event.has_command_result()) answer = event.command_result();
+    }
+    REQUIRE(answer.has_value());
+    CHECK(answer->request_id() == "sw-2");
+    CHECK(answer->status() == v1::COMMAND_STATUS_ERROR);
+    CHECK(transport.in_flight().Snapshot().empty());
+}
+
+TEST_CASE("two clients owing the same request_id are settled one answer at a time",
+          "[session][resync]") {
+    rpc::InFlightRequests owed;
+    owed.Accepted("c-1");
+    owed.Accepted("c-1");   // another client's counter
+    owed.Answered("c-1");
+    CHECK(owed.Snapshot() == std::vector<std::string>{"c-1"});
+    owed.Answered("c-1");
+    owed.Answered("c-1");   // a late second answer (a timed-out command finishing)
+    CHECK(owed.Snapshot().empty());
+}

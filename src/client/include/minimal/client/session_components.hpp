@@ -241,12 +241,10 @@ private:
     std::uint64_t rewind_epoch_ = 0;
     // Resync: the next newest non-delta apply replaces the window.
     bool replace_pending_ = false;
-    // Resync: every surviving echo's row is provably not persisted yet (a
-    // turn the snapshot still lists queued, and those behind it), so the
-    // replace rebases their baselines onto the replaced window's newest seq.
-    // Otherwise a baseline is only clamped to it (a swallowed rewind may have
-    // cut below it).
-    bool rebase_echoes_ = false;
+    // Resync: the snapshot's last_seq, what an echo submitted before the
+    // replace lands takes as its baseline (the window's own newest may name
+    // rows a swallowed rewind cut). Cleared by the replace.
+    std::optional<std::int64_t> resync_last_seq_;
 };
 
 // The live half of the current turn: the arrival-ordered segments (text,

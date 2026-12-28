@@ -100,8 +100,9 @@ struct QueuedTurn {
 // A client's pick of the session's sticky agent preset or model: the wire's
 // core verbs (SetAgentPreset / SetModel), what a picker applies with no
 // /-command involved. Queued like a mutating command, so it lands at a turn
-// boundary in submission order -- a pick sent just before a turn applies to
-// that turn. Runs core's switch (commands/session_selection.hpp) and is
+// boundary in submission order -- a pick sent just before a turn that queues
+// applies to that turn (one steered into a running turn rides that turn).
+// Runs core's switch (commands/session_selection.hpp) and is
 // answered by a CommandResult under request_id.
 struct QueuedSelection {
     enum class Target { kAgentPreset, kModel };
