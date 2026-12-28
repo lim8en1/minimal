@@ -5,7 +5,8 @@
 //     writer) and feeds every provider round into the in-flight provisional
 //     total, so a live UI can show usage MID-turn -- subagent runs included
 //     -- without waiting for the turn to end;
-//   - /cost renders a session's (or every session's) totals as text, and
+//   - /cost renders a session's (or every session's) totals as text, its
+//     run group's split by member with `/cost group` (group_spend.hpp), and
 //     every session's spend by local period with `/cost by` (spend.hpp),
 //     either narrowed to one project tree with `/cost project`;
 //   - "cost-tracker.tracking" exposes read-only totals to other server-side
@@ -66,6 +67,7 @@
 #include "cost_tracking_service.hpp"
 #include "cost_tracking_service_impl.hpp"
 #include "endpoint.hpp"
+#include "group_spend.hpp"
 #include "project_scope.hpp"
 #include "in_flight.hpp"
 #include "rates_refresh.hpp"
@@ -115,6 +117,13 @@ std::shared_ptr<minimal::cost_tracker::SessionIndex>& SharedIndex() {
 std::shared_ptr<minimal::cost_tracker::CostRpcService>& SharedRpc() {
     static std::shared_ptr<minimal::cost_tracker::CostRpcService> rpc;
     return rpc;
+}
+
+// Which run group a session is in, and its members (group_spend.hpp): the
+// budget gate, /cost group and the RPC's totals {"group"} ask through it.
+minimal::cost_tracker::GroupDirectory& SharedGroups() {
+    static minimal::cost_tracker::GroupDirectory groups;
+    return groups;
 }
 
 // Older histories' projects, from the session database: ONE instance, so the
@@ -195,13 +204,16 @@ void EnsureSharedState(const minimal::plugins::PluginRegistrationContext& contex
     if (!SharedStoredProjects()) {
         SharedStoredProjects() = minimal::cost_tracker::SessionDatabaseProjects(context.services);
     }
+    if (!SharedGroups().available()) {
+        SharedGroups() = minimal::cost_tracker::SessionSupportGroups(context.services);
+    }
     if (!SharedIndex()) {
         SharedIndex() = std::make_shared<minimal::cost_tracker::SessionIndex>(*SharedStore());
     }
     if (!SharedRpc()) {
         SharedRpc() = std::make_shared<minimal::cost_tracker::CostRpcService>(
             *SharedStore(), *SharedRates(), *SharedSettings(), *SharedInFlight(), *SharedIndex(),
-            minimal::cost_tracker::SpendClock::System(), SharedStoredProjects());
+            minimal::cost_tracker::SpendClock::System(), SharedStoredProjects(), SharedGroups());
     }
     if (!SharedHub()) {
         SharedHub() = std::make_shared<minimal::cost_tracker::TotalsHub>(
@@ -257,7 +269,8 @@ void minimal_plugin_register_commands(
     EnsureSharedState(context);
     registry.Register(std::make_unique<minimal::cost_tracker::CostCommand>(
         *SharedStore(), *SharedRates(), *SharedInFlight(),
-        minimal::cost_tracker::SpendClock::System(), SharedStoredProjects()));
+        minimal::cost_tracker::SpendClock::System(), SharedStoredProjects(), SharedIndex().get(),
+        SharedGroups()));
 }
 
 void minimal_plugin_register_session_observer(
@@ -276,8 +289,9 @@ void minimal_plugin_register_session_observer(
     SharedRefresher()->MaybeStart();
 }
 
-// The spend ceiling (budget_gate.hpp). Registering it is also what lets a run
-// pass this plugin `--plugin-option cost-tracker.max_usd=N`.
+// The spend ceilings (budget_gate.hpp). Registering the gate is also what lets
+// a run -- or a group, for its members' runs -- pass this plugin
+// `--plugin-option cost-tracker.max_usd=N` and `cost-tracker.group_max_usd=N`.
 void minimal_plugin_register_round_gates(
     minimal::agent::RoundGateRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
@@ -285,7 +299,7 @@ void minimal_plugin_register_round_gates(
     if (SharedBudgetGate()) return;   // one gate, whose ceiling reconfigure swaps
     SharedBudgetGate() = std::make_shared<minimal::cost_tracker::BudgetGate>(
         *SharedStore(), *SharedRates(), *SharedInFlight(), *SharedIndex(),
-        SharedSettings()->max_session_usd);
+        SharedSettings()->max_session_usd, SharedGroups());
     registry.Register(SharedBudgetGate());
 }
 

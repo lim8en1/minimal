@@ -14,18 +14,14 @@
 #include "minimal/commands/command_context.hpp"
 
 namespace minimal::cost_tracker {
-namespace {
 
-// "$X" when every turn of the row was priced in full; ">= $X" when the priced
-// turns sum to something but others could not be priced, or were priced from
-// a partial count (the total is a floor);
-// "?" when nothing at all was priced. A missing price is never "$0.0000" --
-// the cost_view status segment's "cost?" rule, same honesty, table shape.
 std::string CostCell(double cost, bool known) {
     if (known) return FormatCost(cost);
     if (cost > 0.0) return ">= " + FormatCost(cost);
     return "?";
 }
+
+namespace {
 
 struct Column {
     std::string header;
@@ -402,6 +398,33 @@ commands::CommandResult CostCommand::ExecuteProject(commands::CommandContext& co
     return commands::CommandResult::Ok(out.str());
 }
 
+commands::CommandResult CostCommand::ExecuteGroup(commands::CommandContext& context) {
+    if (!context.has_session()) {
+        return commands::CommandResult::Error("/cost group reports the run group of a session");
+    }
+    if (index_ == nullptr || !groups_.available()) {
+        return commands::CommandResult::Error("this server cannot tell which run group a "
+                                              "session is in");
+    }
+    // A subagent's group is its root's: only top-level sessions are members.
+    const std::string root = RootOf(*index_, context.session().session_id());
+    const auto group = groups_.group_of(root);
+    if (!group) return commands::CommandResult::Error("this session is in no run group");
+    const auto members = groups_.members(group->group_id);
+    if (!members) {
+        return commands::CommandResult::Error("the members of group '" + group->name +
+                                              "' cannot be listed; try again shortly");
+    }
+    try {
+        const auto spend = CollectGroupSpend(
+            group->group_id, *members, store_, in_flight_, *index_,
+            [this](const std::string& model) { return rates_.Resolve(model); });
+        return commands::CommandResult::Ok(FormatGroupSpend(spend, *group));
+    } catch (const std::exception& error) {
+        return commands::CommandResult::Error(error.what());
+    }
+}
+
 commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
                                              const commands::CommandArgs& args) {
     if (!store_.available()) {
@@ -413,6 +436,9 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
     }
     if (!args.positional.empty() && args.positional.front() == "project") {
         return ExecuteProject(context, args.positional);
+    }
+    if (args.positional.size() == 1 && args.positional.front() == "group") {
+        return ExecuteGroup(context);
     }
     // Anything else -- a session id, a typo -- is refused: silently reporting
     // this session instead would read as the answer to what was asked.

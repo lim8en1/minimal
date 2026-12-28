@@ -367,6 +367,49 @@ else exits 64 before a server is contacted. `create --key` that finds its
 group leaves that group's title as it is, and says so on stderr when it is
 not the one asked for; `--json` output carries `title`.
 
+### Run group plugin options
+
+A group can carry **plugin options** that every member's run inherits, the
+way `minimal -p --plugin-option PLUGIN.KEY=VALUE` gives them to one run:
+
+```sh
+minimal group create --name research --plugin-option cost-tracker.group_max_usd=20
+minimal group options research cost-tracker.group_max_usd=50   # set or change keys
+minimal group options research --unset cost-tracker.group_max_usd
+minimal group options research          # print them, one PLUGIN.KEY=VALUE per line
+```
+
+- **Same terms as a run's.** `VALUE` is JSON when it parses, else text; an
+  option for a plugin that takes no run options (one without a round gate)
+  or a value that is not a JSON object is refused (exit 64), and nothing is
+  stored. `--plugin-option` repeats; so do `options`'s `PLUGIN.KEY=VALUE`
+  arguments and `--unset`.
+- **Inherited key by key.** A member's run starts from its group's options,
+  then its own `--plugin-option` on top: a run's value for the same
+  `PLUGIN.KEY` wins, and its other keys add to the group's. Subagents inherit
+  their run's, as always.
+- **When they apply.** A run takes its group's options when it starts or
+  resumes (joining a group with `--group` on a resume included); a run
+  already going keeps the ones it started with. A group whose options name a
+  plugin no longer loaded refuses its members' starts until the option is
+  removed -- a limit is never silently dropped.
+- **Stored, not interpreted.** The server keeps them on the group (the
+  session database's `groups.plugin_options`, schema v16) and passes them on;
+  what a key means is the plugin's business. `create --key` that finds its
+  group leaves that group's options as they are. `minimal group show` lists
+  them (`option PLUGIN.KEY=VALUE`; `--json`: `plugin_options`).
+
+The run options bundled plugins take:
+
+| Option | Meaning |
+|---|---|
+| `cost-tracker.max_usd` | budget for one run, its subagents included; `0` = none (overrides plugins.d's `max_session_usd`) |
+| `cost-tracker.group_max_usd` | budget for the run's whole group -- every member's run, their subagents included; `0` = none; a run in no group that names one is refused. Members running at once can overshoot by the requests they have in flight (the check comes before each request, the bill after it) |
+
+Either stops the run at its next request once reached: the turn ends
+`STOP_REASON_GUARDED` and `minimal -p` exits 8. See the cost-tracker
+README's "Budget".
+
 ### Session retention
 
 Stored sessions do not accumulate forever. Each session row carries a

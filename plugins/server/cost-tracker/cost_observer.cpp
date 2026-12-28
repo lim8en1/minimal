@@ -9,6 +9,20 @@ namespace minimal::cost_tracker {
 
 void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
                                           const agent::TurnSummary& summary) {
+    // A turn that sent no request billed nothing: a prompt a turn gate
+    // rejected, a turn a round gate stopped before its first request, one
+    // cancelled before it. Zero usage that is fully reported means no round
+    // at all -- a round reporting zeros marks the sum partial, and so does a
+    // failure. Recorded, it would read as an unpriced turn, on which a budget
+    // fails closed: one refused member would refuse its whole group for good.
+    const auto& usage = summary.turn_usage;
+    if (summary.turn_usage_fully_reported && usage.input_tokens == 0 &&
+        usage.output_tokens == 0 && usage.cache_read_input_tokens == 0 &&
+        usage.cache_creation_input_tokens == 0) {
+        in_flight_.ClearTurn(info.session_id, summary.turn);
+        Changed(info);
+        return;
+    }
     TurnRecord record;
     record.model = summary.model;
     record.at_unix_ms =

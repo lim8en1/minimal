@@ -9,6 +9,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -612,7 +613,15 @@ TEST_CASE("the observer records turns with zero-usage honesty", "[cost_tracker]"
 
     agent::TurnSummary failed;  // StopReason::Unknown, zero usage: the failure shape
     failed.model = "gpt-4o";
+    failed.turn_usage_fully_reported = false;   // a failed turn's sum is a floor
     observer.OnTurnCompleted(info, failed);
+
+    // A turn that sent no request (zero usage, nothing unreported: a gate
+    // refused its first request) billed nothing, and records nothing.
+    agent::TurnSummary refused;
+    refused.model = "gpt-4o";
+    refused.stop_reason = llm::StopReason::Guarded;
+    observer.OnTurnCompleted(info, refused);
 
     const auto history = harness.store.Load("s1");
     REQUIRE(history.parent_session_id == "root");
@@ -784,6 +793,7 @@ TEST_CASE("rewind removes the records past the cut; redo and unclassifiable reco
         summary.model = "m1";
         summary.first_seq = first;
         summary.last_seq = last;
+        summary.turn_usage.output_tokens = 1;   // billed: a turn that sent nothing records nothing
         observer.OnTurnCompleted(info, summary);
     };
     completed(1, 1);
@@ -1954,4 +1964,111 @@ TEST_CASE("a billed compaction call is its own record, priced once, kept on rewi
 
     observer.OnSessionRewound(info, 0);
     CHECK(harness.store.Load("s1").turns.size() == 2);
+}
+
+namespace {
+
+// One run group: "g" with members s1 and s2 ("s1" is the command fixture's
+// session).
+GroupDirectory OneGroup(std::vector<std::string> members = {"s1", "s2"}) {
+    GroupDirectory groups;
+    groups.group_of = [members](const std::string& id) -> std::optional<agent::SessionGroupInfo> {
+        if (std::find(members.begin(), members.end(), id) == members.end()) return std::nullopt;
+        agent::SessionGroupInfo info;
+        info.group_id = "g";
+        info.name = "research";
+        info.title = "Market research";
+        return info;
+    };
+    groups.members = [members](const std::string& id) -> std::optional<std::vector<std::string>> {
+        if (id != "g") return std::nullopt;
+        return members;
+    };
+    return groups;
+}
+
+}  // namespace
+
+TEST_CASE("group rollup: the totals RPC sums every member's subtree, split by member",
+          "[cost_tracker][rpc][groups]") {
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 0));        // $2
+    harness.store.AppendTurn("s1-sub", "s1", "", Turn("m1", 500000, 0));   // $1, s1's subagent
+    harness.store.AppendTurn("s2", "", "", Turn("m1", 0, 500000));         // $4
+    harness.store.AppendTurn("outsider", "", "", Turn("m1", 1000000, 0));  // not a member
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage.input_tokens = 250000;   // $0.50, s2 still running
+    round.turn = 3;
+    harness.in_flight.RecordRound("s2", round);
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight, harness.index,
+                           SpendClock::System(), {}, OneGroup());
+
+    const auto reply = service.Handle("totals", R"({"group": "g"})");
+    REQUIRE(reply.ok);
+    const auto body = nlohmann::json::parse(reply.payload);
+    CHECK(body.at("group_id") == "g");
+    CHECK(body.at("total_cost") == 7.5);
+    CHECK(body.at("in_flight") == true);
+    REQUIRE(body.at("members").size() == 2);
+    // Most spend first; each member with its subagents.
+    CHECK(body.at("members").at(0).at("session_id") == "s2");
+    CHECK(body.at("members").at(0).at("total_cost") == 4.5);
+    CHECK(body.at("members").at(0).at("in_flight") == true);
+    CHECK(body.at("members").at(1).at("session_id") == "s1");
+    CHECK(body.at("members").at(1).at("total_cost") == 3.0);
+    CHECK(body.at("members").at(1).at("includes_subagents") == true);
+
+    CHECK_FALSE(service.Handle("totals", R"({"group": "nope"})").ok);
+    CHECK_FALSE(service.Handle("totals", R"({"group": 5})").ok);
+    CHECK_FALSE(service.Handle("totals", R"({"group": "g", "session_id": "s1"})").ok);
+    CostRpcService blind(harness.store, rates, CostSettings{}, harness.in_flight, harness.index);
+    const auto refused = blind.Handle("totals", R"({"group": "g"})");
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.error.find("cannot list run groups") != std::string::npos);
+}
+
+TEST_CASE("/cost group shows the session's group total, split by member",
+          "[cost_tracker][commands][groups]") {
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 8.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 0));   // $2
+    harness.store.AppendTurn("s2", "", "", Turn("m1", 0, 500000));    // $4
+
+    SECTION("a member's session") {
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, OneGroup()));
+        const auto result = fixture.Run("cost", {"group"});
+        REQUIRE(result.status == Status::kOk);
+        CHECK(result.message.find("group research (Market research): 2 member(s)") !=
+              std::string::npos);
+        CHECK(result.message.find("est. $6.0000") != std::string::npos);
+        const auto s2 = result.message.find("$4.0000  s2");
+        const auto s1 = result.message.find("$2.0000  s1");
+        CHECK(s2 != std::string::npos);
+        CHECK(s1 != std::string::npos);
+        CHECK(s2 < s1);
+    }
+    SECTION("a session in no group, or a server without groups") {
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, OneGroup({"s2"})));
+        auto result = fixture.Run("cost", {"group"});
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("in no run group") != std::string::npos);
+        testing::CommandFixture blind;
+        blind.registry.Register(std::make_unique<CostCommand>(harness.store, rates,
+                                                              harness.in_flight));
+        result = blind.Run("cost", {"group"});
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("cannot tell") != std::string::npos);
+    }
 }

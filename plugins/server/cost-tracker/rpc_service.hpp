@@ -15,6 +15,12 @@
 //                                   (see in_flight.hpp) merged in, so a
 //                                   status line can move DURING a turn --
 //                                   subagent runs included. (see TotalsToJson)
+//   totals {"group": "<id>"}     -> the run group's total -- every member's
+//                                   subtree, running rounds included -- with
+//                                   "members": [each member's totals, most
+//                                   spend first] (group_spend.hpp,
+//                                   GroupSpendAsJson). Exactly one of
+//                                   "session_id" and "group".
 //   list   {"project"?: dir}     -> {"sessions": [totals...]}   every session
 //                                   (per-session, no roll-up)
 //   spend  {"by": "hour"|"day"|"week"|"month", "last"?: N, "format"?:
@@ -49,6 +55,7 @@
 #include "cost_model.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
+#include "group_spend.hpp"
 #include "in_flight.hpp"
 #include "project_scope.hpp"
 #include "session_index.hpp"
@@ -73,9 +80,11 @@ public:
     // the same degrade-not-crash rule as the store's null storage.
     CostRpcService(CostStore& store, RateTable& rates, const CostSettings& settings,
                    InFlightUsage& in_flight, SessionIndex& index,
-                   SpendClock clock = SpendClock::System(), StoredProjects stored_projects = {})
+                   SpendClock clock = SpendClock::System(), StoredProjects stored_projects = {},
+                   GroupDirectory groups = {})
         : store_(store), rates_(rates), settings_(settings), in_flight_(in_flight),
-          index_(index), clock_(std::move(clock)), stored_projects_(std::move(stored_projects)) {}
+          index_(index), clock_(std::move(clock)), stored_projects_(std::move(stored_projects)),
+          groups_(std::move(groups)) {}
 
     plugins::PluginRpcHandler::Reply Handle(const std::string& method,
                                             std::string_view json_payload) override;
@@ -87,6 +96,9 @@ public:
     std::optional<nlohmann::json> SubtreeTotals(const std::string& session_id);
 
 private:
+    // "totals" {"group": id}.
+    Reply GroupTotals(const nlohmann::json& group);
+
     CostStore& store_;
     RateTable& rates_;
     const CostSettings& settings_;
@@ -94,6 +106,7 @@ private:
     SessionIndex& index_;
     SpendClock clock_;  // "spend"'s now and local zone
     StoredProjects stored_projects_;  // old blobs' projects, for "project"
+    GroupDirectory groups_;           // "totals" {"group"}
     SpendReportCache spend_cache_;  // the panel polls "spend"
 };
 

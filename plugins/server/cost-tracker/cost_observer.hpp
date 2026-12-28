@@ -33,9 +33,11 @@ public:
                         SessionIndex* index = nullptr, TotalsHub* hub = nullptr)
         : store_(store), in_flight_(in_flight), index_(index), hub_(hub) {}
 
-    // A failed turn arrives with StopReason::Unknown and zero usage -- which
-    // is exactly the zero-usage shape, so it records as unpriced rather than
-    // vanishing: the turn happened, its cost is simply unknown.
+    // A failed turn arrives with StopReason::Unknown, zero usage and its sum
+    // marked partial -- the zero-usage shape, so it records as unpriced
+    // rather than vanishing: the turn happened, its cost is simply unknown.
+    // A turn that sent no request at all (zero usage, fully reported) billed
+    // nothing and records nothing.
     void OnTurnCompleted(const agent::SessionInfo& info,
                          const agent::TurnSummary& summary) override;
 

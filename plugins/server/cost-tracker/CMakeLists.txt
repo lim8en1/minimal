@@ -15,4 +15,5 @@ minimal_add_plugin(cost-tracker
     session_index.cpp
     totals_hub.cpp
     endpoint.cpp
-    budget_gate.cpp)
+    budget_gate.cpp
+    group_spend.cpp)

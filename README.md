@@ -99,7 +99,7 @@ seeding): **[BUILD.md](BUILD.md)**.
 | `--model P/M` | model as `<provider>/<model>` (overrides preset and settings) |
 | `--output-format text\|jsonl\|result` | headless output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one, or 2 when it was submitted on the last round the preset's `steps` allow (it may be partial); a node that reports failure (`report_failure`) exits 7 with the reason on stderr, in every format; a result is printed even when a later turn of the run failed |
 | `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (requires `-p`; applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer -- with tools off, unless the preset can only answer through a tool call -- and a turn that reaches the ceiling exits 2 |
-| `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; requires `-p`, applies on `--resume` too, never stored, inherited by subagents) |
+| `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; requires `-p`, applies on `--resume` too, never stored, inherited by subagents; outranks the same key from the run's group -- `minimal group create --plugin-option`) |
 | `--signals LIST` | comma-separated signals to receive (requires `-p`) |
 | `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
 | `--no-autospawn` | never start a server; fail if none is reachable |
@@ -135,6 +135,7 @@ minimal -p "plan it" --group "$g"               # or --group new:NAME to create 
 minimal group rename "$g" review-main
 minimal group title review-main "Review of main"  # what lists show (the name stays)
 minimal group add "$g" "$id"                    # join sessions after the fact
+minimal group options review-main cost-tracker.group_max_usd=20  # every member's run inherits it
 minimal group finish review-main --status ok --output report.md
 ```
 

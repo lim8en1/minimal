@@ -135,17 +135,50 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
 
 std::optional<SessionGroupInfo> SessionSupport::GroupOfSession(const std::string& session_id) {
     if (db_ == nullptr) return std::nullopt;
-    const auto row = db_->GetSession(session_id);
-    if (!row || !row->group_id) return std::nullopt;
-    const auto group = db_->GetGroup(*row->group_id);
-    if (!group || group->deleted_at_unix_ms) return std::nullopt;
-    SessionGroupInfo out;
-    out.group_id = group->group_id;
-    out.name = group->name;
-    out.title = group->title;
-    out.titled = !group->title_source.empty();
-    out.first_member_session_id = db_->FirstGroupMember(group->group_id).value_or("");
-    return out;
+    // The store reads inside the try: the interface's no-throw contract.
+    try {
+        const auto row = db_->GetSession(session_id);
+        if (!row || !row->group_id) return std::nullopt;
+        const auto group = db_->GetGroup(*row->group_id);
+        if (!group || group->deleted_at_unix_ms) return std::nullopt;
+        SessionGroupInfo out;
+        out.group_id = group->group_id;
+        out.name = group->name;
+        out.title = group->title;
+        out.titled = !group->title_source.empty();
+        out.first_member_session_id = db_->FirstGroupMember(group->group_id).value_or("");
+        return out;
+    } catch (const std::exception& error) {
+        logger_.warn("session {}: session-support could not read its group: {}", session_id,
+                     error.what());
+        return std::nullopt;
+    }
+}
+
+std::optional<std::vector<std::string>> SessionSupport::GroupMembers(const std::string& group_id) {
+    if (db_ == nullptr) return std::nullopt;
+    try {
+        if (!db_->GetGroup(group_id)) return std::nullopt;
+        session::ListSessionsFilter filter;
+        filter.group_id = group_id;
+        filter.include_pruned = true;
+        std::vector<session::SessionSummary> rows = db_->ListSessions(filter);
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            return a.created_at_unix_ms != b.created_at_unix_ms
+                       ? a.created_at_unix_ms < b.created_at_unix_ms
+                       : a.session_id < b.session_id;
+        });
+        std::vector<std::string> members;
+        members.reserve(rows.size());
+        for (auto& row : rows) {
+            if (!row.parent_session_id) members.push_back(std::move(row.session_id));
+        }
+        return members;
+    } catch (const std::exception& error) {
+        logger_.warn("group {}: session-support could not list its members: {}", group_id,
+                     error.what());
+        return std::nullopt;
+    }
 }
 
 bool SessionSupport::SetGroupTitle(const std::string& group_id, const std::string& title) {
