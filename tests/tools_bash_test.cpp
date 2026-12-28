@@ -2247,6 +2247,8 @@ TEST_CASE("the whole-line subject leaves out redirects that touch no file",
     CHECK(ScanCommand("head < /dev/null").line == "head");
     // The words a redirect is followed by are the command's.
     CHECK(ScanCommand("rm > /dev/null -rf /").line == "rm -rf /");
+    // The words on either side of a cut stay apart.
+    CHECK(ScanCommand("rm 2>/dev/null; ls").line == "rm ; ls");
     // A redirect that writes or reads a file stays: it is part of the call.
     CHECK(ScanCommand("git diff > out.txt").line == "git diff > out.txt");
     CHECK(ScanCommand("head < .env").line == "head < .env");
@@ -2353,6 +2355,8 @@ TEST_CASE("a reader's output files are writes", "[tools_bash][scanner][readers]"
     CHECK((deleting.write_targets == Targets{"build"}));
     CHECK((ScanCommand("find -delete").write_targets == Targets{"."}));
     CHECK_FALSE(ScanCommand("find $D -delete").write_targets_known);
+    // A computed word in find's expression may be any action.
+    CHECK_FALSE(ScanCommand("find . -name '*.o' $ACTIONS").read_targets_known);
 }
 
 TEST_CASE("a filter on a pipe needs no allow; deny rules still see it",
@@ -2459,8 +2463,17 @@ TEST_CASE("only the program a stage names is a reader", "[tools_bash][scanner][r
     // Known limits (README): a reader behind a wrapper or in find's -exec
     // is not looked into.
     using Targets = std::vector<std::string>;
-    CHECK(ScanCommand("command cat .env").read_targets.empty());
-    CHECK(ScanCommand("env LC_ALL=C cat /etc/hosts").read_targets.empty());
+    for (const char* wrapped : {"command cat .env", "env LC_ALL=C cat /etc/hosts"}) {
+        CAPTURE(wrapped);
+        const auto scan = ScanCommand(wrapped);
+        CHECK(scan.read_targets.empty());
+        CHECK(scan.read_targets_known);
+    }
+    // A demoted `time` runs the reader after it: that one is judged.
+    CHECK((ScanCommand("time cat .env").read_targets == Targets{".env"}));
+    CHECK((ScanCommand("time sort -o out.txt in.txt").write_targets == Targets{"out.txt"}));
+    CHECK((ScanCommand("time grep -R x src").recursive_grep_spellings ==
+           Targets{"grep -r src"}));
     CHECK((ScanCommand("find . -exec cat .env \\;").read_targets == Targets{"."}));
     const auto found = ScanCommand("find src -name '*.cpp' -exec grep -n x {} +");
     CHECK((found.read_targets == Targets{"src"}));
