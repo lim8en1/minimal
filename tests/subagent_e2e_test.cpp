@@ -70,7 +70,7 @@ struct SubagentE2EFixture {
         // model doubles as the script key for the fake provider factory.
         Write("agents/main.md",
               "---\nname: main\nmodel: main/parent-script\ntools: "
-              "[\"*\"]\n---\nYou are the main agent.\n");
+              "[\"*\"]\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
         Write("agents/child.md",
               "---\nname: child\nmodel: childmain/child-script\ntools: "
               "[\"*\"]\n---\nYou are the child agent.\n");

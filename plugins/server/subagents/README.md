@@ -69,8 +69,10 @@ tool_config:
     allowed: [explore, general]
 ```
 
-Absent, or `["*"]`: every preset. A list: exactly those. An empty list: no
-spawns at all, and the tool is not offered. The caller's own preset is the
+Absent, or `["*"]`: every preset may be named -- but with no list each
+start asks you first (see Permissions); `["*"]` says every preset may start
+without asking. A list: exactly those. An empty list: no spawns at all, and
+the tool is not offered. The caller's own preset is the
 default, and is checked like any other: a preset that does not list itself
 must name one. A preset that is not allowed is refused before any child
 exists. An entry naming no preset warns when the preset resolves; a
@@ -133,7 +135,7 @@ of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
 
 | Key | Default | |
 |---|---|---|
-| `spawn_subagent` | `allow` from an operator's or bundled preset, `ask` from a project-local one; per target preset | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
+| `spawn_subagent` | `allow` for a target an operator's or bundled preset's explicit allow-list names; otherwise, and from a project-local preset, `ask`; per target preset | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
 
 The plugin's own permission model, per **target preset** (the call's
 `agent_preset`, else the caller's own preset):
@@ -149,8 +151,11 @@ cannot carry it). Each layer replaces the one below for the same target (or
 default): the plugin's default, the operator's, the preset's.
 
 - Unset, a spawn from a **trusted** preset (the operator's or a bundled one)
-  of a target its `tool_config.subagents.allowed` names is **allowed**: the
-  allow-list is the operator's own word on what it may start.
+  of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
+  included) is **allowed**: the list is the operator's own word on what it
+  may start.
+- A trusted preset with **no list** vouches for nothing: each start
+  **asks**, naming the target.
 - From a **project-local** preset it **asks**: a repository's file may name
   children, never grant them; its slice only narrows.
 - A target the allow-list does not name is **denied**, whatever a rule says:

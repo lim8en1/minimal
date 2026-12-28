@@ -240,12 +240,16 @@ TEST_CASE("a preset's allow-list: absent and '*' are every preset, a list is exa
 
 namespace {
 
+// An explicit allow-list naming every preset: what a trusted preset writes to
+// spawn without asking.
+const nlohmann::json kAllowAll = {{"allowed", {"*"}}};
+
 // One spawn_subagent call through the plugin's model, as core's gate asks it.
 tools::PermissionAnswer SpawnVerdict(const nlohmann::json& operator_slice,
                                      const nlohmann::json& preset_slice, bool trusted,
                                      const nlohmann::json& input,
                                      const std::string& caller_preset = "lead",
-                                     const nlohmann::json* allow_list = nullptr) {
+                                     const nlohmann::json* allow_list = &kAllowAll) {
     const auto model = subagents::MakeSpawnPermissionModel();
     REQUIRE(model->Claims("spawn_subagent"));
     const auto layer = model->BuildLayer(operator_slice, preset_slice, trusted);
@@ -259,6 +263,28 @@ tools::PermissionAnswer SpawnVerdict(const nlohmann::json& operator_slice,
 }
 
 }  // namespace
+
+TEST_CASE("a trusted preset with no allow-list asks per target; its explicit list allows",
+          "[subagents][permission]") {
+    // No list vouches for nothing: each start asks, naming the target.
+    const auto unnamed =
+        SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "build"}}, "lead", nullptr);
+    CHECK(unnamed.mode == tools::PermissionMode::Ask);
+    CHECK(unnamed.model_why.find("`build`") != std::string::npos);
+    // A slice without `allowed` is no list either.
+    const nlohmann::json empty_slice = nlohmann::json::object();
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "build"}}, "lead", &empty_slice)
+              .mode == tools::PermissionMode::Ask);
+    // A list naming the target, or naming every preset, allows.
+    const nlohmann::json named = {{"allowed", {"build"}}};
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "build"}}, "lead", &named).mode ==
+          tools::PermissionMode::AlwaysAllow);
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"agent_preset", "build"}}).mode ==
+          tools::PermissionMode::AlwaysAllow);
+    // The operator may still allow without a list.
+    CHECK(SpawnVerdict("allow", nullptr, true, {{"agent_preset", "build"}}, "lead", nullptr).mode ==
+          tools::PermissionMode::AlwaysAllow);
+}
 
 TEST_CASE("spawning from a trusted preset is allowed, from a project-local one it asks",
           "[subagents][permission]") {
@@ -372,7 +398,7 @@ TEST_CASE("the spawn permission is described per target, to the operator and the
         model->BuildLayer({{"targets", {{"general", "ask"}}}}, {{"targets", {{"explore", "deny"}}}},
                           true);
     CHECK(model->Describe(layer.get()) ==
-          "spawn_subagent: explore=deny general=ask, other allowed presets=allow");
+          "spawn_subagent: explore=deny general=ask, other listed presets=allow");
     const auto rules = model->DescribeForModel(layer.get());
     // The /config field: the slice whole, documented as layered.
     const auto field = model->DescribeSlice();
