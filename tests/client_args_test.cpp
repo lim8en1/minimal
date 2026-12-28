@@ -11,6 +11,7 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -428,6 +429,64 @@ TEST_CASE("the --list-sessions flag is gone: `minimal sessions list` replaces it
     CHECK(UsageText().find("--list-sessions") == std::string::npos);
     CHECK(UsageText().find("minimal sessions") != std::string::npos);
     CHECK(UsageText().find("minimal group") != std::string::npos);
+}
+
+namespace {
+
+std::optional<SubcommandLine> Subcommand(std::vector<const char*> args) {
+    args.insert(args.begin(), "minimal");
+    return FindSubcommand(static_cast<int>(args.size()), args.data());
+}
+
+}  // namespace
+
+TEST_CASE("sessions and group take their common flags ahead of the name too",
+          "[client_args][sessions]") {
+    // `minimal --no-autospawn sessions list` was refused ("unexpected
+    // argument: sessions") while the same flag after the command worked.
+    using Args = std::vector<std::string>;
+    auto line = Subcommand({"--no-autospawn", "sessions", "list"});
+    REQUIRE(line);
+    CHECK(line->name == "sessions");
+    CHECK(line->args == Args{"list", "--no-autospawn"});
+
+    // Both, either spelling of --server, behind the command word -- so one
+    // repeated after it is read last and wins.
+    line = Subcommand({"--server", "unix:///a.sock", "--no-autospawn", "group", "show", "g",
+                       "--server=unix:///b.sock"});
+    REQUIRE(line);
+    CHECK(line->name == "group");
+    CHECK(line->args == Args{"show", "--server", "unix:///a.sock", "--no-autospawn", "g",
+                             "--server=unix:///b.sock"});
+    line = Subcommand({"--server=unix:///a.sock", "sessions", "show", "01ID", "--json"});
+    REQUIRE(line);
+    CHECK(line->args == Args{"show", "--server=unix:///a.sock", "01ID", "--json"});
+
+    // The order that always worked is unchanged.
+    line = Subcommand({"sessions", "list", "--no-autospawn"});
+    REQUIRE(line);
+    CHECK(line->args == Args{"list", "--no-autospawn"});
+    // No command word: its usage, the flags change nothing.
+    line = Subcommand({"--no-autospawn", "sessions"});
+    REQUIRE(line);
+    CHECK(line->args.empty());
+    line = Subcommand({"--no-autospawn", "sessions", "--help"});
+    REQUIRE(line);
+    CHECK(line->args.front() == "--help");
+}
+
+TEST_CASE("a subcommand is named only where one can stand", "[client_args][sessions]") {
+    // The main command line keeps everything that is not a subcommand.
+    CHECK_FALSE(Subcommand({}));
+    CHECK_FALSE(Subcommand({"-p", "sessions"}));             // a prompt
+    CHECK_FALSE(Subcommand({"--server", "sessions", "list"}));   // the target's value
+    CHECK_FALSE(Subcommand({"--agent", "main", "sessions", "list"}));   // not a common flag
+    CHECK_FALSE(Subcommand({"--no-autospawn"}));
+    // plugin and status-bar take no common flags: ParseArgs names the stray one.
+    CHECK(Subcommand({"plugin", "list"}));
+    CHECK(Subcommand({"status-bar"}));
+    CHECK_FALSE(Subcommand({"--no-autospawn", "plugin", "list"}));
+    CHECK(Parse({"--no-autospawn", "plugin", "list"}).action == ParsedArgs::Action::Error);
 }
 
 TEST_CASE("the --parent, --no-parent, --group and --retention flags shape a headless run",

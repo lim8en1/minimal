@@ -130,7 +130,8 @@ minimal plugin subscribe peek watch "{\"session_id\": \"$id\", \"format\": \"tex
 
 A grouped run adds `[group <id> <name>]` (jsonl: `group_id`, `group_name` on
 `session_created`). Stored sessions and run groups have their own commands,
-each a call into the running server:
+each a call into the running server (`--server` and `--no-autospawn` go
+ahead of `sessions`/`group` or after the command):
 
 ```sh
 minimal sessions list [--all-dirs] [--json]     # top level; runs fold under their launcher

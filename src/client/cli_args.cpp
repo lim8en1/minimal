@@ -617,4 +617,39 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
     return parsed;
 }
 
+std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv) {
+    // The common flags ahead of the name, as typed: the subcommand reads
+    // them exactly as it reads the same flags after it.
+    std::vector<std::string> common;
+    int at = 1;
+    while (at < argc) {
+        const std::string_view arg = argv[at];
+        if (arg == "--no-autospawn" || arg.starts_with("--no-autospawn=") ||
+            arg.starts_with("--server=")) {
+            common.emplace_back(arg);
+            ++at;
+        } else if (arg == "--server" && at + 1 < argc && !LooksLikeFlag(argv[at + 1])) {
+            common.emplace_back(arg);
+            common.emplace_back(argv[at + 1]);
+            at += 2;
+        } else {
+            break;
+        }
+    }
+    if (at >= argc) return std::nullopt;
+    const std::string_view name = argv[at];
+    const bool dials = name == "sessions" || name == "group";
+    // plugin and status-bar take no common flags: a flag ahead of them
+    // leaves the line to ParseArgs, which names it.
+    const bool other = name == "plugin" || name == "status-bar";
+    if (!dials && !(other && common.empty())) return std::nullopt;
+    SubcommandLine line{std::string(name), {argv + at + 1, argv + argc}};
+    // Behind the command word, so the subcommand still finds that first;
+    // with none, nothing to run, and the flags change nothing.
+    if (!line.args.empty()) {
+        line.args.insert(line.args.begin() + 1, common.begin(), common.end());
+    }
+    return line;
+}
+
 }  // namespace minimal::client

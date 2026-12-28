@@ -65,7 +65,8 @@ constexpr const char* kSessionsUsage =
     "(--keep-launched: not those); when runs would go it says how many and\n"
     "wants --yes. Refused while any of them is open.\n"
     "\n"
-    "Common: --server TARGET, --no-autospawn.\n";
+    "Common, ahead of `sessions` or after its command: --server TARGET,\n"
+    "--no-autospawn.\n";
 
 constexpr const char* kGroupUsage =
     "usage: minimal group create [--name NAME] [--title TITLE] [--tool TOOL] [--key KEY]\n"
@@ -102,7 +103,8 @@ constexpr const char* kGroupUsage =
     "delete removes every member (it says how many and wants --yes) and keeps\n"
     "the group's record.\n"
     "\n"
-    "Common: --server TARGET, --no-autospawn.\n";
+    "Common, ahead of `group` or after its command: --server TARGET,\n"
+    "--no-autospawn.\n";
 
 // The arguments of one subcommand: positionals and flags, flag values
 // following the same rule as the main command line (never flag-shaped;
@@ -163,6 +165,13 @@ Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
             return false;
         };
         if (is(switches)) {
+            // `--switch=true|false`, as on the main command line: a false
+            // one is not given, and anything else is not read as either.
+            if (inline_value && *inline_value != "true") {
+                if (*inline_value == "false") continue;
+                out.error = name + "= expects true or false, got '" + *inline_value + "'";
+                return out;
+            }
             out.flags.emplace_back(name, "");
         } else if (is(valued)) {
             if (inline_value) {

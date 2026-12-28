@@ -10,7 +10,6 @@
 
 #include <csignal>
 #include <cstdio>
-#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <string>
@@ -41,11 +40,13 @@ int main(int argc, char** argv) {
     // output, so logging goes to the client log and stderr -- configured
     // first, like everything else, and inside the same safety net: a throw
     // (no $HOME, a broken file) is a message and an exit code, not SIGABRT.
-    const bool plugin_command = argc >= 2 && std::strcmp(argv[1], "plugin") == 0;
-    const bool status_bar_command = argc >= 2 && std::strcmp(argv[1], "status-bar") == 0;
-    const bool sessions_command = argc >= 2 && std::strcmp(argv[1], "sessions") == 0;
-    const bool group_command = argc >= 2 && std::strcmp(argv[1], "group") == 0;
-    if (plugin_command || status_bar_command || sessions_command || group_command) {
+    // sessions and group take their common flags ahead of the name too
+    // (`minimal --no-autospawn sessions list`): FindSubcommand moves them
+    // behind it.
+    if (const auto subcommand = minimal::client::FindSubcommand(argc, argv)) {
+        const bool plugin_command = subcommand->name == "plugin";
+        const bool sessions_command = subcommand->name == "sessions";
+        const bool group_command = subcommand->name == "group";
         try {
             minimal::common::LoggingOptions logging;
             logging.console_stderr = true;
@@ -60,7 +61,7 @@ int main(int argc, char** argv) {
             if (!logging_error.empty()) {
                 minimal::common::DefaultLogger().warn("logging: {}", logging_error);
             }
-            const std::vector<std::string> args(argv + 2, argv + argc);
+            const std::vector<std::string>& args = subcommand->args;
             if (sessions_command) return RunSessionsCommand(args);
             if (group_command) return RunGroupCommand(args);
             if (!plugin_command) return minimal::client::RunStatusBarCommand(args);
