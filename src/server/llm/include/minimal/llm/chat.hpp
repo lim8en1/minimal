@@ -45,6 +45,13 @@ struct ChatRequest {
     std::vector<ToolDefinition> tools;
     ToolChoiceSpec tool_choice;
 
+    // Set by the agent loop from the preset's response format
+    // (AgentPreset::response_format), on the requests the provider can honour
+    // it on; nullopt = free text. A provider maps it to its own wire field and
+    // never drops it: the loop only sends one the provider declared it can
+    // take (response_schema_support).
+    std::optional<ResponseSchema> response_schema;
+
     std::string model;
     std::optional<int> max_tokens;
     bool stream = false;

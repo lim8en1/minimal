@@ -41,6 +41,10 @@ public:
     // on to exercise the compaction thinking drop.
     bool binds_thinking = false;
     bool BindsThinkingToPrefix() const override { return binds_thinking; }
+    // What response_schema_support reports: none, like a backend that says
+    // nothing, unless a test sets it.
+    llm::ResponseSchemaSupport schema_support = llm::ResponseSchemaSupport::kNone;
+    llm::ResponseSchemaSupport response_schema_support() const override { return schema_support; }
 
     struct Step {
         std::optional<llm::ChatResponse> response;

@@ -64,6 +64,8 @@ std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
                                          "for the per-turn override");
             }
             borrowed_provider_ = deps_.provider_resolver->Acquire(transient);
+        } else if (deps_.session_provider != nullptr) {
+            CheckResponseFormatSupport(transient, *deps_.session_provider);
         }
         // The borrowed preset's gates govern the borrowed turn. Its run mode can
         // only narrow the session's CURRENT posture, never the default from

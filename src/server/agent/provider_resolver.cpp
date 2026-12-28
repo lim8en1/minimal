@@ -12,6 +12,19 @@ ProviderResolver::ProviderResolver(const config::ProvidersConfig& catalog,
                                    common::Logger& logger)
     : catalog_(catalog), factories_(factories), cache_(factories, logger) {}
 
+void CheckResponseFormatSupport(const AgentPreset& preset, const llm::LlmProvider& provider) {
+    if (!preset.response_format) return;
+    if (provider.response_schema_support() != llm::ResponseSchemaSupport::kNone) return;
+    // Operator-facing: it names the entry, the backend and its dialect, the
+    // three things that decide the support.
+    std::string backend = "backend '" + preset.provider_kind + "'";
+    if (!preset.provider.dialect.empty()) backend += ", dialect '" + preset.provider.dialect + "'";
+    throw std::runtime_error("agent preset '" + (preset.key.empty() ? preset.name : preset.key) +
+                             "' takes its replies in a set JSON form, and model '" +
+                             preset.model_ref.str() + "' (" + backend +
+                             ") cannot enforce one: it has no native structured outputs");
+}
+
 AgentPreset ProviderResolver::ResolveModel(AgentPreset preset,
                                            const std::optional<common::ModelRef>& model) const {
     if (!model) return preset;
@@ -41,6 +54,7 @@ std::shared_ptr<llm::LlmProvider> ProviderResolver::Acquire(const AgentPreset& p
         throw std::runtime_error("provider kind '" + preset.provider_kind +
                                  "' failed to construct");
     }
+    CheckResponseFormatSupport(preset, *provider);
     return provider;
 }
 

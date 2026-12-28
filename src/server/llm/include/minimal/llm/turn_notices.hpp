@@ -50,8 +50,12 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
 // or `b`"). The round runs only calls to tools that end the turn
 // (agent_loop.cpp) and these are the ones the model can see, so the notice
 // names them. Empty: none is offered, and no call is refused.
+// `set_form`: the tool-less round of a preset whose reply has a set form
+// (AgentPreset::response_format), which the request enforces: the notice asks
+// for the result in that form, not for a free report -- "a partial answer is
+// valid" does not carry over there either.
 llm::Message MakeFinalRoundMessage(bool tools_available = false,
-                                   std::string_view ending_tools = {});
+                                   std::string_view ending_tools = {}, bool set_form = false);
 
 // A `tool_choice: final` or `required` turn the model ended without a call
 // (in prose, or in thinking alone): the turn's contract is that it ends

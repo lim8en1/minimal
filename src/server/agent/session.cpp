@@ -651,6 +651,16 @@ bool Session::TryApplyPreset(AgentPreset preset) {
                          error.what());
             return false;
         }
+    } else if (provider_ != nullptr) {
+        // The same connection, but maybe a preset that needs more of it (a
+        // response format): Acquire checked that for the session's first one.
+        try {
+            CheckResponseFormatSupport(preset, *provider_);
+        } catch (const std::exception& error) {
+            logger_.warn("session {}: {}; keeping the previous preset", params_.session_id,
+                         error.what());
+            return false;
+        }
     }
 
     // Worker thread, between turns: the loop is provably not inside a provider
