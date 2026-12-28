@@ -68,6 +68,12 @@ It has no options.
   The same goes for a static model's declared `variants` and for a rung
   taken on trust before the server was ever listed: the rungs follow the
   entry's dialect, not the listing.
+- **Structured outputs without tools.** `llama-server` compiles a
+  `response_format` schema into a grammar, but refuses one beside tools
+  unless `tool_choice` is `none` ("Cannot use response_format or json_schema
+  with tools"). So a response schema (a node's `result: structured_output`)
+  goes only on a request with no callable tool: the tool-less last round of
+  `steps`, which keeps the tools array (and so the cached prompt) as it was.
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on

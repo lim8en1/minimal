@@ -629,3 +629,41 @@ TEST_CASE("BuildRequestBody: invalid UTF-8 in parameters, tool arguments and sch
     CHECK(nlohmann::json::parse(body["messages"][1]["tool_calls"][0]["function"]["arguments"]
                                     .get<std::string>())["path"] == replaced);
 }
+
+// --- response_schema: the reply's form --------------------------------------
+
+TEST_CASE("BuildRequestBody: a response schema is sent as response_format json_schema",
+          "[openai_request][response_schema]") {
+    Fixture fixture = BaseRequest();
+    auto& request = fixture.request;
+    const nlohmann::json schema = {{"type", "object"},
+                                   {"properties", {{"total", {{"type", "number"}}}}},
+                                   {"required", {"total"}},
+                                   {"additionalProperties", false}};
+    request.response_schema = llm::ResponseSchema{"result", schema, true};
+    // An operator's own response_format yields to the request's.
+    request.parameters = {{"response_format", {{"type", "json_object"}}}, {"temperature", 0.1}};
+    request.tools.push_back(llm::ToolDefinition{"report_failure", "d", {{"type", "object"}}, false});
+
+    const std::string text = BuildRequestBody(request, /*stream=*/false);
+    const nlohmann::json body = nlohmann::json::parse(text);
+    CHECK(body.at("response_format") ==
+          nlohmann::json{{"type", "json_schema"},
+                         {"json_schema", {{"name", "result"}, {"schema", schema}, {"strict", true}}}});
+    // Beside the tools: OpenAI takes the pair.
+    CHECK(body.at("tools").size() == 1);
+    CHECK(body.at("temperature") == 0.1);
+    // Once: the parameters' copy is dropped, not sent beside it.
+    CHECK(text.find("\"response_format\"") == text.rfind("\"response_format\""));
+
+    request.response_schema->strict = false;
+    CHECK(ParseBody(request).at("response_format").at("json_schema").at("strict") == false);
+}
+
+TEST_CASE("BuildRequestBody: without a response schema the parameters' response_format passes",
+          "[openai_request][response_schema]") {
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"response_format", {{"type", "json_object"}}}};
+    CHECK(ParseBody(fixture.request).at("response_format") ==
+          nlohmann::json{{"type", "json_object"}});
+}

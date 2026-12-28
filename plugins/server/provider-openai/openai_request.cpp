@@ -176,6 +176,8 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         for (const auto& [key, value] : request.parameters.items()) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == cap_field) continue;
+            // The request's own reply form wins over an operator's.
+            if (key == "response_format" && request.response_schema) continue;
             if (dialect.ConsumesParameter(key, value)) continue;
             if (extra_fields.is_object() && extra_fields.contains(key)) continue;
             if (!first_key) out += ',';
@@ -412,6 +414,17 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         out += Dump(ToOpenAiToolChoice(request.tool_choice));
     }
 
+    if (request.response_schema) {
+        // OpenAI's json_schema format; llama.cpp and vLLM read the same shape.
+        nlohmann::json format = {{"type", "json_schema"},
+                                 {"json_schema",
+                                  {{"name", request.response_schema->name},
+                                   {"schema", request.response_schema->schema},
+                                   {"strict", request.response_schema->strict}}}};
+        out += R"(,"response_format":)";
+        out += Dump(format);
+    }
+
     if (request.max_tokens) {
         out += ',';
         // Escaped, not spliced: the config layer admits only the two
@@ -429,6 +442,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
             // The request's own members win, as over `parameters`: a dialect
             // is a plugin, and the body never carries a key twice.
             if (StructuralKeys().count(key) != 0 || key == cap_field) continue;
+            if (key == "response_format" && request.response_schema) continue;
             out += ',';
             AppendStringValue(out, key);
             out += ':';

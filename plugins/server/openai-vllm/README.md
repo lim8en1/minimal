@@ -21,6 +21,10 @@ It has no options.
 - **Model catalog.** Discovery reads `max_model_len`, the window the server
   was started with, as each model's context window. A missing, non-positive
   or fractional value is absent, never guessed.
+- **Structured outputs without tools.** vLLM decodes the whole reply under a
+  `response_format` schema, which leaves its tool parser no call syntax, so
+  a response schema (a node's `result: structured_output`) goes only on a
+  request with no callable tool: the tool-less last round of `steps`.
 
 Its errors need no dialect: provider-openai reads vLLM's exception classes
 (`BadRequestError`, `InternalServerError`), the numeric `error.code` and

@@ -25,6 +25,8 @@
 //            false (EffortParameters) -- for every model of the entry,
 //            listed, declared or taken on trust (provider-openai reads the
 //            entry's dialect, not the listing's).
+//   form     response_format's schema becomes a grammar, but only on a
+//            request with no callable tool (StructuredOutputs).
 //
 // Its errors need no dialect: exceed_context_size_error and the numeric code
 // are read by the host on every entry.
@@ -51,6 +53,12 @@ public:
         const nlohmann::json& metadata) const override;
     std::optional<nlohmann::json> EffortParameters(const std::string& word,
                                                    const nlohmann::json& metadata) const override;
+    // llama-server compiles response_format's schema into a grammar, but
+    // refuses it beside tools unless tool_choice is "none" ("Cannot use
+    // response_format or json_schema with tools").
+    llm::ResponseSchemaSupport StructuredOutputs() const override {
+        return llm::ResponseSchemaSupport::kWithoutTools;
+    }
 };
 
 }  // namespace minimal::openai_llamacpp

@@ -5,6 +5,8 @@
 //
 //   usage  cached prompt tokens as a flat prompt_cache_hit_tokens, where
 //          OpenAI nests them under prompt_tokens_details.cached_tokens.
+//   form   no json_schema response_format (json_object only), so no
+//          structured outputs.
 
 #include <string_view>
 
@@ -19,6 +21,10 @@ inline constexpr std::string_view kDialectName = "deepseek";
 class DeepSeekDialect final : public ext::provider_openai::Dialect {
 public:
     void ReadUsageExtras(const nlohmann::json& usage_json, llm::Usage& usage) const override;
+    // DeepSeek's response_format is json_object only: no schema to enforce.
+    llm::ResponseSchemaSupport StructuredOutputs() const override {
+        return llm::ResponseSchemaSupport::kNone;
+    }
 };
 
 }  // namespace minimal::openai_deepseek
