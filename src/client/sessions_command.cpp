@@ -93,8 +93,8 @@ constexpr const char* kGroupUsage =
     "session started by a member's process joins on its own. `add` joins\n"
     "existing sessions (root sessions, any project, all or nothing).\n"
     "--plugin-option gives every member's run a plugin option, as `minimal -p\n"
-    "--plugin-option` gives one run (e.g. cost-tracker.group_max_usd=20); a\n"
-    "run's own option for the same PLUGIN.KEY wins. `options` sets more,\n"
+    "--plugin-option` gives one run (a group-wide spend cap, say); a run's\n"
+    "own option for the same PLUGIN.KEY wins. `options` sets more,\n"
     "--unset removes one, and with neither it prints them; a run takes them\n"
     "when it starts or resumes. `show` lists them too. A group\n"
     "stays running -- and none of its sessions expire -- until `finish`.\n"
@@ -321,7 +321,10 @@ std::vector<std::string> PluginOptionLines(const v1::GroupSummary& group) {
     const nlohmann::json all = PluginOptionsJson(group);  // outlives the loop's items()
     for (const auto& [plugin, options] : all.items()) {
         if (!options.is_object()) {
-            lines.push_back(plugin + "=" + options.dump());
+            lines.push_back(plugin + "=" + (options.is_string()
+                                                ? options.get<std::string>()
+                                                : options.dump(-1, ' ', false,
+                                                               nlohmann::json::error_handler_t::replace)));
             continue;
         }
         for (const auto& [key, value] : options.items()) {

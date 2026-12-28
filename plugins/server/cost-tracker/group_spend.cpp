@@ -61,12 +61,14 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
             row.session_id = members[i];
             row.includes_subagents = subtrees[i].size() > 1;
             std::vector<TurnRecord> turns;
+            bool skipped = false;
             for (const auto& id : subtrees[i]) {
                 try {
                     SessionHistory history = store.Load(id);
                     turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
                                  std::make_move_iterator(history.turns.end()));
                 } catch (const std::exception& error) {
+                    skipped = true;
                     ++spend.skipped_sessions;
                     common::DefaultLogger().warn(
                         "cost-tracker: skipping unreadable cost history for session {}: {}", id,
@@ -78,6 +80,8 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
                              std::make_move_iterator(live.end()));
             }
             row.totals = Aggregate(members[i], "", turns, resolve);
+            // What could not be read is not $0: the figure is a floor.
+            if (skipped) row.totals.total_cost_known = false;
             if (row.in_flight) spend.in_flight = true;
             all.insert(all.end(), std::make_move_iterator(turns.begin()),
                        std::make_move_iterator(turns.end()));
@@ -85,6 +89,7 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
         }
     }
     spend.total = Aggregate("", "", all, resolve);
+    if (spend.skipped_sessions > 0) spend.total.total_cost_known = false;
     std::stable_sort(spend.members.begin(), spend.members.end(),
                      [](const MemberSpend& a, const MemberSpend& b) {
                          return a.totals.total_cost > b.totals.total_cost;
@@ -114,7 +119,8 @@ std::string FormatGroupSpend(const GroupSpend& spend, const agent::SessionGroupI
     if (!group.title.empty()) out << " (" << group.title << ")";
     out << ": " << spend.members.size() << " member(s), their subagents included\n\n";
     if (spend.total.total_turns == 0) {
-        out << "  no recorded cost yet in this group\n";
+        out << (spend.skipped_sessions > 0 ? "  no readable cost in this group\n"
+                                           : "  no recorded cost yet in this group\n");
     } else {
         out << FormatSessionTotals(spend.total) << "\n  by member:\n";
         for (const auto& member : spend.members) {

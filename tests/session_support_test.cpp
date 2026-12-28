@@ -390,3 +390,30 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     CHECK_FALSE(fixture.support->GroupOfSession(first.session_id));
     CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "Late"));
 }
+
+TEST_CASE("GroupMembers lists a group's top-level members, oldest first",
+          "[session_support][groups]") {
+    SupportFixture fixture;
+    session::NewGroup request;
+    request.name = "research";
+    request.project_root = "/p";
+    const auto group = fixture.db->CreateGroup(request);
+    session::SessionLinks links;
+    links.origin = "headless";
+    links.group_id = group.group_id;
+    const auto first =
+        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+    const auto second =
+        fixture.db->CreateSession("", std::nullopt, "/elsewhere", "build", std::nullopt, links);
+    // A member's subagent is not a member: a plugin finds it by its parent.
+    (void)fixture.db->CreateSession("", first.session_id, "/p", "build");
+    fixture.db->CreateSession("", std::nullopt, "/p", "build");   // not in the group
+
+    auto members = fixture.support->GroupMembers(group.group_id);
+    REQUIRE(members);
+    CHECK(*members == std::vector<std::string>{first.session_id, second.session_id});
+    // "Cannot say" is nullopt, never an empty list: an unknown or deleted group.
+    CHECK_FALSE(fixture.support->GroupMembers("01NOSUCHGROUP0000000000000"));
+    REQUIRE(fixture.db->MarkGroupDeleted(group.group_id));
+    CHECK_FALSE(fixture.support->GroupMembers(group.group_id));
+}

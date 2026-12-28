@@ -158,7 +158,8 @@ std::optional<SessionGroupInfo> SessionSupport::GroupOfSession(const std::string
 std::optional<std::vector<std::string>> SessionSupport::GroupMembers(const std::string& group_id) {
     if (db_ == nullptr) return std::nullopt;
     try {
-        if (!db_->GetGroup(group_id)) return std::nullopt;
+        const auto group = db_->GetGroup(group_id);
+        if (!group || group->deleted_at_unix_ms) return std::nullopt;
         session::ListSessionsFilter filter;
         filter.group_id = group_id;
         filter.include_pruned = true;

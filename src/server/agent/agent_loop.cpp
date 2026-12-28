@@ -403,7 +403,12 @@ TurnResult AgentLoop::RunTurn() {
 }
 
 void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) {
-    result.turn = ++turn_;
+    // Process-wide, not per loop: a session resumed in the same process gets
+    // a new loop, and its first turn must not take the number its previous
+    // loop's turn may still be known by to a lagging observer.
+    static std::atomic<std::uint64_t> next_turn{0};
+    turn_ = next_turn.fetch_add(1, std::memory_order_relaxed) + 1;
+    result.turn = turn_;
     try {
         RunTurnLoop(result, flush_first);
     } catch (...) {

@@ -192,6 +192,11 @@ plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::jso
         return reply;
     }
     const std::string group_id = group.get<std::string>();
+    if (!store_.available()) {
+        reply.ok = false;
+        reply.error = "cost history is unavailable: the host does not provide plugin storage";
+        return reply;
+    }
     if (!groups_.available()) {
         reply.ok = false;
         reply.error = "this server cannot list run groups";

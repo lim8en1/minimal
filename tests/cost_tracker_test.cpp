@@ -2022,6 +2022,16 @@ TEST_CASE("group rollup: the totals RPC sums every member's subtree, split by me
     CHECK(body.at("members").at(1).at("total_cost") == 3.0);
     CHECK(body.at("members").at(1).at("includes_subagents") == true);
 
+    // An unreadable member history is not $0: the member and the group are
+    // floors.
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1-sub", "{no");
+    const auto floor = nlohmann::json::parse(service.Handle("totals", R"({"group": "g"})").payload);
+    CHECK(floor.at("skipped_sessions") == 1);
+    CHECK(floor.at("total_cost_known") == false);
+    CHECK(floor.at("members").at(1).at("session_id") == "s1");
+    CHECK(floor.at("members").at(1).at("total_cost_known") == false);
+    CHECK(floor.at("members").at(0).at("total_cost_known") == true);
+
     CHECK_FALSE(service.Handle("totals", R"({"group": "nope"})").ok);
     CHECK_FALSE(service.Handle("totals", R"({"group": 5})").ok);
     CHECK_FALSE(service.Handle("totals", R"({"group": "g", "session_id": "s1"})").ok);
@@ -2055,6 +2065,30 @@ TEST_CASE("/cost group shows the session's group total, split by member",
         CHECK(s2 != std::string::npos);
         CHECK(s1 != std::string::npos);
         CHECK(s2 < s1);
+    }
+    SECTION("a member's subagent reports its root's group") {
+        harness.index.Note("s1", "root");   // the fixture's session is root's subagent
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, OneGroup({"root", "s2"})));
+        const auto result = fixture.Run("cost", {"group"});
+        REQUIRE(result.status == Status::kOk);
+        // root's subtree holds s1's $2.
+        CHECK(result.message.find("$2.0000  root") != std::string::npos);
+    }
+    SECTION("members that cannot be listed") {
+        GroupDirectory groups = OneGroup();
+        groups.members = [](const std::string&) -> std::optional<std::vector<std::string>> {
+            return std::nullopt;
+        };
+        testing::CommandFixture fixture;
+        fixture.registry.Register(std::make_unique<CostCommand>(
+            harness.store, rates, harness.in_flight, SpendClock::System(), StoredProjects{},
+            &harness.index, groups));
+        const auto result = fixture.Run("cost", {"group"});
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("cannot be listed") != std::string::npos);
     }
     SECTION("a session in no group, or a server without groups") {
         testing::CommandFixture fixture;

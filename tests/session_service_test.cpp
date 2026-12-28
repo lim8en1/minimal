@@ -6182,6 +6182,20 @@ TEST_CASE("group plugin options: stored, inherited by every member's run, overri
         (*change.mutable_plugin_options())["nobody"] = R"({"x":1})";
         CHECK(UpdateGroup(fixture, change).error_code() == grpc::StatusCode::INVALID_ARGUMENT);
     }
+    SECTION("options for a plugin no longer loaded refuse a start, and stay removable") {
+        // As if set while a "gone" plugin was loaded.
+        REQUIRE(fixture.db->UpdateGroupPluginOptions(group_id, {{"gone", {{"cap", 1}}}}));
+        grpc::Status refused;
+        CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }, &refused);
+        CHECK(refused.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+        CHECK(refused.error_message().find("--unset gone.KEY") != std::string::npos);
+        v1::UpdateGroupRequest unset;
+        unset.mutable_group()->set_ref(group_id);
+        (*unset.mutable_plugin_options())["gone"] = R"({"cap":null})";
+        REQUIRE(UpdateGroup(fixture, unset).ok());
+        CHECK_FALSE(fixture.db->GetGroup(group_id)->plugin_options.contains("gone"));
+        CHECK(CreateWith(fixture, [&](auto& r) { r.set_group(group_id); }).has_session());
+    }
     SECTION("a session joining on a resume inherits them too") {
         const std::string loner = fixture.CreateSession();
         fixture.sessions->Terminate(loner);

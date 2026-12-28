@@ -68,7 +68,8 @@ struct GroupSpend {
 
 // Every member's stored turns plus its sessions' running rounds, read under
 // the in-flight table's commit lock (a turn committing counts once).
-// Lenient: an unreadable history is logged, skipped and counted.
+// Lenient: an unreadable history is logged, skipped and counted, and the
+// member's and the group's cost are then floors (total_cost_known false).
 GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std::string>& members,
                              const CostStore& store, const InFlightUsage& in_flight,
                              SessionIndex& index, const RateResolver& resolve);
