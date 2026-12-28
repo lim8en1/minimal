@@ -383,6 +383,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
     // The pipes are read through the grace: a child that writes on its way out
     // would otherwise block on a full pipe until the grace ends (and be
     // killed), and what it wrote would be lost.
+    // True when a pipe had something to say (data or EOF) within the slice.
     const auto pump = [&] {
         std::vector<pollfd> poll_fds;
         std::vector<std::size_t> index_by_slot;
@@ -391,10 +392,15 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
             poll_fds.push_back(pollfd{proc.parent_fds[i].get(), POLLIN, 0});
             index_by_slot.push_back(i);
         }
-        const int rc = poll(poll_fds.empty() ? nullptr : poll_fds.data(),
-                            static_cast<nfds_t>(poll_fds.size()),
+        if (poll_fds.empty()) {
+            // Nothing left to read: still one slice, so RequestStop's wait
+            // keeps its pace.
+            poll(nullptr, 0, static_cast<int>(kReapPollInterval.count()));
+            return false;
+        }
+        const int rc = poll(poll_fds.data(), static_cast<nfds_t>(poll_fds.size()),
                             static_cast<int>(kReapPollInterval.count()));
-        if (rc <= 0) return;
+        if (rc <= 0) return false;
         char chunk[kPipeReadChunkBytes];
         for (std::size_t slot = 0; slot < poll_fds.size(); ++slot) {
             if (!(poll_fds[slot].revents & (POLLIN | POLLHUP | POLLERR))) continue;
@@ -406,13 +412,25 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                 open[i] = false;
             }
         }
+        return true;
     };
     bool group_left = outcome.detached_grandchild;
     if (!reaped && !outcome.reap_error) {
-        const StopResult stop = RequestStop(proc.pid, &status, pump);
+        const StopResult stop = RequestStop(proc.pid, &status, [&pump] { (void)pump(); });
         reaped = stop.reaped;
         outcome.reap_error = stop.reap_error;
         group_left = group_left || stop.group_left;
+        // RequestStop returns the moment the group is gone, and the leader
+        // can exit between two slices with up to a pipe buffer of its last
+        // output still unread -- lost, and the reported total short (seen
+        // flaking "DrainAndReap keeps reading while a stopped child winds
+        // down"). Read on until every pipe is at EOF or quiet for a slice;
+        // bounded, for a writer outside the group that never stops.
+        if (stop.reaped && !stop.group_left) {
+            const auto tail_deadline = std::chrono::steady_clock::now() + kPostKillReapCeiling;
+            while (std::chrono::steady_clock::now() < tail_deadline && pump()) {
+            }
+        }
     }
     if ((!reaped && !outcome.reap_error) || group_left) {
         KillProcessGroup(proc.pid);
