@@ -10,7 +10,8 @@ namespace minimal::tools_bash {
 //
 // Stage text is the command as written, so `"rm *": deny` missed `/bin/rm x`,
 // `'rm' x`, `\rm x`, `command rm x`, `sudo rm x` and `xargs rm`. This returns
-// the forms a rule author means by "rm": the words unquoted, the program
+// the forms a rule author means by "rm": the words unquoted (`$'rm'` and
+// `$"rm"` too, `$'\x72m'` decoded; a backslash-newline joined), the program
 // named by its basename, and each wrapper program (sudo, env, command,
 // xargs, timeout, nice, ...) peeled off with its own flags (`command -v x`
 // is a lookup, not a wrapper: it peels to nothing), git's global options

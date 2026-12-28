@@ -2145,3 +2145,29 @@ TEST_CASE("a typo'd inherit_env is a named parse error, not a silent default",
     CHECK_NOTHROW(tools_bash::ParseBashSettings(nlohmann::json{{"inherit_env", "all"}}));
     CHECK_NOTHROW(tools_bash::ParseBashSettings(nlohmann::json{{"inherit_env", "allowlist"}}));
 }
+
+TEST_CASE("stage variants drop the $ of $'...' and $\"...\" and join a line continuation",
+          "[tools_bash][stages][normalize]") {
+    // Regression: `$'rm' -rf /` normalized to `$rm -rf /`, which no `rm`
+    // deny matches, while the shell (and the scanner) run rm.
+    using tools_bash::NormalizedStageVariants;
+    auto has = [](const std::vector<std::string>& variants, const std::string& want) {
+        return std::find(variants.begin(), variants.end(), want) != variants.end();
+    };
+    CHECK(has(NormalizedStageVariants("$'rm' -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$\"rm\" -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$'sh' -x"), "sh -x"));
+    // $'...' decodes its C escapes, as bash does.
+    CHECK(has(NormalizedStageVariants("$'\\x72m' -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$'\\162m' -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$'\\u0072m' -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$'\\U00000072m' -rf /"), "rm -rf /"));
+    CHECK(has(NormalizedStageVariants("$'r\\'m' x"), "r'm x"));
+    // Inside double quotes `$'` is two characters, not a quote.
+    CHECK(has(NormalizedStageVariants("echo \"$'x'\""), "echo $'x'"));
+    // A backslash-newline vanishes: `git diff \<newline>/etc/passwd` is
+    // `git diff /etc/passwd` to the shell, and to a deny on `git diff* /*`.
+    CHECK(has(NormalizedStageVariants("git diff \\\n/etc/passwd README.md"),
+              "git diff /etc/passwd README.md"));
+    CHECK(has(NormalizedStageVariants("r\\\nm -rf x"), "rm -rf x"));
+}

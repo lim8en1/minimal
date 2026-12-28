@@ -3,34 +3,149 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 
 namespace minimal::tools_bash {
 
 namespace {
 
-// Whitespace-split words with quotes and backslash escapes removed. Not a
-// shell parser: `$VAR` stays literal, globs stay literal. Good enough for
-// the one question asked here -- "what program does this word name?".
+// The digits and widths below are bash's own (QUOTING, "ANSI-C Quoting":
+// `\xHH` takes one or two hex digits, `\nnn` one to three octal ones,
+// `\uHHHH` up to four hex digits and `\UHHHHHHHH` up to eight, encoded as
+// UTF-8; `\cX` is the control character X & 0x1f), and UTF-8's.
+// NOLINTBEGIN(readability-magic-numbers)
+int HexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// One escape inside `$'...'`, at stage[i] == '\\': the character it stands
+// for, appended to `out`; returns the index of its last character. The C
+// escapes bash decodes there -- `$'\x72m'` is `rm` -- and, for anything
+// else, the backslash and character as written (a stricter spelling can
+// only match fewer rules, never widen one).
+std::size_t AnsiCEscape(std::string_view stage, std::size_t i, std::string& out) {
+    if (i + 1 >= stage.size()) {
+        out += '\\';
+        return i;
+    }
+    const char c = stage[i + 1];
+    switch (c) {
+        case 'a': out += '\a'; return i + 1;
+        case 'b': out += '\b'; return i + 1;
+        case 'e':
+        case 'E': out += '\x1b'; return i + 1;
+        case 'f': out += '\f'; return i + 1;
+        case 'n': out += '\n'; return i + 1;
+        case 'r': out += '\r'; return i + 1;
+        case 't': out += '\t'; return i + 1;
+        case 'v': out += '\v'; return i + 1;
+        case '\\':
+        case '\'':
+        case '"':
+        case '?': out += c; return i + 1;
+        default: break;
+    }
+    if (c == 'u' || c == 'U') {
+        std::uint32_t code = 0;
+        std::size_t j = i + 2;
+        const std::size_t width = c == 'u' ? 4 : 8;
+        for (; j < stage.size() && j < i + 2 + width && HexValue(stage[j]) >= 0; ++j) {
+            code = code * 16 + static_cast<std::uint32_t>(HexValue(stage[j]));
+        }
+        if (j == i + 2) {
+            out += '\\';
+            out += c;
+            return i + 1;
+        }
+        if (code < 0x80) {
+            out += static_cast<char>(code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | ((code >> 18) & 0x07));
+            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        }
+        return j - 1;
+    }
+    if (c == 'c' && i + 2 < stage.size()) {
+        out += static_cast<char>(stage[i + 2] & 0x1F);
+        return i + 2;
+    }
+    if (c == 'x') {
+        int value = 0;
+        std::size_t j = i + 2;
+        for (; j < stage.size() && j < i + 4 && HexValue(stage[j]) >= 0; ++j) {
+            value = value * 16 + HexValue(stage[j]);
+        }
+        if (j == i + 2) {
+            out += "\\x";
+            return i + 1;
+        }
+        out += static_cast<char>(value);
+        return j - 1;
+    }
+    if (c >= '0' && c <= '7') {
+        int value = 0;
+        std::size_t j = i + 1;
+        for (; j < stage.size() && j < i + 4 && stage[j] >= '0' && stage[j] <= '7'; ++j) {
+            value = value * 8 + (stage[j] - '0');
+        }
+        out += static_cast<char>(value);
+        return j - 1;
+    }
+    out += '\\';
+    out += c;
+    return i + 1;
+}
+// NOLINTEND(readability-magic-numbers)
+
+// Whitespace-split words with quotes and backslash escapes removed, as the
+// shell removes them: `$'...'` and `$"..."` are quotes too (the `$` goes,
+// and `$'...'` decodes its C escapes), and a backslash-newline is a line
+// continuation that vanishes. Not a shell parser: `$VAR` stays literal,
+// globs and braces stay literal. Good enough for the one question asked
+// here -- "what program does this word name?".
 std::vector<std::string> Words(std::string_view stage) {
     std::vector<std::string> words;
     std::string current;
     bool in_word = false;
     char quote = 0;
+    bool ansi_c = false;  // the open single quote is `$'`
     for (std::size_t i = 0; i < stage.size(); ++i) {
         const char c = stage[i];
         if (quote != 0) {
             if (c == quote) {
                 quote = 0;
+                ansi_c = false;
+            } else if (c == '\\' && ansi_c) {
+                i = AnsiCEscape(stage, i, current);
             } else if (c == '\\' && quote == '"' && i + 1 < stage.size()) {
-                current += stage[++i];
+                if (stage[i + 1] != '\n') current += stage[i + 1];
+                ++i;
             } else {
                 current += c;
             }
             continue;
         }
-        if (c == '\'' || c == '"') {
+        if (c == '$' && i + 1 < stage.size() && (stage[i + 1] == '\'' || stage[i + 1] == '"')) {
+            quote = stage[++i];
+            ansi_c = quote == '\'';
+            in_word = true;
+        } else if (c == '\'' || c == '"') {
             quote = c;
             in_word = true;
+        } else if (c == '\\' && i + 1 < stage.size() && stage[i + 1] == '\n') {
+            ++i;  // a line continuation: nothing, not even a word break
         } else if (c == '\\' && i + 1 < stage.size()) {
             current += stage[++i];
             in_word = true;
