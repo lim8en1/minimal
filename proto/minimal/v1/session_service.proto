@@ -1074,7 +1074,8 @@ message GroupSummary {
   string project_root = 3; // the home project
   string tool = 4;
   // running | ok | partial | failed | done (closed by the server after an
-  // abandoned run: outcome unknown).
+  // abandoned run: outcome unknown). Lists show "running" with live_count 0
+  // as "unfinished" (client/sdk/group_rows.hpp); that word is never stored.
   string status = 5;
   string output_path = 6;
   string retention_class = 7;

@@ -1,10 +1,13 @@
 #include "session_rows.hpp"
 
 #include <algorithm>
-#include <set>
 #include <chrono>
 #include <ctime>
+#include <set>
+#include <string>
+#include <vector>
 
+#include "minimal/client/sdk/group_rows.hpp"
 #include "minimal/client/sdk/picker_model.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -117,13 +120,18 @@ std::string GroupDisplayName(const std::string& title, const std::string& name) 
     return shown.empty() ? StripControlChars(name) : shown;
 }
 
-std::string GroupSummaryLine(const v1::GroupSummary& group) {
-    std::string line = GroupDisplayName(group.title(), group.name()) + " · " +
-                       std::to_string(group.member_count()) +
-                       (group.member_count() == 1 ? " session" : " sessions");
+std::string GroupSummaryLine(const v1::GroupSummary& group, std::int64_t now_unix_ms,
+                             bool tagged) {
+    std::string line =
+        GroupStartedLabel(group.created_at_unix_ms(), NowUnixMsOr(now_unix_ms));
+    if (!line.empty()) line += " · ";
+    if (tagged) line += GroupIdTag(StripControlChars(group.group_id())) + " ";
+    line += GroupDisplayName(group.title(), group.name()) + " · " +
+            std::to_string(group.member_count()) +
+            (group.member_count() == 1 ? " session" : " sessions");
     if (group.failed_count() > 0) line += " · " + std::to_string(group.failed_count()) + " failed";
     if (group.live_count() > 0) line += " · " + std::to_string(group.live_count()) + " live";
-    line += " · " + StripControlChars(group.status());
+    line += " · " + StripControlChars(GroupDisplayStatus(group.status(), group.live_count()));
     if (!group.output_path().empty()) line += " · " + StripControlChars(group.output_path());
     return line;
 }
@@ -228,6 +236,14 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         }
     }
     name_width = std::min(name_width, kNameColumnCap);
+    // Groups shown under the same label (a tool's reruns, titled by the same
+    // request) carry their id's tag; the start time alone repeats too.
+    std::vector<std::string> shown_labels;
+    shown_labels.reserve(shown_groups.size());
+    for (const auto* group : shown_groups) {
+        shown_labels.push_back(GroupDisplayName(group->title(), group->name()));
+    }
+    const std::set<std::string> repeated = RepeatedLabels(shown_labels);
     // Groups first (after "+ new session"): a run's sessions fold into one row
     // each, so the list starts with what happened, then the sessions people
     // started.
@@ -235,7 +251,10 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         const auto& group = *group_ptr;
         const bool open = groups.expanded.count(group.group_id()) != 0;
         const auto found = groups.members.find(group.group_id());
-        rows.push_back(PickerRow{std::string(open ? "▾ " : "▸ ") + GroupSummaryLine(group),
+        const bool tagged =
+            repeated.count(GroupDisplayName(group.title(), group.name())) != 0;
+        rows.push_back(PickerRow{std::string(open ? "▾ " : "▸ ") +
+                                     GroupSummaryLine(group, now_unix_ms, tagged),
                                  kGroupRowPrefix + group.group_id()});
         if (!open || found == groups.members.end()) continue;
         for (const auto& member : found->second) {

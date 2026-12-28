@@ -25,6 +25,11 @@ inline constexpr std::size_t kToolInputSummaryBytes = 120;
 // Picker columns: a session/preset name.
 inline constexpr std::size_t kNameColumnCap = 40;
 
+// The id characters that tell apart run groups listed under the same label
+// (group_rows.hpp): as many as the server appends to a clashing group name,
+// so the tag and that suffix read alike.
+inline constexpr std::size_t kGroupIdTagChars = 4;
+
 // Transient notices: cleared after this many ticks of UI activity, and never
 // before they have been visible this long (a streaming background tab is
 // activity too). The SDK's chat model applies them, so they are a contract.

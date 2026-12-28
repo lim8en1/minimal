@@ -7,8 +7,13 @@ The session and subagent pickers.
 - **View** `sessions` (modal): this project's stored sessions, newest first,
   with a `+ new session` row -- the top level only: a run another session
   launched and a run group's member fold under their launcher or group.
-  The project's run groups come first, one row each (`review-main · 22
-  sessions · 1 failed · partial · report.md`); `enter` or `→` unfolds one to
+  The project's run groups come first, one row each (`13:42 · review-main ·
+  22 sessions · 1 failed · partial · report.md`): when it started (the time
+  today, else the date), its title or name -- with its id's last four
+  characters (`#7k2q`) when another row shows the same one, as a tool's
+  reruns titled by one request do -- and its status, `unfinished` for a group
+  still `running` with no member live (its tool stopped before `minimal
+  group finish`; the stored status is unchanged). `enter` or `→` unfolds one to
   its members (from any project, labelled with theirs), `←` folds it. A
   session row carries its retention badge (blank for `keep`, the time left,
   `end` for a class purged when it ends, `?` for a class the server no

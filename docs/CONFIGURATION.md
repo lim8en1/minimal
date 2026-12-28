@@ -402,6 +402,16 @@ else exits 64 before a server is contacted. `create --key` that finds its
 group leaves that group's title as it is, and says so on stderr when it is
 not the one asked for; `--json` output carries `title`.
 
+Lists lead each group with when it started (`13:42` today, else
+`2026-12-27`). Groups the session picker shows under the same title (each
+rerun of a tool titled by its request) carry their id's last four characters,
+`#7k2q`; `minimal sessions list` prints the id and the name already. A
+group's status is `running` until `minimal group finish` sets `ok`,
+`partial` or `failed` (or the server closes an abandoned one as `done`);
+lists show a `running` group with no member live as **`unfinished`** -- its
+tool stopped before finishing it. That word is display only: `--json`
+carries the stored `status`.
+
 ### Run group plugin options
 
 A group can carry **plugin options** that every member's run inherits, the

@@ -365,7 +365,8 @@ ftxui::Component SessionsView::component() {
             const std::string group_id = GroupIdOf(id);
             std::string label = group_id;
             for (const auto& group : groups.groups) {
-                if (group.group_id() == group_id) label = GroupSummaryLine(group);
+                // Tagged: the one asked about, among any of the same label.
+                if (group.group_id() == group_id) label = GroupSummaryLine(group, 0, true);
             }
             return ftxui::Make<DeleteConfirm>(
                 seams.widgets, theme, std::move(label),
