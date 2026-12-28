@@ -2331,14 +2331,16 @@ TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrate
 
 TEST_CASE("a settings.json the subagents half cannot rewrite moves nothing",
           "[config_migration][subagents]") {
-    // The write fails (a directory sits where the temp file goes): the keys
-    // stay in settings.json, so nothing may be copied out or disabled.
+    // The rewrite fails (its backup cannot be made: a link at the backup's
+    // path into a directory that does not exist): the keys stay in
+    // settings.json, so nothing may be copied out or disabled.
     tools::PermissionModelRegistry models;
     RegisterAll(models);
     testing::TempDir config;
     const std::string text = R"({"max_concurrent_subagents": 0, "default_subagent_model": "a/b"})";
     WriteFile(config.path() / "settings.json", text);
-    std::filesystem::create_directories(config.path() / "settings.json.migrating" / "x");
+    std::filesystem::create_symlink(config.path() / "absent" / "backup",
+                                    config.path() / "settings.json.pre-migrate");
     const auto report = startup::MigrateConfig(config.path(), models, false);
     CHECK(AnyContains(report.errors, "settings.json"));
     CHECK(common::ReadFile(config.path() / "settings.json").contents == text);

@@ -775,7 +775,7 @@ TEST_CASE("PromptEditor: a declared action bound onto a word alias's key wins",
     state.content = "ab cd";
     state.cursor_position = 5;
     auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, bound);
+                                       nullptr, bound);
     REQUIRE(editor->OnEvent(Key("ctrl+right")));
     CHECK(state.content == "ab cd\n");
     REQUIRE(editor->OnEvent(Key("ctrl+left")));
@@ -798,7 +798,7 @@ TEST_CASE("PromptEditor: word keys follow key_matches and are content mid-paste"
     state.content = "ab cd";
     state.cursor_position = 5;
     auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, rebound);
+                                       nullptr, rebound);
     REQUIRE(editor->OnEvent(Key("ctrl+alt+g")));
     CHECK(state.cursor_position == 3);
     REQUIRE(editor->OnEvent(Key("ctrl+left")));
@@ -808,7 +808,7 @@ TEST_CASE("PromptEditor: word keys follow key_matches and are content mid-paste"
     auto pasting = std::make_shared<bool>(false);
     PromptEditorState pasted;
     auto paste_editor =
-        MakeTestPromptEditor(TestTheme(), pasted, {}, {}, {}, nullptr, nullptr, nullptr, pasting);
+        MakeTestPromptEditor(TestTheme(), pasted, {}, {}, {}, nullptr, nullptr, pasting);
     REQUIRE(paste_editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
     paste_editor->OnEvent(ftxui::Event::Character("x"));
     paste_editor->OnEvent(ftxui::Event::Character("∫"));
@@ -882,7 +882,7 @@ TEST_CASE("PromptEditor: every edit of a recalled line ends browsing",
         history.Record("recalled line");
         PromptEditorState state;
         auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
-                                           nullptr, nullptr, nullptr, &history);
+                                           nullptr, nullptr, &history);
         TypeInto(editor, "draft");
         REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
         REQUIRE(state.content == "recalled line");
@@ -902,8 +902,7 @@ TEST_CASE("PromptEditor: an accepted completion ends browsing", "[prompt_editor]
     const auto catalog = Commands({"pause"});
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr,
-                                       [catalog] { return catalog; }, nullptr, nullptr, nullptr,
-                                       &history);
+                                       [catalog] { return catalog; }, nullptr, nullptr, &history);
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
     REQUIRE(state.content == "/pa");
     editor->Render();   // the list opens from the render pass
@@ -918,7 +917,7 @@ TEST_CASE("PromptEditor: Up and Down on an empty history change nothing",
     minimal::client::PromptHistory history;
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, nullptr, &history);
+                                       nullptr, nullptr, &history);
     TypeInto(editor, "draft");
     editor->OnEvent(ftxui::Event::ArrowUp);
     editor->OnEvent(ftxui::Event::ArrowDown);
@@ -936,8 +935,7 @@ TEST_CASE("PromptEditor: history walks past a recalled /-line with renders betwe
     const auto catalog = Commands({"pause", "pane"});
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr,
-                                       [catalog] { return catalog; }, nullptr, nullptr, nullptr,
-                                       &history);
+                                       [catalog] { return catalog; }, nullptr, nullptr, &history);
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
     CHECK(state.content == "/pa");
     editor->Render();
@@ -996,7 +994,7 @@ TEST_CASE("PromptEditor: a declared action rebound onto ctrl+u wins over the fix
     state.content = "before after";
     state.cursor_position = 7;
     auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, clear_on_ctrl_u);
+                                       nullptr, clear_on_ctrl_u);
     REQUIRE(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x15'))));
     CHECK(state.content.empty());   // the whole buffer, not only up to the caret
 }
@@ -1006,7 +1004,7 @@ TEST_CASE("PromptEditor: undo takes back a history recall", "[prompt_editor][his
     history.Record("old");
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, nullptr, &history);
+                                       nullptr, nullptr, &history);
     TypeInto(editor, "draft");
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
     REQUIRE(state.content == "old");
@@ -1021,7 +1019,7 @@ TEST_CASE("PromptEditor: prompt.clear while browsing drops the draft too",
     history.Record("old");
     PromptEditorState state;
     auto editor = MakeTestPromptEditor(TestTheme(), state, nullptr, nullptr, nullptr, nullptr,
-                                       nullptr, nullptr, nullptr, &history);
+                                       nullptr, nullptr, &history);
     TypeInto(editor, "draft");
     REQUIRE(editor->OnEvent(ftxui::Event::ArrowUp));
     REQUIRE(state.history_draft == "draft");
