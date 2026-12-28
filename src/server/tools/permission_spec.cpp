@@ -194,8 +194,11 @@ std::unordered_map<std::string, ToolRule> ResolveSpec(const PermissionSpec& spec
                 layers.emplace_back(&it->second, source);
                 if (it->second.outside) outside_layers.emplace_back(&*it->second.outside, source);
             }
-            // A refining rule's plugin-level keys are its sibling's (mode_of).
-            if (tool.mode_of.empty()) layers.emplace_back(&slice->plugin, source);
+            // A refining rule's plugin-level keys are its sibling's (mode_of),
+            // and so are a rule's that takes its own keys only.
+            if (tool.mode_of.empty() && !tool.own_keys_only) {
+                layers.emplace_back(&slice->plugin, source);
+            }
             if (slice->plugin.outside) outside_layers.emplace_back(&*slice->plugin.outside, source);
         };
         add(preset_slice, "preset");

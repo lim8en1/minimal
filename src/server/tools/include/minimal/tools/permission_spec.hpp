@@ -75,6 +75,12 @@ struct ToolPermissionSpec {
     // match, when the lines alone leave the model to find it by being
     // denied (BriefNote, permission.hpp). Copied onto the resolved rule.
     BriefNote brief_note;
+    // A rule that takes only its OWN tool-level keys, with a mode of its own
+    // (bash_read, a path rule beside bash's command rule): the plugin-level
+    // keys are a sibling's, of another subject kind -- command globs would
+    // be matched against paths. The plugin-level `out_of_workdir` still
+    // applies, as to every path rule of the plugin. Implied by mode_of.
+    bool own_keys_only = false;
 };
 
 struct PermissionSpec {

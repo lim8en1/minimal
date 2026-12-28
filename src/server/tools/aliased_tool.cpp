@@ -53,6 +53,11 @@ Tool::FileWrites AliasedTool::WritesFiles(const nlohmann::json& input,
     return inner_->WritesFiles(input, ctx);
 }
 
+Tool::FileReads AliasedTool::ReadsFiles(const nlohmann::json& input,
+                                        const ToolContext& ctx) const {
+    return inner_->ReadsFiles(input, ctx);
+}
+
 // Without this forward an aliased bash's deny rules saw only the spelling as
 // written: `"rm *": deny` would miss `/bin/rm` again.
 std::vector<std::string> AliasedTool::PatternRestrictSubjects(const nlohmann::json& input) const {

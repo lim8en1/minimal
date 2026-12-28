@@ -59,8 +59,8 @@ struct ContextRequest {
     // meet: the run mode, the preset's resolved rules and model bindings, and
     // the permission keys of the tools the preset offers -- exactly those the
     // request's tools array carries (OfferedToolDefinitions), so a section
-    // may name a tool only if it is here -- with the sibling key of each one's
-    // write rule (bash's `bash_redirect`) after it, plus, for each tool-source group
+    // may name a tool only if it is here -- with the sibling keys of each one's
+    // write and read rules (bash's `bash_redirect`, `bash_read`) after it, plus, for each tool-source group
     // the preset names whose tools a bound model governs (`mcp__github__`),
     // the group's prefix: its tools come and go with the source, its model's
     // rules do not. Borrowed for the
