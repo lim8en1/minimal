@@ -575,3 +575,26 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the changes stre
     CHECK_FALSE(endpoint.Subscribe("totals", "{}", std::make_shared<RecordingSink>()));
     hub.Shutdown();
 }
+
+// --- a deleted session ------------------------------------------------------------
+
+TEST_CASE("a deleted session's checklist goes with it; an ended one's stays",
+          "[checklist][session_deleted]") {
+    Fixture f;
+    auto ctx = f.Context("s1");
+    REQUIRE_FALSE(f.set->execute(Fixture::SetInput({{{"text", "a"}}}), ctx).is_error);
+    auto other = f.Context("s2");
+    REQUIRE_FALSE(f.set->execute(Fixture::SetInput({{{"text", "b"}}}), other).is_error);
+
+    checklist::ChecklistHub hub(*f.store);
+    {
+        checklist::ChecklistHubOwner owner(hub, *f.store);
+        // An ended session is resumed from the store: its list stays.
+        owner.OnSessionEnded(agent::SessionInfo{"s1", "", "", 0, "", "", {}});
+        CHECK(f.store->Load("s1").size() == 1);
+        owner.OnSessionDeleted("s1");
+        CHECK(f.store->Load("s1").empty());
+        CHECK(f.store->SessionIds() == std::vector<std::string>{"s2"});
+        owner.OnSessionDeleted("never-had-one");  // a no-op
+    }
+}

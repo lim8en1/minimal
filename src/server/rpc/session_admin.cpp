@@ -204,6 +204,8 @@ grpc::Status SessionServiceImpl::DeleteReserved(const std::vector<std::string>& 
         return Internal(e);
     }
     sessions_.ReleaseRemoval(ids);
+    // What plugins keep for these sessions goes with them.
+    sessions_.NotifySessionsDeleted(ids);
     for (const auto& target : spills) {
         if (target.project_root.empty()) continue;
         // Already under the project root; best-effort, like the sweeper's:

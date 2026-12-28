@@ -155,6 +155,8 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
     }
     registry_.release(ids);
     if (marked.empty()) return PurgeOutcome::kGone;
+    // Nothing can reopen them now: what plugins keep for them goes too.
+    if (registry_.removed) registry_.removed(IdsOf(marked));
     return PurgeOutcome::kPurged;
 }
 
@@ -234,6 +236,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
                     throw;
                 }
                 registry_.release(ids);
+                if (registry_.removed) registry_.removed(ids);
             }
             report.deleted.push_back(row.session_id);
         }

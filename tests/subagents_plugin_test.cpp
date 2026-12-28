@@ -947,3 +947,18 @@ TEST_CASE("the /subagent-model choice persists in the plugin's storage", "[subag
     choices.Set("s1", std::nullopt);
     CHECK_FALSE(choices.Get("s1").has_value());
 }
+
+TEST_CASE("a deleted session's /subagent-model choice goes with it",
+          "[subagents][choices][session_deleted]") {
+    testing::TempDir dir;
+    plugins::PluginStorage storage(dir.path() / "plugins.db");
+    auto choices = std::make_shared<subagents::ModelChoices>(&storage);
+    choices->Set("s1", common::SplitModelRef("main/fast"));
+    choices->Set("s2", common::SplitModelRef("main/slow"));
+    subagents::ModelChoicesObserver observer(choices);
+    observer.OnSessionDeleted("s1");
+    CHECK_FALSE(choices->Get("s1").has_value());
+    REQUIRE(choices->Get("s2").has_value());
+    CHECK(choices->Get("s2")->str() == "main/slow");
+    observer.OnSessionDeleted("s1");  // twice: a no-op
+}

@@ -5648,6 +5648,38 @@ TEST_CASE("UpdateSession sets a child session's own class and re-announces it on
     CHECK(fixture.db->GetSession(sub_id)->retention_class == std::optional<std::string>("runs"));
 }
 
+TEST_CASE("a delete tells the plugins every session it took is gone for good",
+          "[session_service][retention][session_deleted]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    struct Deleted final : agent::SessionObserver {
+        std::mutex mu;
+        std::set<std::string> ids;
+        void OnSessionDeleted(const std::string& session_id) override {
+            std::lock_guard lock(mu);
+            ids.insert(session_id);
+        }
+    };
+    auto deleted = std::make_shared<Deleted>();
+    fixture.observers->Register(deleted);
+    const std::string work = (fixture.dir / "work").string();
+    const std::string parent = fixture.db->CreateSession("", work, "main").session_id;
+    const std::string child =
+        fixture.db->CreateSession("", work, "main", std::nullopt, testing::ChildOf(parent))
+            .session_id;
+    const std::string bystander = fixture.db->CreateSession("", work, "main").session_id;
+
+    grpc::ClientContext context;
+    v1::DeleteSessionRequest request;
+    request.set_session_id(parent);
+    v1::DeleteSessionResponse response;
+    REQUIRE(fixture.stub->DeleteSession(&context, request, &response).ok());
+    fixture.observers->WaitForIdleForTesting();
+    std::lock_guard lock(deleted->mu);
+    CHECK(deleted->ids == std::set<std::string>{parent, child});
+    CHECK(deleted->ids.count(bystander) == 0);
+}
+
 TEST_CASE("delete takes launched runs and refuses while anything in the set is live",
           "[session_service][retention]") {
     ServiceFixture fixture;

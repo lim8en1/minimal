@@ -163,6 +163,13 @@ void SessionObserverRegistry::NotifySessionEnded(SessionInfo info) {
     });
 }
 
+void SessionObserverRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
+    if (session_ids.empty()) return;
+    Dispatch([ids = std::move(session_ids)](SessionObserver& observer) {
+        for (const auto& id : ids) observer.OnSessionDeleted(id);
+    });
+}
+
 void SessionObserverRegistry::WaitForIdleForTesting() { executor_.WaitForIdle(); }
 
 }  // namespace minimal::agent

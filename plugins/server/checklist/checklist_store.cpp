@@ -1,7 +1,10 @@
 #include "checklist_store.hpp"
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
+
+#include "minimal/common/logger.hpp"
 
 namespace minimal::checklist {
 namespace {
@@ -83,6 +86,16 @@ std::vector<Item> ChecklistStore::Load(const std::string& session_id) const {
     const auto stored = storage_->Get(kStorageNamespace, session_id);
     if (!stored) return {};
     return DecodeItems(*stored);
+}
+
+void ChecklistStore::Remove(const std::string& session_id) {
+    if (storage_ == nullptr || session_id.empty()) return;
+    try {
+        storage_->Delete(kStorageNamespace, session_id);
+    } catch (const std::exception& e) {
+        common::DefaultLogger().warn("checklist: dropping the list of deleted session {}: {}",
+                                     session_id, e.what());
+    }
 }
 
 void ChecklistStore::Save(const std::string& session_id, const std::vector<Item>& items) {

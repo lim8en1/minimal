@@ -163,6 +163,16 @@ public:
     // after OnSessionEnded, which itself means every still-running task is
     // being killed (their KILLED events are not observed).
     virtual void OnBackgroundTask(const SessionInfo&, const tools::BackgroundTaskEvent&) {}
+    // The session can never be reopened: deleted (`minimal sessions delete`,
+    // a group's delete, a run record pruned away), or its transcript purged
+    // by retention (what is left is a run record, which no resume reopens).
+    // A plugin that PERSISTS per-session state -- plugin storage keyed by the
+    // session id -- drops it here; OnSessionEnded is not that moment, since an
+    // ended session is resumed from the store. No session is live under the
+    // id; only the id is known. Same ordered dispatch; dropped like any
+    // notification when the queue is full, so a plugin's own sweep of ids it
+    // no longer finds stays the backstop.
+    virtual void OnSessionDeleted(const std::string& /*session_id*/) {}
 };
 
 }  // namespace minimal::agent
