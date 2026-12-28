@@ -17,19 +17,21 @@ plugins:
       # Read-only programs, plus launching review-node runs on a brief the
       # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
       # second --prompt-file, and -p beside one).
-      # No program that reads a path it is given: files are read with
-      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
-      # project. What runs is pwd, git confined to the repository, and head,
-      # tail and wc as filters on a pipe (no allow names a file operand).
+      # No program that reads a path it is given: files are read with read,
+      # grep and grep_files, which deny the dotenv files, and glob, which
+      # lists names; all four ask outside the project. What runs is pwd, git
+      # confined to the repository, and head, tail and wc as filters on a
+      # pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, or a redirect from a file, matches none.
+      # prefix or an `export`, a redirect from a file, or a word the shell
+      # brace-expands (`{a,b}`) matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: deny
       allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "wc -l", "wc -c", "wc -w",
+              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
@@ -73,8 +75,10 @@ write are the units' briefs and the review itself.
    implementation and their tests -- small enough that one reviewer reads all
    of its diff: split any unit whose `git diff --stat` runs to hundreds of
    changed lines. Tests go in the unit of the code they test, docs with the
-   code they describe. A file the range deletes gets no unit: it is reviewed
-   in the unit of what replaced it. Add one more unit for the contracts
+   code they describe. A file the range deletes gets no unit of its own: it
+   goes in the unit of what replaced it, or, deleted outright, in the unit of
+   the code that used it -- with no such code, name it in the review as
+   deleted and not reviewed. Add one more unit for the contracts
    between the others: the changed headers and interfaces they share, with
    the intent "the contracts between the other units". Plan at most 12 units
    -- past that the merge has more findings than it can check. When the change
@@ -90,6 +94,13 @@ write are the units' briefs and the review itself.
    {"paths": ["src/a.hpp", "src/a.cpp"], "range": "main..HEAD",
     "topics": ["bugs", "contracts"], "intent": "what it is for"}
    ```
+
+   `range` is what the unit passes to `git diff <range> -- <path>`: a commit
+   range (`main..HEAD`, `abc123..def456`) or a single commit to compare the
+   working tree against, never prose. For the uncommitted changes it is `""`:
+   the unit then reads each path as it is now instead of a diff, so list the
+   changed and the new (untracked) files the review covers, from
+   `git status --porcelain`.
 
    Then launch it: one `bash` call per unit, with `detach: true` and no
    `timeout` (a review may take long, and nothing stops it early), so units
@@ -108,8 +119,8 @@ write are the units' briefs and the review itself.
    code it names to judge against goes in `paths` too, or the unit will not
    read it; a unit with prompts in it (presets, skills, tool descriptions) gets the topic
    "prompt quality". Keep `paths` repo-relative: the unit reads with
-   `read`, `grep`, `grep_files` and `glob`, which deny the dotenv files and do not reach
-   outside the project. A relaunch with a changed brief rewrites its file.
+   `read`, `grep` and `grep_files`, which deny the dotenv files, and `glob`,
+   and none of them reaches outside the project. A relaunch with a changed brief rewrites its file.
 
    When the user named a model, append `--model PROVIDER/MODEL` (the name
    they gave) to every launch; otherwise pass none. Launch the first 4 units,
@@ -152,6 +163,7 @@ write are the units' briefs and the review itself.
 
 Write the review to `.minimal/code-reviews/<topic>.md`, where `<topic>` is a
 few words in kebab-case naming the change (`permission-rework`), opened with
-the date and the range reviewed: the findings by severity, each with its file, line and
+the range reviewed and the commit it ends at, with that commit's date
+(`git log -1 --format='%h %cs' <end>`): the findings by severity, each with its file, line and
 detail; then what the units checked and did not cover; then the units not
 reviewed. Reply with its path and the blocking and major findings.

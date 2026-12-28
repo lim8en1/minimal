@@ -1194,8 +1194,8 @@ one's normal work runs without a prompt:
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|
-| `helper` (the default), `build`, `general` | allow in the project (outside asks, dotenv denied) | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or the home dir, a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
-| `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below), which is denied |
+| `helper` (the default), `build`, `general` | allow in the project; outside it, writes and reads (`read`, `grep`, `glob`, and bash's readers) ask; dotenv denied | allow, except a short deny list: `git push`, `git reset --hard`, `git clean -f` (also after git's global options), `sudo`/`su`/`doas`, `rm -r` of `/` (`/ --no-preserve-root`, `//`, `/*` too) or of the home dir itself (`~`, `~/`, `~/*`, `$HOME`; a project under it is not), a shell reading its script from stdin (`curl … \| sh`, `sh -x`, `sh -s`, `sh <<< …`), `mkfs`, `dd of=/dev/…`, `chmod -R 777 /…`, `shutdown`, `reboot`. A redirect outside the project, or to a path the shell computes (`> ~/x`, `> $OUT`), asks. See below for what it does not cover |
+| `review` | `.minimal/code-reviews/**` only | the read-only programs (below) run; anything else asks, except the read-only deny list (below) and any file outside the project, which are denied |
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; `-p` or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
@@ -1212,13 +1212,17 @@ catch all of this, and minimal deliberately has none (ARCHITECTURE.md,
 "Command patterns are not a sandbox").
 
 The read-only presets give `bash` **no program that reads a path it is
-given**: files are read with `read`, `grep`, `grep_files` and `glob`, which deny the dotenv
-files and ask outside the project. The **read-only programs** are `pwd`;
+given**: files are read with `read`, `grep` and `grep_files`, which deny the
+dotenv files, and `glob`, which lists names; all four ask outside the
+project. The **read-only programs** are `pwd`;
 `git` `status`, `log`, `diff`, `show`, `blame`, `ls-files` and `rev-parse`,
 which read the repository; and `head`, `tail` and `wc` as filters on a pipe,
-in the forms that name no file: bare, `head -n N` and `tail -n N` (N of one
-or two characters, so below 100), `wc -l`, `-c`, `-w`. Every stage of a
-pipeline must be one of them (`git log | head -n 20`). The **read-only deny
+in the forms that name no file: bare, `head -N`, `head -n N`, `tail -N` and
+`tail -n N` (N of one or two characters, so below 100), `wc -l`, `-c`, `-w`.
+Every stage of a pipeline must be one of them (`git log | head -n 20`).
+`grep` is not among them: as a filter and as a reader of the files it is
+given it is the same command line, so no allow covers `| grep` (the `grep`
+tool searches instead). The **read-only deny
 list** refuses git's options before its subcommand (`-C`, `-c`, `--git-dir`,
 `--work-tree`, `--exec-path`, …: `git -*`) and its flags that write a file,
 run another program or read a file it is given (`--output`, `--ext-diff`,

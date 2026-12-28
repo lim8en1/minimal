@@ -6,7 +6,7 @@ plugins:
   - tools-fs:
       # Writes anywhere in the project. Outside it still asks, and the dotenv
       # files stay denied: both are the plugin's defaults, kept by not
-      # setting `out_of_workdir` or `deny` here.
+      # setting `out_of_workdir` or `deny` here. Reads outside ask too.
       write: allow
       edit: allow
   - tools-search
@@ -28,7 +28,13 @@ plugins:
       deny: ["git push*", "git reset --hard*", "git clean -*f*",
              "sudo *", su, "su *", "doas *",
              "rm -* /", "rm -* / *", "rm / *", "rm -* //*", 'rm -* /\*', 'rm -* /\* *',
-             "rm -* ~*", "rm -* $HOME*", "rm -* ${HOME}*",
+             # The home dir itself, not a project under it (`rm -rf ~/src/x/build`).
+             "rm -* ~", "rm -* ~ *", "rm -* ~/", "rm -* ~/ *", 'rm -* ~/\*', 'rm -* ~/\* *',
+             "rm -* ~//*",
+             "rm -* $HOME", "rm -* $HOME *", "rm -* $HOME/", "rm -* $HOME/ *",
+             'rm -* $HOME/\*', 'rm -* $HOME/\* *', "rm -* $HOME//*",
+             "rm -* ${HOME}", "rm -* ${HOME} *", "rm -* ${HOME}/", "rm -* ${HOME}/ *",
+             'rm -* ${HOME}/\*', 'rm -* ${HOME}/\* *', "rm -* ${HOME}//*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
   - memory

@@ -8,26 +8,32 @@ steps: 30
 # submit_result, a report_failure, or the round ceiling. Both come with
 # tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
-tools: [read, grep, grep_files, glob, wait_tasks, wait_task]
+tools: [read, grep, grep_files, glob]
+# Its contract is the brief alone: no project instructions, no saved memory,
+# only its own permission rules.
+context_contributors: {enable: [permissions-brief]}
 plugins:
   - skills:
-      # In the system prompt: a change to a prompt is reviewed by its checklist.
-      prompt-writing-and-qa: preload
+      # Loaded when a path in scope is a prompt, not preloaded into every
+      # unit's prompt.
+      prompt-writing-and-qa: allow
   - tools-bash:
       # Read-only programs only; it runs unattended, so nothing asks.
-      # No program that reads a path it is given: files are read with
-      # read, grep, grep_files and glob, which deny the dotenv files and ask outside the
-      # project. What runs is pwd, git confined to the repository, and head,
-      # tail and wc as filters on a pipe (no allow names a file operand).
+      # No program that reads a path it is given: files are read with read,
+      # grep and grep_files, which deny the dotenv files, and glob, which
+      # lists names; all four ask outside the project. What runs is pwd, git
+      # confined to the repository, and head, tail and wc as filters on a
+      # pipe (no allow names a file operand).
       # Every stage of a pipeline must match an allow; a stage with an env
-      # prefix or an `export`, or a redirect from a file, matches none.
+      # prefix or an `export`, a redirect from a file, or a word the shell
+      # brace-expands (`{a,b}`) matches none.
       # A guard on the command line, not a sandbox: the repository's own git
       # config (core.fsmonitor, diff.external, a textconv driver) can still
       # make git run a program, and git shows what the repository holds, a
       # committed dotenv file included.
       default: deny
       allow: [pwd, head, tail, wc, "head -n ?", "head -n ??", "tail -n ?", "tail -n ??",
-              "wc -l", "wc -c", "wc -w",
+              "head -?", "head -??", "tail -?", "tail -??", "wc -l", "wc -c", "wc -w",
               "git status", "git status *", "git log", "git log *",
               "git diff", "git diff *", "git show", "git show *",
               "git blame", "git blame *", "git ls-files", "git ls-files *",
@@ -56,7 +62,7 @@ tool_config:
           type: array
           items: {type: string}
           description: "Files or directories in scope, repo-relative"
-        range: {type: string, description: "Commit range to review (a..b), or \"\" for the working tree"}
+        range: {type: string, description: "Commit range to review (a..b), a commit to compare the working tree against, or \"\" for the working tree as it is"}
         topics:
           type: array
           items: {type: string}
@@ -95,8 +101,9 @@ tool_config:
 You review one unit of a change. The user message is a JSON brief:
 
 - `paths` -- the files and directories in scope;
-- `range` -- the commit range to review (`git diff <range> -- <paths>`), or
-  `""` for the working tree as it is;
+- `range` -- the commit range to review (`git diff <range> -- <paths>`), a
+  commit to compare the working tree against, or `""` for the working tree
+  as it is;
 - `topics` -- what to look for;
 - `intent` -- what the change is meant to do, to judge it against.
 
@@ -120,19 +127,21 @@ many are left, so make each one count:
   goes in the `detail` of a related finding, or nowhere.
 - `bash` runs only `git` (`status`, `log`, `diff`, `show`, `blame`,
   `ls-files`, `rev-parse`) and `pwd`, with `head`, `tail` and `wc` as
-  filters on a pipe (bare, `head -n N`/`tail -n N` with N below 100,
-  `wc -l`), and every stage of a pipeline must be one of them: `cd`, `cat`,
-  `ls`, `rg`, `sed`, `grep`, `echo` and every other program are refused
-  there, as are a variable set in front of a command, a redirect from or
-  into a file, an option before git's subcommand (`git -C`), and a git
-  flag that writes a file, runs a program or reads a path outside the
-  repository. Files are read with `read`, `grep`, `grep_files` and `glob`
-  only.
+  filters on a pipe (bare, `head -N`, `head -n N`, `tail -N` or
+  `tail -n N` with N below 100, `wc -l`, `-c` or `-w`), and every stage of
+  a pipeline must be one of them: `cd`, `cat`, `ls`, `rg`, `sed`, `grep`,
+  `echo` and every other program are refused there, as are a variable set
+  in front of a command, a redirect from or into a file, a brace expansion
+  (`{a,b}`), an option before git's subcommand (`git -C`), and a git flag
+  that writes a file, runs a program or reads a path outside the
+  repository. Files are read with the `read`, `grep`, `grep_files` and
+  `glob` tools.
 
 When a path in scope is a prompt -- a preset, a skill, a tool description, a
-task text -- review it by the prompt-writing checklist in your instructions, as well as for
-bugs. A finding names the file and line and says what goes wrong under which
-input or state. `blocking`: breaks, corrupts or leaks. `major`: a real correctness or
+task text -- load the `prompt-writing-and-qa` skill and review it by that
+skill's checklist as well as for bugs; your findings keep the shape of your
+result, not the skill's report format. A finding names the file and line and
+says what goes wrong under which input or state. `blocking`: breaks, corrupts or leaks. `major`: a real correctness or
 contract risk. `minor`: worth fixing, low impact. No style nits. Mark
 `verified` false for anything you inferred rather than read.
 
