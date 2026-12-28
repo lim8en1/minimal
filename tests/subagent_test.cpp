@@ -2270,10 +2270,6 @@ TEST_CASE("a non-blocking subagent reports as one of its parent's background tas
         CHECK(started.tool_use_id == "call-spawn");
         CHECK(started.command == "child: work in the background...");
         CHECK(started.pid == 0);
-        // A child session by its producer's word, whatever the tool is
-        // called: what decides that stopping the parent's processes does not
-        // reach it.
-        CHECK(started.kind == tools::BackgroundTaskKind::kSession);
     }
 
     gate->Release();
@@ -2453,6 +2449,56 @@ TEST_CASE("wait_tasks hands a non-blocking subagent's result over inline, with n
     }
     CHECK(inline_result);
     CHECK_FALSE(notification);
+    CHECK(parent->background_tasks_live() == 0);
+}
+
+TEST_CASE("a parent's bounded turn waits for its non-blocking subagent before its last round",
+          "[subagent][nonblocking][background][max_turns]") {
+    // The limit lands while the child still works. The parent does not end
+    // its turn on what it has: before its last round it waits for the child,
+    // and that round answers with the child's result in view.
+    SubagentFixture fixture;
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/parent-script\nsteps: 2\ntools: "
+                  "[\"*\"]\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\n"
+                  "You are the main agent.\n");
+    std::atomic<bool> gate_started{false};
+    auto* gate = RegisterGate(fixture, gate_started);
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto parent_script = fixture.scripts["parent-script"];
+    ScriptGatedChild(fixture, "work in the background");
+    parent_script->Push(testing::TextResponse("the parent's answer"));
+    const auto requests = [&] {
+        std::lock_guard<std::mutex> lock(parent_script->mu);
+        return parent_script->requests.size();
+    };
+
+    parent->SubmitTurn("go");
+    REQUIRE(Eventually([&] { return gate_started.load(); }));
+    // The child is parked: the last round has not gone out.
+    CHECK(requests() == 1);
+    gate->Release();
+    REQUIRE(Eventually([&] { return requests() == 2; }));
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    // The last round carried the child's result, ahead of its notice.
+    std::vector<llm::Message> last;
+    {
+        std::lock_guard<std::mutex> lock(parent_script->mu);
+        last = parent_script->owned_messages.back();
+    }
+    std::size_t result_at = last.size(), notice_at = last.size();
+    for (std::size_t i = 0; i < last.size(); ++i) {
+        const auto text = llm::TextOf(last[i]);
+        if (text.starts_with(common::kTaskResultTag) &&
+            text.find("the child's answer") != std::string::npos) {
+            result_at = i;
+        }
+        if (text.starts_with(common::kFinalRoundTag)) notice_at = i;
+    }
+    CHECK(result_at < last.size());
+    CHECK(notice_at == result_at + 1);
     CHECK(parent->background_tasks_live() == 0);
 }
 

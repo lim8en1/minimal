@@ -3191,6 +3191,7 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
         e.tool_name = std::move(tool);
         e.task_id = std::move(id);
         e.state = state;
+        e.tool_use_id = "call-" + e.task_id;
         e.command = std::move(command);
         return e;
     };
@@ -3207,43 +3208,11 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
     CHECK(running.front().task_id == "py-1");
     CHECK(running.front().tool_name == "python_exec");
     CHECK(running.front().command == "train()");
-    CHECK(running.front().kind == tools::BackgroundTaskKind::kProcess);
-    // A child session keeps the kind its producer set.
-    auto child = event("delegate", "child-1", State::kStarted, "review");
-    child.kind = tools::BackgroundTaskKind::kSession;
-    channels.TrackTask(child);
-    bool child_seen = false;
-    for (const auto& task : channels.RunningTasks()) {
-        if (task.task_id == "child-1") {
-            child_seen = true;
-            CHECK(task.kind == tools::BackgroundTaskKind::kSession);
-        }
-    }
-    CHECK(child_seen);
-    channels.TrackTask(event("delegate", "child-1", State::kCompleted, ""));
+    // The call that started it: what its <task-result> is keyed by.
+    CHECK(running.front().tool_use_id == "call-py-1");
     // A duplicated terminal event changes nothing.
     channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
     CHECK(channels.RunningTasks().size() == 1);
-}
-
-TEST_CASE("stopping a session's background work expires the lifetime its tasks watch",
-          "[session][background]") {
-    // Background bash and the python interpreter kill their work when the
-    // weak_ptr they were handed expires; later calls get a fresh one.
-    agent::SessionChannels channels;
-    const auto before = channels.WorkLifetime();
-    REQUIRE_FALSE(before.expired());
-    channels.ExpireWork(/*renew=*/true);
-    CHECK(before.expired());
-    const auto after = channels.WorkLifetime();
-    CHECK_FALSE(after.expired());
-    // At the session's end it is not renewed.
-    channels.ExpireWork(/*renew=*/false);
-    CHECK(after.expired());
-    CHECK(channels.WorkLifetime().expired());
-    // Ended for good: a late stop does not re-arm it.
-    channels.ExpireWork(/*renew=*/true);
-    CHECK(channels.WorkLifetime().expired());
 }
 
 TEST_CASE("an overflow resync snapshots what is owed, queued and open, and replays the prompt",

@@ -436,39 +436,29 @@ TEST_CASE("node: a submission with background work still running is refused, nam
     CHECK(accepted.turn_result.has_value());
 }
 
-TEST_CASE("node: on the last round a submission is taken, and the work it leaves is stopped",
+TEST_CASE("node: on the last round a submission is taken, and the work left running is not touched",
           "[node]") {
-    // A refusal there would end the turn with no result at all.
+    // The loop waited for the turn's own work before that round, so what
+    // still runs there was started in an earlier turn -- and a refusal would
+    // end the turn with no result at all.
     auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
     const auto preset = NodePreset();
     tools::ToolContext ctx(common::DefaultLogger());
     ctx.tool_config = &preset.tool_config.at("node");
     ctx.final_round = true;
-    // The child's spawn tool is aliased: what it is comes from its producer,
-    // never from the tool's name.
-    const std::vector<tools::RunningBackgroundTask> running = {
-        {"bg-3", "bash", "make test", tools::BackgroundTaskKind::kProcess},
-        {"child-1", "delegate", "review: x", tools::BackgroundTaskKind::kSession}};
+    const std::vector<tools::RunningBackgroundTask> running = {{"bg-3", "bash", "make test"}};
     ctx.running_tasks = [&running] { return running; };
-    int stops = 0;
-    ctx.stop_background_work = [&stops] { ++stops; };
 
-    // An invalid result is still refused, and stops nothing.
+    // An invalid result is still refused.
     const auto invalid = tool->execute(nlohmann::json{{"total", 12.5}}, ctx);
     CHECK(invalid.is_error);
-    CHECK(stops == 0);
 
     const auto input = nlohmann::json{{"total", 12.5}, {"currency", "EUR"}};
     const auto accepted = tool->execute(input, ctx);
     CHECK_FALSE(accepted.is_error);
     REQUIRE(accepted.turn_result.has_value());
     CHECK(*accepted.turn_result == input);
-    CHECK(stops == 1);
-    CHECK(accepted.content_text.find("was stopped:\n- bg-3 (bash): make test") !=
-          std::string::npos);
-    // A subagent is its own session: named apart, not as stopped.
-    CHECK(accepted.content_text.find("Subagents still running finish on their own:\n- child-1")
-          != std::string::npos);
+    CHECK(accepted.content_text == "Result accepted.");
 }
 
 TEST_CASE("node: an invalid submission returns the violations and no result", "[node]") {

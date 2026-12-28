@@ -74,6 +74,13 @@ inline constexpr std::chrono::seconds kToolSourceStartupBudget{5};
 inline constexpr int kReapTicksPerAttachGuard = 4;
 inline constexpr std::chrono::milliseconds kMinReapInterval{250};
 
+// How long the wait before a bounded turn's last round (AgentLoop::
+// AwaitTurnWork) holds for a finished task's result: every producer reports
+// the end and stages the result right after, microseconds apart, so this only
+// has to outlast a loaded scheduler. Past it, a result that never came (a
+// full injection queue, a task killed with none) no longer holds the round.
+inline constexpr std::chrono::milliseconds kTurnWorkResultGrace{500};
+
 // --- failed turns ------------------------------------------------------------
 
 // How many times in a row a turn that failed on a transient provider error is

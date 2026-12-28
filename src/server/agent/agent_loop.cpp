@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -21,6 +22,8 @@
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/policy.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "tool_result_caps.hpp"
 #include "minimal/common/utf8.hpp"
@@ -593,6 +596,60 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
     return config_.round_gates->Check(request, session_.run_options);
 }
 
+AgentLoop::TaskKeys AgentLoop::RunningTaskKeys() const {
+    TaskKeys keys;
+    if (!session_.running_tasks) return keys;
+    for (const auto& task : session_.running_tasks()) keys.emplace(task.tool_name, task.task_id);
+    return keys;
+}
+
+bool AgentLoop::AwaitTurnWork(const TaskKeys& before) {
+    if (!session_.running_tasks) return false;
+    using Clock = std::chrono::steady_clock;
+    struct Awaited {
+        std::string tool_use_id;
+        std::optional<Clock::time_point> ended;  // when this wait first saw it gone
+    };
+    std::map<TaskKeys::value_type, Awaited> awaited;
+    bool logged = false;
+    // Polled in the cancel slice, like a retry's backoff: a finished task is
+    // seen within one, and so is a cancel or a pause -- nothing here needs a
+    // wake-up channel of its own, and nothing spends a token while it waits.
+    while (!Cancelled() && !Paused()) {
+        const auto now = Clock::now();
+        TaskKeys running;
+        for (auto& task : session_.running_tasks()) {
+            TaskKeys::value_type key{task.tool_name, task.task_id};
+            if (before.contains(key)) continue;
+            awaited.try_emplace(key, Awaited{std::move(task.tool_use_id), std::nullopt});
+            running.insert(std::move(key));
+        }
+        if (!running.empty() && !logged) {
+            logged = true;
+            session_.logger.info("session {}: the last round of the turn waits for {} background "
+                                 "task(s) the turn started",
+                                 session_.session_id, running.size());
+        }
+        bool settled = true;
+        for (auto& [key, task] : awaited) {
+            if (running.contains(key)) {
+                settled = false;
+                continue;
+            }
+            // Ended: its producer stages the result right after reporting
+            // the end, so it is held for until it is here, within the grace.
+            if (!task.ended) task.ended = now;
+            if (!injections_->HasTaskResult(task.tool_use_id) &&
+                now < *task.ended + kTurnWorkResultGrace) {
+                settled = false;
+            }
+        }
+        if (settled) break;
+        std::this_thread::sleep_for(common::kCancelPollSlice);
+    }
+    return !awaited.empty();
+}
+
 void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     if (flush_first) {
         FlushInjectedMessages();
@@ -619,17 +676,49 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // This turn's provider rounds, for the round gates: authoritative where
     // an observer's view of them may lag (round_gate.hpp).
     std::vector<RoundUsage> turn_rounds;
+    // What already ran in the background when the turn began: an earlier
+    // turn's work, which the wait before the last round leaves alone.
+    const TaskKeys work_before = RunningTaskKeys();
+    bool awaited_turn_work = false;
     while (true) {
+        // The round ceiling: a spawn's bound (config_), else the preset's own
+        // `steps` -- read per turn, so /agent and a per-turn preset borrow
+        // bring theirs. A headless run is bounded like a subagent: a node
+        // preset run by `minimal -p` must not search until a wall clock
+        // kills it with nothing to show.
+        const int max_turns =
+            config_.max_turns > 0 ? config_.max_turns : std::max(0, preset_.steps.value_or(0));
+
+        // THE TURN'S WORK, BEFORE ITS LAST ROUND. The limit most often lands
+        // mid-work: a build or a test suite this turn started still running
+        // in the background (a long command moves there on its own). The
+        // last round must answer from that work, and the turn's end would
+        // strand it -- a node's or a subagent's session ends with its result
+        // and kills it unseen; a headless run exits. So before the last
+        // round the loop waits for every task this turn started, without
+        // stopping any: waiting spends no token, each task's own caps (its
+        // timeout, tools.max_runtime_s, a child's own limits) bound it, and a
+        // cancel or a pause ends it. The results then join the history the
+        // usual way -- task-result messages appended at this boundary, so
+        // the cached prefix holds -- and the last round runs as it always
+        // does. Once per turn: past the ceiling no round starts new work.
+        if (!awaited_turn_work && !budget_grace && !result_round_due && max_turns > 0 &&
+            turns + 1 >= max_turns) {
+            awaited_turn_work = true;
+            if (AwaitTurnWork(work_before)) FlushInjectedMessages();
+        }
+
         if (Cancelled()) {
             result.stop_reason = llm::StopReason::Cancelled;
             break;
         }
 
-        // THE PAUSE CHECK -- the only one in the loop. The tool round in
-        // flight when the pause lands always runs to completion and persists
-        // its real results (the previous iteration's Phase 2 finished before
-        // control returned here); this break therefore lands exactly on the
-        // tool-call-return boundary, and the turn ends with the transcript
+        // THE PAUSE CHECK -- the only one that ends the turn (the wait above
+        // only stops waiting on one). The tool round in flight when the pause
+        // lands always runs to completion and persists its real results (the
+        // previous iteration's Phase 2 finished before control returned
+        // here); this break therefore lands exactly on the tool-call-return
+        // boundary, and the turn ends with the transcript
         // ending in a paired [tool_use, tool_result]. No further provider
         // call happens, so the model sees those results only when the session
         // resumes -- a steering message or /resume's seedless continuation.
@@ -642,13 +731,6 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             break;
         }
 
-        // The round ceiling: a spawn's bound (config_), else the preset's own
-        // `steps` -- read per turn, so /agent and a per-turn preset borrow
-        // bring theirs. A headless run is bounded like a subagent: a node
-        // preset run by `minimal -p` must not search until a wall clock
-        // kills it with nothing to show.
-        const int max_turns =
-            config_.max_turns > 0 ? config_.max_turns : std::max(0, preset_.steps.value_or(0));
         // Reached only by a preset whose last round ran tools (see below).
         // Text that rode those calls was narration ("let me check one more
         // thing"), not the answer the notice asked for -- the same rule as a
