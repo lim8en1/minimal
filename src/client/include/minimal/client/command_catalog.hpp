@@ -56,21 +56,6 @@ inline bool UsableWithoutSession(const CommandCatalogEntry& entry) {
     return !entry.requires_session || entry.submits_prompt || entry.name == "agent" || entry.name == "model";
 }
 
-// True when the command is usable on a SUBAGENT tab. A child's command
-// surface is READ-ONLY server-side (SessionServiceImpl::DispatchCommand
-// refuses everything else), so the palette offers only what would not be
-// refused there: read-only catalog entries (/cost, /sessions, ...), plus the
-// two client-intercepted commands that work on a child (/new opens a tab of
-// its own; /detach-session closes the focused child). /agent and /model are
-// deliberately NOT usable: their bare forms open pickers and their named
-// forms stage desired state, all aimed at the focused tab's session -- and
-// choosing what a CHILD runs on is the parent preset's business, not the
-// observer's. ONE rule gates the /-autocomplete and the /help overlay, the
-// same pattern as UsableWithoutSession above.
-inline bool UsableOnSubagent(const CommandCatalogEntry& entry) {
-    return entry.read_only || entry.name == "new" || entry.name == "detach-session";
-}
-
 // Returns a SHARED SNAPSHOT, never null: the catalog is refreshed in the
 // background (CommandCatalogCache) and replaced wholesale, so a caller keeps
 // the one it got valid for as long as it holds it, and the pointer's identity

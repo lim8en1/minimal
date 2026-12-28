@@ -51,7 +51,6 @@ public:
     MentionAnswer mentions;
     minimal::client::CommandCatalogSource catalog;
     std::function<bool()> session_available;
-    std::function<bool()> subagent_read_only;
     minimal::client::PromptHistory* history = nullptr;   // null: own_history
     minimal::client::PromptHistory own_history;
     KeyMatches key_matches;
@@ -68,18 +67,14 @@ public:
         const auto all = catalog();
         if (all == nullptr) return nullptr;
         const bool session_ok = !session_available || session_available();
-        const bool subagent_only = subagent_read_only && subagent_read_only();
-        if (all != source_ || session_ok != session_ok_ || subagent_only != subagent_only_ ||
-            usable_ == nullptr) {
+        if (all != source_ || session_ok != session_ok_ || usable_ == nullptr) {
             std::vector<minimal::client::CommandCatalogEntry> usable;
             for (const auto& entry : *all) {
                 if (!session_ok && !minimal::client::UsableWithoutSession(entry)) continue;
-                if (subagent_only && !minimal::client::UsableOnSubagent(entry)) continue;
                 usable.push_back(entry);
             }
             source_ = all;
             session_ok_ = session_ok;
-            subagent_only_ = subagent_only;
             usable_ = std::make_shared<const std::vector<minimal::client::CommandCatalogEntry>>(
                 std::move(usable));
         }
@@ -99,7 +94,6 @@ public:
 private:
     std::shared_ptr<const std::vector<minimal::client::CommandCatalogEntry>> source_;
     bool session_ok_ = true;
-    bool subagent_only_ = false;
     std::shared_ptr<const std::vector<minimal::client::CommandCatalogEntry>> usable_;
 };
 
@@ -117,7 +111,7 @@ inline ftxui::Component MakeTestPromptEditor(
     std::function<void(const std::string&)> on_command, MentionAnswer mentions,
     minimal::client::CommandCatalogSource catalog = nullptr,
     std::function<bool()> session_available = nullptr,
-    std::function<bool()> subagent_read_only = nullptr, std::shared_ptr<bool> pasting = nullptr,
+    std::shared_ptr<bool> pasting = nullptr,
     minimal::client::PromptHistory* history = nullptr, KeyMatches key_matches = nullptr) {
     FakeEditorHost& host = NewFakeEditorHost();
     host.on_text = std::move(on_text);
@@ -125,7 +119,6 @@ inline ftxui::Component MakeTestPromptEditor(
     host.mentions = std::move(mentions);
     host.catalog = catalog;
     host.session_available = std::move(session_available);
-    host.subagent_read_only = std::move(subagent_read_only);
     host.history = history;
     if (history != nullptr) history->SetCatalog(catalog);
     else host.own_history.SetCatalog(catalog);

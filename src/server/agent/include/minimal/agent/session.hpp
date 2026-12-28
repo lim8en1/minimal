@@ -221,8 +221,8 @@ struct SessionParams {
     // immediately instead of waiting for the next user turn to flush it --
     // the injected messages ARE that turn's user content. Off by default: a
     // wake is a real provider call the user did not ask for, so it is a
-    // settings.json decision (`background_wake`), never a default. Subagents
-    // never wake (their life is one seeded turn, and they take the default).
+    // settings.json decision (`background_wake`), never a default. Children
+    // take the default: their task is one seeded turn.
     bool wake_on_injection = false;
 
     // Whether a user turn submitted while the session is PAUSED auto-resumes
@@ -256,9 +256,10 @@ struct SessionParams {
     // loop's config (LoopConfig::withheld_tools). A child's are what its
     // starter asks (ChildSpec::withheld_tools), never its parent's.
     std::vector<std::string> withheld_tools;
-    // Child sessions only: fired ONCE on the worker when the session's single
-    // seeded turn ends -- every exit path, success or failure, since a waiter
-    // must unblock on failure too.
+    // Child sessions only: fired ONCE on the worker when the session's seeded
+    // turn (its task) ends -- every exit path, success or failure, since a
+    // waiter must unblock on failure too. Turns a person runs in the child
+    // afterwards do not fire it again.
     std::function<void(const TurnResult&)> on_turn_finished;
 
 
@@ -644,12 +645,12 @@ public:
     std::chrono::steady_clock::time_point created_at() const { return created_at_; }
 
     bool terminated() const { return terminated_.load(std::memory_order_acquire); }
-    // A subagent whose single seeded turn has ended. Distinct from terminated:
-    // a finished child stays in the registry until its client's stream closes,
-    // and the two states mean different things to different readers -- the
-    // concurrency limit counts the finished child as FREE (its turn no longer
-    // runs), while SubmitTurn reads it as CLOSED (the completion hook must
-    // fire exactly once).
+    // A child whose seeded task has ended and whose result went to its parent
+    // (on_turn_finished fired). Distinct from terminated: a finished child
+    // stays in the registry until its client's stream closes it, and still
+    // runs what a person sends it, as any session does. The registry counts
+    // it as no longer running for its parent (it holds the parent neither
+    // busy nor in a child slot).
     bool subagent_finished() const {
         return subagent_finished_.load(std::memory_order_acquire);
     }
@@ -705,6 +706,11 @@ private:
     // a promise this sets, and setting it twice throws. `context` names the
     // caller in the warn log on a throwing hook, e.g. " during teardown".
     void FireOnTurnFinishedOnce(const TurnResult& result, std::string_view context);
+    // Terminate's answer to the work it takes off the queue: a CommandResult
+    // error per command, TurnCanceled per turn (queued, or steered and not
+    // yet flushed), an error per rewind -- a
+    // client waiting on any of them hears that it will not run.
+    void AnswerUnrunWork();
     void RunOneCommand(const QueuedCommand& command);
     void RunOneRewind(const QueuedRewind& request);
     // The full E-additions metadata set (name, preset, model, run mode,
@@ -886,9 +892,9 @@ private:
     // failed turn left unanswered wake the worker again; past it they wait
     // for the next turn something else starts. Any other ending resets it.
     int transient_failures_in_a_row_ = 0;
-    // A subagent's life is one seeded turn; once its completion hook has fired,
-    // a stray client-submitted turn would fire it a second time, so SubmitTurn
-    // stops accepting. Only ever set when on_turn_finished exists.
+    // Set once the completion hook has fired (FireOnTurnFinishedOnce), so it
+    // fires for the seeded task only: a later turn a person runs in the child
+    // is not its parent's business. Only ever set when on_turn_finished exists.
     // Set (under mutex_) once WorkerMain finished its startup, before the first
     // queued item; read by WaitForIdleForTesting.
     bool worker_started_ = false;

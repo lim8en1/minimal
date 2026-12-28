@@ -1975,75 +1975,6 @@ TEST_CASE("a default_model that does not resolve behaves as unset",
     CHECK(TextOf(block) == "inherited child result");
 }
 
-TEST_CASE("a subagent's /-command surface is read-only", "[subagent][commands][invariant]") {
-    // CROSS-FEATURE, and neither branch could have seen it: subagents and the
-    // command system were built in parallel, and a child is constructed through
-    // the same registry path that wires the command registry.
-    //
-    // The registry IS wired for a child now -- /help or /cost beside a live
-    // turn is harmless and useful to the client observing the child -- but the
-    // MUTATING half stays closed, and that is the escape-hatch closure: /agent
-    // re-resolves a preset from disk, and a freshly resolved preset has its
-    // own full tools list -- so `/agent build` inside a child would drop the
-    // intersected allowed lists the parent handed down. /agent is not ReadOnly(), so the
-    // subagent guard refuses it with the whole class it belongs to.
-    //
-    // Everything ANSWERS -- a dropped invocation would hang a client either
-    // way -- but only the read-only half can act.
-    SubagentFixture fixture;
-    commands::CommandRegistry registry;
-    for (auto& command : commands_core::MakeCoreCommands()) registry.Register(std::move(command));
-    registry.Register(commands_core::MakeHelpCommand(registry));
-    fixture.commands = &registry;
-    fixture.Build();
-
-    auto parent = fixture.CreateParent();
-    auto* parent_script = fixture.scripts["parent-script"].get();
-    auto* child_script = fixture.scripts["child-script"].get();
-
-    parent_script->Push(testing::ToolUseResponse(
-        "call-spawn", "spawn_subagent",
-        {{"task", "do a thing"}, {"blocking", false}, {"agent_preset", "child"}}));
-    parent_script->Push(testing::TextResponse("parent continues"));
-    child_script->Push(testing::TextResponse("child result"));
-
-    parent->SubmitTurn("go");
-    REQUIRE(parent->WaitForIdleForTesting(10s));
-    const auto child_id = fixture.WaitForSubagentStarted(parent);
-    REQUIRE(child_id.has_value());
-    auto child = fixture.sessions->Find(*child_id);
-    REQUIRE(child != nullptr);
-    REQUIRE(child->WaitForIdleForTesting(10s));
-
-    const auto answer = [&fixture](const std::shared_ptr<agent::Session>& session,
-                                   const std::string& name) {
-        agent::QueuedCommand command;
-        command.request_id = "probe";
-        command.name = name;
-        session->RunCommandNow(command);
-        for (const auto& event : fixture.DrainQueue(session)) {
-            if (event.has_command_result() && event.command_result().request_id() == "probe") {
-                return event.command_result().message();
-            }
-        }
-        return std::string("<no answer>");
-    };
-
-    // Read-only commands work on BOTH: the parent answers /help with its
-    // listing, and so does the child -- the surface a child gets.
-    CHECK(answer(parent, "help").find("/agent") != std::string::npos);
-    CHECK(answer(child, "help").find("/agent") != std::string::npos);
-
-    // The mutating half is refused on the child, with the message -- not the
-    // old blanket "not available", and never silence. /agent specifically is
-    // the escape hatch the guard exists for; /compact rides the same refusal.
-    CHECK(answer(child, "agent").find("only read-only commands") != std::string::npos);
-    CHECK(answer(child, "compact").find("only read-only commands") != std::string::npos);
-
-    // ...and the parent still runs its mutating commands.
-    CHECK(answer(parent, "agent").find("only read-only commands") == std::string::npos);
-}
-
 // --- advisor inheritance ----------------------------------------------------------
 
 namespace {
@@ -3164,4 +3095,191 @@ TEST_CASE("a trusted parent with no allow-list asks before each start, naming th
     const auto* result = ResultFor(page, "call-spawn");
     REQUIRE(result != nullptr);
     CHECK(TextOf(*result) == "child done");
+}
+
+// --- a person in a child's tab ------------------------------------------------------
+
+namespace {
+
+// Core's commands and /help, wired the way a server wires them.
+struct CoreCommands {
+    commands::CommandRegistry registry;
+    CoreCommands() {
+        for (auto& command : commands_core::MakeCoreCommands()) {
+            registry.Register(std::move(command));
+        }
+        registry.Register(commands_core::MakeHelpCommand(registry));
+    }
+};
+
+agent::QueuedCommand Typed(std::string request_id, std::string name,
+                           std::vector<std::string> positional = {}) {
+    agent::QueuedCommand command;
+    command.request_id = std::move(request_id);
+    command.name = std::move(name);
+    command.args.positional = std::move(positional);
+    return command;
+}
+
+}  // namespace
+
+TEST_CASE("a person's commands in a child's tab run as in any session, mid-task ones at its end",
+          "[subagent][commands]") {
+    // Commands are a person's channel, never a model's, so a child takes every
+    // one: /agent, /model and /clear included. Typed while the child's task
+    // runs, they queue for the turn boundary like anywhere, and run once the
+    // task's turn has ended -- never dropped.
+    SubagentFixture fixture;
+    CoreCommands core;
+    fixture.commands = &core.registry;
+    std::atomic<bool> gate_started{false};
+    auto* gate = RegisterGate(fixture, gate_started);
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    ScriptGatedChild(fixture, "the task");
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent continues"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(Eventually([&] { return gate_started.load(); }));
+
+    REQUIRE(child->SubmitCommand(Typed("agent", "agent", {"child-allow"})));
+    REQUIRE(child->SubmitCommand(Typed("model", "model", {"childmain/child-script"})));
+    REQUIRE(child->SubmitCommand(Typed("clear", "clear")));
+    // Queued behind the task, not run beside it.
+    for (const auto& event : fixture.DrainQueue(child)) CHECK_FALSE(event.has_command_result());
+
+    gate->Release();
+    std::map<std::string, v1::CommandResult> results;
+    bool task_ended_first = false;
+    bool turn_completed = false;
+    REQUIRE(Eventually([&] {
+        for (const auto& event : fixture.DrainQueue(child)) {
+            if (event.has_turn_completed()) turn_completed = true;
+            if (event.has_confirmation_request()) {
+                REQUIRE(testing::Transport(*child).pending().Resolve(
+                    event.confirmation_request().request_id(), rpc::ConfirmationAnswer{"Yes"}));
+            }
+            if (event.has_command_result()) {
+                if (results.empty()) task_ended_first = turn_completed;
+                results[event.command_result().request_id()] = event.command_result();
+            }
+        }
+        return results.size() == 3;
+    }));
+    CHECK(task_ended_first);
+    CHECK(child->subagent_finished());
+    for (const auto& [id, result] : results) {
+        INFO(id << ": " << result.message());
+        CHECK(result.status() == v1::COMMAND_STATUS_OK);
+    }
+    CHECK(child->preset().key == "child-allow");
+}
+
+TEST_CASE("a child terminated with a person's commands queued answers each of them",
+          "[subagent][commands]") {
+    SubagentFixture fixture;
+    CoreCommands core;
+    fixture.commands = &core.registry;
+    std::atomic<bool> gate_started{false};
+    RegisterGate(fixture, gate_started);
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    ScriptGatedChild(fixture, "the task");
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent continues"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(Eventually([&] { return gate_started.load(); }));
+    (void)fixture.DrainQueue(child);
+
+    REQUIRE(child->SubmitCommand(Typed("agent", "agent", {"child-allow"})));
+    REQUIRE(child->SubmitTurn("and then this"));
+    fixture.sessions->Terminate(*child_id);  // cancels the gated task too
+
+    bool answered = false;
+    bool turn_canceled = false;
+    bool ended_last = false;
+    for (const auto& event : fixture.DrainQueue(child)) {
+        if (event.has_command_result() && event.command_result().request_id() == "agent") {
+            answered = true;
+            CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
+            CHECK(event.command_result().message() ==
+                  "/agent did not run: the session ended first");
+        }
+        if (event.has_turn_canceled() && event.turn_canceled().removed()) turn_canceled = true;
+        ended_last = event.has_session_ended();
+    }
+    CHECK(answered);
+    CHECK(turn_canceled);
+    CHECK(ended_last);
+}
+
+TEST_CASE("an idle child can be rewound and continued; its parent keeps the result it got",
+          "[subagent][rewind]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    fixture.scripts["parent-script"]->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "the task"}, {"blocking", true}, {"agent_preset", "child"}}));
+    fixture.scripts["parent-script"]->Push(testing::TextResponse("parent done"));
+    fixture.scripts["child-script"]->Push(testing::TextResponse("the child's answer"));
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(Eventually([&] { return child->subagent_finished(); }));
+    REQUIRE(child->WaitForIdleForTesting(10s));
+    const auto parent_before =
+        fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50).messages.size();
+
+    // Rewound to its task: the cut lands before the seed.
+    agent::QueuedRewind rewind;
+    for (const auto& stored : fixture.db->GetMessagesPage(*child_id, std::nullopt, 50).messages) {
+        if (stored.message.role == llm::Role::User) rewind.target_seq = stored.seq;
+    }
+    REQUIRE(rewind.target_seq >= 0);
+    (void)fixture.DrainQueue(child);
+    REQUIRE(child->SubmitRewind(rewind));
+    REQUIRE(child->WaitForIdleForTesting(10s));
+    bool rewound = false;
+    for (const auto& event : fixture.DrainQueue(child)) {
+        if (event.has_session_rewound()) rewound = true;
+        CHECK_FALSE(event.has_error());
+    }
+    CHECK(rewound);
+
+    // ...and continued by a person.
+    fixture.scripts["child-script"]->Push(testing::TextResponse("a second answer"));
+    REQUIRE(child->SubmitTurn("try it another way"));
+    REQUIRE(child->WaitForIdleForTesting(10s));
+    bool continued = false;
+    for (const auto& stored :
+         fixture.db->GetMessagesPage(*child_id, std::nullopt, 50).messages) {
+        if (llm::TextOf(stored.message.content) == "a second answer") continued = true;
+    }
+    CHECK(continued);
+
+    // The parent's record is what it received from the task, untouched.
+    const auto parent_page =
+        fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    CHECK(parent_page.messages.size() == parent_before);
+    const auto* result = ResultFor(parent_page, "call-spawn");
+    REQUIRE(result != nullptr);
+    CHECK(TextOf(*result).find("the child's answer") != std::string::npos);
+    for (const auto& stored : parent_page.messages) {
+        CHECK(llm::TextOf(stored.message.content).find("a second answer") == std::string::npos);
+    }
+    CHECK(fixture.sessions->ChildCount(parent->info().session_id) == 0);
 }

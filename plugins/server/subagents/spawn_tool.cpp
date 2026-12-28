@@ -97,7 +97,7 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
                     result.final_text};
     }
     if (result.final_text.empty()) {
-        // A paused child's one-turn life ended at the tool-call return; there
+        // A paused child's task ended at the tool-call return; there
         // is no completed answer, but the reason is not a failure either.
         if (result.stop_reason == llm::StopReason::Paused) {
             return {true, "subagent was paused before it produced a result"};

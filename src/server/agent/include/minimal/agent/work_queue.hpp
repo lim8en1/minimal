@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -171,6 +172,15 @@ public:
             }
         }
         return dropped;
+    }
+
+    // Empties the queue, returning every item in queue order (Terminate
+    // answers each one).
+    std::vector<WorkItem> TakeAll() {
+        std::vector<WorkItem> taken(std::make_move_iterator(items_.begin()),
+                                    std::make_move_iterator(items_.end()));
+        items_.clear();
+        return taken;
     }
 
 private:

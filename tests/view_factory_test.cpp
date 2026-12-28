@@ -2003,7 +2003,7 @@ TEST_CASE("prompt editor: up-arrow recalls the last submitted line, down-arrow "
     auto editor = MakeTestPromptEditor(
         theme, state, [&](const std::string& t) { texts.push_back(t); },
         [](const std::string&) {}, [](const std::string&) { return std::vector<std::string>{}; },
-        nullptr, nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, nullptr, &hist);
 
     Type(editor, "first message");
     REQUIRE(SendEvent(editor, ftx::Event::Return));
@@ -2031,7 +2031,7 @@ TEST_CASE("prompt editor: up-arrow walks further back through older entries, "
     auto editor = MakeTestPromptEditor(
         theme, state, [](const std::string&) {}, [](const std::string&) {},
         [](const std::string&) { return std::vector<std::string>{}; },
-        nullptr, nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, nullptr, &hist);
 
     Type(editor, "one");
     REQUIRE(SendEvent(editor, ftx::Event::Return));
@@ -2084,7 +2084,7 @@ TEST_CASE("prompt editor: history recall walks THROUGH a recalled command line "
         [](const std::string&) {},
         [](const std::string&) { return std::vector<std::string>{}; },
         SnapshotOf(catalog),
-        nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, &hist);
 
     Type(editor, "plain message");
     REQUIRE(SendEvent(editor, ftx::Event::Return));
@@ -2133,7 +2133,7 @@ TEST_CASE("prompt editor: an open suggestion list still owns the arrows while "
         [&](const std::string& c) { commands.push_back(c); },
         [](const std::string&) { return std::vector<std::string>{}; },
         SnapshotOf(catalog),
-        nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, &hist);
 
     Type(editor, "seed");
     REQUIRE(SendEvent(editor, ftx::Event::Return));
@@ -2168,7 +2168,7 @@ TEST_CASE("prompt editor: up-arrow inside a multi-line draft does not recall "
     auto editor = MakeTestPromptEditor(
         theme, state, [](const std::string&) {}, [](const std::string&) {},
         [](const std::string&) { return std::vector<std::string>{}; },
-        nullptr, nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, nullptr, &hist);
 
     Type(editor, "first message");
     REQUIRE(SendEvent(editor, ftx::Event::Return));   // seed history
@@ -2191,7 +2191,7 @@ TEST_CASE("prompt editor: a consecutive duplicate submission does not grow histo
     auto editor = MakeTestPromptEditor(
         theme, state, [](const std::string&) {}, [](const std::string&) {},
         [](const std::string&) { return std::vector<std::string>{}; },
-        nullptr, nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, nullptr, &hist);
 
     Type(editor, "same line");
     REQUIRE(SendEvent(editor, ftx::Event::Return));
@@ -2208,7 +2208,7 @@ TEST_CASE("prompt editor: typing while browsing history exits browse mode",
     auto editor = MakeTestPromptEditor(
         theme, state, [](const std::string&) {}, [](const std::string&) {},
         [](const std::string&) { return std::vector<std::string>{}; },
-        nullptr, nullptr, nullptr, nullptr, &hist);
+        nullptr, nullptr, nullptr, &hist);
 
     Type(editor, "old entry");
     REQUIRE(SendEvent(editor, ftx::Event::Return));

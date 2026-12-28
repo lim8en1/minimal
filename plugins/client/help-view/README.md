@@ -12,8 +12,8 @@ The TUI's two reference overlays.
   (`HostUi::KeyBindings`); the view only lays them out. Type to filter on the
   key, the action or the description.
 - **View** `help.commands` (modal): the /-commands the focused tab offers
-  (`HostUi::CommandCatalog` -- without a session only what runs without one,
-  on a subagent only what is read-only there). Enter puts `/name ` in the
+  (`HostUi::CommandCatalog` -- without a session only what runs without
+  one). Enter puts `/name ` in the
   prompt, ready for arguments (`HostActions::InsertPrompt`).
 - **Commands** `/keymap` (the key bindings) and a bare `/help` (the commands);
   `/help <command>` stays the server's.

@@ -1330,37 +1330,6 @@ TEST_CASE("a turn submitted after termination is ignored", "[session]") {
 }
 
 TEST_CASE(
-    "a turn submitted to a finished subagent is refused with a visible error, not silently "
-    "dropped",
-    "[session][regression]") {
-    // The bug: SubmitTurn's terminated_/subagent_finished_ early returns used
-    // to `return false` with no EmitEvent, unlike the backlog-full refusal a
-    // few lines below -- breaking session.hpp's documented contract that
-    // false always comes with an error on the wire. A subagent's single turn
-    // finishing (on_turn_finished fires, subagent_finished_ flips true) is a
-    // normal, non-racy way to reach that state without tearing down the
-    // session or its transport, so it is directly testable here.
-    SessionFixture fixture;
-    fixture.on_turn_finished = [](const agent::TurnResult&) {};
-    fixture.Script(testing::TextResponse("done"));
-    fixture.Start();
-
-    fixture.session->SubmitTurn("the only turn");
-    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-    REQUIRE(fixture.session->subagent_finished());
-
-    CHECK_FALSE(fixture.session->SubmitTurn("too late"));
-
-    bool saw_refusal = false;
-    for (const auto& event : fixture.DrainQueue()) {
-        if (event.has_error() && event.error().message().find("finished") != std::string::npos) {
-            saw_refusal = true;
-        }
-    }
-    CHECK(saw_refusal);
-}
-
-TEST_CASE(
     "a command submitted to a terminated session is refused, and SessionEnded is the last word",
     "[session][regression]") {
     // Same bug, the command side: SubmitCommand's terminated_ early return
@@ -1711,17 +1680,19 @@ TEST_CASE("the turn-finished hook fires on a FAILED turn too", "[session][subage
     CHECK(captured.stop_reason == llm::StopReason::Unknown);
 }
 
-TEST_CASE("a command left queued behind a subagent's one turn is answered, not dropped",
+TEST_CASE("a command left queued behind a child's task runs once the task ends",
           "[session][subagent][regression]") {
-    // Review: a command the reader queued unclassified (no project catalog
-    // cached yet) reached the worker after the child's turn had ended and
-    // was dropped there with no CommandResult: the client waited forever.
+    // A command queued while a child's task turn runs (a person typing into
+    // the child's tab) used to be dropped or refused once that turn ended. It
+    // now runs like anywhere else: the fixture wires no command registry, so
+    // reaching the dispatcher answers "not available", never "finished".
     SessionFixture fixture;
+    fixture.parent_session_id = "parent-1";
     fixture.on_turn_finished = [](const agent::TurnResult&) {};
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
 
-    fixture.session->SubmitTurn("the task");
+    REQUIRE(fixture.session->SubmitSeededTurn("the task"));
     agent::QueuedCommand command;
     command.request_id = "cmd-late";
     command.name = "model";
@@ -1733,30 +1704,37 @@ TEST_CASE("a command left queued behind a subagent's one turn is answered, not d
     for (const auto& event : fixture.DrainQueue()) {
         if (event.has_command_result() && event.command_result().request_id() == "cmd-late") {
             answered = true;
-            CHECK(event.command_result().status() == v1::COMMAND_STATUS_ERROR);
+            const std::string& text = event.command_result().message();
+            CHECK(text.find("not available") != std::string::npos);
+            CHECK(text.find("finished") == std::string::npos);
         }
     }
     CHECK(answered);
 }
 
-TEST_CASE("a finished subagent session ignores further turns", "[session][subagent]") {
-    // A subagent's life is one seeded turn. Once the completion hook has fired,
-    // a stray client turn would fire it a second time -- so it must not run.
+TEST_CASE("a finished child runs a person's further turns; its parent hears only the task",
+          "[session][subagent]") {
+    // The completion hook is the task's: it fires once, for the seeded turn.
+    // What a person types into the child's tab afterwards runs as in any
+    // session, and never reaches the parent.
     SessionFixture fixture;
     int hook_calls = 0;
+    fixture.parent_session_id = "parent-1";
     fixture.on_turn_finished = [&](const agent::TurnResult&) { ++hook_calls; };
     fixture.Script(testing::TextResponse("done"));
+    fixture.Script(testing::TextResponse("more"));
     fixture.Start();
 
-    fixture.session->SubmitTurn("the task");
+    REQUIRE(fixture.session->SubmitSeededTurn("the task"));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.session->subagent_finished());
+
+    REQUIRE(fixture.session->SubmitTurn("one more thing"));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
 
-    fixture.session->SubmitTurn("one more thing");
-    fixture.session->WaitForIdleForTesting(5s);
-
     CHECK(hook_calls == 1);
-    CHECK(fixture.provider->call_count() == 1);
-    CHECK(fixture.store->messages.size() == 2);  // only the first turn's pair
+    CHECK(fixture.provider->call_count() == 2);
+    CHECK(fixture.store->Snapshot().size() == 4);
 }
 
 TEST_CASE("a queued injected message is appended at a turn boundary", "[session][subagent]") {
