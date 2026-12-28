@@ -1,12 +1,18 @@
 #include "ask_modal.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <ftxui/component/event.hpp>
 
+#include "answer_field.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
+#include "policy.hpp"
 
 namespace minimal::ask_view {
 
@@ -50,6 +56,10 @@ struct QuestionState {
     // the real picks is structural for a radio list and cross-cleared by
     // index for a checkbox list.
     std::string other_text;
+    // The text line's caret (a byte offset, bound into its Input) and the
+    // top row of its drawn window (AnswerField), kept between frames.
+    int other_cursor = 0;
+    std::size_t other_first_row = 0;
     // Focus targets. Weak: the components' own closures hold this state, so
     // strong references here would be a cycle.
     std::weak_ptr<ftxui::ComponentBase> list;
@@ -74,22 +84,46 @@ struct ModalState {
     bool typing = false;
     // A reply went out during the key being handled (see `reply`).
     bool replied = false;
+    // Inside a bracketed paste: between the terminal's start and end
+    // markers, every event is pasted text, never a key.
+    bool pasting = false;
+    AskKeys keys;
 };
+
+// Bracketed paste (DECSET 2004, which the host turns on): the terminal wraps
+// a paste in these markers, and every line break inside it arrives as a
+// plain Return -- which advanced past the question and dropped the rest of a
+// pasted JSON block. FTXUI 7 hands an unknown CSI over as Event::Special with
+// its bytes intact, so the markers are matchable.
+constexpr std::string_view kPasteStart = "\x1b[200~";
+constexpr std::string_view kPasteEnd = "\x1b[201~";
 
 bool HasOther(const AskQuestion& question) { return question.allow_other; }
 int OtherIndex(const AskQuestion& question) { return static_cast<int>(question.options.size()); }
 
-// A free-text line has the keys: they are its text, never an answer key.
-bool TextLineFocused(const ModalState& state) {
-    if (state.reviewing) return false;
-    for (const auto& q : state.qs) {
+// The question whose free-text line has the keys, or -1. There they are its
+// text, never an answer key.
+int FocusedTextLine(const ModalState& state) {
+    if (state.reviewing) return -1;
+    for (std::size_t i = 0; i < state.qs.size(); ++i) {
         // Parent(): a detached component counts as Focused() to ftxui.
-        if (const auto input = q.input.lock();
+        if (const auto input = state.qs[i].input.lock();
             input && input->Parent() != nullptr && input->Focused()) {
-            return true;
+            return static_cast<int>(i);
         }
     }
-    return false;
+    return -1;
+}
+
+void InsertAtCursor(QuestionState& q, std::string_view text) {
+    const auto at = static_cast<std::size_t>(
+        std::clamp(q.other_cursor, 0, static_cast<int>(q.other_text.size())));
+    q.other_text.insert(at, text);
+    q.other_cursor = static_cast<int>(at + text.size());
+}
+
+bool MatchesAny(const std::vector<ftxui::Event>& keys, const ftxui::Event& event) {
+    return std::find(keys.begin(), keys.end(), event) != keys.end();
 }
 
 bool OtherChosen(const AskQuestion& question, const QuestionState& qs) {
@@ -140,11 +174,21 @@ nlohmann::json CollectAnswer(const ModalState& state) {
     return nlohmann::json{{"answers", std::move(answers)}};
 }
 
-// One review-screen line for ONE question, mirroring CollectAnswer exactly --
-// whatever the review shows is what submission sends.
-std::string ReviewLine(const AskQuestion& question, const QuestionState& qs) {
+// The review-screen lines for ONE question, mirroring CollectAnswer exactly --
+// whatever the review shows is what submission sends. A typed answer of
+// several lines shows its first kReviewAnswerMaxLines and how many follow.
+std::vector<std::string> ReviewLines(const AskQuestion& question, const QuestionState& qs) {
     if (OtherChosen(question, qs)) {
-        return qs.other_text.empty() ? "(not answered)" : "-> your answer: " + qs.other_text;
+        if (qs.other_text.empty()) return {"(not answered)"};
+        const std::vector<std::string> lines = AnswerDisplayLines(qs.other_text);
+        if (lines.size() == 1) return {"-> your answer: " + lines[0]};
+        std::vector<std::string> out{"-> your answer:"};
+        const std::size_t shown = std::min(lines.size(), kReviewAnswerMaxLines);
+        for (std::size_t k = 0; k < shown; ++k) out.push_back("   " + lines[k]);
+        if (lines.size() > shown) {
+            out.push_back("   (+" + std::to_string(lines.size() - shown) + " more lines)");
+        }
+        return out;
     }
     if (question.multiple) {
         std::string joined;
@@ -153,10 +197,10 @@ std::string ReviewLine(const AskQuestion& question, const QuestionState& qs) {
             if (!joined.empty()) joined += ", ";
             joined += question.options[j].label;
         }
-        return joined.empty() ? "(not answered)" : "-> " + joined;
+        return {joined.empty() ? "(not answered)" : "-> " + joined};
     }
-    if (SlotAnswered(question, qs)) return "-> " + question.options[qs.radio].label;
-    return "(not answered)";
+    if (SlotAnswered(question, qs)) return {"-> " + question.options[qs.radio].label};
+    return {"(not answered)"};
 }
 
 void Focus(const std::weak_ptr<ftxui::ComponentBase>& target) {
@@ -223,6 +267,20 @@ std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload) {
     return questions;
 }
 
+AskKeys ResolveAskKeys(const plugins::HostUi* ui) {
+    AskKeys keys;
+    if (ui == nullptr) return keys;
+    // The prompt editor declares the action; whatever the user bound it to
+    // (keybindings.json) is what the keymap lists. Unbound or absent: none.
+    for (const auto& binding : ui->KeyBindings()) {
+        if (binding.id != "prompt.newline") continue;
+        keys.newline = minimal::client::ParseKeySpec(binding.key);
+        if (!keys.newline.empty()) keys.newline_name = binding.key;
+        break;
+    }
+    return keys;
+}
+
 ftxui::Element WrappedOptionEntry(const std::string& text_label, bool picked, bool cursor,
                                   const char* marker_on, const char* marker_off,
                                   const std::string& description,
@@ -242,10 +300,12 @@ ftxui::Element WrappedOptionEntry(const std::string& text_label, bool picked, bo
 
 ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string asker,
                               const Theme& theme, const plugins::WidgetKit& widgets,
-                              std::function<void(plugins::PromptReply)> on_reply) {
+                              std::function<void(plugins::PromptReply)> on_reply,
+                              AskKeys keys) {
     using namespace ftxui;
 
     const auto state = std::make_shared<ModalState>();
+    state->keys = std::move(keys);
     state->questions = std::move(questions);
     state->qs.resize(state->questions.size());
     state->asker = std::move(asker);
@@ -302,8 +362,12 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         // only while "Type your own answer" is the current pick -- an
         // invisible-but-focusable input is never left in the tree.
         auto other_container = Container::Vertical({});
-        auto raw_input = Input(&qs.other_text, "your answer");
-        auto input = CatchEvent(raw_input, [state, i, advance](const Event& event) {
+        InputOption input_option;
+        input_option.content = &qs.other_text;
+        input_option.cursor_position = &qs.other_cursor;
+        input_option.multiline = true;   // its arrows walk the answer's lines
+        auto raw_input = Input(std::move(input_option));
+        auto keyed = CatchEvent(raw_input, [state, i, advance](const Event& event) {
             if (event == Event::Return) {
                 // An empty free-text answer is not an answer: stay.
                 if (!state->qs[i].other_text.empty()) advance(i);
@@ -314,7 +378,32 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 Focus(state->qs[i].list);
                 return true;
             }
+            // The prompt's own newline key. Mid-paste a matching byte is
+            // text (the modal's handler owns paste); it never gets here.
+            if (MatchesAny(state->keys.newline, event)) {
+                InsertAtCursor(state->qs[i], "\n");
+                return true;
+            }
             return false;
+        });
+        // Drawn by AnswerField (wrapped, height-capped), not by the Input:
+        // see answer_field.hpp. The Input never renders, so it cannot map a
+        // click either -- a click on the field gives it the keys here.
+        const auto field_box = std::make_shared<Box>();
+        auto drawn = Renderer(keyed, [state, i, &theme, field_box] {
+            auto& q = state->qs[i];
+            const auto self = q.input.lock();
+            return AnswerField(q.other_text, q.other_cursor, self && self->Focused(),
+                               q.other_first_row, "your answer", theme) |
+                   reflect(*field_box);
+        });
+        auto input = CatchEvent(drawn, [state, i, field_box](const Event& event) {
+            if (!event.is_mouse()) return false;
+            // ClicksOnly lets only a left press through.
+            const auto mouse = Event(event).mouse();
+            if (!field_box->Contain(mouse.x, mouse.y)) return false;
+            Focus(state->qs[i].input);
+            return true;
         });
         qs.input = input;
         const auto sync_other = [state, i, other_container, input] {
@@ -513,8 +602,18 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 std::string name = name_of(i, question);
                 if (name.empty()) name = question.question;
                 rows.push_back(paragraph(name) | bold);
-                rows.push_back(paragraph(ReviewLine(question, state->qs[i])));
-                if (first_line < 0) first_line = static_cast<int>(rows.size()) - 1;
+                const auto lines = ReviewLines(question, state->qs[i]);
+                if (first_line < 0) first_line = static_cast<int>(rows.size());
+                if (lines.size() == 1) {
+                    rows.push_back(paragraph(lines[0]));
+                } else {
+                    // A multi-line answer as typed: paragraph() would fold
+                    // a pasted block's indentation away.
+                    for (const auto& line : lines) {
+                        rows.push_back(minimal::client::WrappedLine(
+                            {{line, Color::Default}}, minimal::client::MutedColor(theme)));
+                    }
+                }
             }
             if (!state->interacted && first_line >= 0) rows[first_line] |= focus;
             return widgets.ModalFrame(theme, "review answers", std::move(rows), {},
@@ -534,9 +633,14 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         // `dismiss`), and a lone single-pick question sends on its pick:
         // the hints say both, "dismiss" and "next" alone undersold them.
         const bool sends_on_pick = count == 1 && !state->questions[0].multiple;
+        const std::string newline_hint =
+            state->keys.newline.empty() ? "" : "  ·  " + state->keys.newline_name + ": new line";
         const std::string hints =
             state->dismiss_armed
                 ? "esc again: discard your answers & stop the turn  ·  any other key: keep editing"
+            : FocusedTextLine(*state) >= 0
+                ? std::string(sends_on_pick ? "enter: send" : "enter: next") + newline_hint +
+                      "  ·  esc: back to the list"
             : state->typing
                 ? "typing went here, not to the question  ·  ↑/↓: answer  ·  "
                   "esc: dismiss & stop the turn"
@@ -566,6 +670,37 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         // has yet to tear the modal down -- the host then drops the repeat.
         state->replied = false;
         state->interacted = true;
+        if (event.input().find(kPasteStart) != std::string::npos) {
+            state->pasting = true;
+            state->dismiss_armed = false;
+            return true;
+        }
+        if (event.input().find(kPasteEnd) != std::string::npos) {
+            state->pasting = false;
+            return true;
+        }
+        // Mid-paste nothing is a key -- a pasted line break must not advance,
+        // pick or submit -- but Ctrl+C still reaches the turn-cancel.
+        if (state->pasting && event != Event::CtrlC && !event.is_mouse()) {
+            const int line = FocusedTextLine(*state);
+            if (line < 0) {
+                // Text that missed its line, like typing on a list.
+                if (!state->reviewing) state->typing = true;
+                return true;
+            }
+            auto& q = state->qs[line];
+            if (event == Event::Return) {
+                InsertAtCursor(q, "\n");
+                return true;
+            }
+            if (event == Event::Tab) {
+                InsertAtCursor(q, "\t");
+                return true;
+            }
+            // The Input types characters; anything else (an Escape or an
+            // arrow made of pasted bytes) is not a key either.
+            return !event.is_character();
+        }
         if (event.is_mouse()) {
             // A click is aimed: it resumes answering.
             const auto mouse = Event(event).mouse();
@@ -575,7 +710,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 // armed dismissal, whose hint otherwise stayed up.
                 state->dismiss_armed = false;
             }
-        } else if (event != Event::Escape && event != Event::CtrlC && !TextLineFocused(*state)) {
+        } else if (event != Event::Escape && event != Event::CtrlC && FocusedTextLine(*state) < 0) {
             if (event.is_character() && DigitOf(event) == 0 && event != Event::Character(" ")) {
                 state->typing = true;
                 return true;
@@ -626,7 +761,7 @@ ftxui::Component AskPromptRenderer::Make(
     const plugins::PromptView& prompt, const Theme& theme,
     std::function<void(plugins::PromptReply)> on_reply) const {
     return MakeAskModal(ParsePayload(prompt.payload), std::string(prompt.asker), theme, *widgets_,
-                        std::move(on_reply));
+                        std::move(on_reply), ResolveAskKeys(ui_));
 }
 
 }  // namespace minimal::ask_view

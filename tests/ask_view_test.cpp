@@ -15,6 +15,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
 
+#include "answer_field.hpp"   // and the plugin's policy.hpp (kAnswerMaxRows)
 #include "ask_display.hpp"
 #include "ask_modal.hpp"
 #include "md4c_engine.hpp"
@@ -22,6 +23,8 @@
 #include "ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
+#include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/state.hpp"
@@ -251,12 +254,13 @@ TEST_CASE("ask modal: the free-text line exists only while \"Type your own answe
     auto modal = MakeAskModal({Q("Approach", "which approach?", {"one", "two"})}, "", theme, minimal_test::CoreWidgetKit(),
                               replies.sink());
     // The placeholder ("your answer", no "own") is distinct from the row label.
-    CHECK(RenderFrame(modal).find("your answer") == std::string::npos);
+    // Matched from its second glyph: the caret paints the first.
+    CHECK(RenderFrame(modal).find("our answer") == std::string::npos);
 
     REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));
     REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));   // highlight "Type your own answer"
     REQUIRE(SendEvent(modal, ftx::Event::Return));      // pick it: focus moves into the line
-    CHECK(RenderFrame(modal).find("your answer") != std::string::npos);
+    CHECK(RenderFrame(modal).find("our answer") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::Return));      // empty: not an answer, stays
     CHECK(replies.sent.empty());
     REQUIRE(SendEvent(modal, ftx::Event::Character("h")));
@@ -553,6 +557,259 @@ TEST_CASE("ask modal: a click moves the cursor with the pick, so Enter keeps it"
     CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"blue"}));
 }
 
+// --- the multi-line free-text answer ------------------------------------------
+
+namespace {
+
+const ftx::Event kPasteStart = ftx::Event::Special("\x1b[200~");
+const ftx::Event kPasteEnd = ftx::Event::Special("\x1b[201~");
+
+// A bracketed paste as FTXUI delivers it: the start marker, one event per
+// character -- a line break a plain Return, a tab a Tab -- and the end marker.
+void Paste(const ftx::Component& modal, const std::string& text) {
+    REQUIRE(SendEvent(modal, kPasteStart));
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t start = i;
+        (void)minimal::common::Utf8Decode(text, i);
+        const std::string glyph = text.substr(start, i - start);
+        if (glyph == "\n") {
+            SendEvent(modal, ftx::Event::Return);
+        } else if (glyph == "\t") {
+            SendEvent(modal, ftx::Event::Tab);
+        } else {
+            SendEvent(modal, ftx::Event::Character(glyph));
+        }
+    }
+    REQUIRE(SendEvent(modal, kPasteEnd));
+}
+
+void Type(const ftx::Component& modal, const std::string& text) {
+    for (const char c : text) REQUIRE(SendEvent(modal, ftx::Event::Character(std::string(1, c))));
+}
+
+minimal::ask_view::AskKeys AltEnterNewline() {
+    return {ParseKeySpec("alt+enter"), "alt+enter"};
+}
+
+const std::string kPastedJson =
+    "{\n\t\"name\": \"multi line\",\n  \"items\": [1, 2, 3],\n  \"note\": \"é ✓\"\n}\n";
+
+}  // namespace
+
+TEST_CASE("ask modal: a bracketed paste of multi-line JSON arrives intact; Enter then sends",
+          "[ask_view]") {
+    // Regression: each pasted line break arrived as a plain Return, which
+    // advanced past the question -- the answer was the first line, and the
+    // rest of the paste fell on the next question or the review.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("Config", "paste the config", {"default"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // "Type your own answer"
+    Paste(modal, kPastedJson);
+    CHECK(replies.sent.empty());   // no pasted line break sent it
+    REQUIRE(SendEvent(modal, ftx::Event::Return));            // Enter still confirms
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.sent[0].outcome == v1::PROMPT_OUTCOME_ANSWERED);
+    CHECK(replies.slot(0).at("other") == kPastedJson);
+    CHECK(replies.slot(0).at("selected").empty());
+    // What the host puts on the wire (tab_ui.cpp: the reply's dump) carries
+    // the text byte for byte.
+    const auto wire = nlohmann::json::parse(
+        replies.sent[0].answer.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+    CHECK(wire.at("answers").at(0).at("other").get<std::string>() == kPastedJson);
+}
+
+TEST_CASE("ask modal: Enter in the text line moves on to the next question, the paste kept",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal(
+        {Q("Config", "paste the config", {"default"}), Q("Scope", "how much?", {"small", "large"})},
+        "", theme, minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    Paste(modal, "a\nb");
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // -> question 2
+    CHECK(replies.sent.empty());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // small -> review
+    REQUIRE(SendEvent(modal, ftx::Event::Return));            // submit
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("other") == "a\nb");
+    CHECK(replies.slot(1).at("selected") == nlohmann::json::array({"small"}));
+}
+
+TEST_CASE("ask modal: the prompt's newline key inserts a line break in the text line",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    for (const auto& newline : ParseKeySpec("alt+enter")) {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+        REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+        CHECK(RenderFrame(modal).find("alt+enter: new line") != std::string::npos);
+        Type(modal, "ab");
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowLeft));   // caret between a and b
+        REQUIRE(SendEvent(modal, newline));
+        CHECK(replies.sent.empty());
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.slot(0).at("other") == "a\nb");
+    }
+}
+
+TEST_CASE("ask modal: without a newline binding the key types nothing and no hint names it",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme, minimal_test::CoreWidgetKit(),
+                              replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    CHECK(RenderFrame(modal).find("new line") == std::string::npos);
+    Type(modal, "a");
+    SendEvent(modal, ftx::Event::Special("\x1b[13;2u"));
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("other") == "a");
+}
+
+TEST_CASE("ask modal: a paste with no text line focused picks, advances and submits nothing",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"}), Q("B", "q2?", {"x", "y"})}, "",
+                              theme, minimal_test::CoreWidgetKit(), replies.sink());
+    Paste(modal, "2\n1\n\n");
+    CHECK(replies.sent.empty());
+    CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+    // ...and in the review, a pasted line break is not the submitting Enter.
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));   // past the last: review
+    REQUIRE(RenderFrame(modal).find("review answers") != std::string::npos);
+    Paste(modal, "a\nb\n");
+    CHECK(replies.sent.empty());
+}
+
+TEST_CASE("ask modal: a long answer wraps and its field stops growing at the cap", "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"})}, "", theme, minimal_test::CoreWidgetKit(),
+                              replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+
+    SECTION("one long line wraps instead of running off the edge") {
+        Paste(modal, std::string(150, 'x') + " WRAPEND");
+        const auto frame = RenderFrame(modal, 60, 40);
+        CHECK(frame.find("WRAPEND") != std::string::npos);
+    }
+    SECTION("forty lines show a window of kAnswerMaxRows, the caret's end in it") {
+        std::string text;
+        for (int k = 0; k < 40; ++k) {
+            text += "row" + std::to_string(100 + k) + (k + 1 < 40 ? "\n" : "");
+        }
+        Paste(modal, text);
+        const auto frame = RenderFrame(modal, 80, 60);
+        int shown = 0;
+        for (int k = 0; k < 40; ++k) {
+            if (frame.find("row" + std::to_string(100 + k)) != std::string::npos) ++shown;
+        }
+        CHECK(shown == static_cast<int>(minimal::ask_view::kAnswerMaxRows));
+        CHECK(frame.find("row139") != std::string::npos);   // the caret's row
+        CHECK(frame.find("row100") == std::string::npos);
+        CHECK(frame.find("↑") != std::string::npos);        // rows hide above
+        CHECK(frame.find("enter: send") != std::string::npos);   // the hints still fit
+        // The answer itself is never cut to the window.
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.slot(0).at("other") == text);
+    }
+}
+
+TEST_CASE("ask modal: the review shows a multi-line answer's first lines and the rest's count",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}), Q("B", "q2?", {"x"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    Paste(modal, "L1\n  L2\nL3\nL4\nL5\nL6");
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // -> B
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));      // -> review
+    const auto review = RenderFrame(modal, 80, 40);
+    CHECK(review.find("-> your answer:") != std::string::npos);
+    CHECK(review.find("     L2") != std::string::npos);   // indentation kept
+    CHECK(review.find("L4") != std::string::npos);
+    CHECK(review.find("L5") == std::string::npos);
+    CHECK(review.find("(+2 more lines)") != std::string::npos);
+}
+
+TEST_CASE("answer field layout: word wrap, caret rows, and a window that follows the caret",
+          "[ask_view]") {
+    using minimal::ask_view::AnswerWindow;
+    using minimal::ask_view::LayoutAnswer;
+    const std::string text = "hello world\nfoo";
+    // "hello " fits a 7-column row; "world" wraps whole.
+    const auto layout = LayoutAnswer(text, 6, 7);
+    REQUIRE(layout.rows.size() == 3);
+    CHECK(text.substr(layout.rows[0].begin, layout.rows[0].end - layout.rows[0].begin) ==
+          "hello ");
+    CHECK(text.substr(layout.rows[1].begin, layout.rows[1].end - layout.rows[1].begin) ==
+          "world");
+    // At the wrap point the caret starts the later row...
+    CHECK(layout.cursor_row == 1);
+    CHECK(layout.cursor_col == 0);
+    // ...at a line's end it stays on that line.
+    const auto at_end = LayoutAnswer(text, 11, 7);
+    CHECK(at_end.cursor_row == 1);
+    CHECK(at_end.cursor_col == 5);
+    // A word wider than the row breaks at the limit.
+    CHECK(LayoutAnswer("abcdefghij", 0, 4).rows.size() == 3);
+    // An empty answer and an empty last line are rows too.
+    CHECK(LayoutAnswer("", 0, 10).rows.size() == 1);
+    const auto trailing = LayoutAnswer("a\n", 2, 10);
+    CHECK(trailing.rows.size() == 2);
+    CHECK(trailing.cursor_row == 1);
+
+    // The window moves only as far as the caret needs.
+    minimal::ask_view::AnswerLayout tall;
+    tall.rows.resize(20);
+    tall.cursor_row = 19;
+    CHECK(AnswerWindow(tall, 0, 8) == 12);
+    tall.cursor_row = 13;
+    CHECK(AnswerWindow(tall, 12, 8) == 12);
+    tall.cursor_row = 5;
+    CHECK(AnswerWindow(tall, 12, 8) == 5);
+    tall.rows.resize(6);   // the text shrank: no window past its end
+    tall.cursor_row = 5;
+    CHECK(AnswerWindow(tall, 5, 8) == 0);
+}
+
+TEST_CASE("ask prompt renderer: the newline key is the keymap's prompt.newline", "[ask_view]") {
+    class KeymapUi final : public plugins::HostUi {
+    public:
+        explicit KeymapUi(std::string key) : key_(std::move(key)) {}
+        void RequestRedraw() override {}
+        void ShowView(const std::string&) override {}
+        void CloseView(const std::string&) override {}
+        void SetPanelVisible(const std::string&, bool) override {}
+        void FocusPanel(const std::string&) override {}
+        std::vector<plugins::KeyBindingInfo> KeyBindings() const override {
+            return {{.id = "turn.cancel", .key = "escape"}, {.id = "prompt.newline", .key = key_}};
+        }
+        std::vector<CommandCatalogEntry> CommandCatalog() const override { return {}; }
+        std::vector<std::string> ThemeNames() const override { return {}; }
+
+    private:
+        std::string key_;
+    };
+    const KeymapUi shift("shift+enter");
+    const auto keys = minimal::ask_view::ResolveAskKeys(&shift);
+    CHECK(keys.newline == ParseKeySpec("shift+enter"));
+    CHECK(keys.newline_name == "shift+enter");
+    const KeymapUi unbound("");
+    CHECK(minimal::ask_view::ResolveAskKeys(&unbound).newline.empty());
+    CHECK(minimal::ask_view::ResolveAskKeys(nullptr).newline.empty());
+}
+
 // --- the transcript row --------------------------------------------------------
 
 namespace {
@@ -600,6 +857,25 @@ TEST_CASE("ask display: the row records each question and its answer", "[ask_vie
                                             .result_text = "..."};
     CHECK(RenderElement(renderer.Render(dismissed, theme, {})).find("unattended timeout") !=
           std::string::npos);
+}
+
+TEST_CASE("ask display: a multi-line typed answer keeps its lines, and one line when collapsed",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    const auto display = AskDisplay("answered", "{\n\t\"a\": 1\n}");
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    const auto expanded = RenderElement(renderer.Render(view, theme, {}));
+    CHECK(expanded.find("-> your answer: {") != std::string::npos);
+    CHECK(expanded.find("         \"a\": 1") != std::string::npos);   // the tab, expanded
+    CHECK(ScreenLineOf(expanded, "}") > ScreenLineOf(expanded, "\"a\": 1"));
+
+    plugins::RowRenderContext collapsed;
+    collapsed.collapsed = true;
+    const auto line = RenderElement(renderer.Render(view, theme, collapsed));
+    CHECK(line.find("-> your answer: { …") != std::string::npos);
 }
 
 TEST_CASE("chat view: an ask row starts expanded by its display kind, whatever the tool "

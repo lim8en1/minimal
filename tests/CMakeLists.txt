@@ -223,6 +223,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     ask_view_test.cpp
     "${CMAKE_SOURCE_DIR}/plugins/client/ask-view/ask_modal.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/client/ask-view/ask_display.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/client/ask-view/answer_field.cpp"
     per_tab_prompt_editor_test.cpp
     keybindings_test.cpp
     keybinding_dispatch_test.cpp

@@ -1397,7 +1397,9 @@ Enter, no in-app match can tell them apart. If enabling that terminal
 setting isn't an option, rebind `prompt.newline` instead — e.g. to
 `"shift+enter"` (works out of the box on a kitty-protocol-aware terminal) or
 to any letter/digit spec unrelated to Enter (e.g. `"ctrl+alt+n"`), which
-sidesteps the ambiguity rather than needing a distinguishing byte at all.
+sidesteps the ambiguity rather than needing a distinguishing byte at all. The
+same key breaks a line in the `ask_user` modal's "Type your own answer"
+field, where Enter moves on.
 
 Prompt undo (`prompt.undo`, default `alt+z`; `prompt.redo`, default
 `ctrl+alt+z`): reverts the last edit to the prompt, per tab. Typing coalesces

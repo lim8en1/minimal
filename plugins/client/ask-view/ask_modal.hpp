@@ -12,6 +12,7 @@
 #include <ftxui/dom/elements.hpp>
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/views.hpp"
 #include "minimal/client/sdk/widgets.hpp"
 #include "minimal/client/sdk/theme.hpp"
@@ -35,12 +36,28 @@ struct AskQuestion {
 // host then answers the prompt UNAVAILABLE rather than drawing half a modal.
 std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload);
 
+// The keys the modal borrows from the host's keymap.
+struct AskKeys {
+    // The prompt's "prompt.newline" binding: every encoding ParseKeySpec
+    // gives its spec, and the spec itself for the hint. Empty: the text line
+    // takes newlines only from a paste.
+    std::vector<ftxui::Event> newline;
+    std::string newline_name;
+};
+
+// The keymap's "prompt.newline", resolved through `ui` (null: no keymap,
+// no newline key).
+AskKeys ResolveAskKeys(const minimal::client::plugins::HostUi* ui);
+
 // The modal. Keys, while editing:
 //   Enter      on a single-pick list: pick the highlighted row, then move to
 //              the next question (or into the free-text line for "Type your
 //              own answer"); on a checkbox list or the text line: next
 //              question. Past the last question: the review list -- except a
 //              lone single-pick question, which submits at once.
+//   newline    (keys.newline, the prompt's newline key) in the text line: a
+//              line break. A bracketed paste keeps its own line breaks and
+//              tabs; nothing in it is a key.
 //   1-9        pick (or toggle) that row of the focused list.
 //   Tab        next question, leaving this one as it is (skip).
 //   space      pick/toggle the highlighted row.
@@ -55,7 +72,8 @@ std::vector<AskQuestion> ParsePayload(const nlohmann::json& payload);
 ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string asker,
                               const minimal::client::Theme& theme,
                               const minimal::client::plugins::WidgetKit& widgets,
-                              std::function<void(minimal::client::plugins::PromptReply)> on_reply);
+                              std::function<void(minimal::client::plugins::PromptReply)> on_reply,
+                              AskKeys keys = {});
 
 // One option row: the marker says whether it is picked; the label, wrapped,
 // wears the selection styling only when `cursor` (the row the keys act on,
@@ -70,8 +88,10 @@ ftxui::Element WrappedOptionEntry(const std::string& label, bool picked, bool cu
 class AskPromptRenderer final : public minimal::client::plugins::PromptRenderer {
 public:
     // `widgets`: the host's kit, for the modal chrome (non-null; host-owned).
-    explicit AskPromptRenderer(const minimal::client::plugins::WidgetKit* widgets)
-        : widgets_(widgets) {}
+    // `ui`: the host's reads, for the keymap (null: none; host-owned).
+    explicit AskPromptRenderer(const minimal::client::plugins::WidgetKit* widgets,
+                               const minimal::client::plugins::HostUi* ui = nullptr)
+        : widgets_(widgets), ui_(ui) {}
     std::string_view kind() const override { return "ask"; }
     ftxui::Component Make(
         const minimal::client::plugins::PromptView& prompt, const minimal::client::Theme& theme,
@@ -79,6 +99,7 @@ public:
 
 private:
     const minimal::client::plugins::WidgetKit* widgets_;
+    const minimal::client::plugins::HostUi* ui_;
 };
 
 }  // namespace minimal::ask_view

@@ -1,8 +1,11 @@
 #include "ask_display.hpp"
 
 #include <string>
+#include <vector>
 
+#include "answer_field.hpp"
 #include "minimal/client/sdk/tool_status.hpp"
+#include "minimal/client/sdk/wrapped_line.hpp"
 
 namespace minimal::ask_view {
 
@@ -11,15 +14,23 @@ using minimal::client::Theme;
 
 namespace {
 
-std::string AnswerText(const nlohmann::json& question) {
+// The answer as display lines (none: not answered). A typed answer keeps its
+// own lines -- a pasted JSON block reads as one, not as one long row with the
+// line breaks drawn raw.
+std::vector<std::string> AnswerLines(const nlohmann::json& question) {
     const auto& other = question.at("other").get_ref<const std::string&>();
-    if (!other.empty()) return "your answer: " + other;
+    if (!other.empty()) {
+        std::vector<std::string> lines = AnswerDisplayLines(other);
+        lines.front() = "your answer: " + lines.front();
+        return lines;
+    }
     std::string joined;
     for (const auto& label : question.at("selected")) {
         if (!joined.empty()) joined += ", ";
         joined += label.get<std::string>();
     }
-    return joined;
+    if (joined.empty()) return {};
+    return {joined};
 }
 
 // Why nothing was answered, in the user's terms.
@@ -54,10 +65,11 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
         std::string summary;
         if (!questions.empty()) {
             summary = questions[0].at("question").get<std::string>();
-            const std::string answer = answered ? AnswerText(questions[0]) : std::string{};
+            const auto answer = answered ? AnswerLines(questions[0]) : std::vector<std::string>{};
+            // One line: the answer's first, marked when more follow.
             summary += "  -> " + (answer.empty() ? (answered ? std::string("(not answered)")
                                                              : OutcomeText(outcome))
-                                                 : answer);
+                                                 : answer.front() + (answer.size() > 1 ? " …" : ""));
             if (questions.size() > 1) {
                 summary += "  (+" + std::to_string(questions.size() - 1) + " more)";
             }
@@ -73,11 +85,24 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
         rows.push_back(paragraph((header.empty() ? "" : header + ": ") + text_q) |
                        color(theme.ColorFor("system_message")));
         if (!answered) continue;
-        const std::string answer = AnswerText(question);
-        rows.push_back(answer.empty()
-                           ? paragraph("  (not answered)") | minimal::client::Muted(theme)
-                           : paragraph("  -> " + answer) | bold |
-                                 color(theme.ColorFor("assistant_message")));
+        const auto answer = AnswerLines(question);
+        if (answer.empty()) {
+            rows.push_back(paragraph("  (not answered)") | minimal::client::Muted(theme));
+            continue;
+        }
+        const Color answer_color = theme.ColorFor("assistant_message");
+        if (answer.size() == 1) {
+            rows.push_back(paragraph("  -> " + answer[0]) | bold | color(answer_color));
+            continue;
+        }
+        // Several lines (a pasted JSON block): each kept as typed --
+        // paragraph() would fold the indentation away.
+        for (std::size_t k = 0; k < answer.size(); ++k) {
+            rows.push_back(minimal::client::WrappedLine(
+                               {{(k == 0 ? "  -> " : "     ") + answer[k], answer_color}},
+                               minimal::client::MutedColor(theme)) |
+                           bold);
+        }
     }
     if (!answered) {
         rows.push_back(paragraph("  " + OutcomeText(outcome)) | minimal::client::Muted(theme));

@@ -28,7 +28,7 @@ void minimal_client_plugin_register_prompt_renderers(
     // No widget kit offered (a test host): no modal to draw, and an
     // unclaimed kind answers UNAVAILABLE rather than leaving the tool parked.
     if (context.widgets == nullptr) return;
-    registry.Register(std::make_unique<minimal::ask_view::AskPromptRenderer>(context.widgets));
+    registry.Register(std::make_unique<minimal::ask_view::AskPromptRenderer>(context.widgets, context.ui));
 }
 
 void minimal_client_plugin_register_display_renderers(
