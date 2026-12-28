@@ -45,6 +45,14 @@ private:
         SessionMetadata metadata;
     };
     std::map<std::string, Seen> seen_;   // by tab_id
+    // The turn counters last seen per VIEW (one session shown, whichever
+    // tabs show it): a tab that opens on a view already seen (a popped-out
+    // member) starts where it was, not at zero.
+    struct ViewTurns {
+        std::uint64_t started = 0;
+        std::uint64_t ended = 0;
+    };
+    std::map<std::string, ViewTurns> views_;
     TabInfo focused_;
 };
 

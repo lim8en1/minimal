@@ -6,8 +6,9 @@
 
 namespace minimal::client::tab_bar {
 
-// "«123 " / " 123»": digits plus the glyph plus a hair of room. Fixed rather
-// than measured: a count wider than this is 1000+ tabs.
-inline constexpr int kOverflowMarkerWidth = 5;
+// "«123! " / " !123»": digits, the glyph, the '!' when a hidden tab waits on
+// the user, plus a hair of room. Fixed rather than measured: a count wider
+// than this is 1000+ tabs.
+inline constexpr int kOverflowMarkerWidth = 6;
 
 }  // namespace minimal::client::tab_bar

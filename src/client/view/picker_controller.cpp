@@ -50,10 +50,11 @@ void PickerController::OpenSessionNow(const std::string& session_id, bool is_liv
         return;
     }
     // Where it sits decides which unit it opens in.
+    const std::uint64_t stamp = deps_.app.ListingStamp();
     const auto row = deps_.client.GetSession(session_id);
     if (row.status.ok()) {
         const auto& summary = row.summary;
-        deps_.app.NoteListed(summary);
+        deps_.app.NoteListed(summary, stamp);
         is_live = summary.is_live();
         // A group's member opens in the group's tab (USER DECISIONS 6).
         if (!summary.group_id().empty() && summary.depth() == 0) {
@@ -66,10 +67,18 @@ void PickerController::OpenSessionNow(const std::string& session_id, bool is_liv
         // A run under a unit's top: the top's tab, when the top is live.
         if (summary.depth() > 0 && !summary.root_session_id().empty()) {
             std::string tab = deps_.app.TabOfSession(summary.root_session_id());
-            if (tab.empty()) tab = deps_.app.AttachSessionGroup(summary.root_session_id(), "");
             if (!tab.empty() && deps_.app.SelectMember(tab, session_id)) {
                 deps_.app.SetFocusedTab(tab);
                 return;
+            }
+            if (tab.empty()) {
+                // The top's unit when the top is live, the run shown in it;
+                // else the run's own (AttachSessionGroup's rule).
+                tab = deps_.app.AttachSessionGroup(session_id, summary.root_session_id());
+                if (!tab.empty()) {
+                    deps_.app.SetFocusedTab(tab);
+                    return;
+                }
             }
         }
     }
@@ -87,9 +96,10 @@ void PickerController::SelectMember(const std::string& session_id) {
     // The member index does not know it (a stored run of an earlier run of
     // the TUI): the store says where it sits.
     deps_.app.RunOnRpcQueue([this, tab, session_id] {
+        const std::uint64_t stamp = deps_.app.ListingStamp();
         const auto row = deps_.client.GetSession(session_id);
         if (row.status.ok()) {
-            deps_.app.NoteListed(row.summary);
+            deps_.app.NoteListed(row.summary, stamp);
             if (!tab.empty() && deps_.app.SelectMember(tab, session_id)) return;
         }
         OpenSessionNow(session_id, row.status.ok() && row.summary.is_live());

@@ -427,8 +427,8 @@ const plugins::MarkdownEngine& TuiApp::Markdown() const { return *env_.engine; }
 std::string TuiApp::KeyFor(std::string_view action) const {
     return env_.keybindings.KeyFor(std::string(action));
 }
-// A pane's id is its VIEW id (one per session shown): AppState's tab-keyed
-// calls take it as they take a tab id.
+// A pane's id is its VIEW id (one per session shown): the AppState calls
+// below resolve a view id as they do a tab id (SlotForLocked).
 void TuiApp::CancelQueued(const std::string& view_id, std::uint64_t turn_id) {
     // The view's session, resolved at click time (a pane may predate it).
     app_->SendCancelQueuedTurnByTab(view_id, turn_id);

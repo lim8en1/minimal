@@ -1292,7 +1292,7 @@ TEST_CASE("a stored run shows its transcript in its launcher's tab and resumes o
     CHECK_FALSE(app.SelectMember(unit.parent_tab, child.session_id));
     const auto row = unit.fixture.client->GetSession(child.session_id);
     REQUIRE(row.status.ok());
-    app.NoteListed(row.summary);
+    app.NoteListed(row.summary, app.ListingStamp());
     REQUIRE(app.SelectMember(unit.parent_tab, child.session_id));
     const auto shown = TabSnap(app, unit.parent_tab);
     REQUIRE(shown);
@@ -1323,7 +1323,7 @@ TEST_CASE("a member the index thought open, refused on attach, degrades to its s
     // Stale word that it runs (it ended before the attach).
     auto row = unit.fixture.client->GetSession(child.session_id).summary;
     row.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
-    app.NoteListed(row);
+    app.NoteListed(row, app.ListingStamp());
     REQUIRE(app.SelectMember(unit.parent_tab, child.session_id));
     // The attach goes out on the RPC worker...
     const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;

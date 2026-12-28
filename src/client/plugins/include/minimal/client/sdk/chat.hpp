@@ -1,6 +1,6 @@
 #pragma once
 
-// The chat surface slot (EXCLUSIVE, REQUIRED): one pane per tab, fed each
+// The chat surface slot (EXCLUSIVE, REQUIRED): one pane per session shown, fed each
 // frame from core's data plane, drawing rows through the renderer
 // registries its host hands out.
 

@@ -85,6 +85,7 @@ void UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
     // one's failure.
     row.state = MemberState::kRunning;
     row.failed = false;
+    row.heard = ++live_events_;
     // The event names no group: a session under a group's member is in the
     // member's group, which its launcher's row already says.
     if (row.group_id.empty()) {
@@ -97,11 +98,11 @@ void UnitIndex::OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
     if (it == members_.end()) return;   // never announced here: nothing to mark
     it->second.state = evt.session_ended() ? MemberState::kGone : MemberState::kDone;
     it->second.failed = FailedStop(evt.stop_reason(), evt.session_ended());
+    it->second.heard = ++live_events_;
 }
 
-void UnitIndex::OnListed(const v1::SessionSummary& summary) {
+void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp) {
     if (summary.session_id().empty()) return;
-    const bool known = members_.count(summary.session_id()) != 0;
     MemberStatus& row = Upsert(summary.session_id());
     row.launched_by = summary.launched_by_session_id();
     row.root_session_id = summary.root_session_id();
@@ -110,9 +111,8 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary) {
     if (!summary.name().empty()) row.title = summary.name();
     if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
     // A listing is a page computed a while ago: what the launch events and
-    // the watch said of a member since outranks it. Only a member heard of
-    // nowhere else takes its state from the row.
-    if (!known || row.state == MemberState::kUnknown) {
+    // the watch said of a member since it was asked for outranks it.
+    if (row.heard <= stamp || row.state == MemberState::kUnknown) {
         const MemberState state = MemberStateOf(summary.live_state());
         row.state = state != MemberState::kUnknown ? state
                     : summary.is_live()            ? MemberState::kIdle
@@ -122,8 +122,11 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary) {
         row.failed = !summary.outcome().failure().empty() && row.state != MemberState::kRunning &&
                      row.state != MemberState::kWaiting;
     }
-    // Launched, yet the top of its own unit: its launcher's process started it.
-    row.run = summary.depth() == 0 && !summary.launched_by_session_id().empty();
+    // Launched, yet the top of its own unit and in no group: its launcher's
+    // process started it. (A group's members are such runs too -- and the
+    // group's work.)
+    row.run = summary.depth() == 0 && !summary.launched_by_session_id().empty() &&
+              summary.group_id().empty();
 }
 
 void UnitIndex::OnWatchStatus(const v1::SessionStatus& status) {
@@ -140,6 +143,7 @@ void UnitIndex::OnWatchStatus(const v1::SessionStatus& status) {
     if (!status.name().empty()) row.title = status.name();
     if (!status.agent_preset().empty()) row.agent_preset = status.agent_preset();
     row.state = MemberStateOf(status.live_state());
+    row.heard = ++live_events_;
     // The watch says nothing of outcomes: a failure stands until the member
     // works again.
     if (row.state == MemberState::kRunning || row.state == MemberState::kWaiting) {

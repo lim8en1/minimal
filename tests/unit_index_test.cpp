@@ -174,7 +174,7 @@ TEST_CASE("UnitIndex: a listing row says where a stored session sits", "[unit_in
     row.set_name("stored child");
     row.set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
     row.mutable_outcome()->set_failure("the tool gave up");
-    index.OnListed(row);
+    index.OnListed(row, index.Stamp());
     CHECK(index.Find("child")->state == MemberState::kGone);
     CHECK(index.Find("child")->failed);
     CHECK(index.Find("child")->title == "stored child");
@@ -184,7 +184,7 @@ TEST_CASE("UnitIndex: a listing row says where a stored session sits", "[unit_in
     run.set_session_id("run");
     run.set_launched_by_session_id("root");
     run.set_is_live(true);
-    index.OnListed(run);
+    index.OnListed(run, index.Stamp());
     CHECK(index.Find("run")->run);
     CHECK(index.Find("run")->state == MemberState::kIdle);
 }
@@ -264,4 +264,45 @@ TEST_CASE("ShouldFollow: only on, only from the launcher, only over an empty pro
     CHECK_FALSE(ShouldFollow(false, true, true));
     CHECK_FALSE(ShouldFollow(true, false, true));
     CHECK_FALSE(ShouldFollow(true, true, false));
+}
+
+TEST_CASE("UnitIndex: a listing asked for before newer word of a member does not undo it",
+          "[unit_index]") {
+    UnitIndex index;
+    v1::SessionSummary row;
+    row.set_session_id("a");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_live_state(v1::SESSION_LIVE_STATE_RUNNING);
+    // Asked for, then the member ended (a launch-ended event), then the page
+    // arrived: the end stands.
+    const auto stamp = index.Stamp();
+    index.OnLaunched(Launched("a", "root", "root", 1));
+    v1::SessionLaunchEndedEvent ended;
+    ended.set_session_id("a");
+    ended.set_stop_reason(v1::STOP_REASON_END_TURN);
+    index.OnLaunchEnded(ended);
+    index.OnListed(row, stamp);
+    CHECK(index.Find("a")->state == MemberState::kDone);
+    // A listing asked for after it is the news.
+    index.OnListed(row, index.Stamp());
+    CHECK(index.Find("a")->state == MemberState::kRunning);
+    // A live member's stored failure is its last turn's, not this one's.
+    row.mutable_outcome()->set_failure("earlier");
+    index.OnListed(row, index.Stamp());
+    CHECK_FALSE(index.Find("a")->failed);
+}
+
+TEST_CASE("UnitIndex: a run group's member is the group's work, not a stray run",
+          "[unit_index]") {
+    UnitIndex index;
+    v1::SessionSummary member;
+    member.set_session_id("m");
+    member.set_launched_by_session_id("runner");
+    member.set_group_id("g");
+    member.set_is_live(true);
+    index.OnListed(member, index.Stamp());
+    CHECK_FALSE(index.Find("m")->run);
+    CHECK(index.GroupMembers("g").size() == 1);
 }

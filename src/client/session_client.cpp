@@ -622,6 +622,13 @@ SubscribeOutcome SessionClient::RunStream(Open open,
     }
     auto reader = open(*stub, context);
     if (canceller != nullptr) canceller->Started();
+    {
+        // CancelSubscriptions between the registration and the call's
+        // creation reached a context with no call yet, which gRPC drops: the
+        // call that exists now takes it.
+        std::lock_guard lk(registry->mtx);
+        if (registry->shutting_down) context.TryCancel();
+    }
     Message message;
     while (reader->Read(&message)) {
         if (on_message && !on_message(message)) {

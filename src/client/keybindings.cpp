@@ -246,6 +246,7 @@ void Keybindings::ApplyDefaults() {
     // ordinary collision does.
     for (const auto& [reserved_name, reserved_key] : ReservedKeys()) {
         for (const auto& [existing_action, existing_key] : bindings_) {
+            if (IsRemovedAction(existing_action)) continue;   // fires nothing
             if (KeysCollide(existing_key, reserved_key)) {
                 warnings_.push_back("keybindings.json: '" + existing_key + "' bound to '" +
                                     existing_action + "' can never fire -- " +
@@ -278,6 +279,7 @@ bool Keybindings::EnsureDefault(std::string_view action, std::string_view key,
         }
         for (const auto& [existing_action, existing_key] : bindings_) {
             if (!collides_with->empty()) break;
+            if (IsRemovedAction(existing_action)) continue;   // fires nothing
             if (KeysCollide(existing_key, spec)) *collides_with = existing_action;
         }
     }
