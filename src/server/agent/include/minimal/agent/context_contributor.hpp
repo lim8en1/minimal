@@ -100,8 +100,8 @@ struct RenderedContextSection {
 // Joins sections in priority order (stable), "\n\n" between them.
 std::string JoinContextSections(std::vector<RenderedContextSection> sections);
 
-// settings.json context_contributors: {disabled: [plugin names],
-// max_bytes_per_section}.
+// settings.json context_contributors: {max_bytes_per_section}. A plugin's
+// sections are turned off by disabling the plugin.
 using ContextContributorSettings = config::ContextContributorSettings;
 // A preset's narrowing of that set (AgentPreset::context_contributors).
 using ContextContributorSelection = config::ContextContributorSelection;
@@ -118,7 +118,7 @@ public:
 
     // Attribution window, the loader's shape for tools/commands: every
     // contributor registered while it is open belongs to `plugin_name`, which
-    // is what `disabled` matches and what a failure log names.
+    // is what a preset's selection matches and what a failure log names.
     void SetAttribution(std::string plugin_name);
     void ClearAttribution();
 
@@ -136,8 +136,7 @@ public:
 
     // Every enabled contributor's section, rendered, in registration order
     // with its priority (the caller merges in core sections and orders).
-    // Enabled = not in the operator's `disabled` AND allowed by the session's
-    // preset `selection`; a name the selection lists that no registered
+    // Enabled = allowed by the session's preset `selection`; a name the selection lists that no registered
     // contributor carries is logged (a typo, or the plugin is not running).
     std::vector<RenderedContextSection> RenderSections(
         const ContextRequest& request, const ContextContributorSelection& selection = {}) const;

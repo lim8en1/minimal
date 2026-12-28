@@ -917,7 +917,7 @@ TEST_CASE("a spawned server that fails at startup is reported at once, with its 
     minimal::testing::TempDir dir;
     const auto config_dir = dir.path() / "config";
     SeedConfig(config_dir);
-    std::ofstream(config_dir / "settings.json") << R"({"memory": "oops"})";
+    std::ofstream(config_dir / "settings.json") << R"({"compaction": "oops"})";
     ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
     ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
     ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
@@ -939,7 +939,7 @@ TEST_CASE("a spawned server that fails at startup is reported at once, with its 
     std::string all;
     for (const auto& line : progress) all += line + "\n";
     CHECK(all.find("exited during startup") != std::string::npos);
-    CHECK(all.find("settings.json: memory: must be an object") != std::string::npos);
+    CHECK(all.find("settings.json: compaction: must be an object") != std::string::npos);
 }
 
 TEST_CASE("two clients finding no server at once spawn one, and both reach it",

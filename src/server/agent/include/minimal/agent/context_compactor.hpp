@@ -99,7 +99,7 @@ struct CompactionRequest {
     // session_id). Emission still respects the same "parameters":
     // {"session_id": false} opt-out the rest of the session's requests honor
     // -- it rides in `parameters` above, whichever entry (the session's own or
-    // memory.compaction_model's) actually serves the call.
+    // compaction.compaction_model's) actually serves the call.
     std::string session_id;
 
     // The whole-context size going into this compaction: the backend-reported
@@ -198,7 +198,7 @@ using Compactor = std::function<std::optional<CompactionResult>(
 // Proposes a candidate cut index into `history` (messages before it would be
 // summarized; messages at/after it stay verbatim) -- the OTHER half of the
 // compaction seam (S4), independent of Compactor above. `keep_recent_tokens`
-// is settings.json's memory.compaction_keep_recent_tokens, handed through so a
+// is settings.json's compaction.compaction_keep_recent_tokens, handed through so a
 // strategy can honor it (W11: walk from the tail accumulating per-message
 // estimates until the budget is met) without needing its own config plumbing.
 //

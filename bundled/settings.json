@@ -4,11 +4,14 @@
   "background_wake": true,
   "pause_auto_resume_on_submit": true,
 
-  "memory": {
+  "compaction": {
     "auto_compact": true,
     "context_compaction_trigger": { "percent": 80 },
     "compaction_replace_percent": 80,
-    "compaction_strategy": "structured",
+    "compaction_strategy": "structured"
+  },
+
+  "sessions": {
     "scrollback_page_size": 100
   },
 

@@ -165,7 +165,7 @@ grpc::Status SessionServiceImpl::GetServerInfo(grpc::ServerContext*,
 }
 
 int SessionServiceImpl::ScrollbackPageSize() const {
-    const auto configured = static_cast<int>(settings_.memory.scrollback_page_size);
+    const auto configured = static_cast<int>(settings_.sessions.scrollback_page_size);
     return configured > 0 ? configured : kDefaultPageSize;
 }
 

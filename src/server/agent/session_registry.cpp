@@ -130,7 +130,7 @@ void SessionRegistry::ApplyCompactionModel(const std::string& provider_model) {
     auto resolved = resolver_.ResolveLlm(provider_model, error);
     if (!resolved) {
         common::DefaultLogger().warn(
-            "settings.memory.compaction_model {}; compaction uses each session's own model", error);
+            "settings.compaction.compaction_model {}; compaction uses each session's own model", error);
         return;
     }
     const config::ResolvedModel& model = *resolved->model;

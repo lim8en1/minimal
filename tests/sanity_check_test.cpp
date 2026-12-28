@@ -367,7 +367,7 @@ TEST_CASE("compaction_keep_recent_tokens at or above a fixed trigger warns",
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("settings.json",
-            R"({"default_agent_preset":"build","memory":{)"
+            R"({"default_agent_preset":"build","compaction":{)"
             R"("context_compaction_trigger":{"tokens":1000},)"
             R"("compaction_keep_recent_tokens":1000}})");
 
@@ -385,7 +385,7 @@ TEST_CASE("compaction_keep_recent_tokens below a fixed trigger produces no findi
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("settings.json",
-            R"({"default_agent_preset":"build","memory":{)"
+            R"({"default_agent_preset":"build","compaction":{)"
             R"("context_compaction_trigger":{"tokens":10000},)"
             R"("compaction_keep_recent_tokens":1000}})");
 
@@ -393,7 +393,7 @@ TEST_CASE("compaction_keep_recent_tokens below a fixed trigger produces no findi
     CHECK(ByCheck(results, "compaction_keep_recent_tokens").empty());
 }
 
-TEST_CASE("memory.compaction_model is shape- and resolution-checked at startup",
+TEST_CASE("compaction.compaction_model is shape- and resolution-checked at startup",
           "[sanity_check][usable_provider][compaction_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
@@ -404,7 +404,7 @@ TEST_CASE("memory.compaction_model is shape- and resolution-checked at startup",
     {
         f.Write("settings.json",
                 R"({"default_agent_preset":"build",
-                    "memory":{"compaction_model":"fixture-main/test-model"}})");
+                    "compaction":{"compaction_model":"fixture-main/test-model"}})");
         const auto results = RunChecks(f);
         CHECK(ByCheck(results, "compaction_model").empty());
     }
@@ -412,7 +412,7 @@ TEST_CASE("memory.compaction_model is shape- and resolution-checked at startup",
     {
         f.Write("settings.json",
                 R"({"default_agent_preset":"build",
-                    "memory":{"compaction_model":"no-slash-at-all"}})");
+                    "compaction":{"compaction_model":"no-slash-at-all"}})");
         const auto results = RunChecks(f);
         const auto hits = ByCheck(results, "compaction_model");
         REQUIRE(hits.size() == 1);
@@ -423,7 +423,7 @@ TEST_CASE("memory.compaction_model is shape- and resolution-checked at startup",
     {
         f.Write("settings.json",
                 R"({"default_agent_preset":"build",
-                    "memory":{"compaction_model":"fixture-main/ghost"}})");
+                    "compaction":{"compaction_model":"fixture-main/ghost"}})");
         const auto results = RunChecks(f);
         const auto hits = ByCheck(results, "compaction_model");
         REQUIRE(hits.size() == 1);
@@ -583,7 +583,7 @@ TEST_CASE("a compaction model under a discover-entry is unverified, not unset",
     f.model_catalogs.Register("fixture", std::make_shared<FakeCatalog>());
     f.Write("settings.json",
             R"({"default_agent_preset":"build","default_model":"disc/some-model",
-                "memory":{"compaction_model":"disc/other-model"}})");
+                "compaction":{"compaction_model":"disc/other-model"}})");
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "compaction_model");
     REQUIRE(hits.size() == 1);
@@ -1419,7 +1419,7 @@ TEST_CASE("a compaction_strategy naming no registered strategy warns",
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("settings.json",
-            R"({"default_agent_preset":"build","memory":{"compaction_strategy":"drop-oldest"}})");
+            R"({"default_agent_preset":"build","compaction":{"compaction_strategy":"drop-oldest"}})");
 
     const auto results = RunChecks(f);
 
@@ -1436,7 +1436,7 @@ TEST_CASE("a compaction_strategy a plugin registered produces no finding",
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("settings.json",
-            R"({"default_agent_preset":"build","memory":{"compaction_strategy":"drop-oldest"}})");
+            R"({"default_agent_preset":"build","compaction":{"compaction_strategy":"drop-oldest"}})");
 
     agent::CompactionStrategy strategy;
     strategy.cut_selector = [](const std::vector<llm::Message>& h, std::int64_t) {

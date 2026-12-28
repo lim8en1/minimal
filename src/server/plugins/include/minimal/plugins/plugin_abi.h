@@ -241,8 +241,8 @@ void minimal_plugin_register_mention_resolver(minimal::agent::MentionResolverReg
 // once per session at creation/resume/spawn and frozen for the session, so
 // the prompt-cache prefix never shifts. Contribute() runs synchronously on
 // the session-creation path -- keep it local and cheap. See
-// context_contributor.hpp for the full contract; settings.json
-// context_contributors.disabled turns one plugin's sections off.
+// context_contributor.hpp for the full contract. Disabling the plugin turns
+// its sections off.
 void minimal_plugin_register_context_contributors(
     minimal::agent::ContextContributorRegistry&,
     const minimal::plugins::PluginRegistrationContext&);

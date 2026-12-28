@@ -210,11 +210,11 @@ TEST_CASE("the loader dlsyms the context-contributor seam, attributed to the plu
     CHECK(contributors.Render({}) ==
           "<context-section title=\"Fixture\">\nfixture context\n</context-section>");
 
-    // Attribution is the plugin's own name, which is what `disabled` keys on.
-    agent::ContextContributorSettings settings;
-    settings.disabled = {"fixture-good"};
-    contributors.Configure(settings);
-    CHECK(contributors.Render({}).empty());
+    // Attribution is the plugin's own name, which is what a preset's
+    // selection keys on.
+    agent::ContextContributorSelection selection;
+    selection.disable = {"fixture-good"};
+    CHECK(contributors.Render({}, selection).empty());
 }
 
 TEST_CASE("a loader without the registry leaves the seam unoffered", "[plugin_loader][mention]") {

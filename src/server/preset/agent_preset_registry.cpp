@@ -723,7 +723,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // pick up strategies registered later). An unknown name is not a load
     // error: it warns once per session at first use and degrades to the
     // settings-level strategy, the same policy as an unresolved
-    // memory.compaction_strategy.
+    // compaction.compaction_strategy.
     preset.compaction_strategy = raw.compaction_strategy;
 
     // --- Preset-scoped extensions: implied tools, definitions, appendices -----

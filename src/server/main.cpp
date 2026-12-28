@@ -494,7 +494,7 @@ static int RunServer(int argc, char** argv) {
     // kind is not degraded state -- it is the ordinary case for every backend
     // that needs no per-kind table of its own (see variant_params.hpp).
     minimal::llm::VariantParamsRegistry variant_params;
-    // S4: additive across plugins, keyed by name -- memory.compaction_strategy
+    // S4: additive across plugins, keyed by name -- compaction.compaction_strategy
     // selects one, with agent-preset frontmatter overriding per preset. Core's
     // own "summarize" is registered directly here, BEFORE plugin load, so the
     // default path is never plugin-dependent; plugins add kinds ("structured",
@@ -999,10 +999,10 @@ static int RunServer(int argc, char** argv) {
     presets->SetPermissionModels(&permission_models, loader.OperatorPermissionSlices());
 
     minimal::agent::LoopConfig loop_config;
-    loop_config.auto_compact = settings.memory.auto_compact;
-    loop_config.compaction_trigger = settings.memory.context_compaction_trigger;
-    loop_config.compaction_keep_recent_tokens = settings.memory.compaction_keep_recent_tokens;
-    loop_config.compaction_replace_percent = settings.memory.compaction_replace_percent;
+    loop_config.auto_compact = settings.compaction.auto_compact;
+    loop_config.compaction_trigger = settings.compaction.context_compaction_trigger;
+    loop_config.compaction_keep_recent_tokens = settings.compaction.compaction_keep_recent_tokens;
+    loop_config.compaction_replace_percent = settings.compaction.compaction_replace_percent;
     loop_config.strategy_tools = compaction_strategies.RequestTools();
     loop_config.strategy_tool_replies = compaction_strategies.StrayCallReplies();
     loop_config.max_parallel_tool_calls = settings.tools.max_parallel_tool_calls;
@@ -1010,13 +1010,13 @@ static int RunServer(int argc, char** argv) {
     loop_config.max_tool_result_bytes = settings.tools.max_result_bytes;
     loop_config.max_tool_result_window_percent = settings.tools.max_result_window_percent;
     loop_config.max_tool_display_bytes = settings.tools.max_display_bytes;
-    loop_config.estimate_zero_usage = settings.memory.estimate_zero_usage;
+    loop_config.estimate_zero_usage = settings.compaction.estimate_zero_usage;
     loop_config.max_retries = settings.provider_retry.max_retries;
     loop_config.retry_base_delay = std::chrono::milliseconds(settings.provider_retry.base_delay_ms);
     loop_config.retry_max_delay = std::chrono::milliseconds(settings.provider_retry.max_delay_ms);
     loop_config.hooks = &hook_dispatcher;
 
-    // S4: resolve memory.compaction_strategy ONCE here and copy the whole
+    // S4: resolve compaction.compaction_strategy ONCE here and copy the whole
     // strategy object into every session's LoopConfig -- it survives to the
     // consumer, rather than dissolving into two loose std::functions at this
     // producer. An unresolved name (typo, or the providing plugin is
@@ -1025,7 +1025,7 @@ static int RunServer(int argc, char** argv) {
     // The registry ALSO reaches every session whole (below): an agent preset's
     // `compaction_strategy:` frontmatter resolves against it per compaction
     // attempt, outranking this settings-level choice for that preset.
-    if (const auto* strategy = compaction_strategies.Find(settings.memory.compaction_strategy)) {
+    if (const auto* strategy = compaction_strategies.Find(settings.compaction.compaction_strategy)) {
         loop_config.compaction_strategy = *strategy;
     }
 
@@ -1064,7 +1064,7 @@ static int RunServer(int argc, char** argv) {
     // Project context (AGENTS.md/CLAUDE.md): each session loads its own, from
     // its own project_root, at creation/resume/spawn -- never at startup, since
     // the server serves many project roots and no file belongs to all of them.
-    session_options.compaction_model = settings.memory.compaction_model;
+    session_options.compaction_model = settings.compaction.compaction_model;
     session_options.prompt_timeout =
         std::chrono::seconds(settings.sessions.unattended_prompt_timeout_seconds);
     // Automatic retention: the sweeper's first pass runs as the registry

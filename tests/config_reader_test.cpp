@@ -40,11 +40,11 @@ TEST_CASE("Reader: absent keys fall back, present keys are typed", "[config_read
 }
 
 TEST_CASE("Reader: a wrong type names file and full path", "[config_reader]") {
-    const auto doc = nlohmann::json::parse(R"({"memory": {"auto_compact": "yes"}})");
+    const auto doc = nlohmann::json::parse(R"({"compaction": {"auto_compact": "yes"}})");
     Reader root(doc, "settings.json");
-    Reader memory = root.Object("memory");
-    CHECK_THAT(ErrorOf([&] { memory.Bool("auto_compact", true); }),
-               Equals("settings.json: memory.auto_compact: must be true or false, got \"yes\""));
+    Reader compaction = root.Object("compaction");
+    CHECK_THAT(ErrorOf([&] { compaction.Bool("auto_compact", true); }),
+               Equals("settings.json: compaction.auto_compact: must be true or false, got \"yes\""));
 }
 
 TEST_CASE("Reader: a float is never truncated into an integer", "[config_reader]") {
@@ -118,10 +118,10 @@ TEST_CASE("Reader: Finish in warn mode reports through the sink", "[config_reade
 }
 
 TEST_CASE("Reader: a non-object section is an error, not defaults", "[config_reader]") {
-    const auto doc = nlohmann::json::parse(R"({"memory": "oops"})");
+    const auto doc = nlohmann::json::parse(R"({"compaction": "oops"})");
     Reader root(doc, "settings.json");
-    CHECK_THAT(ErrorOf([&] { root.Object("memory"); }),
-               Equals("settings.json: memory: must be an object, got \"oops\""));
+    CHECK_THAT(ErrorOf([&] { root.Object("compaction"); }),
+               Equals("settings.json: compaction: must be an object, got \"oops\""));
 }
 
 TEST_CASE("Reader: string lists and maps are validated element-wise", "[config_reader]") {

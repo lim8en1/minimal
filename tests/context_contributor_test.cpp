@@ -129,21 +129,6 @@ TEST_CASE("context contributors: an empty registry renders nothing", "[context]"
     CHECK(registry.Render(Request()).empty());
 }
 
-TEST_CASE("context contributors: disabled plugins are skipped by attribution", "[context]") {
-    agent::ContextContributorRegistry registry(common::DefaultLogger());
-    registry.SetAttribution("memory");
-    registry.Register(std::make_shared<FixedContributor>("Memory", "index"));
-    registry.ClearAttribution();
-    registry.SetAttribution("other");
-    registry.Register(std::make_shared<FixedContributor>("Other", "x"));
-    registry.ClearAttribution();
-
-    agent::ContextContributorSettings settings;
-    settings.disabled = {"memory"};
-    registry.Configure(settings);
-    CHECK(registry.Render(Request()) == Framed("Other", "x"));
-}
-
 TEST_CASE("context contributors: an over-budget body is cut at a UTF-8 boundary", "[context]") {
     agent::ContextContributorRegistry registry(common::DefaultLogger());
     // "é" is two bytes; a 5-byte cap lands inside the third one.
@@ -283,19 +268,6 @@ TEST_CASE("context contributors: a preset's disable list drops from the default 
     CHECK(registry.Render(Request()) == Framed("memory", "x") + "\n\n" +
                                             Framed("project-context", "x") + "\n\n" +
                                             Framed("other", "x"));
-}
-
-TEST_CASE("context contributors: a preset cannot re-enable what the operator disabled",
-          "[context]") {
-    agent::ContextContributorRegistry registry(common::DefaultLogger());
-    RegisterThree(registry);
-    agent::ContextContributorSettings settings;
-    settings.disabled = {"memory"};
-    registry.Configure(settings);
-
-    agent::ContextContributorSelection selection;
-    selection.enable = std::vector<std::string>{"memory", "other"};
-    CHECK(registry.Render(Request(), selection) == Framed("other", "x"));
 }
 
 TEST_CASE("context contributors: an unknown name in a preset's list is not fatal", "[context]") {

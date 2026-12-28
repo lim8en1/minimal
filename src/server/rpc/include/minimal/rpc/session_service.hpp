@@ -176,7 +176,7 @@ private:
     // the returned admission is destroyed.
     CallGate::Admission Admit();
 
-    // settings.memory.scrollback_page_size, or the built-in floor when it is
+    // settings.sessions.scrollback_page_size, or the built-in floor when it is
     // unset. Shared by GetMessages and ListSessions -- both page, both need a
     // bound, and one default is easier to document than two.
     int ScrollbackPageSize() const;

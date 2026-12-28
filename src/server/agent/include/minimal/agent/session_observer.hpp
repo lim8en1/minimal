@@ -99,7 +99,7 @@ struct RoundUsage {
 // ("compaction"); the channel is generic so another internal call can report
 // itself the same way.
 struct BilledCall {
-    // The request's model: memory.compaction_model's when one served the call, so a
+    // The request's model: compaction.compaction_model's when one served the call, so a
     // per-model rate prices it right.
     std::string model;
     llm::Usage usage;

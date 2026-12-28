@@ -50,7 +50,7 @@ fractional number where an integer belongs, or an out-of-range value is an
 error naming the file and the full path to the field:
 
 ```
-settings.json: memory.auto_compact: must be true or false, got "yes"
+settings.json: compaction.auto_compact: must be true or false, got "yes"
 providers.json: providers.local.models.qwen4.max_tokens: must be an integer, got 4096.5
 plugins.d/tools-bash.json: timeout_ms: unknown field (known: background_max_timeout_s, ...)
 ```
@@ -72,11 +72,14 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
   "background_wake": true,
   "pause_auto_resume_on_submit": true,
 
-  "memory": {
+  "compaction": {
     "auto_compact": true,
     "context_compaction_trigger": { "percent": 80 },
     "compaction_replace_percent": 80,
-    "compaction_strategy": "structured",
+    "compaction_strategy": "structured"
+  },
+
+  "sessions": {
     "scrollback_page_size": 100
   },
 
@@ -109,7 +112,10 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 a settings.json still naming them fails to load, naming the new key and
 `minimal-server --migrate-config`, which moves them.
 
-### `memory.*`
+### `compaction.*`
+
+When and how a session's history is compacted. Was `memory` (see
+[Settings sections](#settings-sections)).
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
@@ -119,7 +125,6 @@ a settings.json still naming them fails to load, naming the new key and
 | `compaction_replace_percent` | int | `80` | 1–100. Share of the working history (by estimated tokens, oldest first) that a compaction **replaces** with the summary; the rest stays verbatim after it. The summarizer always reads the **whole** history — its request is the session's own system prompt, tools and messages plus one appended instruction, so a provider with prefix caching serves it from cache. `100` replaces everything but the newest message. On the Anthropic provider, thinking blocks in the kept part are dropped from the working set (newer Claude models reject replaying thinking after the preceding context changed); on chat-completions backends the kept part's reasoning stays and is sent back to the model that wrote it (provider-openai's `options.reasoning_replay`), as DeepSeek's tool use requires: the plain protocol does not tie reasoning to the context it was written against |
 | `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin); unknown name → warning, falls back. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the strict `record_summary` tool, which is therefore declared on every request (names and types only, ~190 tokens; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) always runs as free text |
 | `estimate_zero_usage` | bool | `true` | when a turn's backend usage is all zero (some OpenAI-compatible proxies), seed occupancy from the request's bytes/4 estimate so the compaction trigger arms, and flag the turn's wire usage `usage_estimated`. Estimates are never priced by cost tracking and never enter cumulative totals |
-| `scrollback_page_size` | int | `0` | ≥ 0; `0` = the built-in page size |
 | `compaction_model` | string | `""` | `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable (a warning) → each session compacts on its own model. The summarizer reads the whole working history, so this model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse. Was the top-level `small_model`, now a load error naming this key (`minimal-server --migrate-config` moves it) |
 
 Compaction instructions are prompt files in the config dir, sent verbatim as
@@ -340,13 +345,15 @@ core's signal-channel instructions at `50`, plugins by default at `100`; ties
 keep plugin load order. A contributor that declares its own size cap
 (project-context's `max_bytes`) is exempt from `max_bytes_per_section`.
 
+There is no per-section off switch: a plugin's sections go when the plugin
+is disabled (`plugins.json`, or `/config`), and core's are not optional.
+
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `disabled` | string array | `[]` | plugin names whose sections are skipped; non-empty strings |
 | `max_bytes_per_section` | int | `16384` | per-section body cap, cut at a UTF-8 boundary with a marker; `0` = unlimited; negative → **fatal** |
 
 A preset narrows this set for its own sessions with `context_contributors:`
-(see agents/ below); it cannot bring back a plugin listed in `disabled`.
+(see agents/ below).
 
 ### `logging.*`
 
@@ -366,6 +373,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while NO client is attached to the session (an attached client is waited for indefinitely); `0` = wait forever |
 | `sessions.initial_attach_guard_seconds` | int | `10` | guard for sessions that never attach a client |
+| `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
 | `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
 | `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal -p`), `launched` (a run another session's process started). A name no class defines is **fatal** |
 | `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task. A client arriving within the grace reuses the server, so back-to-back `minimal -p` runs pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
@@ -1364,6 +1372,22 @@ the old entry as a plugin no longer shipped and lists `auto-naming` disabled,
 as a new plugin; turn it back on in `/config` or `plugins.json`, and run the
 migration for the settings file.
 
+### Settings sections
+
+1.2 renamed the `settings.json` section `memory` to `compaction` -- it holds
+the compaction settings, and the agent's memory is a plugin's -- and moved
+its `scrollback_page_size`, which pages stored transcripts and the session
+list, to `sessions`. It also removed `context_contributors.disabled`: a
+plugin's context sections are turned off by disabling the plugin, and core's
+are not optional. The server refuses a `settings.json` with either, naming
+the migration. `--migrate-config` -- which `cmake --install` runs when
+`settings.json` still has either -- renames the section in place (its
+comments and key order kept; a key the new section already holds must hold
+the same value, else the file is refused and left as it is), drops
+`disabled` and reports the plugins it named. It does not disable them: to
+keep a plugin's sections out, disable that plugin, which turns off the rest
+of it too. A `context_contributors` section left empty is dropped.
+
 ---
 
 ## hooks.json
@@ -1787,7 +1811,7 @@ shows through.
   warns at startup and its spawns fall back to the `subagents` plugin's
   `default_model`, then the parent's model. A preset may also name its own `compaction_strategy: <name>`
   — the strategy kind its compaction summaries use (`summarize`, or a
-  plugin's: `structured`; see `memory.compaction_strategy`). Absent = the
+  plugin's: `structured`; see `compaction.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per
   session and degrades the same way.
 - **`tools`** and **`plugins`** — which tools the preset runs with, and
@@ -1926,8 +1950,8 @@ shows through.
   `{enable: [permissions-brief]}`, keeping only its own permission rules;
   `{disable: [...]}`
   is every section but those. Absent = all of them. One or the other, not
-  both. It only narrows: a plugin in `settings.json`'s
-  `context_contributors.disabled` stays off. A name no running plugin
+  both. It only narrows: a disabled plugin contributes nothing. A name no
+  running plugin
   registered a section under warns per session. Applied when the session
   starts (and on resume) with the preset it starts with: the context is
   frozen for the prompt cache, so `/agent` mid-session does not re-filter it.
@@ -2158,7 +2182,7 @@ original):
   removed plugin), anywhere in `providers.json` or a `plugins.d/*.json`, →
   `secret:<name>` (`secret:opencode-<provider or plugin>` when `<name>` is no
   valid secret name), noted with the `/secret set` that stores the key.
-- **`settings.json`**: `small_model` → `memory.compaction_model` (both set to
+- **`settings.json`**: `small_model` → `compaction.compaction_model` (both set to
   different models is refused).
 - **`agents/*.md`**: top-level `temperature`, `top_p` and `reasoningEffort` →
   under `parameters:` (a `parameters:` key of the same name wins).

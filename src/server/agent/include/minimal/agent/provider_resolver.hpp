@@ -2,7 +2,7 @@
 
 // The one path from a model reference to a live provider instance. Every
 // caller -- session creation, /model and /agent, per-turn overrides,
-// settings.memory.compaction_model, the session-support service -- goes through here, so
+// settings.compaction.compaction_model, the session-support service -- goes through here, so
 // "which instance serves this preset" and "did the connection change" are
 // decided in exactly one place.
 //

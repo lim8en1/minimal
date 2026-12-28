@@ -13,11 +13,12 @@ TEST_CASE("ParseSettingsConfig: empty doc yields every documented default", "[se
 
     CHECK(config.default_agent_preset.empty());
     CHECK(config.default_model.empty());
-    CHECK(config.memory.auto_compact == true);
-    CHECK(config.memory.context_compaction_trigger.kind == CompactionTriggerSettings::Kind::Never);
-    CHECK(config.memory.compaction_keep_recent_tokens == 0);
-    CHECK(config.memory.scrollback_page_size == 0);
-    CHECK(config.memory.compaction_strategy == "summarize");
+    CHECK(config.compaction.auto_compact == true);
+    CHECK(config.compaction.context_compaction_trigger.kind ==
+          CompactionTriggerSettings::Kind::Never);
+    CHECK(config.compaction.compaction_keep_recent_tokens == 0);
+    CHECK(config.sessions.scrollback_page_size == 0);
+    CHECK(config.compaction.compaction_strategy == "summarize");
     CHECK(config.tools_view.stdout_buffer_lines == 100);
     CHECK(config.session_db_path.empty());
     CHECK(config.logging.level == "info");
@@ -36,78 +37,91 @@ TEST_CASE("ParseSettingsConfig: top-level fields overridable individually", "[se
     CHECK(config.session_db_path == "/data/sessions.db");
 }
 
-TEST_CASE("ParseSettingsConfig: memory settings overridable", "[settings_config]") {
-    nlohmann::json doc = {{"memory",
+TEST_CASE("ParseSettingsConfig: compaction settings overridable", "[settings_config]") {
+    nlohmann::json doc = {{"compaction",
                              {{"auto_compact", false},
                               {"context_compaction_trigger", {{"tokens", 100000}}},
                               {"compaction_keep_recent_tokens", 20000},
-                              {"scrollback_page_size", 50},
-                              {"compaction_strategy", "drop-oldest"}}}};
+                              {"compaction_strategy", "drop-oldest"}}},
+                          {"sessions", {{"scrollback_page_size", 50}}}};
 
     auto config = ParseSettingsConfig(doc);
-    CHECK(config.memory.auto_compact == false);
-    CHECK(config.memory.context_compaction_trigger.kind ==
+    CHECK(config.compaction.auto_compact == false);
+    CHECK(config.compaction.context_compaction_trigger.kind ==
           CompactionTriggerSettings::Kind::FixedTokens);
-    CHECK(config.memory.context_compaction_trigger.tokens == 100000);
-    CHECK(config.memory.compaction_keep_recent_tokens == 20000);
-    CHECK(config.memory.scrollback_page_size == 50);
-    CHECK(config.memory.compaction_strategy == "drop-oldest");
+    CHECK(config.compaction.context_compaction_trigger.tokens == 100000);
+    CHECK(config.compaction.compaction_keep_recent_tokens == 20000);
+    CHECK(config.compaction.compaction_strategy == "drop-oldest");
+    CHECK(config.sessions.scrollback_page_size == 50);
+    // It pages transcripts, not compaction: not a compaction key.
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"compaction", {{"scrollback_page_size", 50}}}}),
+                      Catch::Matchers::ContainsSubstring("compaction.scrollback_page_size") &&
+                          Catch::Matchers::ContainsSubstring("unknown field"));
+    CHECK_THROWS(ParseSettingsConfig({{"sessions", {{"scrollback_page_size", -1}}}}));
+}
+
+TEST_CASE("ParseSettingsConfig: the memory section is refused, naming the migration",
+          "[settings_config]") {
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"memory", {{"auto_compact", false}}}}),
+                      Catch::Matchers::ContainsSubstring("settings.json: memory") &&
+                          Catch::Matchers::ContainsSubstring("renamed compaction") &&
+                          Catch::Matchers::ContainsSubstring("--migrate-config"));
 }
 
 TEST_CASE("ParseSettingsConfig: compaction trigger is a one-of strategy choice",
           "[settings_config]") {
     SECTION("percent of the provider's context window") {
         const auto config = ParseSettingsConfig(
-            {{"memory", {{"context_compaction_trigger", {{"percent", 80}}}}}});
-        CHECK(config.memory.context_compaction_trigger.kind ==
+            {{"compaction", {{"context_compaction_trigger", {{"percent", 80}}}}}});
+        CHECK(config.compaction.context_compaction_trigger.kind ==
               CompactionTriggerSettings::Kind::PercentOfWindow);
-        CHECK(config.memory.context_compaction_trigger.percent == 80);
+        CHECK(config.compaction.context_compaction_trigger.percent == 80);
     }
     SECTION("fixed token budget") {
         const auto config = ParseSettingsConfig(
-            {{"memory", {{"context_compaction_trigger", {{"tokens", 120000}}}}}});
-        CHECK(config.memory.context_compaction_trigger.kind ==
+            {{"compaction", {{"context_compaction_trigger", {{"tokens", 120000}}}}}});
+        CHECK(config.compaction.context_compaction_trigger.kind ==
               CompactionTriggerSettings::Kind::FixedTokens);
-        CHECK(config.memory.context_compaction_trigger.tokens == 120000);
+        CHECK(config.compaction.context_compaction_trigger.tokens == 120000);
     }
     SECTION("buffer below the context window") {
         const auto config = ParseSettingsConfig(
-            {{"memory", {{"context_compaction_trigger", {{"buffer_tokens", 16000}}}}}});
-        CHECK(config.memory.context_compaction_trigger.kind ==
+            {{"compaction", {{"context_compaction_trigger", {{"buffer_tokens", 16000}}}}}});
+        CHECK(config.compaction.context_compaction_trigger.kind ==
               CompactionTriggerSettings::Kind::WindowBuffer);
-        CHECK(config.memory.context_compaction_trigger.buffer_tokens == 16000);
+        CHECK(config.compaction.context_compaction_trigger.buffer_tokens == 16000);
     }
     SECTION("more than one strategy key is an error") {
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger",
+                            {{"compaction", {{"context_compaction_trigger",
                                            {{"percent", 80}, {"tokens", 120000}}}}}}),
                         std::runtime_error);
     }
     SECTION("an unknown key is an error, not a silent no-op") {
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger", {{"percnet", 80}}}}}}),
+                            {{"compaction", {{"context_compaction_trigger", {{"percnet", 80}}}}}}),
                         std::runtime_error);
     }
     SECTION("a non-object trigger is an error") {
-        CHECK_THROWS_AS(ParseSettingsConfig({{"memory", {{"context_compaction_trigger", 80}}}}),
+        CHECK_THROWS_AS(ParseSettingsConfig({{"compaction", {{"context_compaction_trigger", 80}}}}),
                         std::runtime_error);
     }
     SECTION("out-of-range values are errors") {
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger", {{"percent", 0}}}}}}),
+                            {{"compaction", {{"context_compaction_trigger", {{"percent", 0}}}}}}),
                         std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger", {{"percent", 101}}}}}}),
+                            {{"compaction", {{"context_compaction_trigger", {{"percent", 101}}}}}}),
                         std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger", {{"tokens", 0}}}}}}),
+                            {{"compaction", {{"context_compaction_trigger", {{"tokens", 0}}}}}}),
                         std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger",
+                            {{"compaction", {{"context_compaction_trigger",
                                            {{"buffer_tokens", -1}}}}}}),
                         std::runtime_error);
         CHECK_THROWS_AS(ParseSettingsConfig(
-                            {{"memory", {{"context_compaction_trigger",
+                            {{"compaction", {{"context_compaction_trigger",
                                            {{"percent", "eighty"}}}}}}),
                         std::runtime_error);
     }
@@ -116,15 +130,15 @@ TEST_CASE("ParseSettingsConfig: compaction trigger is a one-of strategy choice",
 TEST_CASE("ParseSettingsConfig: context_compaction_trigger_tokens is an unknown field",
           "[settings_config]") {
     CHECK_THROWS_WITH(
-        ParseSettingsConfig({{"memory", {{"context_compaction_trigger_tokens", 100000}}}}),
+        ParseSettingsConfig({{"compaction", {{"context_compaction_trigger_tokens", 100000}}}}),
         Catch::Matchers::ContainsSubstring(
-            "settings.json: memory.context_compaction_trigger_tokens: unknown field"));
+            "settings.json: compaction.context_compaction_trigger_tokens: unknown field"));
 }
 
 TEST_CASE("ParseSettingsConfig: negative compaction_keep_recent_tokens is fatal",
           "[settings_config]") {
     CHECK_THROWS_AS(
-        ParseSettingsConfig({{"memory", {{"compaction_keep_recent_tokens", -1}}}}),
+        ParseSettingsConfig({{"compaction", {{"compaction_keep_recent_tokens", -1}}}}),
         std::runtime_error);
 }
 
@@ -140,8 +154,8 @@ TEST_CASE("ParseSettingsConfig: unknown and wrong-shaped keys are named", "[sett
     using Catch::Matchers::ContainsSubstring;
     CHECK_THROWS_WITH(ParseSettingsConfig({{"defualt_model", "x"}}),
                       ContainsSubstring("settings.json: defualt_model: unknown field"));
-    CHECK_THROWS_WITH(ParseSettingsConfig({{"memory", "oops"}}),
-                      ContainsSubstring("settings.json: memory: must be an object"));
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"compaction", "oops"}}),
+                      ContainsSubstring("settings.json: compaction: must be an object"));
     CHECK_THROWS_WITH(ParseSettingsConfig({{"logging", {{"level", "verbose"}}}}),
                       ContainsSubstring("settings.json: logging.level: must be one of"));
     CHECK_NOTHROW(ParseSettingsConfig({{"// comment", "allowed"}}));
@@ -227,7 +241,7 @@ TEST_CASE("ParseSettingsConfig: a wrong-typed value names its key", "[settings_c
     };
     CHECK(message({{"default_model", 5}}).find("settings.json: default_model: must be a string") !=
           std::string::npos);
-    CHECK(message({{"memory", {{"auto_compact", "yes"}}}}).find("memory.auto_compact") !=
+    CHECK(message({{"compaction", {{"auto_compact", "yes"}}}}).find("compaction.auto_compact") !=
           std::string::npos);
     CHECK(message({{"tools", {{"max_input_bytes", 1.5}}}}).find("tools.max_input_bytes") !=
           std::string::npos);
@@ -286,30 +300,33 @@ TEST_CASE("LoadSettingsConfig: missing file throws", "[settings_config]") {
 
 TEST_CASE("ParseSettingsConfig: compaction_replace_percent defaults to 80, accepts 1..100",
           "[settings_config]") {
-    CHECK(ParseSettingsConfig(nlohmann::json::object()).memory.compaction_replace_percent == 80);
-    CHECK(ParseSettingsConfig({{"memory", {{"compaction_replace_percent", 60}}}})
-              .memory.compaction_replace_percent == 60);
-    CHECK_THROWS(ParseSettingsConfig({{"memory", {{"compaction_replace_percent", 0}}}}));
-    CHECK(ParseSettingsConfig({{"memory", {{"compaction_replace_percent", 100}}}})
-              .memory.compaction_replace_percent == 100);
-    CHECK_THROWS(ParseSettingsConfig({{"memory", {{"compaction_replace_percent", 101}}}}));
-    CHECK_THROWS(ParseSettingsConfig({{"memory", {{"compaction_replace_percent", "80"}}}}));
+    CHECK(ParseSettingsConfig(nlohmann::json::object()).compaction.compaction_replace_percent == 80);
+    CHECK(ParseSettingsConfig({{"compaction", {{"compaction_replace_percent", 60}}}})
+              .compaction.compaction_replace_percent == 60);
+    CHECK_THROWS(ParseSettingsConfig({{"compaction", {{"compaction_replace_percent", 0}}}}));
+    CHECK(ParseSettingsConfig({{"compaction", {{"compaction_replace_percent", 100}}}})
+              .compaction.compaction_replace_percent == 100);
+    CHECK_THROWS(ParseSettingsConfig({{"compaction", {{"compaction_replace_percent", 101}}}}));
+    CHECK_THROWS(ParseSettingsConfig({{"compaction", {{"compaction_replace_percent", "80"}}}}));
 }
 
 TEST_CASE("ParseSettingsConfig: context_contributors", "[settings_config][context]") {
     const auto defaults = ParseSettingsConfig(nlohmann::json::object());
-    CHECK(defaults.context_contributors.disabled.empty());
     CHECK(defaults.context_contributors.max_bytes_per_section == 16384);
 
-    const auto parsed = ParseSettingsConfig(
-        {{"context_contributors", {{"disabled", {"memory"}}, {"max_bytes_per_section", 0}}}});
-    REQUIRE(parsed.context_contributors.disabled.size() == 1);
-    CHECK(parsed.context_contributors.disabled[0] == "memory");
+    const auto parsed =
+        ParseSettingsConfig({{"context_contributors", {{"max_bytes_per_section", 0}}}});
     CHECK(parsed.context_contributors.max_bytes_per_section == 0);
 
     CHECK_THROWS(ParseSettingsConfig({{"context_contributors", 1}}));
-    CHECK_THROWS(ParseSettingsConfig({{"context_contributors", {{"disabled", "memory"}}}}));
-    CHECK_THROWS(ParseSettingsConfig({{"context_contributors", {{"disabled", {""}}}}}));
+    // Removed: a plugin's sections go with the plugin, and core's stay.
+    for (const auto& value : {nlohmann::json::array({"memory"}), nlohmann::json::array()}) {
+        CHECK_THROWS_WITH(
+            ParseSettingsConfig({{"context_contributors", {{"disabled", value}}}}),
+            Catch::Matchers::ContainsSubstring("context_contributors.disabled") &&
+                Catch::Matchers::ContainsSubstring("was removed") &&
+                Catch::Matchers::ContainsSubstring("--migrate-config"));
+    }
     CHECK_THROWS(
         ParseSettingsConfig({{"context_contributors", {{"max_bytes_per_section", -1}}}}));
 }

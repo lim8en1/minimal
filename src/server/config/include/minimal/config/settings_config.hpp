@@ -37,7 +37,9 @@ struct CompactionTriggerSettings {
     std::int64_t buffer_tokens = 0;  // valid iff kind == WindowBuffer
 };
 
-struct MemorySettings {
+// settings.json `compaction`: when and how a session's working history is
+// compacted.
+struct CompactionSettings {
     bool auto_compact = true;
     CompactionTriggerSettings context_compaction_trigger;
     // Absolute keep-recent budget; 0 = unset, compaction_replace_percent governs.
@@ -49,7 +51,6 @@ struct MemorySettings {
     // cut never splits a tool call from its result). Ignored when
     // compaction_keep_recent_tokens is set (an absolute budget wins).
     int compaction_replace_percent = kDefaultCompactionReplacePercent;
-    std::int64_t scrollback_page_size = 0;
     // S4: selects a CompactionStrategyRegistry entry by name. "summarize"
     // (free-text summary head) is core's own built-in and the default, so
     // this never resolves to nothing; plugins add others ("structured", the
@@ -144,6 +145,9 @@ struct SessionSettings {
     // after this grace period. Purely a safety net against a non-conforming
     // client; surfacing it here replaced a hardcoded constructor default.
     std::int64_t initial_attach_guard_seconds = kDefaultInitialAttachGuard.count();
+    // Messages per page when a client pages through a stored transcript or
+    // the session list (GetMessages, ListSessions). 0 = the server's default.
+    std::int64_t scrollback_page_size = 0;
     // retention_classes + retention_defaults (retention.hpp).
     RetentionSettings retention;
 };
@@ -214,7 +218,7 @@ struct SettingsConfig {
     // resolved at creation like background_wake.
     // (Top-level `pause_auto_resume_on_submit`, not under `sessions`.)
     bool pause_auto_resume_on_submit = true;
-    MemorySettings memory;
+    CompactionSettings compaction;
     ToolsSettings tools;
     ToolsViewSettings tools_view;
     ProjectLocalSettings project_local;

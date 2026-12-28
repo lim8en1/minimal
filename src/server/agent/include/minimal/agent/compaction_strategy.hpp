@@ -49,7 +49,7 @@ public:
     bool Register(std::string kind, CompactionStrategy strategy);
 
     // nullptr when no plugin (or core) registered a strategy for this kind.
-    // settings.json's memory.compaction_strategy naming an unregistered kind
+    // settings.json's compaction.compaction_strategy naming an unregistered kind
     // is a startup sanity-check warning, not a crash -- the session falls
     // back to the built-in behavior (see agent_loop.hpp's LoopConfig comment).
     const CompactionStrategy* Find(std::string_view kind) const { return FindEntry(kind); }

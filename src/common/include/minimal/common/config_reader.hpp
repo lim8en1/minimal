@@ -18,7 +18,7 @@
 namespace minimal::config {
 
 // A config problem that refuses the file. what() is complete and printable
-// as-is ("settings.json: memory.auto_compact: must be true or false, got
+// as-is ("settings.json: compaction.auto_compact: must be true or false, got
 // \"yes\""): callers report it verbatim and never prefix it again.
 class ConfigError : public std::runtime_error {
 public:

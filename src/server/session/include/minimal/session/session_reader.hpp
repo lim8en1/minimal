@@ -21,7 +21,7 @@ public:
     // nullopt starts at the most recent message. Not a sentinel value, because
     // seq starts at 0 and any in-range sentinel would mean "before the first
     // message" to one caller and "no cursor" to another. limit must be > 0 (the
-    // RPC layer applies settings.memory.scrollback_page_size as its default).
+    // RPC layer applies settings.sessions.scrollback_page_size as its default).
     MessagePage GetMessages(const std::string& session_id, std::optional<std::int64_t> before_seq,
                             int limit) const;
 

@@ -20,9 +20,9 @@ namespace {
 
 constexpr std::int64_t kIntMax = std::numeric_limits<int>::max();
 
-CompactionTriggerSettings ParseCompactionTrigger(Reader& memory) {
+CompactionTriggerSettings ParseCompactionTrigger(Reader& compaction) {
     CompactionTriggerSettings result;
-    auto trigger = memory.MaybeObject("context_compaction_trigger");
+    auto trigger = compaction.MaybeObject("context_compaction_trigger");
     if (!trigger) return result;
     int kinds = 0;
     if (const auto percent = trigger->MaybeInt("percent", 1, 100)) {
@@ -42,29 +42,29 @@ CompactionTriggerSettings ParseCompactionTrigger(Reader& memory) {
     }
     trigger->Finish();
     if (kinds != 1) {
-        memory.Fail("context_compaction_trigger",
-                    "must set exactly one of \"percent\", \"tokens\", \"buffer_tokens\"");
+        compaction.Fail("context_compaction_trigger",
+                        "must set exactly one of \"percent\", \"tokens\", \"buffer_tokens\"");
     }
     return result;
 }
 
-MemorySettings ParseMemory(Reader& root) {
-    MemorySettings result;
-    Reader memory = root.Object("memory");
-    result.auto_compact = memory.Bool("auto_compact", result.auto_compact);
-    result.context_compaction_trigger = ParseCompactionTrigger(memory);
-    result.compaction_keep_recent_tokens =
-        memory.Int("compaction_keep_recent_tokens", result.compaction_keep_recent_tokens, 0);
+CompactionSettings ParseCompaction(Reader& root) {
+    CompactionSettings result;
+    Reader compaction = root.Object("compaction");
+    result.auto_compact = compaction.Bool("auto_compact", result.auto_compact);
+    result.context_compaction_trigger = ParseCompactionTrigger(compaction);
+    result.compaction_keep_recent_tokens = compaction.Int(
+        "compaction_keep_recent_tokens", result.compaction_keep_recent_tokens, 0);
     result.compaction_replace_percent = static_cast<int>(
-        memory.Int("compaction_replace_percent", result.compaction_replace_percent, 1,
-                   100));  // NOLINT(readability-magic-numbers): a percentage
-    result.scrollback_page_size =
-        memory.Int("scrollback_page_size", result.scrollback_page_size, 0, kIntMax);
-    result.compaction_strategy =
-        memory.String("compaction_strategy", result.compaction_strategy, /*allow_empty=*/false);
-    result.estimate_zero_usage = memory.Bool("estimate_zero_usage", result.estimate_zero_usage);
-    result.compaction_model = memory.String("compaction_model", result.compaction_model);
-    memory.Finish();
+        compaction.Int("compaction_replace_percent", result.compaction_replace_percent, 1,
+                       100));  // NOLINT(readability-magic-numbers): a percentage
+    result.compaction_strategy = compaction.String("compaction_strategy",
+                                                   result.compaction_strategy,
+                                                   /*allow_empty=*/false);
+    result.estimate_zero_usage =
+        compaction.Bool("estimate_zero_usage", result.estimate_zero_usage);
+    result.compaction_model = compaction.String("compaction_model", result.compaction_model);
+    compaction.Finish();
     return result;
 }
 
@@ -108,9 +108,13 @@ ProjectLocalSettings ParseProjectLocal(Reader& root) {
 ContextContributorSettings ParseContextContributors(Reader& root) {
     ContextContributorSettings result;
     Reader cc = root.Object("context_contributors");
+    // Removed, not renamed: a plugin's sections go with the plugin.
+    if (cc.Has("disabled")) {
+        cc.Fail("disabled", "was removed: disable a plugin to drop its context, core's is not "
+                            "optional (run `minimal-server --migrate-config`)");
+    }
     result.max_bytes_per_section =
         cc.Int("max_bytes_per_section", result.max_bytes_per_section, 0);
-    result.disabled = cc.StringList("disabled");
     cc.Finish();
     return result;
 }
@@ -146,6 +150,8 @@ SessionSettings ParseSessions(Reader& root) {
         "unattended_prompt_timeout_seconds", result.unattended_prompt_timeout_seconds, 0);
     result.initial_attach_guard_seconds =
         sessions.Int("initial_attach_guard_seconds", result.initial_attach_guard_seconds, 1);
+    result.scrollback_page_size =
+        sessions.Int("scrollback_page_size", result.scrollback_page_size, 0, kIntMax);
 
     // Named durations: the shipped classes, overridden or added to. `keep`
     // is the one class with no duration, so redefining it is refused rather
@@ -288,8 +294,12 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     // Renamed, not dropped: the error names the new key and the migration
     // that moves it.
     if (root.Has("small_model")) {
-        root.Fail("small_model",
-                  "was renamed memory.compaction_model (run `minimal-server --migrate-config`)");
+        root.Fail("small_model", "was renamed compaction.compaction_model (run `minimal-server "
+                                 "--migrate-config`)");
+    }
+    if (root.Has("memory")) {
+        root.Fail("memory", "was renamed compaction, and its scrollback_page_size moved to "
+                            "sessions (run `minimal-server --migrate-config`)");
     }
     // Moved to the subagents plugin's own file (plugins.d/subagents.json).
     for (const auto& [key, replacement] :
@@ -303,7 +313,7 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.background_wake = root.Bool("background_wake", config.background_wake);
     config.pause_auto_resume_on_submit =
         root.Bool("pause_auto_resume_on_submit", config.pause_auto_resume_on_submit);
-    config.memory = ParseMemory(root);
+    config.compaction = ParseCompaction(root);
     config.tools = ParseTools(root);
     config.tools_view = ParseToolsView(root);
     config.permissions = ParsePermissions(root);

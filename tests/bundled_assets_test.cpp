@@ -60,7 +60,7 @@ void WriteSeededConfig(const std::filesystem::path& dir) {
           R"("models":{"m":{}}}}})");
     Write(dir / "settings.json",
           R"({"default_agent_preset":"helper","default_model":"local/m",)"
-          R"("memory":{"auto_compact":true,"context_compaction_trigger":{"percent":80}},)"
+          R"("compaction":{"auto_compact":true,"context_compaction_trigger":{"percent":80}},)"
           R"("permissions":{"default_run_mode":"normal"}})");
     Write(dir / "agents" / "helper.md",
           "---\nname: helper\n---\nYou help a user.\n");  // takes default_model

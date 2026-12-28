@@ -1272,22 +1272,22 @@ TEST_CASE("a keyless entry never picks up a stored secret implicitly", "[provide
     CHECK_FALSE(config.Resolve(ModelRef{"anthropic", "m"})->provider.api_key.configured());
 }
 
-TEST_CASE("memory.compaction_model parses from settings.json", "[settings]") {
+TEST_CASE("compaction.compaction_model parses from settings.json", "[settings]") {
     testing::TempDir dir;
     std::ofstream(dir.path() / "settings.json")
-        << R"({"memory": {"compaction_model": "main/fast"}})";
+        << R"({"compaction": {"compaction_model": "main/fast"}})";
     const auto settings = LoadSettingsConfig(dir.path() / "settings.json");
-    CHECK(settings.memory.compaction_model == "main/fast");
+    CHECK(settings.compaction.compaction_model == "main/fast");
 
     std::ofstream(dir.path() / "empty.json") << "{}";
-    CHECK(LoadSettingsConfig(dir.path() / "empty.json").memory.compaction_model.empty());
+    CHECK(LoadSettingsConfig(dir.path() / "empty.json").compaction.compaction_model.empty());
 }
 
 TEST_CASE("the old top-level small_model is a load error naming its new key", "[settings]") {
     testing::TempDir dir;
     std::ofstream(dir.path() / "settings.json") << R"({"small_model": "main/fast"})";
     CHECK_THROWS_WITH(LoadSettingsConfig(dir.path() / "settings.json"),
-                      Catch::Matchers::ContainsSubstring("renamed memory.compaction_model") &&
+                      Catch::Matchers::ContainsSubstring("renamed compaction.compaction_model") &&
                           Catch::Matchers::ContainsSubstring("--migrate-config"));
 }
 
