@@ -2001,7 +2001,10 @@ shows through.
 
   A **`tools:` entry** names one tool by its permission key — never a surface
   alias (see `Aliases` under the `plugins.json` docs in `docs/PLUGINS.md`);
-  `"*"` means every registered tool and must be written explicitly. Its slice
+  `"*"` means every registered tool and must be written explicitly. It is
+  allowed but discouraged, and warned about at startup: an agent rarely
+  needs every tool, each one widens what the model can do, and `"*"` also
+  takes every tool a plugin enabled later adds. No bundled preset uses it. Its slice
   governs that tool only: `- bash: allow` is the same rule as `- tools-bash:
   {bash: allow}`, and giving one tool permissions in both places is an error.
   A **`plugins:` entry** names a plugin (its `plugins.json` name: `tools-fs`,

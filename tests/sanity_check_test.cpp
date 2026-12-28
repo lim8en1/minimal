@@ -936,6 +936,25 @@ TEST_CASE("a preset tools entry that matches no registered tool warns",
     CHECK(hits[0]->message.find("tools entry 'edti'") != std::string::npos);
 }
 
+TEST_CASE("a preset offering every tool warns, naming the preset",
+          "[sanity_check][naming_model]") {
+    // `tools: ["*"]` stays allowed -- the operator's to choose -- but it is
+    // never advised: the warning names the preset and what to do instead.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\ntools: [\"*\"]\n---\nBody.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "naming_model");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Warning);
+    CHECK(hits[0]->message.find("agent preset 'build'") != std::string::npos);
+    CHECK(hits[0]->message.find("list the tools") != std::string::npos);
+}
+
 TEST_CASE("a preset permission slice on a tool no plugin governs fails that preset",
           "[sanity_check][presets]") {
     // The slice would resolve against nothing: the preset's resolve throws,
