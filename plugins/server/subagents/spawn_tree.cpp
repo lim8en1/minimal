@@ -1,5 +1,9 @@
 #include "spawn_tree.hpp"
 
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace minimal::subagents {
@@ -56,14 +60,28 @@ SpawnTree::Admission SpawnTree::Admit(const std::string& parent_id,
     ticket->depth = parent_depth + 1;
     ++per_parent_[parent_id];
     ++per_root_[root_id];
+    ++unstarted_;
     out.depth = ticket->depth;
     out.ticket = std::move(ticket);
     return out;
 }
 
+void SpawnTree::Settle(Node& ticket) {
+    if (ticket.settled) return;
+    ticket.settled = true;
+    if (--unstarted_ <= 0) {
+        unstarted_ = 0;
+        ended_before_start_.clear();
+    }
+}
+
 void SpawnTree::Started(const std::shared_ptr<Node>& ticket, const std::string& child_id) {
     std::lock_guard<std::mutex> lock(mu_);
-    if (ticket->released) return;  // ended before it was announced
+    // The session already ended (Forget ran first): never enter it, or its
+    // node would outlive it for good.
+    const bool ended = ended_before_start_.erase(child_id) != 0;
+    Settle(*ticket);
+    if (ticket->released || ended) return;  // ended before it was announced
     ticket->child_id = child_id;
     by_child_[child_id] = ticket;
 }
@@ -73,13 +91,21 @@ void SpawnTree::Release(const std::shared_ptr<Node>& ticket) {
     std::lock_guard<std::mutex> lock(mu_);
     if (ticket->released) return;
     ticket->released = true;
+    Settle(*ticket);
     Decrement(per_parent_, ticket->parent_id);
     Decrement(per_root_, ticket->root_id);
 }
 
 void SpawnTree::Forget(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(mu_);
-    by_child_.erase(session_id);
+    if (by_child_.erase(session_id) == 0 && unstarted_ > 0) {
+        ended_before_start_.insert(session_id);
+    }
+}
+
+bool SpawnTree::KnowsForTesting(const std::string& session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return by_child_.count(session_id) != 0;
 }
 
 std::int64_t SpawnTree::LiveUnderRootForTesting(const std::string& root_id) const {

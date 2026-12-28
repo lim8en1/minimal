@@ -53,8 +53,8 @@ std::string Tail(const std::vector<std::string>& notes, bool narrowed) {
     std::string out;
     for (const auto& note : notes) out += "\n" + note + "\n";
     if (narrowed) {
-        out += "\nRules set above this session (the operator's for a project preset, the parent "
-               "session's for a subagent) may deny more than these say.\n";
+        out += "\nRules set above this session (the operator's, for a project preset) may deny "
+               "more than these say.\n";
     }
     return out;
 }

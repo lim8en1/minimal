@@ -665,3 +665,45 @@ TEST_CASE("the mcp model's transport default splits local and remote servers",
     CHECK(resolve("mcp__gh__get") == PermissionMode::Ask);           // the server rule beats remote
     CHECK_THROWS(model->BuildLayer({{"transport", {{"lan", "allow"}}}}, nullptr, true));
 }
+
+TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's preset slice",
+          "[permission_model]") {
+    // /permissions check explains by name, outside a turn: the slice the live
+    // gate passes (the tool's config namespace in the preset's tool_config)
+    // must reach the model there too, or a rule that reads it -- the
+    // subagents allow-list -- answers differently from the real gate.
+    struct NamespacedTool final : FakeTool {
+        using FakeTool::FakeTool;
+        std::string_view config_namespace() const override { return "fake"; }
+    };
+    class SliceModel final : public tools::PermissionModel {
+    public:
+        bool Claims(std::string_view key) const override { return key == "fetch"; }
+        tools::PermissionLayer BuildLayer(const nlohmann::json&, const nlohmann::json&,
+                                          bool) const override {
+            return nullptr;
+        }
+        tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
+            const bool open = query.ctx.tool_config != nullptr &&
+                              query.ctx.tool_config->value("open", false);
+            return {open ? PermissionMode::AlwaysAllow : PermissionMode::AlwaysDeny, "slice", {}};
+        }
+    };
+    tools::ToolRegistry registry;
+    registry.Register(std::make_unique<NamespacedTool>("fetch"));
+    auto model = std::make_shared<const SliceModel>();
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(registry, checker, AskAll(),
+                                 tools::PermissionModels{{"fake", model, nullptr}},
+                                 PermissionRunMode::Normal);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    const nlohmann::json preset_config = {{"fake", {{"open", true}}}};
+    const auto with_slice = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx,
+                                             nullptr, &preset_config);
+    REQUIRE(with_slice.has_value());
+    CHECK(with_slice->mode == PermissionMode::AlwaysAllow);
+    const auto without = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx);
+    REQUIRE(without.has_value());
+    CHECK(without->mode == PermissionMode::AlwaysDeny);
+}

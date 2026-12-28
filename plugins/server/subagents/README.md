@@ -118,7 +118,7 @@ reads it):
 | `max_concurrent` | `4` | children one session may have running at once (≥ 1). Past it a spawn is refused -- an error the model adapts to, never a queue. Past 8 the config check warns |
 | `max_depth` | `1` | how deep children nest; `1` = a subagent spawns nothing |
 | `max_per_run` | `8` | children running at once under one top-level session, nested ones included; enforced once `max_depth` > 1, where `max_concurrent` multiplies per level |
-| `default_model` | `""` | `<provider>/<model>` for a child whose preset declares no model and whose spawn names none; empty = the parent's model. The config check says whether it resolves; at spawn an unresolvable one is skipped, logged |
+| `default_model` | `""` | `<provider>/<model>` for a child whose spawn names no model, whose parent session chose none with `/subagent-model`, and whose preset declares none; empty = the parent's model. The config check says whether it resolves; at spawn an unresolvable one is skipped, logged |
 
 The counts are the plugin's own, in memory: a child counts from the moment
 its spawn is admitted until its task's turn ends. A person may go on working
@@ -137,7 +137,7 @@ of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
 
 | Key | Default | |
 |---|---|---|
-| `spawn_subagent` | `allow` for a target an operator's or bundled preset's explicit allow-list names; otherwise, and from a project-local preset, `ask`; per target preset | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
+| `spawn_subagent` | per target preset: `allow` for a target a trusted (operator's or bundled) preset's explicit allow-list names; `ask` from a trusted preset with no list, and from a project-local preset for a target its list allows; `deny` for a target an explicit allow-list excludes | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
 
 The plugin's own permission model, per **target preset** (the call's
 `agent_preset`, else the caller's own preset):
@@ -149,8 +149,9 @@ The plugin's own permission model, per **target preset** (the call's
 or a mode alone, the default. An operator rule goes in
 `plugins.d/subagents.json` `"permissions"`, a preset's on its entry
 (`plugins: [{subagents: {targets: {general: ask}}}]`; a `tools:` entry
-cannot carry it). Each layer replaces the one below for the same target (or
-default): the plugin's default, the operator's, the preset's.
+cannot carry it). For the same target (or default), the operator's layer
+replaces the plugin's default, and a trusted preset's replaces the
+operator's; a project-local preset's only narrows.
 
 - Unset, a spawn from a **trusted** preset (the operator's or a bundled one)
   of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
@@ -160,8 +161,8 @@ default): the plugin's default, the operator's, the preset's.
   **asks**, naming the target.
 - From a **project-local** preset it **asks**: a repository's file may name
   children, never grant them; its slice only narrows.
-- A target the allow-list does not name is **denied**, whatever a rule says:
-  the tool would refuse it, so nobody is asked first.
+- A target an explicit allow-list excludes is **denied**, whatever a rule
+  says: the tool would refuse it, so nobody is asked first.
 - A **project-local target** preset runs under its own rules, which only
   narrow the operator's, as anywhere.
 

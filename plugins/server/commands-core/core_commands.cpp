@@ -655,12 +655,15 @@ private:
         minimal::tools::ToolContext ctx(context.logger());
         ctx.session_id = context.session().session_id();
         ctx.project_root = context.session().project_root();
-        // A rule whose subject is a preset (a spawn's default target) reads it.
-        ctx.preset_key = context.session().preset_snapshot().key;
+        // A rule whose subject is a preset (a spawn's default target) reads
+        // its key, and a rule may read the tool's slice of the preset's
+        // tool_config (the subagents allow-list), as the live gate hands it.
+        const auto preset = context.session().preset_snapshot();
+        ctx.preset_key = preset.key;
         bool grants_satisfy = false;
         std::optional<minimal::tools::PermissionVerdict> verdict;
         try {
-            verdict = executor.Explain(tool, input, ctx, &grants_satisfy);
+            verdict = executor.Explain(tool, input, ctx, &grants_satisfy, &preset.tool_config);
         } catch (const std::exception& error) {
             return CommandResult::Error(std::string("the tool rejected this input: ") +
                                         error.what());

@@ -132,8 +132,8 @@ public:
     // the same test Prepare runs (disclosure conjunction + ask_grantable).
     // SESSION WORKER ONLY: it reads the grant set Prepare mutates.
     std::optional<Verdict> Explain(const std::string& tool_name, const nlohmann::json& input,
-                                   const ToolContext& ctx,
-                                   bool* grants_satisfy = nullptr) const override;
+                                   const ToolContext& ctx, bool* grants_satisfy = nullptr,
+                                   const nlohmann::json* preset_tool_config = nullptr) const override;
 
     // --- Non-tool subjects ----------------------------------------------------
     //

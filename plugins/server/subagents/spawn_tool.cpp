@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -112,10 +113,15 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
 
 // A non-blocking child as a background task: "<preset>: <first line of the
 // task>", cut to a row's width.
+// The model wrote the task: a control character in it (CR, ESC, a tab)
+// would reach every row and listing that shows the label, so each is a space.
 std::string TaskLabel(const std::string& preset_name, const std::string& task) {
     const std::string_view first_line = std::string_view(task).substr(0, task.find('\n'));
     std::string label = common::TruncateCodePoints(first_line, tools::kTaskLabelChars);
     if (label.size() < first_line.size() || first_line.size() < task.size()) label += "...";
+    for (char& c : label) {
+        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
+    }
     return preset_name + ": " + label;
 }
 
@@ -133,7 +139,7 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
 std::string QuotedSchema(const nlohmann::json& schema) {
     std::string text = schema.dump();
     if (text.size() > kSchemaInRefusalBytes) {
-        text = common::TruncateCodePoints(text, kSchemaInRefusalBytes) + "... (cut)";
+        text = common::TruncateUtf8Bytes(text, kSchemaInRefusalBytes) + "... (cut)";
     }
     return text;
 }
