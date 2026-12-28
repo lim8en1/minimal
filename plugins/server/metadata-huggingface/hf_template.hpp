@@ -4,15 +4,17 @@
 // it. Pure: no I/O.
 //
 // The template is Jinja. Only its code -- {% statements %} and
-// {{ expressions }} -- is read, never its text or {# comments #}, and only
-// these shapes count:
+// {{ expressions }} -- is read, never its text, {# comments #} or
+// {% raw %} sections, and only these shapes count:
 //
-//   enable_thinking            read as a variable: the template switches
+//   enable_thinking            read as a variable (not set, nor bound by a
+//                              for loop or macro): the template switches
 //                              thinking off when the caller says
 //                              (thinking_toggle). llama.cpp sets it for
 //                              every request.
 //   reasoning_effort == 'low'  the effort values the template tells apart --
-//   'low' != reasoning_effort  compared with ==, != or `in [...]` -- and its
+//   'low' != reasoning_effort  compared with ==, !=, `in [...]` or `not in
+//                              [...]`, also after `| default('...')` -- and its
 //   reasoning_effort in [...]  default (`set reasoning_effort = '...'`,
 //                              `reasoning_effort | default('...')`) beside
 //                              them, kept when they are effort words and in

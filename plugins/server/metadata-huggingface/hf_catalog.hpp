@@ -24,9 +24,12 @@
 // unchanged one costs a 304); a repository gone, or none found before, is
 // searched for again.
 //
-// FAILURE IS NO ANSWER, YET. Offline, rate-limited or answered with an
-// error, a lookup answers from its stored answer however old, or else
+// FAILURE IS NO ANSWER, YET. Offline, or answered with anything but a
+// result (rate-limited, a server error, a refused search, a body that does
+// not parse), a lookup answers from its stored answer however old, or else
 // "unavailable" -- core asks again later instead of remembering the miss.
+// Only an answering search with nothing of that name, or a repository
+// answering "not there" (401/403/404/410), is a final miss.
 // The failure is logged once (again only after a success), and for
 // kRetryAfterFailure no lookup asks the network: a listing of tens of models
 // costs one timeout, not tens.
@@ -111,9 +114,10 @@ public:
 
 private:
     // A fresh answer for `name` from the network, given what is stored for
-    // it; throws on a failure worth retrying (offline, rate-limited, a
-    // server error, a body that does not parse).
+    // it; throws on a failure worth retrying (see FAILURE above).
     StoredAnswer Resolve(const std::string& name, const StoredAnswer* previous) const;
+    // One request: a success, a 304 to a conditional one, or a repository's
+    // "not there"; throws on anything else, and once shutting down.
     Fetched Get(const std::string& url, const net::HttpValidators& stored) const;
     bool Fresh(const StoredAnswer& answer) const;
     bool BackingOffLocked() const;

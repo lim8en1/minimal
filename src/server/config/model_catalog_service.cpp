@@ -823,15 +823,13 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     // terminal, so re-consulting never happens either way.
     if (runtime_.metadata_tombstones_.count(ref_key) != 0) return;
 
-    // A final miss is remembered. An unavailable catalog's is not, nor is an
-    // answer one that had no data may still complete: the next resolve asks
-    // again, so a model first resolved while a catalog had no data is
-    // enriched once it has some -- remembering that miss (or the partial
-    // answer, which the overlay would freeze) would leave the model without
-    // its metadata until a restart.
-    if (result.unavailable) return;
     if (!answer.has_value()) {
-        runtime_.metadata_tombstones_.emplace(ref_key, true);
+        // A final miss is remembered. An unavailable catalog's is not: the
+        // next resolve asks again, so a model first resolved while the
+        // catalog had no data is enriched once it has some -- remembering
+        // that miss would leave the model without its metadata until a
+        // restart.
+        if (!result.unavailable) runtime_.metadata_tombstones_.emplace(ref_key, true);
         return;
     }
 
@@ -857,12 +855,15 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
     // so an autodetected selector never resolves to a request identical to
     // the base model with no trace why.
     std::vector<ModelVariant> ladder;
+    bool ladder_answered = enriched.variants_declared;
     if (!enriched.variants_declared) {
         std::vector<std::string> efforts = llm::MetadataEffortLadder(*answer);
+        ladder_answered = !efforts.empty();
         try {
             if (auto own = EffortsFor(enriched.backend, static_it->second->declared_metadata,
                                       runtime_.efforts_hook_)) {
                 efforts = std::move(*own);
+                ladder_answered = true;
             }
         } catch (...) {
             // A throwing reading says nothing: the catalog's ladder stands.
@@ -878,6 +879,13 @@ void ModelCatalogService::Resolution::EnrichFromMetadata(const ProviderEntry& en
             }
             ladder.push_back(ModelVariant{effort, {}, std::nullopt, std::nullopt, true});
         }
+    }
+    // An answer with a gap a catalog without data may still fill is not
+    // remembered either: the overlay would freeze it. The next resolve asks
+    // again; one that leaves no gap stands, whatever else had no data.
+    if (result.unavailable &&
+        (!enriched.context_window_tokens || !enriched.max_tokens || !ladder_answered)) {
+        return;
     }
     // Assigned, not emplaced: a refresh evicts the provider's overlay and
     // recorded ladders together (ReplaceLocked), and a re-consult's answer

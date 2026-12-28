@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <initializer_list>
 
 namespace minimal::metadata_huggingface {
@@ -22,12 +21,10 @@ struct Token {
     std::string text;
 };
 
-bool IdentStart(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_';
-}
-bool IdentChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
-}
+// ASCII only, whatever the locale: Jinja identifiers are.
+bool IdentStart(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+bool IdentChar(char c) { return IdentStart(c) || (c >= '0' && c <= '9'); }
+bool Space(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
 
 // A quoted literal starting at `at` (the quote): its value, and where the
 // scan resumes. An unterminated one runs to the end.
@@ -45,7 +42,7 @@ std::vector<Token> Lex(std::string_view code) {
     std::vector<Token> tokens;
     for (std::size_t i = 0; i < code.size();) {
         const char c = code[i];
-        if (std::isspace(static_cast<unsigned char>(c)) != 0) {
+        if (Space(c)) {
             ++i;
         } else if (IdentStart(c)) {
             std::size_t end = i;
@@ -68,22 +65,28 @@ std::vector<Token> Lex(std::string_view code) {
 }
 
 // A block's code without its whitespace-control marks ({%- ... -%}), which
-// are delimiters, not operators.
+// are delimiters, not operators, and the spaces around it.
 std::string_view WithoutWhitespaceControl(std::string_view code) {
     const auto mark = [](char c) { return c == '-' || c == '+'; };
     if (!code.empty() && mark(code.front())) code.remove_prefix(1);
-    while (!code.empty() && std::isspace(static_cast<unsigned char>(code.back())) != 0) {
-        code.remove_suffix(1);
-    }
+    while (!code.empty() && Space(code.back())) code.remove_suffix(1);
     if (!code.empty() && mark(code.back())) code.remove_suffix(1);
+    while (!code.empty() && Space(code.front())) code.remove_prefix(1);
+    while (!code.empty() && Space(code.back())) code.remove_suffix(1);
     return code;
 }
 
-// The code of every {% statement %} and {{ expression }}, in order: text
-// and {# comments #} are what the template prints or ignores, not what it
-// reads. A quote inside the code may hold a closing delimiter.
-std::vector<std::string_view> CodeBlocks(std::string_view text) {
-    std::vector<std::string_view> blocks;
+struct CodeBlock {
+    std::string_view code;
+    bool statement = false;  // {% %}, not {{ }}
+};
+
+// The code of every {% statement %} and {{ expression }}, in order: text,
+// {# comments #} and {% raw %} sections are what the template prints or
+// ignores, not what it reads. A quote inside the code may hold a closing
+// delimiter.
+std::vector<CodeBlock> CodeBlocks(std::string_view text) {
+    std::vector<CodeBlock> blocks;
     std::size_t i = 0;
     while (true) {
         const std::size_t open = text.find('{', i);
@@ -107,9 +110,22 @@ std::vector<std::string_view> CodeBlocks(std::string_view text) {
         // An unterminated block runs to the end of the template.
         const bool closed = j + 1 < text.size();
         const std::size_t end = closed ? j : text.size();
-        blocks.push_back(WithoutWhitespaceControl(text.substr(open + 2, end - (open + 2))));
-        if (!closed) break;
+        const CodeBlock block{WithoutWhitespaceControl(text.substr(open + 2, end - (open + 2))),
+                              kind == '%'};
+        if (!closed) {
+            blocks.push_back(block);
+            break;
+        }
         i = j + 2;
+        if (block.statement && block.code == "raw") {
+            // Printed verbatim up to {% endraw %}: text, however code-like.
+            const std::size_t endraw = text.find("endraw", i);
+            const std::size_t after = endraw == std::string_view::npos ? endraw : text.find("%}", endraw);
+            if (after == std::string_view::npos) break;
+            i = after + 2;
+            continue;
+        }
+        blocks.push_back(block);
     }
     return blocks;
 }
@@ -142,17 +158,6 @@ std::optional<std::size_t> Match(const std::vector<Token>& tokens, std::size_t a
     return at;
 }
 
-// A comparison of the variable with a literal from `at`: == or !=.
-bool Compared(const std::vector<Token>& tokens, std::size_t at, std::vector<std::string>& literals) {
-    return Match(tokens, at, {"==", kLiteral}, literals) || Match(tokens, at, {"!=", kLiteral}, literals);
-}
-
-// The variable `name` at `i`, not an attribute (message.name) of that name.
-bool IsVariable(const std::vector<Token>& tokens, std::size_t i, std::string_view name) {
-    return tokens[i].kind == Token::Kind::kIdent && tokens[i].text == name &&
-           !(i > 0 && Is(tokens, i - 1, "."));
-}
-
 // The string literals of `[ 'a', 'b' ]` or `( 'a', 'b' )` at `i`; nullopt
 // when anything but literals is listed.
 std::optional<std::vector<std::string>> LiteralList(const std::vector<Token>& tokens, std::size_t i) {
@@ -168,14 +173,39 @@ std::optional<std::vector<std::string>> LiteralList(const std::vector<Token>& to
     return std::nullopt;
 }
 
+// A comparison of the variable with literals from `at` -- == or != one, in
+// or not in a list of them -- appending them to `literals`.
+void Compared(const std::vector<Token>& tokens, std::size_t at, std::vector<std::string>& literals) {
+    if (Match(tokens, at, {"==", kLiteral}, literals) || Match(tokens, at, {"!=", kLiteral}, literals)) {
+        return;
+    }
+    std::vector<std::string> none;
+    std::optional<std::size_t> list = Match(tokens, at, {"in"}, none);
+    if (!list) list = Match(tokens, at, {"not", "in"}, none);
+    if (!list) return;
+    if (const auto values = LiteralList(tokens, *list)) {
+        literals.insert(literals.end(), values->begin(), values->end());
+    }
+}
+
+// The variable `name` at `i`, not an attribute (message.name) of that name.
+bool IsVariable(const std::vector<Token>& tokens, std::size_t i, std::string_view name) {
+    return tokens[i].kind == Token::Kind::kIdent && tokens[i].text == name &&
+           !(i > 0 && Is(tokens, i - 1, "."));
+}
+
 }  // namespace
 
 TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
     TemplateFacts facts;
     std::vector<std::string> compared;
     std::vector<std::string> defaults;
-    for (const std::string_view block : CodeBlocks(chat_template)) {
-        const std::vector<Token> tokens = Lex(block);
+    for (const CodeBlock& block : CodeBlocks(chat_template)) {
+        const std::vector<Token> tokens = Lex(block.code);
+        // A loop variable or macro parameter of that name binds it; it does
+        // not read the caller's switch.
+        const bool binds = block.statement && !tokens.empty() &&
+                           (Is(tokens, 0, "for") || Is(tokens, 0, "macro") || Is(tokens, 0, "call"));
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             // 'low' == reasoning_effort
             if (tokens[i].kind == Token::Kind::kString) {
@@ -191,7 +221,9 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
             if (name == "reasoning_content") facts.renders_reasoning = true;
             if (name == "tool_calls") facts.renders_tool_calls = true;
             const bool assigned = i > 0 && Is(tokens, i - 1, "set") && Is(tokens, i + 1, "=");
-            if (IsVariable(tokens, i, "enable_thinking") && !assigned) facts.thinking_toggle = true;
+            if (IsVariable(tokens, i, "enable_thinking") && !assigned && !binds) {
+                facts.thinking_toggle = true;
+            }
             if (!IsVariable(tokens, i, "reasoning_effort")) continue;
             // set reasoning_effort = 'medium'  (the whole statement)
             std::vector<std::string> value;
@@ -201,17 +233,11 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
                     defaults.push_back(value.back());
                 }
             }
-            // reasoning_effort == 'low', != too
-            (void)Compared(tokens, i + 1, compared);
-            // reasoning_effort in ['low', 'high']
-            if (Is(tokens, i + 1, "in")) {
-                if (const auto values = LiteralList(tokens, i + 2)) {
-                    compared.insert(compared.end(), values->begin(), values->end());
-                }
-            }
+            // reasoning_effort == 'low' (!=, in [...], not in [...] too)
+            Compared(tokens, i + 1, compared);
             // reasoning_effort | default('medium'), and a comparison after it
             if (const auto end = Match(tokens, i + 1, {"|", "default", "(", kLiteral, ")"}, defaults)) {
-                (void)Compared(tokens, *end, compared);
+                Compared(tokens, *end, compared);
             }
         }
     }

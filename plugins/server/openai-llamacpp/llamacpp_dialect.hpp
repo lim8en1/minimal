@@ -14,13 +14,16 @@
 //            id is the model file itself when it has no alias.
 //   ladder   the operator's reasoning settings on that command line
 //            (--reasoning off, --reasoning-effort <level>, or the same through
-//            --chat-template-kwargs) are the model's: it advertises no ladder
+//            --chat-template-kwargs) are the model's, and a template of their
+//            own (--chat-template[-file]) or none run as Jinja (--no-jinja)
+//            makes what a catalog read upstream moot: it advertises no ladder
 //            (EffortLadder: empty, which stands over any catalog's). Without
 //            them the row says nothing about reasoning (nullopt).
 //   rungs    the chat template reads the effort: every rung goes verbatim as
 //            reasoning_effort, and "none" turns thinking off as llama.cpp
 //            spells it for the template, chat_template_kwargs.enable_thinking
-//            false (EffortParameters).
+//            false (EffortParameters) -- a static model's too, its metadata
+//            stamped with the dialect at parse (provider-openai).
 //
 // Its errors need no dialect: exceed_context_size_error and the numeric code
 // are read by the host on every entry.

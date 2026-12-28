@@ -389,7 +389,9 @@ TEST_CASE("MetadataCatalogRegistry: a fallback's priority orders it, ties keep l
     CHECK(registry.fallbacks()[0] == first);
     CHECK(registry.fallbacks()[1] == second);
     CHECK(registry.fallbacks()[2] == late);
-    CHECK(registry.LookupForQuery(OpenAiQuery()).answer->context_window_tokens == 2);
+    const auto answer = registry.LookupForQuery(OpenAiQuery()).answer;
+    REQUIRE(answer.has_value());
+    CHECK(answer->context_window_tokens == 2);
     // Removal keeps the rest in order.
     registry.RemoveByAttribution("b-first");
     REQUIRE(registry.fallbacks().size() == 2);

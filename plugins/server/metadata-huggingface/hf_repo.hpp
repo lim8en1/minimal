@@ -38,7 +38,9 @@ std::optional<std::string> PickUpstream(std::string_view name, const std::vector
 
 // The API URLs: a search for `name`, most downloaded first (`base_only`:
 // only repositories declaring no base model), and one repository's model
-// info with its config (where the chat template is).
+// info with its config (where the chat template is). `name` must be one
+// UpstreamName gives and `repo` pass IsRepoId -- nothing in them then needs
+// escaping; anything else throws std::invalid_argument.
 std::string SearchUrl(std::string_view name, bool base_only);
 std::string ModelInfoUrl(std::string_view repo);
 
