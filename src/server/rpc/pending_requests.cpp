@@ -99,6 +99,7 @@ PendingRequests::Registration PendingRequests::Register(std::string request_id,
             }
         }
     }
+    NotifyChanged();
     return Registration(this, std::move(request_id), epoch);
 }
 
@@ -149,6 +150,7 @@ void PendingRequests::Registration::Withdraw(const std::function<void()>& announ
         owner_->slots_.erase(request_id_);
         if (!owner_->shutdown_ && announce) announce();
     }
+    owner_->NotifyChanged();
     owner_ = nullptr;  // nothing left to unregister
 }
 
@@ -176,6 +178,7 @@ bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answe
         }
     }
     cv_.notify_all();
+    if (won) NotifyChanged();
     return won;
 }
 
@@ -196,6 +199,7 @@ void PendingRequests::Shutdown() {
         shutdown_ = true;
     }
     cv_.notify_all();
+    NotifyChanged();
 }
 
 bool PendingRequests::shut_down() const {
@@ -209,8 +213,16 @@ std::size_t PendingRequests::pending_count() const {
 }
 
 void PendingRequests::Unregister(const std::string& request_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    slots_.erase(request_id);
+    bool open = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = slots_.find(request_id);
+        if (it == slots_.end()) return;
+        // An answered slot left OpenPrompts() when it was answered.
+        open = it->second.prompt.has_value() && !it->second.answer.has_value();
+        slots_.erase(it);
+    }
+    if (open) NotifyChanged();
 }
 
 }  // namespace minimal::rpc

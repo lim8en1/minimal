@@ -166,6 +166,24 @@ inline constexpr std::size_t kRetentionMassExpiryLogThreshold = 20;
 // after the planner ended, and a night's batch can idle for hours.
 inline constexpr std::chrono::hours kAbandonedGroupIdle{24};
 
+// --- the status watch (session_status_hub.hpp) ---------------------------------
+
+// Members whose change one watcher has not yet taken. Each member is queued
+// once however often it changes, so this bounds the DISTINCT members a slow
+// watcher can fall behind on -- far past a unit's live set (a run's
+// max_per_run) or a group's parallelism; past it the watcher is resynced
+// with a fresh snapshot instead of growing.
+inline constexpr std::size_t kStatusWatchQueueMax = 512;
+// Members one snapshot carries: live ones first, then the most recently
+// ended. A scope larger than this is a listing's job (ListSessions pages it),
+// not a status read's.
+inline constexpr std::size_t kStatusWatchSnapshotMax = 256;
+// How long, and how many, sessions that left the registry stay in the hub,
+// so a watch opened just after a member ended still shows how it ended. Past
+// either the stored row (ListSessions) is the record.
+inline constexpr std::chrono::minutes kStatusEndedRetention{10};
+inline constexpr std::size_t kStatusEndedMax = 1024;
+
 // --- display -----------------------------------------------------------------
 
 // A session's default name (from its first turn): a tab label, not a summary.

@@ -14,6 +14,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 
 #include "minimal/client/command_line.hpp"
@@ -1542,43 +1543,41 @@ void AppState::ForkSession(const std::string& source_tab_id, const std::string& 
 // child scan runs AFTER the root attaches, both because the children need the
 // root's ordinal to group under and because a probe-then-attach caller can
 // only get fresher is_live data this way.
-std::string AppState::AttachSessionGroup(const std::string& session_id) {
+std::string AppState::AttachSessionGroup(const std::string& session_id,
+                                         const std::string& unit_root) {
     const std::string root_tab = AttachTab(session_id);
     if (root_tab.empty()) return "";
 
-    // The server filters: each session's launched runs (from any project)
-    // that are live, level by level down the unit. children_of covers runs
-    // its process launched too, which are not members of the tab group --
-    // only child sessions (depth > 0) are kept.
+    // The server filters: ONE listing of the session's unit (its top and
+    // every child session under it, from any project) in the live states.
+    // The session's own subtree is then picked out of it by launch links,
+    // level by level -- a child whose launcher is not live is not reached,
+    // as it is not through the tab tree either. Runs its process launched
+    // sit outside the unit (depth 0) and are not members of the tab group.
+    SessionClient::ListSessionsOptions opts;
+    opts.include_all_dirs = true;
+    opts.root_session_id = unit_root.empty() ? session_id : unit_root;
+    opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
+                        v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
+    const auto listed = client_->ListAllSessions(
+        opts, [](const v1::SessionSummary& row) { return row.depth() > 0; });
+    if (!listed.status.ok()) {
+        // The root tab is already open and usable; a failed listing must not
+        // undo it. The group opens with whatever children were listed.
+        common::DefaultLogger().warn("AttachSessionGroup({}): listing its unit failed: {}",
+                                     session_id, listed.status.error_message());
+    }
     std::vector<std::string> live_children;
-    std::vector<std::string> level{session_id};
+    std::unordered_set<std::string> taken{session_id};
+    std::unordered_set<std::string> level{session_id};
     // Bounded like the unit itself: a level that finds nothing ends it.
     while (!level.empty()) {
-        std::vector<std::string> next;
-        for (const auto& launcher : level) {
-            SessionClient::ListSessionsOptions opts;
-            opts.include_all_dirs = true;
-            opts.children_of = launcher;
-            opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
-                                v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
-            const auto listed = client_->ListAllSessions(
-                opts, [](const v1::SessionSummary& row) { return row.depth() > 0; });
-            if (!listed.status.ok()) {
-                // The root tab is already open and usable; a failed listing
-                // must not undo it. The group opens with whatever children
-                // were listed.
-                common::DefaultLogger().warn(
-                    "AttachSessionGroup({}): listing {}'s children failed: {}", session_id,
-                    launcher, listed.status.error_message());
-            }
-            for (const auto& row : listed.sessions) {
-                if (std::find(live_children.begin(), live_children.end(), row.session_id()) !=
-                    live_children.end()) {
-                    continue;
-                }
-                live_children.push_back(row.session_id());
-                next.push_back(row.session_id());
-            }
+        std::unordered_set<std::string> next;
+        for (const auto& row : listed.sessions) {
+            if (level.count(row.launched_by_session_id()) == 0) continue;
+            if (!taken.insert(row.session_id()).second) continue;
+            live_children.push_back(row.session_id());
+            next.insert(row.session_id());
         }
         level = std::move(next);
     }

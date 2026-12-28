@@ -60,6 +60,13 @@ inline constexpr std::chrono::milliseconds kHousekeepingTick{250};
 // How often a plugin-subscription stream rechecks its client's cancellation
 // while nothing is being sent.
 inline constexpr std::chrono::milliseconds kSubscriptionCancelPoll{500};
+// How often a status watch (WatchSessions) rechecks its client's
+// cancellation while nothing changes in its scope.
+inline constexpr std::chrono::milliseconds kWatchCancelPoll{500};
+// What one watch remembers it last sent, per member, to skip a change that
+// reads the same: past this many members it forgets (and may send a row
+// again unchanged -- harmless, a status replaces the row whole).
+inline constexpr std::size_t kWatchSentMemoMax = 4096;
 // How often a client's presence call checks that its client is still there:
 // a departed client is noticed -- and the idle exit's grace starts -- within
 // this. A wake every tenth of a second per connected client costs nothing.

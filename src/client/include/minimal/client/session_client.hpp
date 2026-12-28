@@ -404,6 +404,9 @@ public:
         std::vector<v1::SessionLiveState> live_states;
         std::vector<v1::SessionOutcome> outcomes;
         std::vector<std::string> agent_presets;
+        // One unit, across projects: this session and every session under
+        // it (ListSessionsRequest 14).
+        std::string root_session_id;
     };
     struct ListSessionsResult {
         v1::ListSessionsResponse response;
@@ -580,6 +583,19 @@ public:
                                      const std::string& json_payload,
                                      const std::function<bool(const std::string& json_payload)>& on_payload,
                                      grpc::Status* status = nullptr);
+
+    // The status watch (WatchSessions in the proto): a unit's or a run
+    // group's members' live status -- one snapshot first, then one status
+    // per change, and a resync marker followed by a fresh snapshot when this
+    // client read too slowly. Blocks the calling thread for the watch's
+    // life, handing each message to `on_event`; it ends when `on_event`
+    // returns false (kCancelled), the server ends it (kEnded), the call
+    // fails -- a refused scope included (kError, `status` says why) -- or
+    // CancelSubscriptions runs, which unblocks it like a plugin
+    // subscription.
+    SubscribeOutcome Watch(const v1::WatchSessionsRequest& request,
+                           const std::function<bool(const v1::SessionStatusEvent&)>& on_event,
+                           grpc::Status* status = nullptr);
 
     // Opens the bidi stream, sends one user turn, and pumps ServerEvents to
     // `on_event` until the stream ends or `on_event` returns false.
@@ -782,6 +798,14 @@ private:
         bool shutting_down = false;
     };
     std::shared_ptr<SubscribeRegistry> subscribes_ = std::make_shared<SubscribeRegistry>();
+
+    // One server-streaming call run to its end, the way PluginSubscribe and
+    // Watch both need it: registered for CancelSubscriptions' sweep, on a
+    // stub of its own (the call may outlive this object), and cancelled when
+    // `on_message` returns false. `open(stub, context)` starts the call.
+    template <typename Message, typename Open>
+    SubscribeOutcome RunStream(Open open, const std::function<bool(const Message&)>& on_message,
+                               grpc::Status* status);
 
     // Monotonic command request ids; the server echoes them verbatim.
     // ATOMIC, because its own comment describes the racy case as the reason it

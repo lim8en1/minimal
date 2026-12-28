@@ -243,6 +243,7 @@ SessionClient::ListSessionsResult SessionClient::ListSessions(const ListSessions
     for (const auto state : options.live_states) request.add_live_states(state);
     for (const auto outcome : options.outcomes) request.add_outcomes(outcome);
     for (const auto& preset : options.agent_presets) request.add_agent_presets(preset);
+    request.set_root_session_id(options.root_session_id);
 
     ListSessionsResult result;
     result.status = stub_->rpc.ListSessions(&context, request, &result.response);
@@ -531,10 +532,10 @@ SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plu
     return result;
 }
 
-SubscribeOutcome SessionClient::PluginSubscribe(
-    const std::string& plugin_name, const std::string& method, const std::string& json_payload,
-    const std::function<bool(const std::string& json_payload)>& on_payload,
-    grpc::Status* status) {
+template <typename Message, typename Open>
+SubscribeOutcome SessionClient::RunStream(Open open,
+                                          const std::function<bool(const Message&)>& on_message,
+                                          grpc::Status* status) {
     grpc::ClientContext context;
     // OUR OWN channel + stub, not `this->channel_`/`this->stub_`: this call
     // can run on a plugin's own thread for the plugin's whole lifetime (no
@@ -550,7 +551,7 @@ SubscribeOutcome SessionClient::PluginSubscribe(
     const auto channel = channel_;
     const auto stub = v1::SessionService::NewStub(channel);
     // No deadline: a subscription lives as long as the subscriber does. The
-    // escape hatch is on_payload returning false, which cancels the call.
+    // escape hatch is on_message returning false, which cancels the call.
     // Registered for teardown: a subscriber still blocked in Read() at client
     // destruction is unblocked by ~SessionClient's cancel sweep instead of
     // racing destruction. `registry` is OUR reference to the shared registry
@@ -569,7 +570,7 @@ SubscribeOutcome SessionClient::PluginSubscribe(
         if (registry->shutting_down) return SubscribeOutcome::kCancelled;
         registry->active.insert(&context);
     }
-    // Whatever way this call leaves -- including a throwing on_payload --
+    // Whatever way this call leaves -- including a throwing on_message --
     // `context` dies with this frame, so it leaves the registry first:
     // CancelSubscriptions would otherwise TryCancel freed memory. Declared
     // after `context` and before `reader`: it runs after the reader is gone
@@ -582,14 +583,10 @@ SubscribeOutcome SessionClient::PluginSubscribe(
             registry->active.erase(context);
         }
     } unregister{registry, &context};
-    v1::PluginCallRequest request;
-    request.set_plugin_name(plugin_name);
-    request.set_method(method);
-    request.set_json_payload(json_payload);
-    auto reader = stub->PluginSubscribe(&context, request);
-    v1::PluginCallResponse response;
-    while (reader->Read(&response)) {
-        if (on_payload && !on_payload(response.payload())) {
+    auto reader = open(*stub, context);
+    Message message;
+    while (reader->Read(&message)) {
+        if (on_message && !on_message(message)) {
             context.TryCancel();
             const grpc::Status cancel_status = reader->Finish();
             if (status != nullptr) *status = cancel_status;
@@ -599,6 +596,35 @@ SubscribeOutcome SessionClient::PluginSubscribe(
     const grpc::Status final_status = reader->Finish();
     if (status != nullptr) *status = final_status;
     return final_status.ok() ? SubscribeOutcome::kEnded : SubscribeOutcome::kError;
+}
+
+SubscribeOutcome SessionClient::PluginSubscribe(
+    const std::string& plugin_name, const std::string& method, const std::string& json_payload,
+    const std::function<bool(const std::string& json_payload)>& on_payload,
+    grpc::Status* status) {
+    v1::PluginCallRequest request;
+    request.set_plugin_name(plugin_name);
+    request.set_method(method);
+    request.set_json_payload(json_payload);
+    const std::function<bool(const v1::PluginCallResponse&)> on_message =
+        [&on_payload](const v1::PluginCallResponse& response) {
+            return !on_payload || on_payload(response.payload());
+        };
+    return RunStream<v1::PluginCallResponse>(
+        [&request](v1::SessionService::Stub& stub, grpc::ClientContext& context) {
+            return stub.PluginSubscribe(&context, request);
+        },
+        on_message, status);
+}
+
+SubscribeOutcome SessionClient::Watch(
+    const v1::WatchSessionsRequest& request,
+    const std::function<bool(const v1::SessionStatusEvent&)>& on_event, grpc::Status* status) {
+    return RunStream<v1::SessionStatusEvent>(
+        [&request](v1::SessionService::Stub& stub, grpc::ClientContext& context) {
+            return stub.WatchSessions(&context, request);
+        },
+        on_event, status);
 }
 
 SessionClient::SuggestPathsResult SessionClient::SuggestPaths(const std::string& session_id,

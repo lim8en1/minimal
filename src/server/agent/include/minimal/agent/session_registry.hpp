@@ -37,6 +37,7 @@
 #include "minimal/agent/retention_sweeper.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/agent/session_status_hub.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/periodic_task.hpp"
 #include "minimal/common/model_ref.hpp"
@@ -123,6 +124,9 @@ public:
         // core.pending_tasks: each retention pass is pending while it runs.
         // Optional: unset, a pass holds nothing up.
         lifetime::PendingTaskService* pending_tasks = nullptr;
+        // The status hub's bounds (agent/policy.hpp); tests shrink them to
+        // reach a watcher's overflow.
+        StatusHubLimits status_limits;
     };
 
     static Options GuardOnly(std::chrono::milliseconds initial_attach_guard) {
@@ -294,6 +298,11 @@ public:
     // The retention sweeper, or null when Options.retention was unset.
     RetentionSweeper* retention_sweeper() { return sweeper_.get(); }
 
+    // Where WatchSessions reads from (session_status_hub.hpp): every session
+    // joins it when it becomes findable and leaves it when it leaves the
+    // registry; each one's status_changed notifies it.
+    SessionStatusHub& status_hub() { return *status_hub_; }
+
 private:
     // One reaper sweep: the never-attach guard, then the detached-idle TTL.
     void ReapOnce();
@@ -403,6 +412,13 @@ private:
     // SessionIdleEvent announces.
     bool SettledLocked(const std::string& session_id, const Session& session,
                        const std::unordered_map<std::string, std::size_t>& live_child_counts) const;
+
+    // Shared: each session's notifier and every open watch hold it too.
+    std::shared_ptr<SessionStatusHub> status_hub_;
+    // The hub's record of a session that just became findable, and of one
+    // that just left (its last labels kept for watchers that list it after).
+    void JoinStatusHub(const Session& session);
+    void LeaveStatusHub(const Session& session);
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, std::shared_ptr<Session>> sessions_;

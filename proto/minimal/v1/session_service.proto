@@ -547,6 +547,12 @@ message SessionMetadataEvent {
   string retention_source = 9;
   int64 retention_seconds = 10;
   bool retention_unknown = 11;
+  // The preset's display name (its frontmatter `name:`) beside the key in
+  // agent_preset, for labels: a label shows it, a command line takes the
+  // key. Empty when the preset declares none (show the key), and on a
+  // name-only emission, which leaves the last one standing like the other
+  // fields beyond `name`.
+  string agent_preset_display_name = 12;
 }
 // One turn reached a natural stop. The stream stays OPEN -- the client may send
 // another turn on it -- so this is not a stream terminator; it is the only thing
@@ -1262,6 +1268,11 @@ message ListSessionsRequest {
   // Only sessions running one of these agent presets (exact preset names).
   // An empty string in the list is INVALID_ARGUMENT.
   repeated string agent_presets = 13;
+  // One unit, across projects: this session and every session under it
+  // (SessionSummary.root_session_id = this id), at any depth -- a unit's
+  // tree paged in one listing instead of one children_of walk per level.
+  // A session that sits under another unit's top lists only itself.
+  string root_session_id = 14;
 }
 
 message ListSessionsResponse {
@@ -1270,6 +1281,99 @@ message ListSessionsResponse {
   // before_updated_at / before_id for the next one. Unset = the listing ends
   // here. (A page can be full and still the last; only this field says.)
   SessionCursor next_cursor = 2;
+}
+
+// --- The status watch (WatchSessions) ---
+//
+// One unit's or one run group's members, live: what each is doing (the
+// SessionSummary.live_state a listing would report), what it waits on and
+// what it is labelled, pushed as it changes -- so a client knows that a member
+// three levels down waits for an approval without holding a stream to it, or
+// to anything above it. STATUS ONLY: no transcript content, no output; a
+// client attaches the member (OpenSession) to see or answer, and attaching
+// replays the prompt. Read-only: watching changes nothing, and asks no more
+// access than listing the same sessions does.
+//
+// Live, not stored: a member is in the watch from when it opens in this
+// server, and an ended one for a while after (minutes, a bounded number);
+// older history is ListSessions' (root_session_id, group_id).
+
+message WatchSessionsRequest {
+  // Exactly one; neither, or an empty id, is INVALID_ARGUMENT.
+  oneof scope {
+    // A unit: this session and every session under it (root_session_id),
+    // in any project. It must top its unit (depth 0) -- one under another
+    // session is INVALID_ARGUMENT, naming that unit's top -- and exist
+    // (NOT_FOUND).
+    string root_session_id = 1;
+    // A run group (GroupSummary.group_id): its members, in any project, and
+    // every session under each of them. NOT_FOUND when there is no such
+    // group.
+    string group_id = 2;
+  }
+}
+
+// One member as it stands. A delta carries the member whole: the client
+// replaces its row, never merges fields.
+message SessionStatus {
+  string session_id = 1;
+  // Where it sits (SessionSummary's): its launcher, its unit's top and depth
+  // ("" and 0 for a session that tops its own unit), its group, its project.
+  string launched_by_session_id = 2;
+  string root_session_id = 3;
+  int32 depth = 4;
+  string group_id = 5;
+  string project_root = 6;
+  // Its labels: name, preset key and display name (empty: show the key),
+  // and model ("<provider>/<model>"). An ended member keeps the last ones.
+  string name = 7;
+  string agent_preset = 8;
+  string agent_preset_display_name = 9;
+  string model = 10;
+  // What it is doing, exactly as ListSessions and GetSession read it now:
+  // NOT_LIVE once it left this server (ended_at says when).
+  SessionLiveState live_state = 11;
+  // With WAITING: the oldest open prompt's kind ("permission",
+  // "confirmation", or a plugin prompt's kind) and its request_id, which the
+  // prompt replayed on attach carries. Empty otherwise.
+  string pending_prompt_kind = 12;
+  string pending_prompt_request_id = 13;
+  bool paused = 14;
+  // When it opened in this server, and when it left it (0 while live).
+  int64 opened_at_unix_ms = 15;
+  int64 ended_at_unix_ms = 16;
+  // Its stored record is gone (deleted, or pruned to nothing): the client
+  // drops the row. Only session_id is set.
+  bool removed = 17;
+}
+
+// The scope as it stands, which replaces whatever the client held: the
+// first message of every watch, and the one right after each resync.
+message SessionStatusSnapshot {
+  // Live members first (top of the unit down), then the most recently
+  // ended.
+  repeated SessionStatus members = 1;
+  // The scope held more members than a snapshot carries; those left out
+  // (the oldest ended first) arrive when they next change, and ListSessions
+  // pages them all.
+  bool truncated = 2;
+}
+
+// The watcher fell behind -- this client read slower than the scope changed
+// -- and what it was sent is stale. A snapshot follows next. A watch is
+// bounded per watcher: falling behind costs that watcher a resync, never a
+// session its progress.
+message SessionStatusResync {
+  string reason = 1;  // "overflow"
+}
+
+message SessionStatusEvent {
+  oneof payload {
+    SessionStatusSnapshot snapshot = 1;
+    // One member changed, joined the scope, ended, or was removed.
+    SessionStatus status = 2;
+    SessionStatusResync resync = 3;
+  }
 }
 
 // One stored row by id. The startup --resume probe's primitive: a client that
@@ -1285,11 +1389,16 @@ message GetSessionRequest {
 // resolution -- see AgentPresetRegistry::ListAvailable) ---
 
 message AgentPresetSummary {
+  // The preset KEY (its agents/<key>.md file stem): what CreateSession, a
+  // SetAgentPreset and a spawn name.
   string name = 1;
   string description = 2;
   // "#rrggbb" from the preset frontmatter; empty = theme default. Any other
   // value the client ignores rather than guessing.
   string color = 3;
+  // The frontmatter `name:`, for display beside the key (it need not match
+  // it); empty when the preset declares none -- show the key.
+  string display_name = 4;
 }
 
 message ListAgentPresetsRequest {
@@ -1539,6 +1648,10 @@ service SessionService {
   rpc GetMessages(GetMessagesRequest) returns (GetMessagesResponse);
   rpc GetSession(GetSessionRequest) returns (SessionSummary);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  // The status watch: a snapshot of the scope's members' live status, then
+  // a message per change, until the client cancels. See
+  // WatchSessionsRequest above.
+  rpc WatchSessions(WatchSessionsRequest) returns (stream SessionStatusEvent);
   rpc ListAgentPresets(ListAgentPresetsRequest) returns (ListAgentPresetsResponse);
   // The /model picker's list: every configured or discovered model ref,
   // from providers.json's resolved contents plus the discovery cache -- a

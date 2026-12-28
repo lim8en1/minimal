@@ -12,6 +12,7 @@
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/transcript_repair.hpp"
+#include "minimal/common/clock.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/session/session_reader.hpp"
 #include "minimal/session/sqlite_history_store.hpp"
@@ -52,7 +53,8 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       logger_(logger),
       initial_attach_guard_(std::chrono::duration_cast<std::chrono::milliseconds>(
           options.reaper.initial_attach_guard)),
-      reaper_config_(options.reaper) {
+      reaper_config_(options.reaper),
+      status_hub_(SessionStatusHub::Make(options.status_limits)) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
     // core.signals' per-session Subscribe finds live sessions here, for as
@@ -92,7 +94,25 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
 }
 
 void SessionRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
+    status_hub_->Forgotten(session_ids);
     observers_.NotifySessionsDeleted(std::move(session_ids));
+}
+
+void SessionRegistry::JoinStatusHub(const Session& session) {
+    const SessionInfo& info = session.info();
+    StatusMember member;
+    member.session_id = info.session_id;
+    member.launched_by_session_id = info.launched_by_session_id;
+    member.root_session_id = info.root_session_id;
+    member.depth = info.depth;
+    member.group_id = session.group_id();
+    member.project_root = info.project_root.string();
+    member.opened_at_unix_ms = common::NowMillis();
+    status_hub_->Joined(std::move(member));
+}
+
+void SessionRegistry::LeaveStatusHub(const Session& session) {
+    status_hub_->Left(session.info().session_id, session.StatusLabels());
 }
 
 void SessionRegistry::AnnounceRetention(const std::string& session_id) {
@@ -357,6 +377,8 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     // the confirmation/ask brokers. AFTER unattended_prompt_timeout resolves
     // just above -- the defaults are built against it -- and here because this
     // is the one funnel every session (top-level, resume, subagent) passes.
+    // Before the wiring step, which hands it to the prompt rendezvous.
+    params.status_changed = status_hub_->NotifierFor(session_id);
     wire_session_(params);
 
     // The user's model outranks the preset's. Applied here rather than inside
@@ -627,6 +649,8 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
     // and no live session carries it. Inserting and releasing the claim in
     // the same critical section leaves no window between the two states.
     sessions_[session_id] = session;
+    // In the same section: a watcher told of it finds it in sessions_.
+    JoinStatusHub(*session);
     reserved_.erase(session_id);
     reservations_cv_.notify_all();
     return true;
@@ -781,6 +805,7 @@ void SessionRegistry::TerminateReserved(const std::shared_ptr<Session>& session)
     } catch (...) {
         failure = std::current_exception();
     }
+    LeaveStatusHub(*session);
     // Before the id is released: TerminateAll waits for every reservation,
     // so a cascade still running here never outlives the registry. Also
     // after a throwing teardown: the session is out of the registry either
@@ -822,9 +847,12 @@ bool SessionRegistry::ReleaseForResume(const std::string& session_id) {
     try {
         session->Terminate();
     } catch (...) {
+        LeaveStatusHub(*session);
         CancelResumeHandoff(session_id);
         throw;
     }
+    // Ended until the resume rejoins it.
+    LeaveStatusHub(*session);
     return true;
 }
 
@@ -851,7 +879,10 @@ void SessionRegistry::TerminateAll() {
         quiescent_since_.clear();
         idle_marks_.clear();
     }
-    for (auto& session : doomed) session->Terminate();
+    for (auto& session : doomed) {
+        session->Terminate();
+        LeaveStatusHub(*session);
+    }
     // A construction that reserved before the close is refused at its publish
     // and unwinds on its own thread (a spawning parent's worker has already
     // been joined above, so it is not one of them). Waiting it out is what

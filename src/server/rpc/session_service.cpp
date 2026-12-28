@@ -970,9 +970,10 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
     if (!admission.ok()) return admission.status();
 
     session::ListSessionsFilter filter;
-    // Children and group members are listed across projects, so neither
-    // needs a project.
-    const bool cross_project = !request->children_of().empty() || !request->group_id().empty();
+    // Children, group members and a unit are listed across projects, so
+    // none needs a project.
+    const bool cross_project = !request->children_of().empty() || !request->group_id().empty() ||
+                               !request->root_session_id().empty();
     if (!request->include_all_dirs() && !cross_project) {
         if (request->project_root().empty()) {
             // Without this the query would match sessions whose project_root is
@@ -985,14 +986,19 @@ grpc::Status SessionServiceImpl::ListSessions(grpc::ServerContext*,
     }
     filter.roots_only = request->roots_only();
     filter.include_pruned = request->include_pruned();
-    // Children and group members are listed across projects: a run launched
-    // into another repository, or a group member from one, is still theirs.
+    // Children, group members and a unit's sessions are listed across
+    // projects: a run launched into another repository, or a group member
+    // from one, is still theirs.
     if (!request->children_of().empty()) {
         filter.children_of = request->children_of();
         filter.project_root.reset();
     }
     if (!request->group_id().empty()) {
         filter.group_id = request->group_id();
+        filter.project_root.reset();
+    }
+    if (!request->root_session_id().empty()) {
+        filter.root_session_id = request->root_session_id();
         filter.project_root.reset();
     }
     filter.limit = ClampPageSize(request->limit(), ScrollbackPageSize());
@@ -1088,6 +1094,7 @@ grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext*,
         proto_summary->set_name(summary.name);
         proto_summary->set_description(summary.description);
         proto_summary->set_color(summary.color);
+        proto_summary->set_display_name(summary.display_name);
     }
     response->set_default_agent_preset(
         presets_->DefaultAgentPreset(request->project_root()).value_or(""));
@@ -1479,6 +1486,7 @@ void SessionServiceImpl::EmitSessionMetadata(
     metadata->set_session_id(info.session_id);
     metadata->set_name(info.name);
     metadata->set_agent_preset(info.agent_preset);
+    metadata->set_agent_preset_display_name(preset.name);
     metadata->set_model(preset.model_ref.str());
     metadata->set_permission_mode(config::ToString(session.run_mode()));
     metadata->set_context_window_tokens(preset.context_window_tokens.value_or(0));

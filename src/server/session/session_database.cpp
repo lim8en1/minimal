@@ -2530,6 +2530,7 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     std::optional<std::string> presets;
     if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
     BindOptionalText(query.stmt, 12, presets);
+    BindOptionalText(query.stmt, 13, filter.root_session_id);
 
     std::vector<SessionSummary> out;
     int rc = SQLITE_OK;
