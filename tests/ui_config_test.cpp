@@ -162,4 +162,40 @@ TEST_CASE("status_format is retired: an unknown key, the rest of the file still 
     CHECK(config.status_segments.empty());
 }
 
+TEST_CASE("side_panel: width and shown, each field on its own, defaults when unset") {
+    const minimal::testing::TempDir tmp;
+    const auto& dir = tmp.path();
+    const auto load = [&dir](const std::string& json) {
+        std::ofstream(dir / "ui.json") << json;
+        return LoadUiConfig(dir).side_panel;
+    };
+
+    // Unset: 32 columns, closed at startup.
+    auto side = load(R"({"theme": "light"})");
+    CHECK(side.width == kDefaultSidePanelColumns);
+    CHECK_FALSE(side.shown);
+
+    side = load(R"({"side_panel": {"width": 40, "shown": true}})");
+    CHECK(side.width == 40);
+    CHECK(side.shown);
+
+    // Out of range or the wrong type: warned, that field keeps its default,
+    // the other still applies; an unknown field is warned and ignored.
+    side = load(R"({"side_panel": {"width": 4, "shown": true, "side": "right"}})");
+    CHECK(side.width == kDefaultSidePanelColumns);
+    CHECK(side.shown);
+    side = load(R"({"side_panel": {"width": 1000}})");
+    CHECK(side.width == kDefaultSidePanelColumns);
+    side = load(R"({"side_panel": {"width": 24, "shown": "yes"}})");
+    CHECK(side.width == 24);
+    CHECK_FALSE(side.shown);
+
+    // Not an object: ignored, and the rest of the file still reads.
+    std::ofstream(dir / "ui.json") << R"({"side_panel": 32, "theme": "light"})";
+    UiConfig config;
+    REQUIRE_NOTHROW(config = LoadUiConfig(dir));
+    CHECK(config.theme == "light");
+    CHECK(config.side_panel.width == kDefaultSidePanelColumns);
+}
+
 }  // namespace minimal::client

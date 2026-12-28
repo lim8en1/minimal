@@ -573,7 +573,26 @@ void TuiApp::BuildFrame() {
     frame_deps.panel_rows = [provider = env_.host_focus_provider.get()](int rows) {
         provider->SetPanelRows(rows);
     };
+    frame_deps.side_width = env_.ui.side_panel.width;
+    // What the editor and the start views wrap at (HostUi::MainColumns).
+    frame_deps.main_columns = [provider = env_.host_focus_provider.get()](int columns) {
+        provider->SetMainColumns(columns);
+    };
     frame_renderer_.emplace(std::move(frame_deps));
+    // ui.json side_panel.shown: the side column starts open, with the first
+    // side view registered. It appears on its own: the prompt keeps the
+    // keyboard.
+    if (env_.ui.side_panel.shown) {
+        for (auto& entry : env_.plugin_views) {
+            if (entry.view->spec().placement != plugins::ViewPlacement::Side ||
+                entry.component == nullptr) {
+                continue;
+            }
+            ShowPluginView(env_.plugin_views, entry, *plugin_modal_child_, show_plugin_modal_,
+                           /*take_focus=*/false);
+            break;
+        }
+    }
     auto session_view = Renderer(editor_, [this] { return frame_renderer_->Render(); });
 
     // --- global keybindings -----------------------------------------------------

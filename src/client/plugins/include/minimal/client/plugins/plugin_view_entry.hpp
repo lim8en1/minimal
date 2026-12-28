@@ -5,6 +5,7 @@
 #include <string>
 
 #include <ftxui/component/component.hpp>
+#include <ftxui/screen/box.hpp>
 
 #include "minimal/client/sdk/views.hpp"
 
@@ -23,8 +24,8 @@ struct PluginViewEntry {
     const View* view;
     ftxui::Component component;
     bool visible = false;
-    // The panel-focus rule (keybinding_dispatch.hpp): at most ONE visible
-    // panel is focused; it holds the keyboard (offered every key first; what
+    // The panel-focus rule (keybinding_dispatch.hpp), which side views share:
+    // at most ONE visible panel or side view is focused; it holds the keyboard (offered every key first; what
     // it declines never reaches the prompt, but a printable key it declines
     // returns the keyboard to the prompt and is typed there), and the frame renders its
     // chrome (border + title). Opening a panel by its key takes focus;
@@ -37,6 +38,18 @@ struct PluginViewEntry {
     // The registering plugin ("" for core): with spec().id, what that plugin's
     // own view requests address (ViewRequest::plugin).
     std::string plugin;
+    // Whether the last laid-out frame drew it (FrameRenderer), and where,
+    // border included: a visible view may not be drawn -- a panel with no
+    // room, a side view's overlay while the keyboard is elsewhere -- and one
+    // not drawn takes no mouse event, since the box it hit-tests against is
+    // stale.
+    bool drawn = false;
+    ftxui::Box box = {};
 };
+
+// Whether the frame lays the view out itself -- a panel or a side view, as
+// opposed to a modal in the modal layer: these take focus, and the frame
+// draws their chrome.
+inline bool IsDocked(ViewPlacement placement) { return placement != ViewPlacement::Modal; }
 
 }  // namespace minimal::client::plugins

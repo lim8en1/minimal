@@ -11,8 +11,8 @@ namespace {
 
 class Editor final : public plugins::PromptEditor {
 public:
-    Editor(plugins::PromptEditorHost& host, const Theme& theme)
-        : component_(MakePromptEditor(theme, state_, host, pasting_)) {}
+    Editor(plugins::PromptEditorHost& host, const Theme& theme, const plugins::HostUi* ui)
+        : component_(MakePromptEditor(theme, state_, host, pasting_, ui)) {}
 
     ftxui::Component component() override { return component_; }
     std::string Text() const override { return state_.content; }
@@ -83,7 +83,7 @@ std::vector<plugins::DeclaredAction> Factory::Actions() const {
 
 std::unique_ptr<plugins::PromptEditor> Factory::Make(plugins::PromptEditorHost& host,
                                                      const Theme& theme) const {
-    return std::make_unique<Editor>(host, theme);
+    return std::make_unique<Editor>(host, theme, ui_);
 }
 
 }  // namespace minimal::client::prompt_editor

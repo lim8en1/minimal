@@ -124,6 +124,11 @@ public:
     // The frame's half (FrameRenderer::Dependencies::panel_rows): the rows
     // the panels about to render get, 0 once they have.
     void SetPanelRows(int rows) { panel_rows_.store(rows, std::memory_order_relaxed); }
+    int MainColumns() const override { return main_columns_.load(std::memory_order_relaxed); }
+    // The frame's half (FrameRenderer::Dependencies::main_columns), per frame.
+    void SetMainColumns(int columns) {
+        main_columns_.store(columns, std::memory_order_relaxed);
+    }
 
     // The TUI's half of the reads, once it is built (after Attach); until
     // then, and after Detach, they answer empty. UI thread, like the reads
@@ -170,6 +175,7 @@ private:
     // The earliest RequestRedrawAfter deadline (steady clock, ms); 0 = none.
     std::atomic<std::int64_t> redraw_due_ms_{0};
     std::atomic<int> panel_rows_{0};
+    std::atomic<int> main_columns_{0};
 };
 
 std::unique_ptr<HostFocusProvider> MakeHostFocusProvider();

@@ -500,6 +500,7 @@ public:
         host_.RequestRedrawAfter(delay);
     }
     int PanelRows() const override { return host_.PanelRows(); }
+    int MainColumns() const override { return host_.MainColumns(); }
     nlohmann::json LoadState() const override {
         if (host_.state_dir_.empty() || !StateNameUsable()) return nullptr;
         std::string text;

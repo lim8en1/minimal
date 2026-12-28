@@ -83,7 +83,7 @@ cannot start without (**required**): replace one by disabling it in
 | `config-view` | `/config [plugin]`: the `config` modal view over core's `plugins` endpoint — the configurable plugins, then a plugin's schema form (values, defaults, live/restart, restart pending), edited in place and validated by the plugin. The form is the widget kit's (`WidgetKit::SchemaForm`) |
 | `mcp-view` | The `/mcp` picker: the `mcp` modal view (`view_hint` "mcp") over the `mcp` plugin's `mcp.endpoint` — lists servers with live status, Enter toggles one |
 | `memory-view` | The `/memory` modal (`view_hint` "memory") over the `memory` plugin's `memory.endpoint` — budget use, every saved entry (type, scope, pin, cost, preview), the full entry, deletion after a confirmation |
-| `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the panel toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
+| `checklist-view` | The `{todo}` status-bar segment + the `checklist.panel` side view (both fed by one shared worker holding `checklist.endpoint`'s change stream, polling only as a fallback; the view, in the side column, toggles between a focused-tab tasklist and a per-tab summary; default binding `alt+l`) |
 | `session-export` | `/export`: the focused session's transcript to a `.md`/`.txt` file through a modal; and `minimal plugin call session-export export '{"session_id": …}'` (`format`, `include_thinking`, `tools`: `full`/`brief`/`none`, `from_compaction`, `last`), the same document on stdout. See its README |
 | `tasks-view` | The `{tasks}` status-bar segment + the `tasks.panel` view (`/tasks`, default binding `alt+r`) and its `tasks.find` finder (`/` in the panel) over the `tasks` plugin's `tasks.endpoint` change stream, polling only as a fallback, on the kit's list widget: the focused tab's background tasks (running first, live elapsed time) or every tab with tasks, unfolding to them; state chips (`ctrl+r`/`ctrl+d`/`ctrl+f`), the scope (`ctrl+a`) and a text filter, remembered per session |
 
@@ -614,6 +614,28 @@ showing a compaction's figures words them through `CompactionTokenFigures`
 `retention_seconds`: -1 kept forever, 0 purged when it ends;
 `retention_unknown`), which session-status renders as `{retention}`.
 
+**Where a view goes** (`ViewSpec::placement`, `sdk/views.hpp`): `Panel`
+under the tab body, above the prompt editor, sharing the rows with the
+other open panels; `Side`, the side column at the frame's left, from under
+the tab bar down to the status bar, with the tab body, the panels and the
+editor to its right; `Modal`, the modal layer. The side column holds one side
+view at a time -- showing one hides the other -- and is `ui.json`'s
+`side_panel.width` columns wide, border included (32 by default); a side view
+is not told its width and lays its rows out to what it gets, so draw what
+fits 30 columns. On a terminal under 100 columns (or one where the column
+would leave the chat fewer than 40) the side view is drawn over the left of
+the chat instead, and only while it has the keyboard: the focus cycle, or its
+key, brings it up, and the keyboard going back to the prompt puts it away
+(it stays open, and docks again once the terminal is wide enough). Panels
+and side views share everything else: the focus rules below,
+`HostUi::ShowView`/`SetPanelVisible`/`FocusPanel`/`CloseView`, the chrome
+(a title strip in a border) and `HostUi::PanelRows()` (for a side view, the
+column's height less its chrome). A plugin that fits text to a width itself
+rather than through the layout -- the prompt editor's wrap, the logo's art --
+reads `HostUi::MainColumns()`: the width beside a docked side view, the
+terminal's otherwise. `checklist-view`'s `checklist.panel` is the
+in-tree side view.
+
 **A view's own keys** (`ViewSpec::actions`, `sdk/views.hpp`): the
 `DeclaredAction`s a view answers while it has the keyboard (a focused panel,
 the open modal) -- id, default key, description. Core registers each default
@@ -666,7 +688,7 @@ page fetched for a filter state since left is dropped. All of it is UI-thread
 state; the kit pumps it before every render and event.
 
 The input model: the prompt editor is the one text input on screen. The
-embedded list (`ListView`, in a panel) is navigation only -- it declines
+embedded list (`ListView`, in a panel or a side view) is navigation only -- it declines
 Escape and any printable key it has no use for, and core then hands the
 keyboard back to the prompt (a printable key goes on to it, so nothing typed
 is lost; the Escape is spent). Text

@@ -1662,15 +1662,17 @@ specs still parse and can be rebound in `keybindings.json` — e.g. after
 disabling the relevant System Settings shortcut — they're just no longer
 the shipped defaults.
 
-Plugin panels and the keyboard: a panel opened with its key takes the
-keyboard. While it holds it, the panel sees every key first; a key it does
+Plugin panels and the keyboard (side views -- the column at the left,
+`ui.json`'s `side_panel` -- work the same way): a panel opened with its key
+takes the keyboard. While it holds it, the panel sees every key first; a key it does
 not use still runs core's bindings (`alt+down`, `alt+v`, …), except a
 printable one: the prompt is the one place text is typed, so a printable
 key the panel has no use for gives the keyboard back to the prompt and is
 typed there -- nothing is lost. `ctrl+c`, `app.quit` and
 `panel.focus.next` / `panel.focus.prev` (`ctrl+alt+n` / `ctrl+alt+p`) work
-whatever the panel does; the focus cycle runs through the visible panels
-and the prompt. Escape the panel does not use, closing the panel, or
+whatever the panel does; the focus cycle runs through the visible side
+view, then the visible panels, then the prompt. On a narrow terminal the side
+view shows, over the conversation, only while it has the keyboard. Escape the panel does not use, closing the panel, or
 cycling past the last panel gives the keyboard back to the prompt. A panel
 a plugin makes visible on its own does not take the keyboard; one opened
 by its key or a /-command does.
@@ -1753,6 +1755,7 @@ One undo step — `prompt.undo` brings the text back. Prompt editor only.
 | `scrollback_window_max_messages` | int | `0` (= built-in) | must be positive if set |
 | `tool_output_buffer_bytes` | int | `0` | |
 | `panel_height` | int | unset (12) | rows for a panel's content (the tools panel and every plugin panel), at most: open panels share what a short terminal has left after the editor, the status bar and a few rows of conversation; minimum 3 |
+| `side_panel` | object | `{"width": 32, "shown": false}` | the side column a side view (the checklist) takes at the frame's left, beside the conversation, the panels and the prompt. `width`: its columns, border included, 16–120. `shown`: start with it open (the first side view the plugins register; the prompt keeps the keyboard) -- otherwise a side view opens by its key. Under 100 columns, or where the column would leave the conversation fewer than 40, the side view is drawn over the conversation instead, only while it has the keyboard |
 | `theme` | string | `""` (= `"dark"`) | names `themes/<name>.json`; unknown name → terminal defaults + warning |
 
 **The status bar.** Each segment says where it goes; the bar is what the

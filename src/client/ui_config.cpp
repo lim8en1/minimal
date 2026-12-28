@@ -105,6 +105,18 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     bounded_int("tool_output_buffer_bytes", config.tool_output_buffer_bytes,
                 kMinToolOutputBufferBytes);
     bounded_int("panel_height", config.panel_height, 3);
+    // Each field on its own: a bad width keeps the default and `shown` still
+    // applies.
+    std::optional<config::Reader> side;
+    lenient([&] { side = reader.MaybeObject("side_panel"); });
+    if (side.has_value()) {
+        lenient([&] {
+            config.side_panel.width = static_cast<int>(side->Int(
+                "width", config.side_panel.width, kMinSidePanelColumns, kMaxSidePanelColumns));
+        });
+        lenient([&] { config.side_panel.shown = side->Bool("shown", config.side_panel.shown); });
+        side->Finish(config::UnknownKeys::kWarn);
+    }
 
     reader.Finish(config::UnknownKeys::kWarn);
     return config;

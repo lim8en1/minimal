@@ -187,6 +187,52 @@ TEST_CASE("PromptEditor: a full row leaves the caret a cell inside the width",
     CHECK(static_cast<int>(std::count(first_row.begin(), first_row.end(), 'x')) == width - 3);
 }
 
+TEST_CASE("PromptEditor: a draft wraps at the main column's width, not the terminal's",
+          "[prompt_editor][side]") {
+    // A side view docked beside the editor narrows it: wrapped at the
+    // terminal's width, the row ran under the frame's right edge.
+    class ColumnsUi final : public minimal::client::plugins::HostUi {
+    public:
+        int columns = 0;
+        void RequestRedraw() override {}
+        void ShowView(const std::string&) override {}
+        void CloseView(const std::string&) override {}
+        void SetPanelVisible(const std::string&, bool) override {}
+        void FocusPanel(const std::string&) override {}
+        std::vector<minimal::client::plugins::KeyBindingInfo> KeyBindings() const override {
+            return {};
+        }
+        std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+            return {};
+        }
+        std::vector<std::string> ThemeNames() const override { return {}; }
+        int MainColumns() const override { return columns; }
+    } ui;
+    ui.columns = 30;
+    PromptEditorState state;
+    state.content = std::string(60, 'x');
+    state.cursor_position = 0;
+    auto& host = minimal_test::NewFakeEditorHost();
+    auto editor = minimal::client::prompt_editor::MakePromptEditor(TestTheme(), state, host,
+                                                                   nullptr, &ui);
+
+    const std::string rendered = ToText(editor, 30, 10);
+    std::size_t widest = 0;
+    int x_rows = 0;
+    for (std::size_t pos = 0; pos < rendered.size();) {
+        const std::size_t newline = rendered.find('\n', pos);
+        const std::string line = rendered.substr(pos, newline - pos);
+        const auto xs = static_cast<std::size_t>(std::count(line.begin(), line.end(), 'x'));
+        if (xs > 0) ++x_rows;
+        widest = std::max(widest, xs);
+        if (newline == std::string::npos) break;
+        pos = newline + 1;
+    }
+    // 30 columns less the gutter and the caret's cell: 27 per row, 3 rows.
+    CHECK(widest == 27);
+    CHECK(x_rows == 3);
+}
+
 TEST_CASE("PromptEditor: the soft-wrapped body renders one row per visual line",
           "[prompt_editor]") {
     // 1000 columns is wider than any real terminal the fallback could miss:

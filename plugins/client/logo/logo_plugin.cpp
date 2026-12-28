@@ -25,9 +25,12 @@
 #include <random>
 #include <utility>
 
+#include <ftxui/screen/terminal.hpp>
+
 #include "logo_generator.hpp"
 #include "logo_view.hpp"
 #include "minimal/client/sdk/client_plugin_abi.h"
+#include "minimal/client/sdk/host.hpp"
 #include "minimal/common/abi_tag.hpp"
 
 namespace plugins = minimal::client::plugins;
@@ -63,7 +66,14 @@ void minimal_client_plugin_register_start_views(
                      config.text.c_str());
         return;
     }
-    registry.Register(std::make_unique<minimal::logo::LogoStartView>(std::move(config), Seed()));
+    // The art fits the tab body, which a side view docked beside it narrows
+    // (HostUi::MainColumns); unknown, the terminal's width.
+    auto columns = [ui = context.ui] {
+        const int main = ui != nullptr ? ui->MainColumns() : 0;
+        return main > 0 ? main : ftxui::Terminal::Size().dimx;
+    };
+    registry.Register(std::make_unique<minimal::logo::LogoStartView>(std::move(config), Seed(),
+                                                                     std::move(columns)));
 }
 
 }  // extern "C"

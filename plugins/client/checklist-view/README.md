@@ -9,9 +9,11 @@ data: two presentation surfaces over one fetch path.
   session; unfilled while the list is empty or not yet known; ` (stale)`
   appended while the server connection is down. Placed at the left side's
   end (left 50), after cost-view's segments.
-- **`checklist.panel` view** — a toggleable panel (default binding
-  `alt+l`, rebindable under that id in `keybindings.json`) with two
-  surfaces, flipped with `Tab` while the panel has focus:
+- **`checklist.panel` view** — a toggleable side view (the column at the
+  frame's left, `ui.json`'s `side_panel`; drawn over the chat on a terminal
+  under 100 columns while it has the keyboard; default binding `alt+l`,
+  rebindable under that id in `keybindings.json`) with two surfaces,
+  flipped with `Tab` while the view has focus:
   - **This tab** — the focused session's tasklist (`[x]` done, `→` in
     progress, `[ ]` pending) with a `N/M done` footer; long lists scroll to
     the item in progress.

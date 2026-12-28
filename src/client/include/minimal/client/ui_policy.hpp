@@ -73,6 +73,21 @@ inline constexpr int kCriticalTerminalHeight = 8;
 // panels share what is left, so a few lines of the reply stay readable while
 // a panel is up.
 inline constexpr int kMinChatBodyRows = 5;
+// The side column's width (ui.json side_panel.width), border included: room
+// for a tree row's indent, glyph and a short title, while an 100-column
+// terminal keeps 68 for the chat.
+inline constexpr int kDefaultSidePanelColumns = 32;
+// Narrower and a row is all indent and ellipsis; the cap keeps a typo from
+// asking for a column no terminal has.
+inline constexpr int kMinSidePanelColumns = 16;
+inline constexpr int kMaxSidePanelColumns = 120;
+// Below this terminal width a side view is drawn over the chat instead of
+// beside it, and only while it has the keyboard: at 80 columns a docked
+// 32-column side view would leave the conversation 48.
+inline constexpr int kSidePanelOverlayBelowColumns = 100;
+// What the chat, panels and editor keep beside a docked side view however
+// wide side_panel.width is; a wider side view overlays instead.
+inline constexpr int kMinMainColumnsBesideSide = 40;
 // The status bar's left and right groups never touch: at least this many
 // columns between them, or a full bar read "cr 17klocal/model".
 inline constexpr std::size_t kStatusGroupGap = 2;

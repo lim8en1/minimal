@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <array>
 #include <optional>
 #include <set>
@@ -183,6 +184,17 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
         modal_slot = entry.component;
         show_modal = true;
     } else {
+        // The side column holds one side view: showing one hides the other,
+        // the keyboard with it (back to the prompt unless this one takes it).
+        if (entry.view->spec().placement == plugins::ViewPlacement::Side) {
+            for (auto& shown : views) {
+                if (&shown != &entry &&
+                    shown.view->spec().placement == plugins::ViewPlacement::Side) {
+                    shown.visible = false;
+                    FocusPanelOnClose(shown);
+                }
+            }
+        }
         entry.visible = true;
         // Already showing or not: asked for, it takes the keyboard (a
         // plugin's /-command on its open panel focuses it, as documented).
@@ -207,7 +219,8 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
                       (!spec.role.empty() && spec.role == request.view_id)
                 : entry.plugin == request.plugin && spec.id == request.view_id;
         if (!addressed) continue;
-        const bool is_panel = entry.view->spec().placement == plugins::ViewPlacement::Panel;
+        // A side view takes the panel requests too: both are docked views.
+        const bool is_panel = plugins::IsDocked(entry.view->spec().placement);
         const bool show = request.op == Op::kShow ||
                           (request.op == Op::kSetPanelVisible && request.visible);
         if (request.op == Op::kSetPanelVisible && !is_panel) return false;
@@ -238,10 +251,14 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
 }
 
 void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward) {
+    // In screen order: the side view at the left first, then the panels top
+    // to bottom.
     std::vector<plugins::PluginViewEntry*> visible;
-    for (auto& entry : views) {
-        if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible) {
-            visible.push_back(&entry);
+    for (const auto placement : {plugins::ViewPlacement::Side, plugins::ViewPlacement::Panel}) {
+        for (auto& entry : views) {
+            if (entry.view->spec().placement == placement && entry.visible) {
+                visible.push_back(&entry);
+            }
         }
     }
     if (visible.empty()) return;
@@ -396,10 +413,11 @@ bool IsTypedText(const ftxui::Event& event) {
     });
 }
 
-// The panel holding focus, if any (at most one -- see the focus rules).
+// The panel or side view holding focus, if any (at most one -- see the
+// focus rules).
 plugins::PluginViewEntry* FocusedPanel(std::vector<plugins::PluginViewEntry>& views) {
     for (auto& entry : views) {
-        if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible &&
+        if (plugins::IsDocked(entry.view->spec().placement) && entry.visible &&
             entry.focused) {
             return &entry;
         }
@@ -493,9 +511,9 @@ bool DispatchAppKeys(KeyContext& ctx, const ftxui::Event& event) {
         return true;
     }
 
-    // Panel focus cycling through the VISIBLE plugin panels and the prompt
-    // (see CyclePanelFocus and the header's focus-rule contract). With no
-    // panel visible the key falls through: the action has nothing to act
+    // Panel focus cycling through the VISIBLE plugin panels, the side view
+    // and the prompt (see CyclePanelFocus and the header's focus-rule
+    // contract). With none visible the key falls through: the action has nothing to act
     // on, and a user who bound it to an editing key (the old ctrl+e
     // default) keeps that key working in the prompt whenever no panel is
     // up.
@@ -503,8 +521,7 @@ bool DispatchAppKeys(KeyContext& ctx, const ftxui::Event& event) {
         ctx.keymap.Matches("panel.focus.prev", event)) {
         const bool any_panel_visible = std::any_of(
             ctx.plugin_views.begin(), ctx.plugin_views.end(), [](const auto& entry) {
-                return entry.visible &&
-                       entry.view->spec().placement == plugins::ViewPlacement::Panel;
+                return entry.visible && plugins::IsDocked(entry.view->spec().placement);
             });
         if (any_panel_visible) {
             CyclePanelFocus(ctx.plugin_views, ctx.keymap.Matches("panel.focus.next", event));
@@ -742,16 +759,28 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
             ctx.app.DismissTabPersistentNotice(sid);
             return true;
         }
+        // Plugin panels and the side view are drawn by the frame, not
+        // attached to FTXUI's tree, so their mouse events come from here. One
+        // the last frame did not draw gets none: its box is stale.
+        //
+        // The side view first, for a pointer over it: on a narrow terminal
+        // it is drawn over the chat, which must not take the wheel or a
+        // click meant for it.
+        for (auto& entry : ctx.plugin_views) {
+            if (entry.view->spec().placement == plugins::ViewPlacement::Side && entry.visible &&
+                entry.drawn && entry.box.Contain(mouse.x, mouse.y) && OfferToView(entry, event)) {
+                return true;
+            }
+        }
         // The chat's own: the wheel over it, a click on a collapsible or a
         // queued row. Anything else falls through.
         if (!sid.empty() && ctx.chat_mouse && ctx.chat_mouse(sid, event)) return true;
-        // Plugin panels are drawn by the frame, not attached to FTXUI's tree,
-        // so their mouse events come from here: the focused panel's, or with
-        // none focused every visible panel's in order (each checks whether
-        // the pointer is over it).
+        // Then the panels: the focused one's, or with none focused every
+        // drawn one's in order (each checks whether the pointer is over it).
         plugins::PluginViewEntry* focused_panel = FocusedPanel(ctx.plugin_views);
         for (auto& entry : ctx.plugin_views) {
-            if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.visible) {
+            if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.visible ||
+                !entry.drawn) {
                 continue;
             }
             if (focused_panel != nullptr && &entry != focused_panel) continue;
@@ -795,7 +824,12 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
     // bound to a key takes it (tui_bootstrap warns about a second).
     for (auto& entry : ctx.plugin_views) {
         if (ctx.keymap.Matches(entry.surface_id, event)) {
-            if (!entry.visible) {
+            // A side view that is open but off the screen -- the narrow
+            // terminal's overlay, put away when the keyboard left it -- is
+            // brought back by its key, not closed unseen.
+            const bool off_screen =
+                entry.view->spec().placement == plugins::ViewPlacement::Side && !entry.drawn;
+            if (!entry.visible || off_screen) {
                 ShowPluginView(ctx.plugin_views, entry, *ctx.plugin_modal_child_slot,
                                ctx.show_plugin_modal);
                 return true;
@@ -803,7 +837,7 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
             // Toggle off. Focus follows -- see the header's focus-rule
             // contract.
             entry.visible = false;
-            if (entry.view->spec().placement == plugins::ViewPlacement::Panel) {
+            if (plugins::IsDocked(entry.view->spec().placement)) {
                 FocusPanelOnClose(entry);
             } else {
                 ctx.show_plugin_modal = false;
