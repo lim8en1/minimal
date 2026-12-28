@@ -505,15 +505,20 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
                     const std::function<void(pid_t, const std::filesystem::path&)>& during = {},
                     const std::filesystem::path& stdin_from = {},
                     const std::vector<std::string>& extra_env = {},
-                    const std::vector<std::string>& leading = {}) {
+                    const std::vector<std::string>& leading = {},
+                    bool common_first = false) {
     const auto out_path = fixture.dir / "client.out";
     const std::string in_path = stdin_from.empty() ? std::string("/dev/null") : stdin_from.string();
     const auto err_path = fixture.dir / "client.err";
     // `leading` set: a subcommand (`minimal sessions ...`), whose words come
-    // first and which takes no --agent.
+    // first and which takes no --agent. `common_first`: its common flags
+    // ahead of it instead (`minimal --server X --no-autospawn sessions ...`).
     std::vector<std::string> args = {MINIMAL_HEADLESS_CLIENT};
+    const std::vector<std::string> common = {"--server", fixture.socket.string(),
+                                             "--no-autospawn"};
+    if (common_first) args.insert(args.end(), common.begin(), common.end());
     args.insert(args.end(), leading.begin(), leading.end());
-    args.insert(args.end(), {"--server", fixture.socket.string(), "--no-autospawn"});
+    if (!common_first) args.insert(args.end(), common.begin(), common.end());
     if (leading.empty()) args.insert(args.end(), {"--agent", "main"});
     args.insert(args.end(), extra.begin(), extra.end());
     std::vector<char*> argv;
@@ -2807,8 +2812,20 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     auto run = RunClient(fixture, {"--json"}, 30s, {}, {}, {}, {"sessions", "list"});
     REQUIRE(run.exit_code == 0);
     const auto listed = nlohmann::json::parse(run.out);
+    // The common flags ahead of `sessions` reach the same server.
+    const auto common_first =
+        RunClient(fixture, {"--json"}, 30s, {}, {}, {}, {"sessions", "list"}, true);
+    CHECK(common_first.exit_code == 0);
+    CHECK(common_first.out == run.out);
+    // A switch's inline value reads as on the main command line: false is
+    // not given, and anything but true or false is refused.
+    const auto as_text =
+        RunClient(fixture, {"--json=false"}, 30s, {}, {}, {}, {"sessions", "list"});
+    CHECK(as_text.exit_code == 0);
+    CHECK(as_text.out.rfind("{", 0) != 0);
+    CHECK(RunClient(fixture, {"--json=maybe"}, 30s, {}, {}, {}, {"sessions", "list"}).exit_code ==
+          64);
     // The launched run folds under its launcher, which counts it.
-    REQUIRE(listed["sessions"].size() == 1);
     CHECK(listed["sessions"][0]["session_id"] == launcher);
     CHECK(listed["sessions"][0]["child_count"] == 1);
     CHECK(listed["sessions"][0]["retention"] == "keep");

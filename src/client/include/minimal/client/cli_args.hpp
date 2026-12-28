@@ -110,6 +110,19 @@ struct ParsedArgs {
 
 ParsedArgs ParseArgs(int argc, const char* const* argv);
 
+// A subcommand's command line (`minimal sessions|group|plugin|status-bar
+// ...`): the subcommand's name and everything for it. The two that dial a
+// server, sessions and group, take their common flags -- --server TARGET and
+// --no-autospawn -- before the name as after it (`minimal --no-autospawn
+// sessions list`); those land right behind the subcommand's own command word,
+// so one repeated after it still wins. nullopt when argv names no subcommand
+// (the main command line, ParseArgs).
+struct SubcommandLine {
+    std::string name;
+    std::vector<std::string> args;
+};
+std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv);
+
 
 // A --server value to a gRPC target.
 //
