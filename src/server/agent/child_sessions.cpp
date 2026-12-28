@@ -63,7 +63,7 @@ struct Finisher {
                 return;
             }
         }
-        if (on_finished) on_finished(outcome);
+        Call(outcome);
     }
     void Started() {
         std::optional<ChildOutcome> held;
@@ -72,7 +72,21 @@ struct Finisher {
             started = true;
             held = std::move(pending);
         }
-        if (held && on_finished) on_finished(*held);
+        if (held) Call(*held);
+    }
+
+private:
+    // Contained like every plugin entry point: a throwing callback is the
+    // caller's bug, logged, never the child's or the starter's failure.
+    void Call(const ChildOutcome& outcome) {
+        if (!on_finished) return;
+        try {
+            on_finished(outcome);
+        } catch (const std::exception& e) {
+            common::DefaultLogger().error("a child session's on_finished threw: {}", e.what());
+        } catch (...) {
+            common::DefaultLogger().error("a child session's on_finished threw");
+        }
     }
 };
 
@@ -93,15 +107,17 @@ ChildOutcome OutcomeOf(const TurnResult& result) {
 
 void ChildSessions::Wire(SessionRegistry& sessions, session::SessionDatabase& db,
                          const AgentPresetRegistry& presets, Options options) {
-    sessions_ = &sessions;
     db_ = &db;
     presets_ = &presets;
     options_ = std::move(options);
+    sessions_.store(&sessions, std::memory_order_release);  // last: Start reads it first
 }
 
 ChildStart ChildSessions::Start(ChildSpec spec) {
     const std::string parent_id = spec.parent_session_id;
-    std::shared_ptr<Session> parent = sessions_ != nullptr ? sessions_->Find(parent_id) : nullptr;
+    // One snapshot for the whole start: Unwire may clear the member meanwhile.
+    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
+    std::shared_ptr<Session> parent = sessions != nullptr ? sessions->Find(parent_id) : nullptr;
     if (parent == nullptr || parent->terminated()) {
         return Failed(ChildStartError::kParentGone, "the parent session is not live");
     }
@@ -333,7 +349,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
 
     std::shared_ptr<Session> child;
     try {
-        child = sessions_->CreateResolved(std::move(params), std::move(child_preset), turns);
+        child = sessions->CreateResolved(std::move(params), std::move(child_preset), turns);
     } catch (const std::exception& e) {
         // Inserting first is what makes the database the id authority, but it
         // also means a construction failure would leave a message-less session
@@ -363,11 +379,13 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
                           e.what());
         }
     }
-    finisher->Started();
     // A refused seed (the child already torn down) still ends it: its
     // on_finished must fire, and Terminate is what fires it for a turn that
     // never ran. Idempotent when the teardown already did.
-    if (!child->SubmitSeededTurn(std::move(task))) sessions_->Terminate(child_id);
+    if (!child->SubmitSeededTurn(std::move(task))) sessions->Terminate(child_id);
+    // Last: an end that came before (a teardown racing this start) is
+    // delivered now, once the start is complete.
+    finisher->Started();
     logger_.info("session {}: started child session {} (preset '{}')", parent_id, child_id,
                  preset_name);
 
@@ -378,12 +396,13 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
 }
 
 void ChildSessions::Terminate(const std::string& child_id) {
-    if (sessions_ == nullptr) return;
+    SessionRegistry* const sessions = sessions_.load(std::memory_order_acquire);
+    if (sessions == nullptr) return;
     // Children only: this service ends what it starts, never a session a
     // client owns.
-    const std::shared_ptr<Session> child = sessions_->Find(child_id);
+    const std::shared_ptr<Session> child = sessions->Find(child_id);
     if (child == nullptr || child->info().parent_session_id.empty()) return;
-    sessions_->Terminate(child_id);
+    sessions->Terminate(child_id);
 }
 
 }  // namespace minimal::agent
