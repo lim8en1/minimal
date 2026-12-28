@@ -124,6 +124,10 @@ struct ScanResult {
     // names is a reader: `env cat f` and find's `-exec cat` are not looked
     // into.
     std::vector<std::string> read_targets;
+    // Reader operands spelled from the home directory (`ls ~`, `cat
+    // ~/notes/x`): the part after `~/` ("" for `~`), for the tool to place
+    // under the session's $HOME. No other expansion is in them.
+    std::vector<std::string> home_read_targets;
     bool read_targets_known = true;
     // Each recursive grep, however it asks to recurse (`-r`, `-R`, `-nr`,
     // `--recursive`, `-d recurse`, a flag after the pattern), spelled `grep -r <its operands>`: one form an ask or deny

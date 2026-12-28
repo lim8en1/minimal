@@ -80,10 +80,10 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // skills are single-file; the line is unconditional so the model never has
     // to guess whether the directory exists. Opening one is conditional and
     // names no tool: the preset may grant no file tool, or one this plugin
-    // does not know. A global skill's directory lies outside the project,
-    // where file access is the operator's out-of-workdir policy -- said here
-    // so the model expects an ask or a refusal instead of assuming the path
-    // is forbidden or free. Canonicalized so global and
+    // does not know. A global skill's directory lies outside the project, but
+    // it is a read root this plugin registers (plugin.cpp): reading there is
+    // not judged as reaching outside the project, so the line warns of no ask
+    // (a deny rule may still refuse a file). Canonicalized so global and
     // project-overlay skills report the same form (the global scan keeps the
     // config dir as given; the overlay canonicalizes its root), and the read
     // tool's confinement canonicalizes too.
@@ -91,8 +91,7 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     const std::filesystem::path dir = std::filesystem::weakly_canonical(meta->body_path.parent_path(), ec);
     const std::string header = "skill directory: " + (ec ? meta->body_path.parent_path() : dir).string() +
                                "\nFiles this skill references are in this directory. If you have a "
-                               "tool that reads files, open one by its absolute path; a path outside "
-                               "the project needs permission and may be refused.\n\n";
+                               "tool that reads files, open one by its absolute path.\n\n";
     return ToolResult{false, header + *body, nlohmann::json{{"kind", "markdown"}}};
 }
 

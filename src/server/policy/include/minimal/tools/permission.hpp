@@ -69,6 +69,9 @@ struct ToolRule {
     // The subject is a command line matched stage by stage: what the
     // permissions brief calls this rule's subjects ("commands").
     bool staged = false;
+    // The tool only reads the path it names (ToolPermissionSpec::reads_only):
+    // a read root outside the project lifts `outside`'s default mode for it.
+    bool reads_only = false;
     BriefNote brief_note;
 };
 
@@ -112,10 +115,17 @@ struct PermissionPolicy {
     // `outside` rule against `absolute` (nullopt = the path did not resolve:
     // the rule's mode, tightened by any ask or deny pattern of the rule,
     // since the path could be one of theirs). Ask when the tool has no such
-    // rule.
+    // rule. `in_read_root`: `absolute` lies under a read root and the tool
+    // only reads -- the rule's patterns still decide, but where none
+    // matches the answer is allow, not the rule's mode (the caller decides
+    // that; this only applies it).
     PermissionMode outside_mode_for(std::string_view key,
                                     const std::optional<std::filesystem::path>& absolute,
-                                    PermissionReason* reason = nullptr) const;
+                                    PermissionReason* reason = nullptr,
+                                    bool in_read_root = false) const;
+
+    // Whether the rule for `key` only reads its path (ToolRule::reads_only).
+    bool reads_only(std::string_view key) const;
 
     // True when an `ask` pattern rule for this tool matches the whole
     // subject or any stage (on a path, case-folded as mode_for matches it). An operator-written ask is a demand to be asked

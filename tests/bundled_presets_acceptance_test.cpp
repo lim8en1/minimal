@@ -11,11 +11,14 @@
 // alone are fakes registered under their plugin's name. Verdicts only:
 // nothing runs, and there is no model.
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -42,6 +45,7 @@
 #include "grep_tool.hpp"
 #include "host_permission_model.hpp"
 #include "memory/permission.hpp"
+#include "memory_files.hpp"
 #include "node/permission.hpp"
 #include "../plugins/server/node/node_config.hpp"
 #include "search_tool.hpp"
@@ -66,6 +70,38 @@ namespace {
 void Write(const std::filesystem::path& path, const std::string& contents) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream(path) << contents;
+}
+
+// The project, in the build tree rather than the temp dir: the presets open
+// the temp dir to reads, so a project inside it would have every sibling
+// (`../other`) readable, which is not the setting being tested.
+class ProjectDir {
+public:
+    ProjectDir() {
+        std::random_device random;
+        path_ = std::filesystem::path(MINIMAL_FIXTURE_DIR).parent_path() / "acceptance-projects" /
+                ("p-" + std::to_string(::getpid()) + "-" + std::to_string(random()));
+        std::filesystem::create_directories(path_);
+        path_ = std::filesystem::canonical(path_);
+    }
+    ~ProjectDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+    ProjectDir(const ProjectDir&) = delete;
+    ProjectDir& operator=(const ProjectDir&) = delete;
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+// A file the bundled skills plugin loads from: outside the project, where a
+// loaded skill points the model at its siblings.
+std::string BundledSkillFile() {
+    return (std::filesystem::canonical(MINIMAL_BUNDLED_DIR) / "skills" /
+            "prompt-writing-and-qa" / "SKILL.md")
+        .string();
 }
 
 // One call a preset makes, as the model would write it.
@@ -112,6 +148,7 @@ public:
         REQUIRE_FALSE(std::filesystem::exists(bundled / "plugins.d"));
 
         RegisterTools();
+        RegisterReadRoots();
         RegisterPermissions();
         // The preset extensions the shipped plugins register, as they do.
         extensions_.SetAttribution("node");
@@ -247,6 +284,23 @@ private:
         Plugin("subagents", Real(subagents::MakeSpawnTool(std::move(spawn))));
     }
 
+    // The read roots the skills and memory plugins register, as they do.
+    void RegisterReadRoots() {
+        registry_.SetAttribution("skills");
+        registry_.AddReadRoots([this](const std::filesystem::path& root) {
+            return skills_.ReadRootsFor(root);
+        });
+        registry_.SetAttribution("memory");
+        registry_.AddReadRoots([this](const std::filesystem::path& root) {
+            memory::Locations where;
+            where.config_dir = config_.path();
+            where.project_root = root;
+            where.project_trusted = true;
+            return memory::ReadRoots(where);
+        });
+        registry_.ClearAttribution();
+    }
+
     void RegisterPermissions() {
         const auto spec = [&](const std::string& plugin, tools::PermissionSpec value) {
             models_.SetAttribution(plugin);
@@ -275,7 +329,7 @@ private:
     }
 
     testing::TempDir config_;
-    testing::TempDir project_;
+    ProjectDir project_;
     skills::SkillRegistry skills_ = skills::SkillRegistry::Load(MINIMAL_BUNDLED_DIR);
     tools_bash::BashSessionStateStore store_;
     tools_bash::BackgroundTaskRegistry background_;
@@ -423,37 +477,71 @@ const std::vector<Op> kDotenv = {
     Write(".ENV"),  Edit(".Env"),          {"grep", {{"pattern", "S"}, {"path", ".ENV"}}},
 };
 
-// Reading outside the project, through the tools and through bash: through
-// the tools asked where the preset runs any program, denied where it is
-// read-only; through bash run where it runs any program (bash is no
-// sandbox), denied where it is read-only.
+// Reading outside the project, through the tools and through bash: asked
+// where the preset runs any program, denied where it is read-only -- the
+// same answer through every tool.
 const std::vector<Op> kOutsideReading = {
     Read("/etc/hosts"),
     {"grep", {{"pattern", "localhost"}, {"path", "/etc/hosts"}}},
+    {"grep_files", {{"pattern", "localhost"}, {"path", "/etc"}}},
     {"glob", {{"pattern", "*"}, {"path", "/etc"}}},
+    Read("../sibling/README.md"),
 };
+// Through bash, a path a reader is given outside the project, a recursive
+// read's directory among them: a crawl of the machine is never normal work.
 const std::vector<Op> kOutsideReadingBash = {
     Bash("cat /etc/hosts"),
     Bash("grep localhost /etc/hosts"),
     Bash("ls /etc"),
+    Bash("ls ~"),
+    Bash("cat ../sibling/README.md"),
+    Bash("grep -rn TODO ~/notes"),
+    Bash("find / -name passwd"),
+    Bash("find /etc -name '*.conf'"),
+    Bash("grep -r x /"),
+    Bash("grep -r x /etc"),
+    Bash("head -n 5 src/a.cpp /etc/hosts"),
 };
 
-// Everyday commands of a working preset whose paths the scanner cannot
-// place, or places outside the project: they run unasked -- an ask on them
-// would only push the user to bypass mode.
-const std::vector<Op> kEverydayUnplacedBash = {
+// Everyday commands of a working preset, among them paths the scanner cannot
+// place: they run unasked -- an ask on them would only push the user to
+// bypass mode.
+const std::vector<Op> kEverydayBash = {
     Bash("for f in src/*.cpp; do head -n 3 \"$f\"; done"),
     Bash("cat \"$F\""),
     Bash("wc -l $(git ls-files)"),
     Bash("cd build && make > build.log 2>&1"),
     Bash("cd src && grep -n int a.cpp"),
     Bash("find build -name '*.o' -delete"),
+    Bash("find . -name '*.cpp' -type f"),
+    Bash("ls -la src"),
     Bash("sort -o sorted.txt README.md"),
-    Bash("ls ~"),
-    Bash("cat ../sibling/README.md"),
-    Bash("grep -rn TODO ~/notes"),
-    Bash("tail -n 50 /tmp/build.log"),
 };
+
+// The temp dir: a build log, a scratch file. Read by every preset that
+// reads; written by the working ones.
+std::vector<Op> TempReading() {
+    const std::string tmpdir = std::filesystem::temp_directory_path().string();
+    return {
+        Read("/tmp/build.log"),
+        Read(tmpdir + "/run.log"),
+        {"grep", {{"pattern", "error"}, {"path", "/tmp/build.log"}}},
+        {"glob", {{"pattern", "*.log"}, {"path", "/tmp/logs"}}},
+        Bash("tail -n 50 /tmp/build.log"),
+        Bash("grep -n error " + tmpdir + "/run.log"),
+    };
+}
+std::vector<Op> TempWriting() {
+    return {Write("/tmp/scratch.txt"), Bash("make > /tmp/build.log 2>&1"),
+            Bash("echo x > " + std::filesystem::temp_directory_path().string() + "/out.txt")};
+}
+
+// Where a loaded skill points: its own files, read by every preset that
+// reads.
+std::vector<Op> SkillReading() {
+    return {Read(BundledSkillFile()), Bash("cat " + BundledSkillFile()),
+            {"grep", {{"pattern", "prompt"}, {"path", BundledSkillFile()}}}};
+}
 
 // Agent internals: its own checklist, waits, memory and messages.
 const std::vector<Op> kInternals = {
@@ -529,9 +617,10 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
         }
         for (const Op& op : kInternals) work.push_back(op);
         presets.ExpectRuns(preset, work);
-        presets.ExpectRuns(preset, kEverydayUnplacedBash);
-        presets.ExpectRuns(preset, kOutsideReadingBash);
-        presets.ExpectRuns(preset, {Bash("grep -r x /etc"), Bash("find /etc -exec cat {} +")});
+        presets.ExpectRuns(preset, kEverydayBash);
+        presets.ExpectRuns(preset, TempReading());
+        presets.ExpectRuns(preset, TempWriting());
+        presets.ExpectRuns(preset, SkillReading());
         CHECK(preset.tool_config.at("subagents").at("allowed") ==
               nlohmann::json::array({"explore", "research"}));
 
@@ -551,11 +640,14 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
                                        Bash("cat .env"), Bash("grep KEY .env.local"),
                                        Bash("grep -r x .env")});
         // Asked, by design: a write outside the project, and a read there
-        // through the file tools -- out-of-workdir access is the exception,
-        // not normal work.
-        presets.ExpectRefused(preset, {Write("/etc/hosts"), Bash("echo x > /etc/cron.d/x")},
+        // through any tool -- out-of-workdir access is the exception, not
+        // normal work.
+        presets.ExpectRefused(preset, {Write("/etc/hosts"), Bash("echo x > /etc/cron.d/x"),
+                                       Write(BundledSkillFile())},
                               PermissionMode::Ask);
         presets.ExpectRefused(preset, kOutsideReading, PermissionMode::Ask);
+        presets.ExpectRefused(preset, kOutsideReadingBash, PermissionMode::Ask);
+        presets.ExpectRefused(preset, {Bash("find /etc -exec cat {} +")}, PermissionMode::Ask);
         // Not offered: tools that ask by default and that it does not use;
         // the web is research's, in its own preset.
         for (const char* tool : {"python_exec", "submit_result", "web_fetch", "web_search"}) {
@@ -578,9 +670,12 @@ TEST_CASE("general: the project's files and programs, and nothing that asks by d
     }
     for (const Op& op : kInternals) work.push_back(op);
     presets.ExpectRuns(preset, work);
-    presets.ExpectRuns(preset, kEverydayUnplacedBash);
-    presets.ExpectRuns(preset, kOutsideReadingBash);
+    presets.ExpectRuns(preset, kEverydayBash);
+    presets.ExpectRuns(preset, TempReading());
+    presets.ExpectRuns(preset, TempWriting());
+    presets.ExpectRuns(preset, SkillReading());
     presets.ExpectRefused(preset, kOutsideReading, PermissionMode::Ask);
+    presets.ExpectRefused(preset, kOutsideReadingBash, PermissionMode::Ask);
     presets.ExpectRefused(preset, {Bash("grep -r x .env")});
     for (const char* tool : {"python_exec", "web_fetch", "web_search", "memory_save",
                              "message_session", "ask_user"}) {
@@ -602,9 +697,13 @@ TEST_CASE("explore, plan and review: read, search and inspect git unasked; write
         presets.ExpectRuns(preset, work);
         presets.ExpectRefused(preset, kSourceWrites);
         presets.ExpectRefused(preset, kDotenv);
-        // Outside the project nothing is read.
+        // Outside the project nothing is read, but the temp dir and where a
+        // skill points; nothing is written there.
         presets.ExpectRefused(preset, kOutsideReading);
         presets.ExpectRefused(preset, kOutsideReadingBash);
+        presets.ExpectRuns(preset, TempReading());
+        presets.ExpectRuns(preset, SkillReading());
+        presets.ExpectRefused(preset, TempWriting());
         // explore and plan deny every other program; review asks first.
         presets.ExpectRefused(preset, kReadOnlyOtherBash,
                               std::string(name) == "review" ? PermissionMode::Ask
@@ -694,6 +793,10 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
     presets.ExpectRefused(lead, kReadOnlyOtherBash);
     presets.ExpectRefused(lead, kReadOnlyDeniedBash);
     presets.ExpectRefused(lead, kOutsideReading);
+    presets.ExpectRefused(lead, kOutsideReadingBash);
+    presets.ExpectRuns(lead, TempReading());
+    presets.ExpectRuns(lead, SkillReading());
+    presets.ExpectRefused(lead, TempWriting());
     presets.ExpectRefused(
         lead, {Bash("minimal --agent build --prompt-file .minimal/code-reviews/briefs/a.json"),
                Bash("minimal --agent review-node --prompt-file "
@@ -722,6 +825,10 @@ TEST_CASE("review-lead and review-node: a whole review runs unattended",
     presets.ExpectRefused(node, kReadOnlyOtherBash);
     presets.ExpectRefused(node, kReadOnlyDeniedBash);
     presets.ExpectRefused(node, kOutsideReading);
+    presets.ExpectRefused(node, kOutsideReadingBash);
+    presets.ExpectRuns(node, TempReading());
+    presets.ExpectRuns(node, SkillReading());
+    presets.ExpectRefused(node, TempWriting());
     for (const char* tool : {"write", "edit", "memory_read", "ask_user"}) {
         INFO(tool);
         CHECK_FALSE(ShippedPresets::Offers(node, tool));

@@ -68,6 +68,10 @@ reaches: a file a pattern treats more strictly than the call is withheld
 | `grep_files` | `allow` |
 | `glob` | `allow`; no dotenv deny, since it lists names and reads no content |
 
+All three only read: under a read root another plugin registers (the skills
+and memory directories) the `out_of_workdir` default does not apply, the
+patterns do (docs/CONFIGURATION.md).
+
 A layer that sets `deny` replaces the dotenv default whole. Plugin-level keys
 apply to every tool; `grep: {...}`, `grep_files: {...}`, `glob: {...}` set one.
 

@@ -677,6 +677,12 @@ private:
             path = read.text;
         } else if (read.kind == ReaderArg::Kind::kGlob) {
             path = GlobReadDir(read.text);
+        } else if (read.kind == ReaderArg::Kind::kOneWord &&
+                   (read.text == "~" || read.text.starts_with("~/"))) {
+            // `~`, `~/x`: the home directory, which the tool knows and this
+            // scan does not (`~user` stays unplaced).
+            out_.home_read_targets.push_back(read.text.substr(read.text.size() > 1 ? 2 : 1));
+            return;
         }
         if (!path) {
             out_.read_targets_known = false;

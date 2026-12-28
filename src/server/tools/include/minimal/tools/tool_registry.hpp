@@ -2,10 +2,13 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -233,6 +236,30 @@ public:
     // only: a preset-scoped one is built per preset and resolves the same way.
     std::vector<UnresolvedToolReference> UnresolvedToolReferences() const;
 
+    // --- Read roots ------------------------------------------------------------
+    //
+    // Directories outside a project that hold a plugin's own content, which
+    // the model is pointed at and reads by path (a file the plugin loaded
+    // says where its siblings are). A rule that only reads its path
+    // (ToolRule::reads_only) is not held to the `out_of_workdir` default
+    // mode there; the rule's patterns -- an operator's deny or ask -- still
+    // decide, and writes are never affected. The source is asked with the
+    // session's project root, so a plugin answers project-local directories
+    // only for a project it trusts. Registered during the plugin's
+    // registration window and attributed like Register(): a plugin that is
+    // not loaded contributes nothing, and RemoveByAttribution drops a failed
+    // plugin's source. Startup only.
+    using ReadRootsSource =
+        std::function<std::vector<std::filesystem::path>(const std::filesystem::path&)>;
+    void AddReadRoots(ReadRootsSource source);
+
+    // Every source's roots for `project_root`, canonical and de-duplicated:
+    // two plugins may name the same directory, and it counts once. How
+    // broad a root is, is the plugin's business (docs/PLUGINS.md discourages
+    // a broad one). A relative root is a bug and is dropped, logged once
+    // naming its plugin; a source that throws contributes nothing (logged).
+    std::vector<std::filesystem::path> ReadRootsFor(const std::filesystem::path& project_root) const;
+
     // Registers or replaces the tool set of one GROUP -- a name prefix inside
     // a reserved namespace ("mcp__<server>__") -- atomically from the
     // readers' point of view: after this returns, Find/DefinitionsForGroups
@@ -305,6 +332,15 @@ private:
     // the recording group is exact. Guarded by mutex_.
     std::unordered_map<std::string, std::string> group_owners_;
     std::vector<ReservedNamespace> namespaces_;  // guarded by mutex_
+    struct ReadRootSource {
+        std::string plugin;  // the attribution; empty for core
+        ReadRootsSource source;
+    };
+    std::vector<ReadRootSource> read_roots_;  // guarded by mutex_
+    // What ReadRootsFor already warned about ("plugin\0root"), so a dropped
+    // root is logged once, not per call.
+    mutable std::mutex refused_mutex_;
+    mutable std::set<std::string> refused_roots_;
     bool aliases_applied_ = false;
 
     // mutable: readers are const and run on session workers; startup and MCP
@@ -313,5 +349,10 @@ private:
     // Bumped under mutex_ by every writer (see generation()); read lock-free.
     std::atomic<std::uint64_t> generation_{0};
 };
+
+// Whether `absolute` (canonical) is one of `roots` (ReadRootsFor) or lies
+// under one.
+bool InReadRoot(const std::filesystem::path& absolute,
+                const std::vector<std::filesystem::path>& roots);
 
 }  // namespace minimal::tools

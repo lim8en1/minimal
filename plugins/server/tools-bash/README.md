@@ -146,12 +146,21 @@ Reads are the other exception: a file a command names as a read is judged by
 target (`head < f`), and the path operands of the programs the scanner knows
 only read: `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq`,
 `cut` (reader_operands.hpp; `ls` and `find` with no path, and `grep -r` with
-none, read the working directory). In the project a read is allowed and a
-dotenv file denied. Outside the project, and for a path the shell computes
-(`cat $F`, `cat ../*`; a wildcard in the last component, `src/*.cpp`, is
-judged by its directory), `bash_read`'s `out_of_workdir` applies: **allow**
-by default, so a working preset's everyday reads never ask; the bundled
-read-only presets set `out_of_workdir: deny`. A recursive read (`grep -r x
+none, read the working directory; a leading `~` is the session's
+`$HOME`). In the project a read is allowed and a dotenv file denied. A path
+named outside the project (`cat ../other/x`, `ls ~`, `tail /var/log/x`,
+`find / -name x`) folds in `out_of_workdir`: **ask** by default, as the
+`read` tool there; the bundled read-only presets deny it. Machine-wide
+crawls are not normal work. Two kinds of place outside are not "outside":
+the read roots plugins register -- the skills and memory directories, where
+a loaded skill points the model at its files -- lift the `out_of_workdir`
+default for reads (its patterns, and `bash_read`'s, still apply); and the
+bundled presets allow the temp dir by pattern (below). A path the shell
+computes (`cat "$F"`, `cat ../*`, `wc -l $(git ls-files)`; a wildcard in
+the last component, `src/*.cpp`, is judged by its directory) cannot be
+placed: it is refused where `out_of_workdir` denies, and otherwise runs --
+asking about every computed path would stall everyday commands. A
+recursive read (`grep -r x
 src`) is judged as a read of `src`, and nothing under it is enumerated; every
 recursive grep (`-R`, `-nr`, `--recursive`, `-d recurse`) is also spelled
 `grep -r <operands>` for ask and deny patterns, so `"grep -r*"` names them
@@ -168,8 +177,8 @@ and deny patterns still match it.
 | `default` / `bash` | `ask` |
 | `allow` / `ask` / `deny` | none -- glob lists over command lines (`"git status"`, `"rm *"`) |
 | `bash_redirect` | `bash`'s mode, deny `**/.env`, `**/.env.*` -- path globs (`"**/out/**"`) |
-| `bash_read` | `allow`, deny `**/.env`, `**/.env.*`, `out_of_workdir: allow` -- path globs; its own keys only |
-| `out_of_workdir` | `ask` (for `bash_redirect`, `bash`'s mode where that is stricter; `bash_read` keeps its own `allow` until a layer sets it) -- writes and reads outside the project |
+| `bash_read` | `allow`, deny `**/.env`, `**/.env.*` -- path globs; its own keys only |
+| `out_of_workdir` | `ask` (for `bash_redirect`, `bash`'s mode where that is stricter) -- writes and reads outside the project |
 
 Plugin-level `default`/`allow`/`ask`/`deny` are `bash`'s; `bash_redirect`
 takes only its own keys (and `out_of_workdir` from either level). So under a
@@ -184,6 +193,14 @@ plugins:
       allow: ["jq *", "sort *"]
       bash_redirect: {allow: ["**/out/**"]}   # jq -r '.[].name' in.json > out/names.txt
 ```
+
+The bundled presets open the system temp dir -- a build log, a scratch
+file -- with `out_of_workdir` allow patterns: the working presets at plugin
+level (reads and redirects), the read-only ones on `bash_read` only.
+Patterns match canonical paths, so the list is `/tmp/**`,
+`/private/tmp/**` and `/private/var/folders/*/*/T/**` (macOS resolves
+`/tmp` and its per-user `$TMPDIR` under `/private`); a `$TMPDIR` elsewhere
+is one more pattern.
 
 An `ask` pattern is never satisfied by a session grant: a grant on
 `/usr/bin/git` does not carry `git push --force` past `ask: ["git push *"]`.
@@ -225,10 +242,14 @@ the bash rules:
   (`--files0-from`, sort's `--compress-program`, an abbreviated long option)
   is a flag, and its value may be read as an operand;
 - a `cd` in the command: relative paths are judged where it starts;
-- what a computed word expands to (`$F`, `$(...)`, `~/x`): judged as an
-  unknown path outside the project -- allowed by `bash_read` by default,
-  denied in the read-only presets, asked for by `bash_redirect`;
-- what lies under a directory a recursive read is given.
+- what a computed word expands to (`$F`, `$(...)`, `~user/x`, `cat ../*`,
+  `< ~/x`): a read from one runs unless `out_of_workdir` denies (the
+  read-only presets), a write to one asks (`bash_redirect`); so `cat "$F"`
+  with `F=/etc/passwd` runs unasked in a working preset -- only a path the
+  command names asks;
+- what lies under a directory a recursive read is given;
+- a symlink: a path is judged where it resolves, so a link from a skill
+  directory to elsewhere is outside the read root.
 
 These are accepted limits: closing them would mean parsing every program's
 options and following the shell's state, which this plugin does not aim to

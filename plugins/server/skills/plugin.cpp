@@ -1,6 +1,7 @@
 // skills -- SKILL.md instruction bundles, loaded on demand or preloaded.
 //
-//   register_tools              the `skill` tool (loads a skill's body)
+//   register_tools              the `skill` tool (loads a skill's body), and
+//                               the skill directories as read roots
 //   register_permission_models  the per-skill gate on that tool (skills_model)
 //   register_preset_extensions  per preset: the tool's description lists the
 //                               skills that preset may load (or the tool is
@@ -88,7 +89,14 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("skills")
 
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
-    registry.Register(std::make_unique<minimal::skills::SkillTool>(EnsureRegistry(context)));
+    SkillRegistry& skills = EnsureRegistry(context);
+    registry.Register(std::make_unique<minimal::skills::SkillTool>(skills));
+    // A loaded skill names its directory so its sibling files are read by
+    // path: reading where skills load from is not reaching outside the
+    // project. Only the directories this registry itself reads.
+    registry.AddReadRoots([&skills](const std::filesystem::path& project_root) {
+        return skills.ReadRootsFor(project_root);
+    });
 }
 
 void minimal_plugin_register_permission_models(

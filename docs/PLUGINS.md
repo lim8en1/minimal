@@ -971,7 +971,22 @@ file it may reach: a directory a recursive read descends is one path. A
 walk under it cannot see a hard link to a secret under another name, a
 symlink the program follows, or a file created after the check, and it
 costs every call a tree walk; a tool that must judge each file it opens
-(tools-search's grep) does so while it reads.
+(tools-search's grep) does so while it reads. A read the tool cannot place
+(`unresolved`: `cat "$F"`) is refused where the rule's outside fold denies
+and otherwise judged by the rule's own mode; an unresolved write counts as
+one outside the project.
+
+A path tool that only reads sets `reads_only` on its spec entry. Then a
+**read root** lifts the `out_of_workdir` default for it: a directory outside
+projects that holds a plugin's own content, which the model is pointed at
+and reads by path. A plugin registers its roots from
+`minimal_plugin_register_tools` with `ToolRegistry::AddReadRoots` -- a
+source asked with the session's project root, so it names a project's
+directories only for a project it trusts -- and they go when the plugin is
+disabled. Writes are never lifted, and the rule's patterns still apply, so
+an operator's `deny` wins. Roots are canonicalized and must be absolute.
+Keep them to your own content: a root as broad as the home directory opens
+everything under it to every read-only preset.
 
 A plugin whose rules have another shape — per host, per server, per item —
 registers a **`PermissionModel`** instead (`registry.Register(model)`,

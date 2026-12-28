@@ -537,12 +537,13 @@ public:
     std::string_view read_rule() const override { return kReadRule; }
 
     // The files the call names as reads (ScanResult::read_targets),
-    // resolved against the session's cwd as the writes are; for a path the
-    // scan could not name, the call is reported as reading where it cannot
-    // say (judged by bash_read's `out_of_workdir`: allowed unless a preset
-    // confines bash's reads). A recursive read's directory is one path like
-    // any other: what lies under it is not enumerated. The grep tool is the
-    // search that judges each file it opens.
+    // resolved against the session's cwd as the writes are, and those named
+    // from `~` under the session's $HOME; for a path the scan could not
+    // name, the call is reported as reading where it cannot say (refused
+    // only where reads outside the project are denied). A recursive read's
+    // directory is one path like any other: what lies under it is not
+    // enumerated. The grep tool is the search that judges each file it
+    // opens.
     FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override {
         if (!input.is_object() || !input.contains("command") ||
             !input.at("command").is_string()) {
@@ -551,9 +552,19 @@ public:
         const ScanResult scan = ScanCommand(input.at("command").get<std::string>());
         FileReads reads;
         reads.unresolved = !scan.read_targets_known;
-        if (scan.read_targets.empty()) return reads;
+        if (scan.read_targets.empty() && scan.home_read_targets.empty()) return reads;
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
         for (const auto& target : scan.read_targets) reads.paths.push_back(state.cwd / target);
+        if (!scan.home_read_targets.empty()) {
+            const auto home = state.env.find("HOME");
+            if (home == state.env.end() || !std::filesystem::path(home->second).is_absolute()) {
+                reads.unresolved = true;  // `~` expands to nothing that can be named
+            } else {
+                for (const auto& rest : scan.home_read_targets) {
+                    reads.paths.push_back(std::filesystem::path(home->second) / rest);
+                }
+            }
+        }
         return reads;
     }
 

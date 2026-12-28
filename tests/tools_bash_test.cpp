@@ -925,9 +925,9 @@ TEST_CASE("an input redirect from a file is a read bash_read judges",
     CHECK(verdict("head < /dev/null") == PermissionMode::AlwaysAllow);
     CHECK(verdict("head < .env") == PermissionMode::AlwaysDeny);
     CHECK(verdict("head < in.txt") == PermissionMode::AlwaysAllow);
-    // Outside the project, or where the scan cannot say: bash_read's own
-    // out_of_workdir, allow until a layer confines it.
-    CHECK(verdict("head < /etc/hosts") == PermissionMode::AlwaysAllow);
+    // Outside the project: out_of_workdir, ask. Where the scan cannot say:
+    // refused only where out_of_workdir denies.
+    CHECK(verdict("head < /etc/hosts") == PermissionMode::Ask);
     CHECK(verdict("head < $F") == PermissionMode::AlwaysAllow);
     CHECK(verdict("jq . > out/x.json") == PermissionMode::AlwaysAllow);
     CHECK(verdict("jq . < in.json > out/x.json") == PermissionMode::AlwaysAllow);
@@ -2329,12 +2329,20 @@ TEST_CASE("the scanner reads a known reader's path operands, not its options",
     // could reach a dotfile or leave it is unknown.
     CHECK((reads("cat src/*.cpp") == Targets{"src"}));
     CHECK((reads("grep foo *.md") == Targets{"."}));
-    for (const char* unknown : {"cat $F", "cat .e*", "cat ../*", "cat ~/x", "cat \"$DIR/f\"",
-                                "cat */x", "grep foo $FILES", "grep $PAT a.txt",
-                                "cat src/[.]env"}) {
+    for (const char* unknown : {"cat $F", "cat .e*", "cat ../*", "cat ~other/x", "cat ~/*.md",
+                                "cat \"$DIR/f\"", "cat */x", "grep foo $FILES",
+                                "grep $PAT a.txt", "cat src/[.]env"}) {
         CAPTURE(unknown);
         CHECK_FALSE(ScanCommand(unknown).read_targets_known);
     }
+    // A path from the home directory is placed by the tool, under $HOME.
+    CHECK((ScanCommand("cat ~/notes/x.md").home_read_targets == Targets{"notes/x.md"}));
+    CHECK((ScanCommand("ls ~").home_read_targets == Targets{""}));
+    CHECK((ScanCommand("grep -rn x ~/notes").home_read_targets == Targets{"notes"}));
+    CHECK(ScanCommand("cat ~/x").read_targets_known);
+    // Quoted, it is a file named `~` in the working directory.
+    CHECK((reads("cat '~/x'") == Targets{"~/x"}));
+    CHECK(ScanCommand("cat '~/x'").home_read_targets.empty());
     // Not a reader this scan knows: nothing is claimed about its words.
     CHECK(reads("python3 script.py data.csv").empty());
     CHECK(reads("git show HEAD:a.cpp").empty());
@@ -2428,12 +2436,21 @@ TEST_CASE("a reader's files are judged by bash_read as the read tool judges a pa
         CAPTURE(dotenv);
         CHECK(mode(trusting, dotenv) == PermissionMode::AlwaysDeny);
     }
-    // Outside the project, or where the scan cannot say: bash_read's own
-    // out_of_workdir, allow until a layer confines it -- bash is no sandbox.
-    for (const char* outside : {"cat /etc/hosts", "grep x /etc/passwd", "ls ~", "ls ..",
-                                "cat $F", "grep x ../*", "cd /tmp && cat x", "cd $D && ls"}) {
+    // A path named outside the project: out_of_workdir, ask -- `~` is the
+    // home directory, a recursive read's directory a path like any other.
+    for (const char* outside : {"cat /etc/hosts", "grep x /etc/passwd", "ls ~", "ls ~/notes",
+                                "cat ~/notes/x.md", "ls ..", "find / -name x", "grep -r x /",
+                                "cat src/a.cpp /etc/hosts"}) {
         CAPTURE(outside);
-        CHECK(mode(trusting, outside) == PermissionMode::AlwaysAllow);
+        CHECK(mode(trusting, outside) == PermissionMode::Ask);
+    }
+    // A path the scan cannot place runs: asking about every computed path
+    // would stall everyday commands. `cd` is not followed.
+    for (const char* unplaced : {"cat $F", "cat \"$F\"", "grep x ../*", "cd /tmp && cat x",
+                                 "cd $D && ls", "cat ~other/x", "wc -l $(git ls-files)",
+                                 "for f in src/*.cpp; do head -n 3 \"$f\"; done"}) {
+        CAPTURE(unplaced);
+        CHECK(mode(trusting, unplaced) == PermissionMode::AlwaysAllow);
     }
     // Programs this scan does not know are not judged by what they read.
     CHECK(mode(trusting, "python3 tool.py /etc/hosts") == PermissionMode::AlwaysAllow);
@@ -2537,10 +2554,12 @@ TEST_CASE("a recursive read is judged by its directory, not by what lies under i
     CHECK(mode("grep -r KEY") == PermissionMode::AlwaysAllow);
     CHECK(mode("find src -type f -exec cat {} +") == PermissionMode::AlwaysAllow);
     // Naming the file itself is a read of it; outside the project is
-    // out_of_workdir's: allowed by default, denied where a preset confines.
+    // out_of_workdir's: asked by default, denied where a preset confines. A
+    // directory the scan cannot place is refused only there.
     CHECK(mode("grep -r x .env") == PermissionMode::AlwaysDeny);
     CHECK(mode("grep -r x src/deep/.env") == PermissionMode::AlwaysDeny);
-    CHECK(mode("grep -r x /etc") == PermissionMode::AlwaysAllow);
+    CHECK(mode("grep -r x /etc") == PermissionMode::Ask);
+    CHECK(mode("find / -name x") == PermissionMode::Ask);
     CHECK(mode("grep -R x $DIR") == PermissionMode::AlwaysAllow);
     const auto confined = BashPolicy({{"default", "allow"}, {"out_of_workdir", "deny"}});
     CHECK(explain(confined, "grep -r x /etc").mode == PermissionMode::AlwaysDeny);

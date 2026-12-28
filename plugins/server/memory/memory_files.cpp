@@ -174,6 +174,16 @@ std::filesystem::path SkillsDir(Scope scope, const Locations& where) {
                                    : common::ProjectLocalDir(where.project_root) / "skills";
 }
 
+std::vector<std::filesystem::path> ReadRoots(const Locations& where) {
+    std::vector<std::filesystem::path> roots{FactsDir(Scope::kGlobal, where),
+                                             SkillsDir(Scope::kGlobal, where)};
+    if (!where.project_root.empty() && where.project_trusted) {
+        roots.push_back(FactsDir(Scope::kProject, where));
+        roots.push_back(SkillsDir(Scope::kProject, where));
+    }
+    return roots;
+}
+
 std::vector<Entry> ScanScope(Scope scope, const Locations& where) {
     std::vector<Entry> out;
     if (scope == Scope::kProject && where.project_root.empty()) return out;

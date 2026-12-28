@@ -7,9 +7,13 @@ preset's system prompt.
 
 - **`skill` tool** — `{name}` → the skill's `SKILL.md` body, prefixed with a
   `skill directory: <dir>` header. The header tells the model that, if it has
-  a tool that reads files, it opens sibling files by absolute path (a global
-  skill's directory is outside the project, so the `out_of_workdir` policy
-  decides that access). A skill saved during the session (the memory
+  a tool that reads files, it opens sibling files by absolute path.
+- **Read roots** — the directories skills load from (`<config dir>/skills`,
+  and a trusted project's overlay directories) are registered with core as
+  read roots: a tool that only reads (`read`, `grep`, bash's readers) is
+  not held to `out_of_workdir`'s default there, so opening a global skill's
+  files never asks, in any preset. Its patterns -- an operator's `deny` --
+  still apply, and writes are untouched. Disabled, the roots go too. A skill saved during the session (the memory
   plugin's `memory_save`) is not listed until the next session, but loads by
   name. The `name` parameter says so only when the preset's `@learned` (or
   `*`) access lets such a skill load.

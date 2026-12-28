@@ -508,11 +508,13 @@ TEST_CASE("the bundled helper, build and general presets work in the project wit
                 INFO(command);
                 CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysAllow);
             }
-            // A redirect is still a write: outside the project it asks, a
-            // dotenv file stays denied.
+            // A redirect is still a write: outside the project it asks (the
+            // temp dir aside), a dotenv file stays denied. The project is in
+            // the temp dir, so its outside is two levels up.
             CHECK(presets.Bash(preset, "echo x > .env") == PermissionMode::AlwaysDeny);
-            for (const char* outside : {"echo x > /etc/cron.d/x", "make >> /tmp/build.log",
-                                        "echo x > ../sibling.txt", "ls 2> /var/tmp/err",
+            CHECK(presets.Bash(preset, "make >> /tmp/build.log") == PermissionMode::AlwaysAllow);
+            for (const char* outside : {"echo x > /etc/cron.d/x", "echo x > ../../sibling.txt",
+                                        "ls 2> /var/tmp/err",
                                         // A target the shell computes could be anywhere.
                                         "echo x > ~/.bashrc", "echo x > $OUT", "make > *.log",
                                         "echo x >> \"$HOME/.profile\""}) {
@@ -662,7 +664,9 @@ TEST_CASE("the bundled read-only presets' bash reads only what the read tool may
                  "cat .env",
                  // An input redirect is the shell reading the file for them.
                  "head < .env", "head</etc/passwd", "wc -c<.env", "git log | head < ~/.ssh/id_rsa",
-                 "tail -n 5 < ../sibling/x",
+                 // Two levels up: the project is in the temp dir, which these
+                 // presets open to reads; its parent's sibling is outside both.
+                 "tail -n 5 < ../../sibling/x",
              }) {
             INFO(preset << ": " << command);
             CHECK(presets.Bash(preset, command) == PermissionMode::AlwaysDeny);

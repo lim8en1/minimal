@@ -9,11 +9,13 @@ steps: 30
 # tool_config.node.output_schema; `tools:` lists only what the review uses.
 tool_choice: required
 tools:
-  # Nothing outside the project, the dotenv files never (the tools' default).
-  - read: {out_of_workdir: deny}
-  - grep: {out_of_workdir: deny}
-  - grep_files: {out_of_workdir: deny}
-  - glob: {out_of_workdir: deny}
+  # Nothing outside the project but the temp dir (and the skill and memory
+  # directories, which those plugins open); the dotenv files never (the
+  # tools' default).
+  - read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  - grep: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  - grep_files: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  - glob: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
   # A command that moved to the background is waited for before submitting.
   - wait_tasks
   - wait_task
@@ -30,9 +32,9 @@ plugins:
       # The readers (cat, grep, head, tail, wc, ls, find, sort, uniq, cut)
       # run because every file they are given is judged as the read tool
       # judges a path: in the project yes, a dotenv file never, outside it
-      # never (`out_of_workdir: deny`, which refuses a redirect out of it
-      # too); a path the shell computes counts as outside. find's -delete
-      # writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
+      # never but the temp dir (`out_of_workdir: deny` refuses a redirect out
+      # of it too; `bash_read` opens the temp dir to reads only); a path the
+      # shell computes is refused. find's -delete writes. A filter on a pipe (`| grep x`, `| head -n 20`) needs no
       # allow. git is confined to the repository by the deny list below.
       # Every stage of a pipeline must match an allow; a stage with an env
       # prefix or an `export`, or a word the shell brace-expands (`{a,b}`),
@@ -44,6 +46,7 @@ plugins:
       # (`--files0-from`, sort's `--compress-program`) are not judged.
       default: deny
       out_of_workdir: deny
+      bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
       allow: [pwd, "cat *", "grep *", head, "head *", tail, "tail *", wc, "wc *",
               ls, "ls *", find, "find *", sort, "sort *", uniq, "uniq *", "cut *",
               "git status", "git status *", "git log", "git log *",
@@ -152,7 +155,8 @@ many are left, so make each one count:
 - `bash` runs `pwd`; `git` (`status`, `log`, `diff`, `show`, `blame`,
   `ls-files`, `rev-parse`); and `cat`, `grep`, `head`, `tail`, `wc`, `ls`,
   `find`, `sort`, `uniq` and `cut` on files in the project -- never a dotenv
-  file, nothing outside the project, no path the shell computes (a wildcard
+  file, nothing outside the project but the temp dir and a
+  loaded skill's directory, no path the shell computes (a wildcard
   in a file name, `src/*.cpp`, is fine), and no recursive read (`grep -r`,
   find's `-exec` and `-ok`): search a directory with the `grep` tool. A
   filter on a pipe (`| grep x`, `| head -n 20`) runs when what it filters

@@ -314,14 +314,23 @@ PermissionMode PermissionPolicy::mode_for(std::string_view key, const PatternSub
 
 PermissionMode PermissionPolicy::outside_mode_for(
     std::string_view key, const std::optional<std::filesystem::path>& absolute,
-    PermissionReason* reason) const {
+    PermissionReason* reason, bool in_read_root) const {
     PermissionReason why;
     PermissionMode mode = PermissionMode::Ask;
     const ToolRule* rule = RuleFor(*this, key);
     if (rule != nullptr && rule->outside) {
         PatternSubjects subjects;
         if (absolute) subjects.whole = absolute->string();
-        mode = Evaluate(*rule->outside, std::string(key) + " outside the project",
+        // Under a read root only the rule's patterns speak: an operator's
+        // deny or ask there still wins, its default mode does not apply.
+        ModeRule lifted;
+        const bool lift = in_read_root && absolute.has_value();
+        if (lift) {
+            lifted = *rule->outside;
+            lifted.mode = PermissionMode::AlwaysAllow;
+            lifted.source = "a read root";
+        }
+        mode = Evaluate(lift ? lifted : *rule->outside, std::string(key) + " outside the project",
                         Ticked(key) + " outside the project", subjects,
                         /*subject_is_path=*/true, why);
         // A path that did not resolve could be any path, so any deny or ask
@@ -343,10 +352,16 @@ PermissionMode PermissionPolicy::outside_mode_for(
     }
     mode = FoldOperatorOnly(*this, mode, why,
                             [&](const PermissionPolicy& floor, PermissionReason& floor_why) {
-                                return floor.outside_mode_for(key, absolute, &floor_why);
+                                return floor.outside_mode_for(key, absolute, &floor_why,
+                                                              in_read_root);
                             });
     if (reason != nullptr) *reason = std::move(why);
     return mode;
+}
+
+bool PermissionPolicy::reads_only(std::string_view key) const {
+    const ToolRule* rule = RuleFor(*this, key);
+    return rule != nullptr && rule->reads_only;
 }
 
 std::vector<std::string> PermissionPolicy::ask_patterns_matching(

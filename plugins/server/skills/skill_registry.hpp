@@ -107,6 +107,13 @@ public:
     std::optional<std::string> LoadBodyFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
 
+    // The directories skills load from for `project_root`, for the reads a
+    // loaded skill points at (its sibling files): <config dir>/skills, and
+    // the overlay's directories only for a root the trust gate allows --
+    // exactly where AllFor() looks.
+    std::vector<std::filesystem::path> ReadRootsFor(
+        const std::filesystem::path& project_root) const;
+
     // What one scan read, for the staleness check: a path, its mtime, its
     // permissions (a chmod moves no mtime) and a regular file's size (an
     // edit within one coarse mtime tick still changes it, most of the time);

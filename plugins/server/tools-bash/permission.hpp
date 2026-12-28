@@ -50,10 +50,12 @@ inline tools::BriefNote ShellBriefNote() {
                 "`| uniq`, `| cut ...`) needs no pattern. A file given to `cat`, `grep`, "
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "
                 "`< f`, is a read: its path must also be allowed by the shell's read rule "
-                "above (for `grep -r`, the directory it is given). A path the shell "
-                "computes (`> $OUT`, `cat $F`, `~/x`) is judged by those rules as one outside "
-                "the project, and a command that cannot be read in full (`eval`, a command "
-                "held in a variable) matches no allowed pattern.",
+                "above (for `grep -r`, the directory it is given; `~` is the home "
+                "directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is "
+                "judged by the redirect rule as one outside the project; a read from one "
+                "(`cat \"$F\"`) is refused only where reads outside the project are. A "
+                "command that cannot be read in full (`eval`, a command held in a variable) "
+                "matches no allowed pattern.",
             .denied = "Shell rules are checked against each command in a pipeline or a `&&`, "
                       "`||` or `;` list and each `$(...)` or backtick substitution: a denied "
                       "pattern on any part denies the whole command, and an exception holds "
@@ -67,14 +69,16 @@ inline tools::BriefNote ShellBriefNote() {
 // they read one with no operand). The paths the command names, not every
 // file it may reach: `grep -r x src` is judged as a read of `src`, and a
 // relative path where the command starts (a `cd` in it is not followed).
-// Allowed in the project, the dotenv files denied; outside it allowed by
-// default too -- bash is no sandbox, and asking there would only stall
-// everyday work -- until a layer sets `out_of_workdir` (the read-only
-// presets deny it). Its own keys only: bash's plugin-level keys are command
-// globs, never matched against a path -- but the plugin-level
+// A leading `~` is the session's home directory. Allowed in the project,
+// the dotenv files denied; outside it `out_of_workdir`, ask by default --
+// `cat ../other/x`, `ls ~`, `find / -name x` ask, and the read-only presets
+// deny them. It only reads (reads_only): a read root a plugin contributes is
+// not outside for it. Its own keys only: bash's plugin-level keys are
+// command globs, never matched against a path -- but the plugin-level
 // `out_of_workdir` applies to it as to bash_redirect. A path the shell
-// computes (`cat $F`, `< $F`, `cat ../*`) is judged as outside, with no
-// path to match.
+// computes (`cat "$F"`, `< $F`, `cat ../*`) cannot be placed: it is refused
+// where `out_of_workdir` denies, and otherwise judged as in the project --
+// asking about every computed path would stall everyday commands.
 inline tools::PermissionSpec MakePermissionSpec() {
     using tools::PatternSubjectKind;
     using tools::PermissionMode;
@@ -95,7 +99,7 @@ inline tools::PermissionSpec MakePermissionSpec() {
                        .path_confined = true,
                        .deny = dotenv,
                        .own_keys_only = true,
-                       .out_of_workdir = PermissionMode::AlwaysAllow}},
+                       .reads_only = true}},
             .out_of_workdir = PermissionMode::Ask};
 }
 
