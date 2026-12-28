@@ -18,8 +18,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/llm/chat.hpp"
-#include "minimal/llm/message.hpp"
+#include "minimal/llm/types.hpp"
 #include "minimal/tools/background_task_event.hpp"
 
 namespace minimal::agent {

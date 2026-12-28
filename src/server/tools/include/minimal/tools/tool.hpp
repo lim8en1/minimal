@@ -12,13 +12,19 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/common/logger.hpp"
-#include "minimal/llm/chat.hpp"
+#include "minimal/llm/types.hpp"
 #include "minimal/session/history_window.hpp"
 #include "minimal/tools/prompt.hpp"
 #include "minimal/tools/background_task_event.hpp"
 #include "minimal/tools/cancel_token.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/tool_references.hpp"
+
+// ToolContext::schedule_injection takes one by value; only a tool that
+// schedules an injection needs the complete type (message.hpp).
+namespace minimal::llm {
+struct Message;
+}
 
 namespace minimal::tools {
 

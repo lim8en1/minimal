@@ -10,8 +10,8 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/config/providers_config.hpp"
-#include "minimal/llm/chat.hpp"
 #include "minimal/llm/provider.hpp"
+#include "minimal/llm/types.hpp"
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 

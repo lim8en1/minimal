@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-#include "minimal/llm/message.hpp"
+#include "minimal/llm/types.hpp"
 
 namespace minimal::llm {
 
