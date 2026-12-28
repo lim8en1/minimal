@@ -129,6 +129,15 @@ TEST_CASE("every ContentBlock alternative round-trips", "[proto_convert]") {
         CHECK(wire.find("claude-x") == std::string::npos);
         // No text and no record: nothing withheld, just an empty block.
         CHECK_FALSE(ToProto(llm::ContentBlock{llm::ThinkingBlock{}}).thinking().redacted());
+        // And back: a redacted block reads as one with a record (its content
+        // stayed home), an empty one as one without.
+        const auto back = RoundTrip(llm::ContentBlock{block});
+        REQUIRE(std::holds_alternative<llm::ThinkingBlock>(back));
+        CHECK(std::get<llm::ThinkingBlock>(back).text.empty());
+        CHECK(std::get<llm::ThinkingBlock>(back).provider_data.has_value());
+        const auto empty = RoundTrip(llm::ContentBlock{llm::ThinkingBlock{}});
+        REQUIRE(std::holds_alternative<llm::ThinkingBlock>(empty));
+        CHECK_FALSE(std::get<llm::ThinkingBlock>(empty).provider_data.has_value());
     }
 
     SECTION("tool_use with nested-object input") {
@@ -578,6 +587,10 @@ TEST_CASE("an incomplete disclosure says so on the wire", "[proto_convert]") {
     request.tool_name = "bash";
     request.disclosure.complete = false;
     CHECK_FALSE(ToProto(request).complete());
+    // ...and offers no grant, whatever the disclosure listed: the proto's
+    // contract is "empty when complete is false".
+    request.disclosure.grants = {{"bash:/usr/bin/make", "/usr/bin/make *"}};
+    CHECK(ToProto(request).grants_size() == 0);
 }
 
 TEST_CASE("only offered grant keys are accepted back", "[proto_convert]") {

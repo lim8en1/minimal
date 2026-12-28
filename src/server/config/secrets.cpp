@@ -12,6 +12,7 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/env.hpp"
 #include "minimal/common/read_file.hpp"
+#include "minimal/config/policy.hpp"
 
 namespace minimal::config {
 namespace {
@@ -113,6 +114,29 @@ std::optional<SecretEntry> ReadStoreEntry(const std::filesystem::path& path,
     return std::nullopt;
 }
 
+// A value of the file in a message: control characters and non-ASCII as
+// \xNN, and at most kMaxQuotedConfigValueBytes of it -- the file is the
+// user's, but the message goes to a log and a terminal.
+std::string QuotedForMessage(std::string_view value) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    for (const unsigned char c : value) {
+        if (out.size() >= kMaxQuotedConfigValueBytes) {
+            out += "...";
+            break;
+        }
+        // NOLINTNEXTLINE(readability-magic-numbers) -- printable ASCII
+        if (c >= 0x20 && c < 0x7f) {
+            out += static_cast<char>(c);
+        } else {
+            out += "\\x";
+            out += kHex[c >> 4];   // NOLINT(readability-magic-numbers) -- a nibble
+            out += kHex[c & 0xf];  // NOLINT(readability-magic-numbers) -- a nibble
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 std::filesystem::path SecretStorePath() { return common::DataDir() / "secrets.json"; }
@@ -123,8 +147,13 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
     nlohmann::json doc;
     try {
         doc = nlohmann::json::parse(contents);
-    } catch (const std::exception& error) {
-        throw ConfigError(std::string("secrets.json: invalid JSON: ") + error.what());
+    } catch (const nlohmann::json::parse_error& error) {
+        // Where, never what: the parser's own message quotes the text it
+        // last read -- here, possibly part of a secret value, headed for a
+        // log or a terminal.
+        throw ConfigError("secrets.json: invalid JSON at byte " + std::to_string(error.byte));
+    } catch (const std::exception&) {
+        throw ConfigError("secrets.json: invalid JSON");
     }
     // Strict: an entry that is not {"value": "...", "hosts": [...]} is an
     // error, never skipped -- a skipped entry reads as "not set", and a
@@ -143,7 +172,7 @@ std::vector<std::pair<std::string, SecretEntry>> ParseSecretStore(const std::str
         entry.hosts = entry_reader.StringList("hosts");
         for (const auto& host : entry.hosts) {
             if (!ValidHostSpec(host)) {
-                entry_reader.Fail("hosts", "'" + host + "' is not host or host:port");
+                entry_reader.Fail("hosts", "'" + QuotedForMessage(host) + "' is not host or host:port");
             }
         }
         entry_reader.Finish();

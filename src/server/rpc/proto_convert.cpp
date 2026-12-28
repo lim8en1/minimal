@@ -406,7 +406,10 @@ v1::PermissionRequest ToProto(const tools::PermissionRequest& request) {
     // in, and is what request.summary already carries.
     out.set_summary(Clean(request.disclosure.summary.empty() ? request.summary
                                                              : request.disclosure.summary));
+    // The wire's contract: an incomplete disclosure offers no grant (none
+    // can be satisfied), whatever a tool's Disclose() put beside it.
     for (const auto& offer : request.disclosure.grants) {
+        if (!request.disclosure.complete) break;
         auto* grant = out.add_grants();
         // Keys embed resolved paths, which need not be UTF-8. The checker
         // matches the scrubbed spelling a client echoes back (see

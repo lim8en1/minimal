@@ -141,6 +141,11 @@ inline constexpr std::chrono::milliseconds kTrustFileLockPoll{10};
 // the projects one server's sessions span; past it the memo starts over.
 inline constexpr std::size_t kTrustRootMemoEntries = 256;
 
+// A config value quoted back in an error message (secrets.json's hosts): a
+// real host is tens of bytes; past this the message says "..." rather than
+// echoing a pasted blob.
+inline constexpr std::size_t kMaxQuotedConfigValueBytes = 128;
+
 // --- permissions.json / hooks.json --------------------------------------------
 
 // The permission advisor's budget: long enough for a real policy decision,

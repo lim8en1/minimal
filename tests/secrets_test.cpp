@@ -10,6 +10,8 @@
 #include <memory>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/config/secrets.hpp"
 #include "temp_dir.hpp"
 
@@ -87,6 +89,26 @@ TEST_CASE("ParseSecretStore is strict: a malformed entry is named, never skipped
 
     CHECK(ParseSecretStore("").empty());
     CHECK_THROWS_WITH(ParseSecretStore("{"), ContainsSubstring("invalid JSON"));
+    // Where it broke, never the text around it: that may be a secret.
+    try {
+        (void)ParseSecretStore(R"({"k": {"value": "sk-SECRET-123" oops}})");
+        FAIL("expected a parse error");
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        CHECK(message.find("invalid JSON at byte") != std::string::npos);
+        CHECK(message.find("SECRET") == std::string::npos);
+    }
+    // A host is quoted escaped and bounded.
+    const std::string long_host = "\x1b[2J" + std::string(500, 'h') + ":";
+    try {
+        (void)ParseSecretStore(nlohmann::json{{"a", {{"value", "v"}, {"hosts", {long_host}}}}}.dump());
+        FAIL("expected the host to be refused");
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        CHECK(message.find('\x1b') == std::string::npos);
+        CHECK(message.find("\\x1b") != std::string::npos);
+        CHECK(message.size() < 400);
+    }
     CHECK_THROWS_AS(ParseSecretStore("[]"), std::runtime_error);
 }
 
