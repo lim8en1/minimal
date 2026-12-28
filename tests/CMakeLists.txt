@@ -152,6 +152,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     plugin_storage_test.cpp
     plugin_rpc_test.cpp
     checklist_test.cpp
+    tool_shape_conformance_test.cpp
     memory_test.cpp
     checklist_view_test.cpp
     tasks_view_test.cpp
