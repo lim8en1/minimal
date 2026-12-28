@@ -83,11 +83,12 @@ public:
     // Replaces the text, caret at the end (a help entry inserted, a message
     // that failed to send handed back).
     virtual void SetText(const std::string& text) = 0;
-    // Asked BEFORE core's global key bindings: true keeps `event` from any
-    // binding, so it reaches the editor (an open suggestion list's keys, a
-    // pasted byte that looks like a bound key, a modal editor's Escape).
-    // A throw (here or in the component's OnEvent) is logged and counts as
-    // false: the key goes on to the bindings.
+    // Asked BEFORE core's global key bindings, for keys only (never a mouse
+    // event), and only while no plugin panel holds the keyboard: true keeps
+    // `event` from any binding, so it reaches the editor (an open suggestion
+    // list's keys, a modal editor's Escape). A throw (here or in the
+    // component's OnEvent) is logged and counts as false: the key goes on to
+    // the bindings.
     virtual bool Claims(const ftxui::Event& event) const = 0;
     // Any thread: the editor is waiting on time to pass (a debounce) and
     // needs frames meanwhile. The redraw pump asks while the UI thread may be

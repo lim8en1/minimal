@@ -196,21 +196,25 @@ struct ClientFixture {
 // never drives HandleGlobalKey itself, so its stub leaves component() null.
 class ConsumingPanelStubView final : public client::plugins::View {
 public:
-    explicit ConsumingPanelStubView(std::string id)
-        : spec_{std::move(id), "", client::plugins::ViewPlacement::Panel, ""} {}
+    ConsumingPanelStubView(std::string id, bool consumes)
+        : spec_{std::move(id), "", client::plugins::ViewPlacement::Panel, ""},
+          consumes_(consumes) {}
     const client::plugins::ViewSpec& spec() const override { return spec_; }
     ftxui::Component component() override {
         return ftxui::CatchEvent(ftxui::Renderer([] { return ftxui::text(""); }),
-                                 [](const ftxui::Event&) { return true; });
+                                 [consumes = consumes_](const ftxui::Event&) { return consumes; });
     }
 
 private:
     client::plugins::ViewSpec spec_;
+    bool consumes_;
 };
 
-client::plugins::PluginViewEntry ConsumingPanel(const std::string& id, bool visible, bool focused) {
+// `consumes`: the panel takes every key (true) or declines every key.
+client::plugins::PluginViewEntry ConsumingPanel(const std::string& id, bool visible, bool focused,
+                                                bool consumes = true) {
     static std::vector<std::unique_ptr<client::plugins::View>> store;
-    store.push_back(std::make_unique<ConsumingPanelStubView>(id));
+    store.push_back(std::make_unique<ConsumingPanelStubView>(id, consumes));
     // HandleGlobalKey dispatches through PluginViewEntry::component directly
     // (not View::component()) -- bootstrap populates that field once at
     // startup, so the test must too, or the dispatch loop calls OnEvent on a
@@ -2319,15 +2323,13 @@ TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persiste
     CHECK_FALSE(app.GetDetails(tab).persistent_notice.has_value());
 }
 
-TEST_CASE("HandleGlobalKey: an open suggestion list gets Tab before a "
-          "focused plugin panel claims it",
-          "[app_state][keybinding_dispatch]") {
-    // Regression: opening a panel auto-focuses it (FocusPanelOnOpen), and a
-    // focused panel's OnEvent used to run BEFORE the event ever reached the
-    // editor -- with a panel open, Tab-completion for the editor's own
-    // suggestion list was unreachable. suggestions_open generalizes the
-    // Escape carve-out above to Tab/arrows/Return, checked ahead of the
-    // panel dispatch too.
+TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
+          "[app_state][keybinding_dispatch][panel_focus]") {
+    // A focused panel is offered every key first -- ahead of core's
+    // bindings and of the prompt editor's own claims -- and a key it
+    // declines is swallowed rather than typed into the prompt behind it.
+    // ctrl+c, app.quit and the panel focus cycle still work; Escape it
+    // declines gives the keyboard back to the prompt.
     ClientFixture fixture;
     fixture.Script("hi");
     fixture.Start();
@@ -2335,32 +2337,52 @@ TEST_CASE("HandleGlobalKey: an open suggestion list gets Tab before a "
     AppState app(fixture.client);
     const auto tab = app.OpenTab(fixture.Options("first"));
 
-    const auto keys = minimal::client::Keybindings::Parse("{}");
+    const auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
     const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
 
     bool show_plugin_modal = false;
     std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
-    plugin_views.push_back(ConsumingPanel("test.panel", /*visible=*/true, /*focused=*/true));
+    plugin_views.push_back(ConsumingPanel("taker", /*visible=*/true, /*focused=*/true));
+    plugin_views.push_back(
+        ConsumingPanel("decliner", /*visible=*/true, /*focused=*/false, /*consumes=*/false));
     std::shared_ptr<ftxui::Component> plugin_modal_child;
-    bool suggestions_open_value = true;
+    int quits = 0;
 
     minimal::client::KeyContext ctx{
         app, keymap, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
-        [] {}, [] {}, [] {}, [] {},
+        [] {}, [] {}, [] {}, [&] { ++quits; },
         [](const std::string&) {},
         [](std::vector<std::string>) {},
         {}, nullptr, nullptr,   // the chat surface's actions and mouse: none here
-        // The editor claims keys while its list is open (PromptEditor::Claims).
-        [&](const ftxui::Event&) { return suggestions_open_value; }};
+        // An open suggestion list: the editor would claim every key.
+        [](const ftxui::Event&) { return true; }};
 
-    // The focused panel's component consumes every event -- proven below,
-    // once the carve-out is disabled, so the fixture itself is trustworthy.
+    // The panel first, even over the editor's claim and a core binding.
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
+    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::All);   // the panel took it
+    // ctrl+c is the app's, not the panel's: idle, it quits.
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::CtrlC));
+    CHECK(quits == 1);
+
+    // The focus cycle moves on to the declining panel.
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("ctrl+alt+n").at(0)));
+    REQUIRE(plugin_views[1].focused);
+    CHECK_FALSE(plugin_views[0].focused);
+    // What it declines never reaches the prompt; core's bindings still run.
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
+    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::Group);
+    // Escape it declines: back to the prompt.
+    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
+    CHECK_FALSE(plugin_views[1].focused);
+
+    // No panel focused: the editor's claim stands, a plain key falls through.
     CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));
-
-    suggestions_open_value = false;
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Tab));   // the panel claims it
+    ctx.editor_claims = nullptr;
+    CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Character("x")));
 }
 
 TEST_CASE("MakeMentionSuggestor: a bare @ queries the root listing, and tabs "

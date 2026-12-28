@@ -152,36 +152,30 @@ void FocusPanelOnOpen(std::vector<plugins::PluginViewEntry>& views,
     entry.focused = true;
 }
 
-void FocusPanelOnClose(std::vector<plugins::PluginViewEntry>& views,
-                       plugins::PluginViewEntry& entry) {
-    if (!entry.focused) return;
+void FocusPanelOnClose(plugins::PluginViewEntry& entry) {
+    // Back to the prompt, not to another panel: a focused panel holds every
+    // key, so handing focus to one the user did not pick would swallow
+    // their typing.
     entry.focused = false;
-    for (auto& other : views) {
-        if (&other != &entry &&
-            other.view->spec().placement == plugins::ViewPlacement::Panel && other.visible) {
-            other.focused = true;
-            break;
-        }
-    }
 }
 
 void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
-                    ftxui::Component& modal_slot, bool& show_modal) {
+                    ftxui::Component& modal_slot, bool& show_modal, bool take_focus) {
     if (entry.view->spec().placement == plugins::ViewPlacement::Modal) {
+        // Checked before anything changes: a modal that cannot open must not
+        // close the one that is up.
+        if (entry.component == nullptr) {
+            common::DefaultLogger().warn("plugin view '{}' has no component; modal not opened",
+                                         entry.surface_id);
+            entry.visible = false;
+            return;
+        }
         for (auto& shown : views) {
             if (&shown != &entry &&
                 shown.view->spec().placement == plugins::ViewPlacement::Modal) {
                 shown.visible = false;
             }
-        }
-        if (entry.component == nullptr) {
-            common::DefaultLogger().warn("plugin view '{}' has no component; modal not opened",
-                                         entry.surface_id);
-            entry.visible = false;
-            modal_slot = nullptr;
-            show_modal = false;
-            return;
         }
         entry.visible = true;
         modal_slot = entry.component;
@@ -189,7 +183,7 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
     } else {
         const bool was_visible = entry.visible;
         entry.visible = true;
-        if (!was_visible) FocusPanelOnOpen(views, entry);
+        if (!was_visible && take_focus) FocusPanelOnOpen(views, entry);
     }
     NotifyShown(*entry.view);
 }
@@ -220,14 +214,18 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
             return true;
         }
         if (show) {
-            ShowPluginView(views, entry, modal_slot, show_modal);
+            // A plugin making its own panel visible does not take the keys
+            // from the prompt (kFocusPanel does that); a shown view -- a
+            // command's view hint, the user's own ask -- does.
+            ShowPluginView(views, entry, modal_slot, show_modal,
+                           /*take_focus=*/request.op == Op::kShow);
             return true;
         }
         // Close / hide.
         if (!entry.visible) return false;
         entry.visible = false;
         if (is_panel) {
-            FocusPanelOnClose(views, entry);
+            FocusPanelOnClose(entry);
         } else {
             show_modal = false;
         }
@@ -245,19 +243,19 @@ void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward)
     }
     if (visible.empty()) return;
 
-    std::size_t current = visible.size();  // none focused
+    // The prompt is a stop of its own, at index visible.size(): a focused
+    // panel holds every key, so the cycle must lead back to typing.
+    const std::size_t stops = visible.size() + 1;
+    std::size_t current = visible.size();
     for (std::size_t i = 0; i < visible.size(); ++i) {
         if (visible[i]->focused) current = i;
     }
-    std::size_t next = 0;
-    if (current != visible.size() && visible.size() > 1) {
-        next = (current + (forward ? 1 : visible.size() - 1)) % visible.size();
-    }
+    const std::size_t next = (current + (forward ? 1 : stops - 1)) % stops;
     // EVERY flag clears, visible or not: focus is "at most one, period" -- a
     // panel that just became invisible must not carry a stale flag around
     // (the frame's chrome and the dispatch routing both read the flag).
     for (auto& entry : views) entry.focused = false;
-    visible[next]->focused = true;
+    if (next < visible.size()) visible[next]->focused = true;
 }
 
 bool ClosePluginModal(std::vector<plugins::PluginViewEntry>& views,
@@ -382,18 +380,136 @@ std::vector<std::string> TabsToClose(const std::vector<AppState::TabSnapshot>& t
     return staged;
 }
 
-bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
+namespace {
+
+// The panel holding focus, if any (at most one -- see the focus rules).
+plugins::PluginViewEntry* FocusedPanel(std::vector<plugins::PluginViewEntry>& views) {
+    for (auto& entry : views) {
+        if (entry.view->spec().placement == plugins::ViewPlacement::Panel && entry.visible &&
+            entry.focused) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+// Offers `event` to a view's component. OnEvent is plugin code on the input
+// path: a throw here propagated out of the event loop and std::terminate'd
+// the TUI. Contained, the event counts as declined.
+bool OfferToView(plugins::PluginViewEntry& entry, const ftxui::Event& event) {
+    if (entry.component == nullptr) return false;
+    try {
+        return entry.component->OnEvent(event);
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("plugin view '{}' threw on an event: {}", entry.surface_id,
+                                     error.what());
+    } catch (...) {
+        common::DefaultLogger().warn("plugin view '{}' threw a non-standard exception on an event",
+                                     entry.surface_id);
+    }
+    return false;
+}
+
+// INTERRUPT -- the interactive loop's missing verb. Escape and ctrl+c on
+// a busy tab send CancelTurn; the server ends the turn with
+// STOP_REASON_CANCELLED and answers any prompt it was parked on with a
+// denial (pending.CancelAll), so a wedged prompt is interruptible too.
+// Waiting counts as busy. Modals sit OUTERMOST in the stack, so while
+// one is up it consumes these keys first (permission: esc = deny;
+// confirmation: esc = a cancel option when offered) -- this branch only
+// fires with no modal shown. The busy probe runs only when one of the
+// two keys actually arrived, never per keystroke.
+bool Interrupt(KeyContext& ctx, const ftxui::Event& event) {
+    using ftxui::Event;
+    const std::string& sid = ctx.focused;
+    bool busy = false;
+    if (!sid.empty()) {
+        for (const auto& tab : ctx.app.GetAllTabs()) {
+            if (tab.tab_id != sid) continue;
+            // The probe outranks the display state: see
+            // TabBusyForInterrupt. The old inline switch trusted the
+            // state alone, so a turn silent between message stops read
+            // as idle -- ESC did nothing and ctrl+c quit the app.
+            busy = TabBusyForInterrupt(tab.turn_in_flight, tab.state);
+            break;
+        }
+    }
+    if (busy) {
+        // Busy implies sessioned (a sessionless tab has no turn to be in
+        // flight), so the SESSION-keyed cancel takes the focused tab's
+        // session id, not its tab handle. EXCEPT the ensure-session
+        // window: a submit on a sessionless tab arms turn_in_flight while
+        // the single-flight create is still on the async RPC worker, so
+        // busy with no session id is REACHABLE -- surface it on the tab's
+        // notice line instead of silently eating the press (the old
+        // shape: consumed, no hint, no effect, no explanation).
+        const std::string session = ctx.app.FocusedSessionId();
+        if (!session.empty()) {
+            ctx.app.SendCancel(session);
+        } else {
+            ctx.app.TabNotice(sid, "cannot cancel: this tab has no attached session yet");
+        }
+        return true;
+    }
+    // Idle ctrl+c means quit: the universal exit reflex, otherwise DEAD
+    // (raw mode -- no SIGINT ever reaches this process). Idle Escape used
+    // to fall through to the editor, which has no use for it either --
+    // dismissing a lingering notice line (a stale "/theme x" confirmation,
+    // an old /cost table) gives it a job, matching the same "Escape
+    // closes the innermost transient thing" ladder the modals already
+    // follow. Only consumed when there WAS a notice to drop: with
+    // nothing to do, the key still falls through unchanged.
+    if (event == Event::CtrlC) {
+        ctx.request_quit();
+        return true;
+    }
+    if (sid.empty() ? ctx.app.ClearAppNotice() : ctx.app.ClearTabNotice(sid)) return true;
+    return false;
+}
+
+// The app's own keys, which work wherever the keyboard is -- a focused panel
+// may not take them: ctrl+c's quit (and busy cancel, see DispatchBindings),
+// app.quit, and the panel focus cycle that is the way back to the prompt.
+bool DispatchAppKeys(KeyContext& ctx, const ftxui::Event& event) {
+    // ctrl+c first: reserved (keybindings.cpp's ReservedKeys), so no binding
+    // on it may run instead of the cancel / quit.
+    if (event == ftxui::Event::CtrlC) return Interrupt(ctx, event);
+    if (ctx.keymap.Matches("app.quit", event)) {
+        ctx.request_quit();
+        return true;
+    }
+
+    // Panel focus cycling through the VISIBLE plugin panels and the prompt
+    // (see CyclePanelFocus and the header's focus-rule contract). With no
+    // panel visible the key falls through: the action has nothing to act
+    // on, and a user who bound it to an editing key (the old ctrl+e
+    // default) keeps that key working in the prompt whenever no panel is
+    // up.
+    if (ctx.keymap.Matches("panel.focus.next", event) ||
+        ctx.keymap.Matches("panel.focus.prev", event)) {
+        const bool any_panel_visible = std::any_of(
+            ctx.plugin_views.begin(), ctx.plugin_views.end(), [](const auto& entry) {
+                return entry.visible &&
+                       entry.view->spec().placement == plugins::ViewPlacement::Panel;
+            });
+        if (any_panel_visible) {
+            CyclePanelFocus(ctx.plugin_views, ctx.keymap.Matches("panel.focus.next", event));
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// Core's bindings, then the view toggles -- everything HandleGlobalKey
+// dispatches after a focused panel's turn (see its order comment there).
+bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event) {
     using ftxui::Event;
     using ftxui::Mouse;
 
-    // The focused prompt editor's own keys come first (PromptEditor::Claims):
-    // an open @/-suggestion list's navigation, accept and dismiss keys --
-    // ahead of the busy-turn Escape and a focused panel's Tab/arrows/Return,
-    // which would otherwise eat them -- and a pasted macOS Option-glyph byte,
-    // byte-identical to the alt+key it would otherwise fire.
-    if (ctx.editor_claims && ctx.editor_claims(event)) return false;
-
     const std::string& sid = ctx.focused;
+
+    if (ctx.keymap.Matches("turn.cancel", event) && Interrupt(ctx, event)) return true;
 
     // The ACTIVE tab filter (TabFilter): every tab-keyed navigation below
     // acts on the VISIBLE set. A filter that hid tabs from the bar but not
@@ -464,8 +580,9 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
     }
     if (ctx.keymap.Matches("notice.dismiss", event)) {
         // Consumed only when there was a notice to close: the key otherwise
-        // reaches the editor unchanged.
-        return !sid.empty() && ctx.app.DismissTabPersistentNotice(sid);
+        // reaches the editor unchanged. With no tab open, the welcome
+        // screen's own notice line is the one on screen.
+        return sid.empty() ? ctx.app.ClearAppNotice() : ctx.app.DismissTabPersistentNotice(sid);
     }
     if (ctx.keymap.Matches("jump.attention", event)) {
         // Crosses groups; wraps. Only tabs carrying the ! glyph qualify.
@@ -493,60 +610,6 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
             ctx.app.SetFocusedTab(target);
         }
         return true;
-    }
-    // INTERRUPT -- the interactive loop's missing verb. Escape and ctrl+c on
-    // a busy tab send CancelTurn; the server ends the turn with
-    // STOP_REASON_CANCELLED and answers any prompt it was parked on with a
-    // denial (pending.CancelAll), so a wedged prompt is interruptible too.
-    // Waiting counts as busy. Modals sit OUTERMOST in the stack, so while
-    // one is up it consumes these keys first (permission: esc = deny;
-    // confirmation: esc = a cancel option when offered) -- this branch only
-    // fires with no modal shown. The busy probe runs only when one of the
-    // two keys actually arrived, never per keystroke.
-    const bool cancel_pressed = event == Event::CtrlC || ctx.keymap.Matches("turn.cancel", event);
-    if (cancel_pressed) {
-        bool busy = false;
-        if (!sid.empty()) {
-            for (const auto& tab : ctx.app.GetAllTabs()) {
-                if (tab.tab_id != sid) continue;
-                // The probe outranks the display state: see
-                // TabBusyForInterrupt. The old inline switch trusted the
-                // state alone, so a turn silent between message stops read
-                // as idle -- ESC did nothing and ctrl+c quit the app.
-                busy = TabBusyForInterrupt(tab.turn_in_flight, tab.state);
-                break;
-            }
-        }
-        if (busy) {
-            // Busy implies sessioned (a sessionless tab has no turn to be in
-            // flight), so the SESSION-keyed cancel takes the focused tab's
-            // session id, not its tab handle. EXCEPT the ensure-session
-            // window: a submit on a sessionless tab arms turn_in_flight while
-            // the single-flight create is still on the async RPC worker, so
-            // busy with no session id is REACHABLE -- surface it on the tab's
-            // notice line instead of silently eating the press (the old
-            // shape: consumed, no hint, no effect, no explanation).
-            const std::string session = ctx.app.FocusedSessionId();
-            if (!session.empty()) {
-                ctx.app.SendCancel(session);
-            } else {
-                ctx.app.TabNotice(sid, "cannot cancel: this tab has no attached session yet");
-            }
-            return true;
-        }
-        // Idle ctrl+c means quit: the universal exit reflex, otherwise DEAD
-        // (raw mode -- no SIGINT ever reaches this process). Idle Escape used
-        // to fall through to the editor, which has no use for it either --
-        // dismissing a lingering notice line (a stale "/theme x" confirmation,
-        // an old /cost table) gives it a job, matching the same "Escape
-        // closes the innermost transient thing" ladder the modals already
-        // follow. Only consumed when there WAS a notice to drop: with
-        // nothing to do, the key still falls through unchanged.
-        if (event == Event::CtrlC) {
-            ctx.request_quit();
-            return true;
-        }
-        if (sid.empty() ? ctx.app.ClearAppNotice() : ctx.app.ClearTabNotice(sid)) return true;
     }
     if (ctx.keymap.Matches("session.picker", event)) {
         // Always OPENS, never toggles closed -- see the KeyContext field
@@ -694,70 +757,12 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         }
         return true;
     }
-    if (ctx.keymap.Matches("app.quit", event)) {
-        ctx.request_quit();
-        return true;
-    }
-
-    // Panel focus cycling among VISIBLE plugin panels (see CyclePanelFocus
-    // and the header's focus-rule contract). With no panel visible the key
-    // falls through: the action has nothing to act on, and a user who bound
-    // it to an editing key (the old ctrl+e default) keeps that key working
-    // in the prompt whenever no panel is up.
-    if (ctx.keymap.Matches("panel.focus.next", event) ||
-        ctx.keymap.Matches("panel.focus.prev", event)) {
-        const bool any_panel_visible = std::any_of(
-            ctx.plugin_views.begin(), ctx.plugin_views.end(), [](const auto& entry) {
-                return entry.visible &&
-                       entry.view->spec().placement == plugins::ViewPlacement::Panel;
-            });
-        if (any_panel_visible) {
-            CyclePanelFocus(ctx.plugin_views, ctx.keymap.Matches("panel.focus.next", event));
-            return true;
-        }
-    }
-
-    // Plugin views, after every core action: the FOCUSED panel gets the event
-    // (its component consumes what it wants); any view id bound in
+    // Plugin views, after every core action: any view id bound in
     // keybindings.json toggles its visibility. The ids were registered as
     // runtime defaults (EnsureDefault) BEFORE the keymap was built, so the
     // keymap already knows them -- a user's file that already names them
-    // still wins (EnsureDefault only fills what's unbound).
-    bool any_focused = false;
-    for (const auto& entry : ctx.plugin_views) {
-        if (entry.view->spec().placement == plugins::ViewPlacement::Panel &&
-            entry.visible && entry.focused) {
-            any_focused = true;
-        }
-    }
-    for (auto& entry : ctx.plugin_views) {
-        if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.visible) {
-            continue;
-        }
-        // Focus routing: when some visible panel holds focus, only it
-        // receives events. With no focus holder -- the degenerate state a
-        // mid-session load could produce -- every visible panel is offered
-        // the event in order, the pre-focus behavior.
-        if (any_focused && !entry.focused) {
-            continue;
-        }
-        // OnEvent is plugin code on the input path: a throw here propagated
-        // out of the event loop and std::terminate'd the TUI. Contained, the
-        // event is treated as not consumed and the rest of dispatch proceeds.
-        bool consumed = false;
-        try {
-            consumed = entry.component->OnEvent(event);
-        } catch (const std::exception& error) {
-            common::DefaultLogger().warn("plugin view '{}' threw on an event: {}",
-                                         entry.surface_id, error.what());
-        } catch (...) {
-            common::DefaultLogger().warn(
-                "plugin view '{}' threw a non-standard exception on an event", entry.surface_id);
-        }
-        if (consumed) {
-            return true;
-        }
-    }
+    // still wins (EnsureDefault only fills what's unbound). The first view
+    // bound to a key takes it (tui_bootstrap warns about a second).
     for (auto& entry : ctx.plugin_views) {
         if (ctx.keymap.Matches(entry.surface_id, event)) {
             if (!entry.visible) {
@@ -769,7 +774,7 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
             // contract.
             entry.visible = false;
             if (entry.view->spec().placement == plugins::ViewPlacement::Panel) {
-                FocusPanelOnClose(ctx.plugin_views, entry);
+                FocusPanelOnClose(entry);
             } else {
                 ctx.show_plugin_modal = false;
             }
@@ -777,6 +782,45 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
         }
     }
     return false;
+}
+
+}  // namespace
+
+bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event) {
+    // The order, top to bottom:
+    //   1. the app's own keys (DispatchAppKeys) -- ctrl+c, app.quit and the
+    //      panel focus cycle work everywhere;
+    //   2. a FOCUSED panel holds the keyboard: it is offered the key first,
+    //      Escape it declines gives the keyboard back to the prompt, then
+    //      core's bindings run (they yield to the panel, they do not stop
+    //      working), and whatever is left is swallowed -- never typed into
+    //      the prompt behind it. Mouse events are not the keyboard's: they
+    //      take the ordinary path;
+    //   3. otherwise the prompt editor's claims (an open suggestion list),
+    //   4. core's bindings, interrupt first (ctrl+c / turn.cancel), then
+    //      tab navigation, pickers, turn and session keys, the chat's
+    //      actions, tab.close, and last the view toggles (DispatchBindings);
+    //   5. what nothing took falls through to the prompt editor.
+    if (event == ftxui::Event::Custom) return false;   // the redraw pump's, not a key
+    if (DispatchAppKeys(ctx, event)) return true;
+    if (!event.is_mouse()) {
+        if (auto* panel = FocusedPanel(ctx.plugin_views)) {
+            if (OfferToView(*panel, event)) return true;
+            if (event == ftxui::Event::Escape) {
+                FocusPanelOnClose(*panel);
+                return true;
+            }
+            DispatchBindings(ctx, event);
+            return true;
+        }
+    }
+    // The focused prompt editor's own keys (PromptEditor::Claims): an open
+    // @/-suggestion list's navigation, accept and dismiss keys, ahead of the
+    // busy-turn Escape that would otherwise eat them.
+    // Keys only: a mouse event is the tab bar's, the notice's or the chat's,
+    // whatever an editor claims.
+    if (!event.is_mouse() && ctx.editor_claims && ctx.editor_claims(event)) return false;
+    return DispatchBindings(ctx, event);
 }
 
 }  // namespace minimal::client

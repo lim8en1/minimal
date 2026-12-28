@@ -207,22 +207,15 @@ TEST_CASE("TabsToClose on a subagent closes only itself", "[keybinding_dispatch]
     CHECK(TabsToClose(tabs, "child1") == std::vector<std::string>{"child1"});
 }
 
-TEST_CASE("TabsToClose on a root closes its whole group, children first",
+TEST_CASE("TabsToClose on a root closes its whole group, root first",
          "[keybinding_dispatch]") {
     const std::vector<AppState::TabSnapshot> tabs = {
         Tab("root1", false, 0), Tab("child1", true, 0), Tab("child2", true, 0),
         Tab("root2", false, 1), Tab("child3", true, 1),
     };
-    // Order matches iteration order (children interleaved with the root as
-    // GetAllTabs orders them) -- this test asserts group MEMBERSHIP, and that
-    // root2's group is untouched.
-    const auto closed = TabsToClose(tabs, "root1");
-    CHECK(closed.size() == 3);
-    CHECK(std::find(closed.begin(), closed.end(), "root1") != closed.end());
-    CHECK(std::find(closed.begin(), closed.end(), "child1") != closed.end());
-    CHECK(std::find(closed.begin(), closed.end(), "child2") != closed.end());
-    CHECK(std::find(closed.begin(), closed.end(), "root2") == closed.end());
-    CHECK(std::find(closed.begin(), closed.end(), "child3") == closed.end());
+    // Render order, which is close order: the root, then its children;
+    // root2's group untouched.
+    CHECK(TabsToClose(tabs, "root1") == std::vector<std::string>{"root1", "child1", "child2"});
 }
 
 TEST_CASE("TabsToClose on an unknown session id closes nothing", "[keybinding_dispatch]") {
@@ -430,47 +423,30 @@ TEST_CASE("ResolvedKeymap: an unparseable key spec is reported by Unmapped(), ma
 
 TEST_CASE("ResolvedKeymap: a key spec with multiple candidate encodings matches any of them",
          "[keybinding_dispatch][keymap]") {
-    // alt+left has two documented candidate encodings (key_event_parser.cpp);
-    // Build() must retain both, not just the first.
-    const auto keys = Keybindings::Parse(R"({"group.previous": "alt+left"})");
+    // alt+g has three candidate encodings (ESC g, kitty, modifyOtherKeys);
+    // Build() must retain all of them, not just the first.
+    const auto keys = Keybindings::Parse(R"({"group.previous": "alt+g"})");
     const auto keymap = ResolvedKeymap::Build(keys);
 
-    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b[1;3D")));
-    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b\x1b[D")));
+    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b" "g")));
+    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b[103;3u")));
+    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b[27;3;103~")));
 }
 
 TEST_CASE("ResolvedKeymap: every core default binds to something", "[keybinding_dispatch][keymap]") {
-    // Keybindings::Load's fallback (no keybindings.json) is DefaultBindings();
-    // Parse("{}") plus the same defaults reproduces that shape without
-    // touching the filesystem. Every core action must round-trip through
-    // ParseKeySpec -- an unmapped core default is a bug in the parser or the
-    // default table, not a user-config problem.
-    auto keys = Keybindings::Parse("{}");
-    for (const auto& action : {"tab.next", "tab.previous", "group.previous", "group.next",
-                               "jump.attention", "session.picker", "agent.picker",
-                               "tab.close", "chat.load_older",
-                               "chat.scroll_up", "chat.scroll_down", "chat.scroll_bottom",
-                               "turn.cancel", "app.quit"}) {
-        keys.EnsureDefault(action, keys.KeyFor(action, "unbound-in-test"));
+    // Keybindings::Load's fallback (no keybindings.json) is DefaultBindings().
+    // Every core action must round-trip through ParseKeySpec -- an unmapped
+    // core default is a bug in the parser or the default table, not a
+    // user-config problem.
+    const auto keys = Keybindings::Load("/nonexistent/minimal-default-keys");
+    REQUIRE(keys.all().size() > 20);
+    const auto keymap = ResolvedKeymap::Build(keys);
+    CHECK(keymap.Unmapped().empty());
+    for (const auto& [action, key] : keys.all()) {
+        INFO(action << " = " << key);
+        CHECK(Keybindings::IsCoreAction(action));
+        CHECK(keymap.Matches(action, minimal::client::ParseKeySpec(key).at(0)));
     }
-    // EnsureDefault only fills what's unbound, and Parse("{}") binds nothing
-    // -- so the loop above is a no-op unless the defaults are supplied
-    // directly. Load the real defaults the way Keybindings::Load does when
-    // no file exists: via KeyFor's own fallback would just echo back
-    // "unbound-in-test". Build the keymap from Keybindings::Load's shape
-    // instead by asserting against known default values directly.
-    CHECK(ResolvedKeymap::Build(Keybindings::Parse(R"({
-        "tab.next": "alt+down", "tab.previous": "alt+up",
-        "group.previous": "alt+left", "group.next": "alt+right",
-        "tab.filter_group": "alt+f", "tab.filter_agents": "alt+o",
-        "jump.attention": "alt+a", "session.picker": "ctrl+o",
-        "agent.picker": "alt+g",
-        "panel.focus.next": "ctrl+alt+n", "panel.focus.prev": "ctrl+alt+p",
-        "tab.close": "ctrl+w", "chat.load_older": "pageup",
-        "chat.scroll_up": "ctrl+alt+k", "chat.scroll_down": "ctrl+alt+j",
-        "chat.scroll_bottom": "pagedown",
-        "turn.cancel": "escape", "app.quit": "ctrl+q"
-    })")).Unmapped().empty());
 }
 
 // --- Panel focus rules (keybinding_dispatch.hpp) -----------------------------
@@ -536,26 +512,28 @@ TEST_CASE("FocusPanelOnOpen: the opened panel takes focus, others lose it",
     CHECK_FALSE(views[0].focused);
 }
 
-TEST_CASE("FocusPanelOnClose: closing the focused panel refocuses the first survivor",
+TEST_CASE("FocusPanelOnClose: closing the focused panel gives the keyboard back to the prompt",
           "[keybinding_dispatch][panel_focus]") {
     std::vector<plugins::PluginViewEntry> views;
     views.push_back(Panel("a"));
     views.push_back(Panel("b"));
-    views.push_back(Panel("c"));
+    views[0].visible = true;
     views[1].visible = true;
-    views[2].visible = true;
-    views[2].focused = true;
+    views[1].focused = true;
 
-    FocusPanelOnClose(views, views[2]);
-    CHECK_FALSE(views[2].focused);
-    CHECK(views[1].focused);  // the first remaining VISIBLE panel
+    // A focused panel holds every key: handing focus to one the user did not
+    // pick would swallow their typing.
+    FocusPanelOnClose(views[1]);
+    CHECK_FALSE(views[1].focused);
+    CHECK_FALSE(views[0].focused);
 
     // Closing an UNFOCUSED panel changes nothing.
-    FocusPanelOnClose(views, views[0]);
+    views[1].focused = true;
+    FocusPanelOnClose(views[0]);
     CHECK(views[1].focused);
 }
 
-TEST_CASE("CyclePanelFocus moves among visible panels and wraps",
+TEST_CASE("CyclePanelFocus moves among visible panels and the prompt, and wraps",
           "[keybinding_dispatch][panel_focus]") {
     std::vector<plugins::PluginViewEntry> views;
     views.push_back(Panel("a"));
@@ -564,32 +542,45 @@ TEST_CASE("CyclePanelFocus moves among visible panels and wraps",
     views[0].visible = true;
     views[1].visible = true;
     views[2].visible = true;
+    const auto focused = [&]() -> std::string {
+        for (const auto& view : views) {
+            if (view.focused) return view.surface_id;
+        }
+        return "prompt";
+    };
 
-    // None focused: next lands on the first.
+    // From the prompt: next lands on the first, prev on the last.
     CyclePanelFocus(views, /*forward=*/true);
-    CHECK(views[0].focused);
-
-    // Forward wraps; backward is the inverse direction.
+    CHECK(focused() == "a");
     CyclePanelFocus(views, true);
-    CHECK(views[1].focused);
+    CHECK(focused() == "b");
     CyclePanelFocus(views, true);
-    CHECK(views[2].focused);
+    CHECK(focused() == "c");
     CyclePanelFocus(views, true);
-    CHECK(views[0].focused);
+    CHECK(focused() == "prompt");   // past the last: the prompt's turn
     CyclePanelFocus(views, false);
-    CHECK(views[2].focused);
+    CHECK(focused() == "c");
+    CyclePanelFocus(views, false);
+    CHECK(focused() == "b");
+
+    for (auto& view : views) view.focused = false;
+    CyclePanelFocus(views, false);
+    CHECK(focused() == "c");        // prev from the prompt: the LAST panel
 
     // Invisible panels never take focus, however they are flagged.
     views[2].visible = false;
+    for (auto& view : views) view.focused = false;
     views[1].focused = true;
     CyclePanelFocus(views, true);
-    CHECK(views[0].focused);
+    CHECK(focused() == "prompt");
     CHECK_FALSE(views[2].focused);
 
-    // A single visible panel keeps focus.
+    // A single visible panel toggles with the prompt.
     views[0].visible = false;
     CyclePanelFocus(views, true);
-    CHECK(views[1].focused);
+    CHECK(focused() == "b");
+    CyclePanelFocus(views, true);
+    CHECK(focused() == "prompt");
 }
 
 TEST_CASE("CyclePanelFocus with no visible panels is a quiet no-op",
@@ -656,14 +647,18 @@ TEST_CASE("view requests: show, focus and hide panels; open and close a modal",
     CHECK(minimal::client::ApplyViewRequest(views, {Op::kShow, "p1"}, slot, show_modal));
     CHECK(views[0].visible);
     CHECK(views[0].focused);
+    // A plugin showing its own panel does not take the keyboard.
     CHECK(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "p2", true}, slot, show_modal));
-    CHECK(views[1].focused);
-    CHECK(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p1"}, slot, show_modal));
-    CHECK(views[0].focused);
+    CHECK(views[1].visible);
     CHECK_FALSE(views[1].focused);
-    CHECK(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "p1", false}, slot, show_modal));
-    CHECK_FALSE(views[0].visible);
-    CHECK(views[1].focused);   // focus moves to the remaining visible panel
+    CHECK(views[0].focused);
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p2"}, slot, show_modal));
+    CHECK(views[1].focused);
+    CHECK_FALSE(views[0].focused);
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "p2", false}, slot, show_modal));
+    CHECK_FALSE(views[1].visible);
+    CHECK_FALSE(views[1].focused);   // the keyboard goes back to the prompt
+    CHECK_FALSE(views[0].focused);
 
     CHECK(minimal::client::ApplyViewRequest(views, {Op::kShow, "m1"}, slot, show_modal));
     CHECK(show_modal);
@@ -674,7 +669,7 @@ TEST_CASE("view requests: show, focus and hide panels; open and close a modal",
     // No-ops: unknown id, panel-only ops on a modal, focusing a hidden panel.
     CHECK_FALSE(minimal::client::ApplyViewRequest(views, {Op::kShow, "nope"}, slot, show_modal));
     CHECK_FALSE(minimal::client::ApplyViewRequest(views, {Op::kSetPanelVisible, "m1", true}, slot, show_modal));
-    CHECK_FALSE(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p1"}, slot, show_modal));
+    CHECK_FALSE(minimal::client::ApplyViewRequest(views, {Op::kFocusPanel, "p2"}, slot, show_modal));
 }
 
 TEST_CASE("view requests: a server hint naming a role reaches the view that fills it, aliased or not",

@@ -174,11 +174,10 @@ private:
 
 // Everything app.cpp's with_keys handler used to close over by `[&]`,
 // bundled so the dispatch body itself can live here. Every reference/pointer
-// field aliases an object RunTui owns for the whole frame loop's lifetime;
-// KeyContext is never stored past one HandleGlobalKey call (constructed
-// fresh -- or once and reused -- immediately before it, passed by
-// reference), so none of TuiEnvironment's address-stability concerns apply
-// here. The few actions that need app.cpp-only state (TabUi's per-tab chat
+// field aliases an object TuiApp owns for the whole frame loop's lifetime,
+// and TuiApp builds ONE KeyContext and keeps it for that whole loop -- so
+// every aliased object must stay at its address until the loop ends (the
+// same address-stability rule TuiEnvironment's fields follow). The few actions that need app.cpp-only state (TabUi's per-tab chat
 // scroll, PendingClose's confirmation staging) go through callbacks instead
 // of exposing those types here -- keybinding_dispatch stays ignorant of
 // both, the same way it already was of AppState's internals.
@@ -223,9 +222,9 @@ struct KeyContext {
     // the components below (panels, the editor, text selection).
     std::function<bool(const std::string& tab_id, const ftxui::Event& event)> chat_mouse;
 
-    // Whether the focused tab's prompt editor claims `event` ahead of every
-    // binding (PromptEditor::Claims: an open suggestion list's keys, a pasted
-    // byte that looks like a bound alt+key). Null = it claims nothing.
+    // Whether the focused tab's prompt editor claims the KEY `event` ahead of
+    // every binding (PromptEditor::Claims: an open suggestion list's keys).
+    // Never asked for a mouse event. Null = it claims nothing.
     std::function<bool(const ftxui::Event&)> editor_claims;
 
     // The tab whose tab-bar cell is at screen (x, y), "" for none: a left
@@ -247,39 +246,42 @@ bool HandleGlobalKey(KeyContext& ctx, const ftxui::Event& event);
 
 // --- Panel focus rules (pure over the plugin view table) --------------------
 //
-// At most ONE visible panel is focused: it alone receives key events and the
-// frame draws its chrome (border + title). These three are the only places
-// the flag changes -- extracted from the dispatch body so the rules are
-// testable directly (AppState's gRPC fixture is far too heavy for what is,
-// in the end, a three-line flag dance over a vector).
+// At most ONE visible panel is focused, and while one is it holds the
+// keyboard: it is offered every key before core's bindings, and a key it
+// declines never reaches the prompt (HandleGlobalKey). No panel focused is
+// the prompt's turn. The frame draws the focused panel's chrome (border +
+// title). These three are the only places the flag changes -- extracted
+// from the dispatch body so the rules are testable directly (AppState's
+// gRPC fixture is far too heavy for what is, in the end, a flag dance over
+// a vector).
 //
 // OPEN: the panel the user just asked for takes focus; every other panel
-// loses it (it is the only one that can receive its own keys).
-// CLOSE: closing the focused panel moves focus to the first remaining
-// visible panel, so ctrl+g never has to "restore" focus from nothing;
+// loses it.
+// CLOSE: closing the focused panel gives the keyboard back to the prompt;
 // closing an unfocused panel changes nothing.
-// CYCLE: next/prev among VISIBLE panels, wrapping; with none focused, focus
-// lands on the first visible panel (next) or the last (prev); a single
-// visible panel simply keeps focus.
+// CYCLE: next/prev through the VISIBLE panels and the prompt, wrapping:
+// from the prompt, next lands on the first visible panel and prev on the
+// last; past either end is the prompt again.
 
 // Tells a view it was just made visible (View::OnShow), containing a throw.
 void NotifyShown(const plugins::View& view);
 
 void FocusPanelOnOpen(std::vector<plugins::PluginViewEntry>& views,
                       plugins::PluginViewEntry& entry);
-void FocusPanelOnClose(std::vector<plugins::PluginViewEntry>& views,
-                       plugins::PluginViewEntry& entry);
+void FocusPanelOnClose(plugins::PluginViewEntry& entry);
 void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward);
 
 // Shows one plugin view, for every opener (its keybinding, a command's
 // view_hint): a PANEL becomes visible and takes focus if it was hidden; a
 // MODAL takes the one modal slot -- every other modal's `visible` retires
 // with it (left set, that modal read as shown while it was not, and its own
-// key's first press was a dead "toggle off") -- and stays closed if the
-// entry has no component. NotifyShown fires either way.
+// key's first press was a dead "toggle off") -- unless the entry has no
+// component, when nothing changes and the modal up stays up. A newly shown
+// panel takes focus only with `take_focus` (a plugin showing its own panel
+// does not take the keyboard from the prompt). NotifyShown fires when it shows.
 void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
-                    ftxui::Component& modal_slot, bool& show_modal);
+                    ftxui::Component& modal_slot, bool& show_modal, bool take_focus = true);
 
 // Applies one queued HostUi view request (host_seams.hpp) on the UI thread,
 // through the same helpers the keybinding path uses. Returns whether anything

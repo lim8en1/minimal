@@ -574,7 +574,7 @@ void TuiApp::BuildFrame() {
         registries.notice_line, panel_height,
         editor_, env_.status_bar.format, env_.status_segment_ids, env_.plugin_views,
         // The key the empty state names: the user's keymap decides it.
-        env_.keybindings.KeyFor("session.picker", "ctrl+o"),
+        env_.keybindings.KeyFor("session.picker"),
         [this](const std::string& tab_id, TabUi& ui) {
             tab_maintenance_->EnsureChatPane(tab_id, ui);
         }});
@@ -605,7 +605,9 @@ void TuiApp::BuildFrame() {
         // most one un-consumed Custom is ever outstanding: a frame render
         // that cannot keep pace must not find a fresh post queued every 50ms
         // tick (each queued Custom renders one FULL frame).
-        custom_event_in_flight_.store(false, std::memory_order_release);
+        // Only the pump's own Custom clears it: a key or mouse event landing
+        // while that Custom is still queued would let a second one be posted.
+        if (event == Event::Custom) custom_event_in_flight_.store(false, std::memory_order_release);
         // A key the user typed holds back a security/ask modal arriving in
         // this same pass (ModalRevealGate): noted BEFORE Run() decides.
         if (event != Event::Custom && !event.is_mouse()) tab_maintenance_->NoteKeystroke();
@@ -975,6 +977,8 @@ void TuiApp::InsertPrompt(const std::string& text) {
 std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
     std::vector<plugins::KeyBindingInfo> out;
     for (const auto& [id, key] : env_.keybindings.all()) {
+        // Unbound on purpose ("" in keybindings.json): no key to list.
+        if (key.empty()) continue;
         // From 1 within the declaring slot's own list (the editor's, then the
         // chat surface's -- one vector, split at chat_action_ids_).
         std::optional<std::size_t> rank;
