@@ -1147,7 +1147,7 @@ lists the keys.
 | `tasks` | `wait_tasks` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
-| `subagents` | `spawn_subagent` | allow from an operator's or bundled preset; ask from a project-local one | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
+| `subagents` | `spawn_subagent` | allow for a target an operator's or bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `skills` | `skill` | `{"@learned": "allow"}` | per skill | its own slice, below; a skill no rule names is denied |
@@ -1245,9 +1245,11 @@ their own permission *model*, which owns its slice whole:
   preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
   alone (the default). The target is the call's `agent_preset`, else the
   caller's own preset. Unset, a spawn from an operator's or bundled preset
-  is **allow** -- its `tool_config.subagents.allowed` is your own word on
-  what it may start -- and one from a project-local preset **asks**: a
-  repository's file may name children, never grant them. The operator's
+  of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
+  included) is **allow** -- the list is your own word on what it may start;
+  one from a preset with no list **asks**, naming the target, and so does
+  one from a project-local preset: a repository's file may name children,
+  never grant them. The operator's
   rule replaces that default, a preset's entry replaces the operator's for
   the same target (or default); a target the preset's allow-list does not
   name is denied whatever a rule says. An approval names the target and
@@ -1849,8 +1851,9 @@ shows through.
   agent preset KEYS (the `agents/<name>.md` file stems, what
   `spawn_subagent`'s `agent_preset` accepts — NOT the frontmatter display
   `name:`, which need not match) this preset may spawn; the `subagents`
-  plugin's slice. Absent = every spawnable preset; `["*"]` is explicit
-  "all"; a present list is the exact set, and a present EMPTY list means no
+  plugin's slice. Absent = every spawnable preset may be named, but each
+  start asks first (the spawn permission below); `["*"]` is explicit "all",
+  which starts without asking; a present list is the exact set, and a present EMPTY list means no
   spawns at all — `spawn_subagent` is withheld from the session entirely, the
   same fail-closed rule as the skills plugin withholding `skill`. An unlisted
   preset is refused with a named error before any child session exists. An

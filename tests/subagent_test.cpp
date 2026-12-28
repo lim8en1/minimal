@@ -124,7 +124,7 @@ struct SubagentFixture {
         // provider at its script by it.
         Write("agents/main.md",
               "---\nname: main\nmodel: main/parent-script\ntools: "
-              "[\"*\"]\n---\nYou are the main agent.\n");
+              "[\"*\"]\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
         Write("agents/child.md",
               "---\nname: child\nmodel: childmain/child-script\ntools: "
               "[\"*\"]\n---\nYou are the child agent.\n");
@@ -1167,7 +1167,8 @@ TEST_CASE("a read-only orchestrator's child writes under its own preset's rules"
     SubagentFixture fixture;
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\ntools:\n  - read\n"
-                  "  - spawn_subagent\n  - write: deny\n---\nYou orchestrate.\n");
+                  "  - spawn_subagent\n  - write: deny\ntool_config:\n  subagents:\n    allowed: [writer]\n"
+                  "---\nYou orchestrate.\n");
     fixture.Write("agents/writer.md",
                   "---\nname: writer\nmodel: childmain/child-script\ntools:\n  - read\n"
                   "  - write: allow\n---\nYou write.\n");
@@ -1207,7 +1208,7 @@ TEST_CASE("a node child has its implied tools under a parent whose tools lack th
     SubagentFixture fixture;
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\n"
-                  "tools: [read, spawn_subagent]\n---\nYou are the main agent.\n");
+                  "tools: [read, spawn_subagent]\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
     fixture.Write("agents/node-child.md",
                   "---\nname: node-child\nmodel: childmain/child-script\ntools: [read]\n"
                   "tool_config:\n  node: {output_schema: {type: object, required: [answer], "
@@ -1573,7 +1574,7 @@ TEST_CASE("a child's skills are its own preset's: it preloads what its parent on
                   "---\nname: research\ndescription: Deep research.\n---\nRESEARCH BODY.\n");
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\ntools: [\"*\"]\n"
-                  "plugins:\n  - skills: {research: allow}\n---\nYou are the main agent.\n");
+                  "plugins:\n  - skills: {research: allow}\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
     fixture.Write("agents/child.md",
                   "---\nname: child\nmodel: childmain/child-script\ntools: [\"*\"]\n"
                   "plugins:\n  - skills: {research: preload}\n---\nYou are the child agent.\n");
@@ -2622,10 +2623,10 @@ TEST_CASE("a grandchild runs under its own preset at max_depth 2, offered no spa
     fixture.max_depth = 2;
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\ntools:\n  - \"*\"\n"
-                  "  - bash: deny\n---\nYou are the main agent.\n");
+                  "  - bash: deny\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
     fixture.Write("agents/mid.md",
                   "---\nname: mid\nmodel: childmain/child-script\ntools:\n  - \"*\"\n"
-                  "  - bash: allow\n---\nYou are the middle agent.\n");
+                  "  - bash: allow\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the middle agent.\n");
     auto bash_tool = std::make_unique<testing::FakeTool>("bash", "ran");
     auto* bash = bash_tool.get();
     fixture.tools.SetAttribution("fakes");
@@ -2804,7 +2805,7 @@ TEST_CASE("after /agent a session records the preset's key, not its display name
     SubagentFixture fixture;
     fixture.Write("agents/lead.md",
                   "---\nname: Team Lead\nmodel: main/parent-script\ntools: [\"*\"]\n"
-                  "---\nYou lead.\n");
+                  "tool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou lead.\n");
     commands::CommandRegistry registry;
     for (auto& command : commands_core::MakeCoreCommands()) registry.Register(std::move(command));
     fixture.commands = &registry;
@@ -3050,6 +3051,9 @@ TEST_CASE("a default child under a per-turn borrow runs the borrowed preset",
     // The default child is the preset the parent's TURN runs: a borrow's,
     // addressed by its key -- never the session's sticky preset.
     SubagentFixture fixture;
+    fixture.Write("agents/delegator.md",
+                  "---\nname: delegator\nmodel: childmain/child-script\ntools: [spawn_subagent]\n"
+                  "tool_config:\n  subagents:\n    allowed: [delegator]\n---\nYou delegate.\n");
     fixture.Build();
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();
@@ -3061,7 +3065,7 @@ TEST_CASE("a default child under a per-turn borrow runs the borrowed preset",
 
     agent::QueuedTurn borrowed;
     borrowed.text = "delegate";
-    borrowed.agent_preset = "child-allow";
+    borrowed.agent_preset = "delegator";
     REQUIRE(parent->SubmitTurnWithOverrides(std::move(borrowed)));
     REQUIRE(parent->WaitForIdleForTesting(30s));
 
@@ -3070,7 +3074,7 @@ TEST_CASE("a default child under a per-turn borrow runs the borrowed preset",
         if (row.parent_session_id == parent->info().session_id) child = row;
     }
     REQUIRE(child.has_value());
-    CHECK(child->agent_preset == "child-allow");
+    CHECK(child->agent_preset == "delegator");
     CHECK(parent->info().agent_preset == "main");  // the sticky preset is untouched
 }
 
@@ -3120,4 +3124,44 @@ TEST_CASE("core.child_sessions calls on_started, then on_finished exactly once",
         run(true);
     }
     fixture.sessions->TerminateAll();
+}
+
+TEST_CASE("a trusted parent with no allow-list asks before each start, naming the target",
+          "[subagent][spawn_permission]") {
+    // No list vouches for nothing: the operator's preset gave the tool but
+    // never said which children it may start.
+    SubagentFixture fixture;
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/parent-script\ntools: [read, spawn_subagent]\n"
+                  "---\nYou are the main agent.\n");
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    fixture.scripts["child-script"]->Push(testing::TextResponse("child done"));
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent", {{"task", "help"}, {"agent_preset", "child"}}));
+    parent_script->Push(testing::TextResponse("parent done"));
+
+    parent->SubmitTurn("go");
+    std::optional<std::string> request_id;
+    std::string summary;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!request_id && std::chrono::steady_clock::now() < deadline) {
+        for (const auto& event : fixture.DrainQueue(parent)) {
+            if (event.has_permission_request()) {
+                request_id = event.permission_request().request_id();
+                summary = event.permission_request().summary();
+            }
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(request_id.has_value());
+    CHECK(summary == "spawn subagent (child): help");
+    CHECK(fixture.sessions->ChildCount(parent->info().session_id) == 0);
+    fixture.AnswerPermission(*parent, *request_id);
+    REQUIRE(parent->WaitForIdleForTesting(30s));
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
+    const auto* result = ResultFor(page, "call-spawn");
+    REQUIRE(result != nullptr);
+    CHECK(TextOf(*result) == "child done");
 }

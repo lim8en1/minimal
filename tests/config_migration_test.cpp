@@ -223,7 +223,6 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
             tools::ToolContext ctx{common::DefaultLogger()};
             ctx.session_id = "s";
             ctx.project_root = dir.path();
-            ctx.preset_key = stem;  // a spawn's default target: the preset itself
 
             std::map<std::string, std::pair<tools::PermissionMode, std::string>> out;
             for (const auto& [probe, unused] : probes.items()) {
@@ -251,12 +250,10 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
             const auto& [mode, reason] = trusted.at(probe);
             const std::string now(tools::mode_name(mode));
             if (now == old_mode.get<std::string>()) continue;
-            // Intended: a trusted preset's spawn of a preset its allow-list
-            // names is allowed by default now -- the allow-list is the
-            // operator's own word on what it may start. (The probe binds no
-            // allow-list, so its target is a named one; an unlisted target's
-            // deny is subagents_plugin_test's.)
-            if (probe.rfind("spawn_subagent ", 0) == 0 && now == "allow") continue;
+            // spawn_subagent left the category model: its answer is the
+            // subagents plugin's per-target model now (a by-name rule carries
+            // over -- tested below), pinned by subagents_plugin_test.
+            if (probe.rfind("spawn_subagent ", 0) == 0) continue;
             unexpected.push_back(stem + ": " + probe + ": was " + old_mode.get<std::string>() +
                                  ", now " + now + " (" + reason + ")");
         }
@@ -265,12 +262,7 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
         const auto project = verdicts(slices, false, expected.at(local));
         const auto operator_only = verdicts(nlohmann::json::object(), true, expected.at(local));
         for (const auto& [probe, mode_reason] : project) {
-            // Intended: a project-local preset's spawns ask -- a repository's
-            // file may name children, never grant them.
-            if (probe.rfind("spawn_subagent ", 0) == 0 &&
-                mode_reason.first == tools::PermissionMode::Ask) {
-                continue;
-            }
+            if (probe.rfind("spawn_subagent ", 0) == 0) continue;  // as above
             const auto narrowest =
                 tools::most_restrictive(trusted.at(probe).first, operator_only.at(probe).first);
             if (mode_reason.first == narrowest) continue;
