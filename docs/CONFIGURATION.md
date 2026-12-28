@@ -1686,15 +1686,17 @@ first child), `list.select` (`enter`), `list.find` (`/`: the list's
 finder, where text is typed), `list.next_control` (`tab`: to the filter
 controls in the list's header) and `list.toggle_control` (`space`: flip the
 chip or open the drop-down under the focus). Rebinding one moves it in every
-list. A view's own: the tasks panel's `tasks.panel.running`,
+list. A global action bound to a key that types a character (`x`, `/`,
+`space`) is warned about at startup: the prompt could never take that
+character. A view's own: the tasks panel's `tasks.panel.running`,
 `tasks.panel.done`, `tasks.panel.failed` (`ctrl+r` / `ctrl+d` / `ctrl+f`:
 show or hide those tasks) and `tasks.panel.scope` (`ctrl+a`: this tab / all
 tabs).
 The `/keymap` command opens the same overlay as the `help.overlay` binding:
 a filterable listing of every bound action → key pair (an action unbound
 with `""` is left out), each described by its owner: core's actions in
-core's words, the prompt editor's and chat view's in theirs, a plugin view
-by its title.
+core's words, the prompt editor's, the chat view's and a plugin view's
+declared actions in theirs, a plugin view's toggle by its title.
 
 Prompt newline (`prompt.newline`, default `alt+enter`): Enter submits;
 Alt+Enter inserts a newline (the prompt soft-wraps to the terminal width, at

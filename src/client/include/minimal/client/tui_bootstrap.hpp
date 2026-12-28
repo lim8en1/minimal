@@ -125,6 +125,9 @@ struct TuiEnvironment {
     // key is bound to this action" as human-readable text.
     Keybindings keybindings;
     ResolvedKeymap keymap;
+    // The running views' declared action ids (ViewSpec::actions) startup
+    // took -- what the keymap help describes in the views' words.
+    std::set<std::string> view_actions;
     // The status bar as composed (status_layout.hpp): where every registered
     // segment landed (its `format` the pieces the bar draws); status_segment_ids
     // the ids shown -- the only segments rendered.

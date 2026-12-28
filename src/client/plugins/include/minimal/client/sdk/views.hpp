@@ -100,13 +100,14 @@ struct ViewSpec {
 
 // The keys bound to declared actions (ViewSpec::actions), as keybindings.json
 // resolved them: what a view, or a widget it builds, matches its events
-// against. Read from the UI thread (render, an event); usable once the
+// against. Read from the UI thread only (render, an event); usable once the
 // plugins are registered -- before that nothing matches.
 class ActionKeys {
 public:
     virtual ~ActionKeys() = default;
-    // Whether `event` is the key bound to `action` (never one unbound with
-    // "", or an id no view declared).
+    // Whether `event` is the key bound to `action` in keybindings.json (or
+    // its declared default); never for one unbound with "", or an id bound
+    // nowhere.
     virtual bool Matches(std::string_view action, const ftxui::Event& event) const = 0;
     // The key bound to `action`, for hints ("" when none).
     virtual std::string KeyFor(std::string_view action) const = 0;

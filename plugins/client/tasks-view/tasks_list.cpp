@@ -99,16 +99,24 @@ ListRow TasksSource::Unfetched(const std::string& session_id) const {
         unfetched_since_ = now;
     }
     if (now - unfetched_since_ < unavailable_after_) {
-        // The switch to "not answering" is a change with no event behind
-        // it: ask for the frame that shows it (checklist-view's rule).
-        if (ui_ != nullptr) {
-            ui_->RequestRedrawAfter(std::chrono::duration_cast<std::chrono::milliseconds>(
-                unavailable_after_ - (now - unfetched_since_)));
-        }
+        AskForTheSwitch();
         return Note("fetching", "fetching…", "system_message");
     }
     return Note("unavailable", "no answer from the server's tasks plugin (is it enabled?)",
                 "error");
+}
+
+void TasksSource::AskForTheSwitch() const {
+    // The switch from "fetching" to "not answering" is a change with no
+    // event behind it: ask for the frame that shows it (checklist-view's
+    // rule) -- rounded up, so that frame is not a moment early -- and again
+    // on every frame until it comes (Generation), since the host keeps one
+    // deadline and an earlier ask can take this one's place.
+    if (ui_ == nullptr || unfetched_session_.empty()) return;
+    const auto left = unavailable_after_ - (std::chrono::steady_clock::now() - unfetched_since_);
+    if (left > std::chrono::steady_clock::duration::zero()) {
+        ui_->RequestRedrawAfter(std::chrono::ceil<std::chrono::milliseconds>(left));
+    }
 }
 
 std::vector<ListRow> TasksSource::TabTaskRows(const std::string& session_id,
@@ -137,6 +145,8 @@ std::vector<ListRow> TasksSource::ThisTabRows(const ListFilterState& filter) con
         rows.push_back(Unfetched(session_id));
         return rows;
     }
+    // Known now: a later "unknown" for it is a fresh wait, not an old one.
+    if (unfetched_session_ == session_id) unfetched_session_.clear();
     if (snapshot.stale) rows.push_back(Note("stale", "(stale; reconnecting)", "error"));
     if (snapshot.tasks.empty()) {
         rows.push_back(Note("none", "(no background tasks)", "system_message"));
@@ -156,6 +166,7 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
     std::vector<ListRow> rows;
     const std::string focused = focus_->FocusedSessionId();
     bool stale = false;
+    bool filtered = false;   // a tab had tasks, and the filters hid them all
     for (const auto& tab : focus_->Tabs()) {
         if (tab.session_id.empty()) continue;
         const auto snapshot = feed_->Session(tab.session_id);
@@ -175,11 +186,16 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
                 ++item.finished;
             }
         }
-        if (passing == 0) continue;
+        if (passing == 0) {
+            filtered = filtered || !snapshot.tasks.empty();
+            continue;
+        }
         rows.push_back(MakeRow("tab:" + tab.session_id, std::move(item), /*has_children=*/true));
     }
     if (rows.empty()) {
-        rows.push_back(Note("no-tabs", "(no open tabs with background tasks)", "system_message"));
+        rows.push_back(filtered ? Note("filtered", "(no task matches the filters)", "system_message")
+                                : Note("no-tabs", "(no open tabs with background tasks)",
+                                       "system_message"));
     }
     if (stale) rows.insert(rows.begin(), Note("stale", "(stale; reconnecting)", "error"));
     return rows;
@@ -231,6 +247,9 @@ std::string TasksSource::Fingerprint() const {
 }
 
 std::uint64_t TasksSource::Generation() const {
+    // Asked every frame: keeps the "not answering" frame asked for while
+    // "fetching" shows.
+    AskForTheSwitch();
     std::string print = Fingerprint();
     if (print != fingerprint_) {
         fingerprint_ = std::move(print);
@@ -268,7 +287,9 @@ plugins::ListViewSpec TasksList::Spec(const Theme& theme, const plugins::ActionK
                                       const std::string& title) const {
     plugins::ListViewSpec spec;
     spec.title = title;
-    spec.empty_message = "(no background tasks)";
+    // The source says what an empty list means (no session, fetching, no
+    // tasks); this is only the kit's fallback.
+    spec.empty_message = "(nothing to show)";
     const Theme* theme_ptr = &theme;
     spec.render_row = [this, theme_ptr](const ListRow& row, const plugins::ListRowContext&) {
         return RenderRow(row, *theme_ptr);

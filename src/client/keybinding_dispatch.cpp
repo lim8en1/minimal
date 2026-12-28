@@ -385,13 +385,15 @@ std::vector<std::string> TabsToClose(const std::vector<AppState::TabSnapshot>& t
 
 namespace {
 
-// A printable character, never a control byte (an unbound ctrl+letter
-// arrives as one) nor an ESC-prefixed alt chord.
+// Printable characters, never a control byte (an unbound ctrl+letter
+// arrives as one) nor an ESC-prefixed chord, wherever in the event.
 bool IsTypedText(const ftxui::Event& event) {
     if (!event.is_character()) return false;
     const std::string& typed = event.character();
-    return !typed.empty() &&
-           !(typed.size() == 1 && std::iscntrl(static_cast<unsigned char>(typed[0])) != 0);
+    return !typed.empty() && std::none_of(typed.begin(), typed.end(), [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7f;   // NOLINT(readability-magic-numbers): C0 controls, DEL
+    });
 }
 
 // The panel holding focus, if any (at most one -- see the focus rules).

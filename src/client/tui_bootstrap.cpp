@@ -523,11 +523,13 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
 
     // Two of one view's actions on one key: only the first it checks fires
     // while it has the keyboard. Said per view, once the user's file and
-    // every default are in.
+    // every default are in -- for the ids startup took, not the refused.
     for (const auto& entry : out.plugin_views) {
         std::vector<plugins::DeclaredAction> actions;
         try {
-            actions = entry.view->spec().actions;
+            for (auto& action : entry.view->spec().actions) {
+                if (view_actions.count(action.id) != 0) actions.push_back(std::move(action));
+            }
         } catch (...) {
             continue;   // its setup already said what threw
         }
@@ -595,6 +597,29 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // overlay (help.overlay) needs the raw action->key STRINGS to display,
     // which ResolvedKeymap does not retain (it stores parsed Event
     // candidates, not the original spec strings).
+    // A global action on a key that types a character takes that character
+    // from the prompt -- the one text input -- for good: said, not refused
+    // (the file is the user's). A view's own actions may (only while it has
+    // the keyboard), and the prompt editor's are its own business.
+    for (const auto& [action, key] : keys.all()) {
+        if (key.empty() || view_actions.count(action) != 0) continue;
+        if (action.rfind("prompt.", 0) == 0 && slot_actions.count(action) != 0) continue;
+        const auto events = ParseKeySpec(key);
+        const bool typed = !events.empty() && std::all_of(events.begin(), events.end(), [](const ftxui::Event& event) {
+            return event.is_character() && !event.character().empty() &&
+                   std::none_of(event.character().begin(), event.character().end(), [](char c) {
+                       const auto byte = static_cast<unsigned char>(c);
+                       return byte < 0x20 || byte == 0x7f;   // NOLINT(readability-magic-numbers): C0, DEL
+                   });
+        });
+        if (!typed) continue;
+        std::fprintf(stderr,
+                     "minimal: warning: keybindings.json binds '%s' to '%s', which is typed text: "
+                     "the prompt can never take that character -- add a modifier (alt+, ctrl+)\n",
+                     action.c_str(), key.c_str());
+    }
+
+    out.view_actions = view_actions;
     out.keybindings = keys;
     out.keymap = ResolvedKeymap::Build(out.keybindings);
     // The views' declared actions resolve through it from now on.

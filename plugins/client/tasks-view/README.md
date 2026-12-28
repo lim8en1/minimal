@@ -28,10 +28,11 @@ surfaces over one fetch path.
   (what you typed goes there). The filters, what is unfolded and the cursor
   are kept per session: switching tabs and back finds the list as you left
   it.
-- **`tasks.find` view** — the panel's finder, a modal: type to filter by a
-  task's label, tool or id (the panel then shows `/ text` in its header),
-  Enter shows the chosen task in the panel, Esc clears the text and then
-  closes. No default key; bind `tasks.find` in `keybindings.json` to reach it
+- **`tasks.find` view** — the panel's finder, a modal over the same list
+  and state: type to filter by a task's label, tool or id (the panel then
+  shows `/ text` in its header), Enter shows the chosen task in the panel
+  (in all tabs, a task of another tab focuses that tab, whose own list
+  state then shows), Esc clears the text and then closes. No default key; bind `tasks.find` in `keybindings.json` to reach it
   from anywhere.
 
 Every key is rebindable: the `list.*` actions shared by every list, and

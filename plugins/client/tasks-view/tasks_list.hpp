@@ -92,6 +92,7 @@ private:
     // "fetching…" while a first answer may still come, then that the server
     // is not answering.
     ListRow Unfetched(const std::string& session_id) const;
+    void AskForTheSwitch() const;
     std::string Fingerprint() const;
 
     std::shared_ptr<TasksFeed> feed_;

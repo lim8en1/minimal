@@ -949,6 +949,7 @@ std::vector<plugins::KeyBindingInfo> TuiApp::KeyBindingsForPlugins() const {
         // declared action, in its own words.
         for (const auto& entry : env_.plugin_views) {
             if (entry.surface_id == id) info.description = "open " + entry.view->spec().title;
+            if (env_.view_actions.count(id) == 0) continue;   // not one startup took
             for (const auto& action : entry.view->spec().actions) {
                 if (action.id == id && !action.description.empty()) {
                     info.description = action.description;
