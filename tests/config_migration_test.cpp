@@ -857,6 +857,33 @@ TEST_CASE("an override on a model-governed tool is carried or said, never lost",
     const auto open_report = startup::MigrateConfig(open.path(), models, false);
     REQUIRE(open_report.errors.empty());
     CHECK(AnyContains(open_report.notes, "web_fetch=allow was not carried over: it narrows nothing"));
+
+    // Review: the cap was judged against the sibling rule alone, so a rule
+    // under a stricter read_only claimed to cap both. What actually caps is
+    // named.
+    testing::TempDir capped;
+    WriteFile(capped.path() / "permissions.json",
+              R"({"fallback": {"read_only": "deny"}, "per_tool_overrides": {"web_fetch": "ask"}})");
+    const auto capped_report = startup::MigrateConfig(capped.path(), models, false);
+    REQUIRE(capped_report.errors.empty());
+    CHECK(ReadJson(capped.path() / "plugins.d" / "tools-web.json").at("permissions").at("default") ==
+          "deny");
+    CHECK(AnyContains(capped_report.notes, "per_tool_overrides.web_fetch=ask was not carried "
+                                           "over: read_only is stricter"));
+    CHECK_FALSE(AnyContains(capped_report.notes, "web_fetch=ask now caps both"));
+
+    // A preset's rule under the operator's stricter one on the sibling.
+    testing::TempDir layered;
+    WriteFile(layered.path() / "permissions.json",
+              R"({"per_tool_overrides": {"web_search": "deny"}})");
+    WriteFile(layered.path() / "agents" / "p.md",
+              "---\nname: p\nallowed_tools: [web_search, web_fetch]\n"
+              "permission:\n  web_fetch: ask\n---\nBody.\n");
+    const auto layered_report = startup::MigrateConfig(layered.path(), models, false);
+    REQUIRE(layered_report.errors.empty());
+    CHECK(AnyContains(layered_report.notes, "web_fetch=ask was not carried over: "
+                                            "permissions.json's rule on web_search is stricter"));
+    CHECK_FALSE(AnyContains(layered_report.notes, "web_fetch=ask now caps both"));
 }
 
 TEST_CASE("a preset's read_only meets the operator's web override, the stricter standing",

@@ -502,30 +502,43 @@ std::optional<PermissionMode> WebOverride(const OldLayer& layer) {
     return out;
 }
 
-// The cap the old rules put on the web tools, which now share tools-web's
-// host rules: each tool's own answer -- its per_tool override, else
+// One web tool's answer under the old rules -- its per_tool override, else
 // read_only, a preset's layer before the operator's, as the category engine
-// resolved them -- and the stricter of the two caps both.
-PermissionMode WebBase(const OldLayer* preset, const OldLayer& global) {
-    std::optional<PermissionMode> base;
-    for (const char* tool : {"web_fetch", "web_search"}) {
-        PermissionMode mode = PermissionMode::AlwaysAllow;
-        if (preset != nullptr && preset->per_tool.count(tool)) {
-            mode = preset->per_tool.at(tool);
-        } else if (preset != nullptr && preset->read_only) {
-            // ResolveOld's rule: a preset's category answer meets the
-            // operator's per-tool override, and the stricter stands.
-            mode = global.per_tool.count(tool)
-                       ? tools::most_restrictive(*preset->read_only, global.per_tool.at(tool))
-                       : *preset->read_only;
-        } else if (global.per_tool.count(tool)) {
-            mode = global.per_tool.at(tool);
-        } else {
-            mode = global.read_only.value_or(PermissionMode::AlwaysAllow);
-        }
-        base = base ? tools::most_restrictive(*base, mode) : mode;
+// resolved them -- and, for a note, what gave it.
+struct WebAnswer {
+    PermissionMode mode;
+    std::string source;
+};
+WebAnswer WebToolAnswer(const std::string& tool, const OldLayer* preset, const OldLayer& global) {
+    // Said from where the rule being noted sits: the operator's own rules
+    // need no file name in a note about permissions.json.
+    const std::string operators = preset != nullptr ? "permissions.json's " : "";
+    if (preset != nullptr && preset->per_tool.count(tool)) {
+        return {preset->per_tool.at(tool), "the rule on " + tool};
     }
-    return *base;
+    if (preset != nullptr && preset->read_only) {
+        // ResolveOld's rule: a preset's category answer meets the operator's
+        // per-tool override, and the stricter stands.
+        if (const auto it = global.per_tool.find(tool);
+            it != global.per_tool.end() &&
+            tools::most_restrictive(*preset->read_only, it->second) != *preset->read_only) {
+            return {it->second, operators + "rule on " + tool};
+        }
+        return {*preset->read_only, "the preset's read_only"};
+    }
+    if (const auto it = global.per_tool.find(tool); it != global.per_tool.end()) {
+        return {it->second, operators.empty() ? "the rule on " + tool : operators + "rule on " + tool};
+    }
+    return {global.read_only.value_or(PermissionMode::AlwaysAllow),
+            operators.empty() ? std::string("read_only") : operators + "read_only"};
+}
+
+// The cap the old rules put on the web tools, which now share tools-web's
+// host rules: each tool's own answer (WebToolAnswer), and the stricter of the
+// two caps both.
+PermissionMode WebBase(const OldLayer* preset, const OldLayer& global) {
+    return tools::most_restrictive(WebToolAnswer("web_fetch", preset, global).mode,
+                                   WebToolAnswer("web_search", preset, global).mode);
 }
 
 // The operator's tools-web slice: its old `plugins.tools-web`, with the
@@ -722,19 +735,21 @@ std::string JsonText(const Json& doc) { return doc.dump(2) + "\n"; }
 // answer, WebBase), and one on a tool whose plugin takes its own keys
 // rather than per-tool modes (skills, sdk-tools...). MCP names and the tools
 // a standard spec governs are carried over elsewhere.
-// `layer` is the rule's own layer: a web rule is said against its sibling
-// there (WebOverride), since only the stricter of the two carries over.
+// `preset` is the rule's preset layer (null for the operator's own): a web
+// rule is said against the cap actually written (WebBase), naming what set it
+// -- the sibling's rule, a read_only, the operator's rule under a preset --
+// since only the stricter answer carries over.
 void NoteOverride(const std::string& where, const std::string& what, const std::string& tool,
-                  PermissionMode mode, const OldLayer& layer,
+                  PermissionMode mode, const OldLayer* preset, const OldLayer& global,
                   const tools::PermissionModelRegistry& models, std::vector<std::string>& notes) {
     if (IsMcpName(tool)) return;
     const std::string rule = where + ": " + what + tool + "=" + Name(mode);
     const auto owner = models.OwnerOfTool(tool);
     if (IsWebTool(tool)) {
-        const PermissionMode cap = WebOverride(layer).value_or(mode);
-        if (cap != mode) {
-            const char* other = tool == "web_fetch" ? "web_search" : "web_fetch";
-            notes.push_back(rule + " was not carried over: the rule on " + std::string(other) +
+        const std::string other = tool == "web_fetch" ? "web_search" : "web_fetch";
+        const WebAnswer sibling = WebToolAnswer(other, preset, global);
+        if (tools::most_restrictive(mode, sibling.mode) != mode) {
+            notes.push_back(rule + " was not carried over: " + sibling.source +
                             " is stricter, and it now caps both web tools -- they share "
                             "tools-web's host rules");
         } else if (mode == PermissionMode::AlwaysAllow) {
@@ -1439,9 +1454,11 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     if (!has_linger && !has_budget) return std::nullopt;
     // A span the new key can hold in ms -- what ParseServer accepts for
     // idle_grace_ms, so the rewritten file loads -- or a refusal that leaves
-    // the file. Read through the unsigned form first: a positive JSON
-    // integer is stored unsigned, and one past int64 must be refused as too
-    // long, never cast.
+    // the file. A positive JSON integer may be stored either way -- signed
+    // when it fits int64, unsigned past it -- so each form is bounded in its
+    // own type: one past int64 is refused as too long, never cast, and a
+    // signed one above the bound is refused before its millisecond
+    // conversion can overflow.
     const auto linger_seconds = [](const Json& value) {
         constexpr std::int64_t kMaxSeconds =
             std::chrono::duration_cast<std::chrono::seconds>(common::kMaxDeadline).count();
@@ -1451,8 +1468,11 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is not a whole number of seconds");
         }
-        if (value.is_number_unsigned() &&
-            value.get<std::uint64_t>() > static_cast<std::uint64_t>(kMaxSeconds)) {
+        const bool too_long =
+            value.is_number_unsigned()
+                ? value.get<std::uint64_t>() > static_cast<std::uint64_t>(kMaxSeconds)
+                : value.get<std::int64_t>() > kMaxSeconds;
+        if (too_long) {
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is longer than server.idle_grace_ms can hold (at most " +
                                      std::to_string(kMaxSeconds) + " seconds)");
@@ -2140,8 +2160,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         }
     }
     for (const auto& [tool, mode] : global.per_tool) {
-        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, global, models,
-                     report.notes);
+        NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, nullptr, global,
+                     models, report.notes);
         if (IsMcpName(tool)) operator_slices["mcp"]["tools"][tool] = Name(mode);
     }
     NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
@@ -2390,7 +2410,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 }
             }
             for (const auto& [tool, mode] : preset.per_tool) {
-                NoteOverride(file, "a rule on ", tool, mode, preset, models, preset_notes);
+                NoteOverride(file, "a rule on ", tool, mode, &preset, global, models,
+                             preset_notes);
             }
 
             // --- emit ------------------------------------------------------
