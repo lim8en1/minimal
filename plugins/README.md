@@ -53,6 +53,7 @@ names. Configured in providers.json, not plugins.json
 | provider-openai | `openai` (any OpenAI-compatible endpoint, incl. llama.cpp / vLLM; model discovery) | [README](server/provider-openai/README.md) |
 | provider-anthropic | `anthropic` (Messages API, prompt caching) | [README](server/provider-anthropic/README.md) |
 | metadata-modelsdev | — (a fallback catalog for every kind) a metadata catalog: context windows, output caps and effort ladders from models.dev for models the config already addresses | [README](server/metadata-modelsdev/README.md) |
+| metadata-huggingface | — (a fallback catalog, after metadata-modelsdev) a metadata catalog: a self-hosted model's effort ladder and thinking toggle from its upstream Hugging Face repository's chat template, for models whose listing names their weights | [README](server/metadata-huggingface/README.md) |
 
 ## Commands
 

@@ -25,7 +25,8 @@ is absent, never guessed.
 
 What comes first, field by field: the model's own config, the entry's
 provider-level config, the backend's listing (read by its plugin -- for the
-ladder, a listing that says "no ladder" counts), then this catalog. See
+ladder, a listing that says "no ladder" counts), then this catalog, then
+`metadata-huggingface` for what this one leaves open. See
 CONFIGURATION.md "Metadata enrichment".
 
 ## Which table

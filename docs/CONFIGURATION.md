@@ -646,8 +646,12 @@ first of these that says something:
    listing that says the model has none (a reasoning toggle) counts as an
    answer;
 4. **a metadata catalog** — a plugin that knows models it was not told
-   about. The bundled one is `metadata-modelsdev`
-   ([models.dev](https://models.dev)).
+   about. Two are bundled, asked in this order, each filling only what the
+   ones before left open: `metadata-modelsdev`
+   ([models.dev](https://models.dev)), then `metadata-huggingface` (a
+   self-hosted model's ladder, from its upstream repository's chat template
+   on [Hugging Face](https://huggingface.co)). The ladder is one field: a
+   model takes one catalog's rungs, never a mix.
 
 A catalog only fills fields of a model the config already addresses (a static
 model, or one the listing named); it never adds a model. It is asked once per
@@ -665,8 +669,8 @@ ladder nothing has recorded yet is taken on trust, as for a discovered
 model). After each
 listing fetch the server log says, per provider, which fields the catalog
 filled and for how many models (nothing is logged when it filled nothing).
-`"metadata": false` on an entry turns this off for it; with the
-`metadata-modelsdev` plugin disabled nothing is asked.
+`"metadata": false` on an entry turns this off for it; a catalog plugin
+disabled is not asked (both disabled: nothing is).
 
 **`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
 startup, the whole catalog at the first lookup (~7.5 MB, fetched compressed,
@@ -691,6 +695,32 @@ ladder. `plugins.d/metadata-modelsdev.json`, read at startup:
 |---|---|---|
 | `refresh_hours` | int | `24` — age at which the stored catalog is downloaded again (at least 1) |
 | `fetch_timeout_ms` | int | `30000` — bound on one download (the first lookup with nothing stored waits for it) |
+
+**`metadata-huggingface`** answers only for a model whose listing names its
+weights — today a `llamacpp` dialect entry's: a router's `--model` file
+(`Qwen3.5-4B-IQ4_XS.gguf`) or `--hf-repo`, or a single-model server's id when
+it is the model file — never by a model id, which on a local server is an
+alias. It takes the quantization labels off the name (`Qwen3.5-4B`), finds
+the Hugging Face repository of exactly that name (the most downloaded one
+that is not a quantization or adapter of another; none of that name: no
+answer), and reads its chat template: one that switches thinking off on
+`enable_thinking` gives the model `@none`; one that tells `reasoning_effort`
+values apart (compares them) gives those rungs. A template that only passes
+the effort through (gpt-oss's) names no values and gives none — nothing is
+guessed. It gives no window or cap. Nothing happens at startup; a model is
+looked up at the first listing fetch that needs its ladder (two or three
+small API requests), its answer kept in
+`<data dir>/plugins/metadata-huggingface/answers.json` and checked again,
+conditionally on its `ETag`, once older than `refresh_hours`. Offline or
+rate-limited, a stored answer stays in force; with none, the model has no
+data yet (asked again, as above), and nothing is asked for ten minutes.
+Public repositories only; no token. `plugins.d/metadata-huggingface.json`,
+read at startup:
+
+| Key | Type | Default |
+|---|---|---|
+| `refresh_hours` | int | `168` — age at which a stored answer is checked again (at least 1) |
+| `fetch_timeout_ms` | int | `10000` — bound on one request |
 
 ### Per model (`models.<name>`)
 
@@ -764,9 +794,15 @@ same list-or-map convention the skills plugin's slice uses):
   without it is a toggle: no ladder), the `litellm` one a LiteLLM proxy's
   `/model/info` row (`supports_reasoning: true` grants
   `low`/`medium`/`high`, `supports_<name>_reasoning_effort` flags add or
-  withdraw single rungs, `supports_reasoning: false` means no ladder). A rung
+  withdraw single rungs, `supports_reasoning: false` means no ladder), the
+  `llamacpp` one the server's own reasoning settings (`--reasoning off`,
+  `--reasoning-effort <level>`, or either through `--chat-template-kwargs`
+  on a router's command line: no ladder). A rung
   the dialect advertises is sent verbatim (`reasoning_effort: "xhigh"`)
-  instead of the generic fold. A model its backend says nothing about takes
+  instead of the generic fold; the `llamacpp` dialect sends every rung
+  verbatim, and `@none` as `chat_template_kwargs: {"enable_thinking": false}`
+  (with `reasoning_effort: "none"`), replacing the entry's own
+  `parameters.chat_template_kwargs` on that variant. A model its backend says nothing about takes
   a metadata catalog's ladder ([Metadata enrichment](#metadata-enrichment)).
 - **Filtering** — `whitelist`/`blacklist` match the BASE model id: hiding a
   model hides its variants.
