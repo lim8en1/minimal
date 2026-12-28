@@ -209,6 +209,15 @@ public:
         return std::nullopt;
     }
 
+    // The weights one /models row says the model is served from -- a GGUF
+    // file's base name, a model repository -- as llm::DiscoveredModel::
+    // artifact: the hint a metadata catalog that knows models by their
+    // weights looks them up by. Empty: the row does not say.
+    virtual std::string Artifact(const nlohmann::json& row) const {
+        (void)row;
+        return {};
+    }
+
     // Runs after the /models listing parsed: a dialect whose platform
     // reports more elsewhere fetches it through `fetch` and merges it into
     // `models`. A failure it does not handle fails the listing.
@@ -228,6 +237,18 @@ public:
     // when the entry consults one.
     virtual std::optional<std::vector<std::string>> EffortLadder(
         const nlohmann::json& metadata) const {
+        (void)metadata;
+        return std::nullopt;
+    }
+
+    // The request parameters of one "@effort" rung, when the platform spells
+    // rungs its own way: `word` is any rung ("none" included), `metadata` the
+    // model's. Top-level body fields, merged over the model's parameters.
+    // nullopt: the host's spelling -- a rung EffortLadder advertises
+    // verbatim as reasoning_effort, any other core's generic mapping.
+    virtual std::optional<nlohmann::json> EffortParameters(const std::string& word,
+                                                           const nlohmann::json& metadata) const {
+        (void)word;
         (void)metadata;
         return std::nullopt;
     }

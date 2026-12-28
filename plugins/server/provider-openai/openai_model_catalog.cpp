@@ -105,6 +105,7 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body, const 
         model.id = entry.at("id").get<std::string>();
         model.context_window_tokens = dialect.ContextWindow(entry);
         model.max_tokens = dialect.OutputCap(entry);
+        model.artifact = dialect.Artifact(entry);
         // Everything the backend said about the model minus the id: pricing,
         // quantization, ... -- opaque to core, free for a future consumer.
         // MOVED, not copied: OpenRouter entries carry multi-KB descriptions

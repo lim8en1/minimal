@@ -40,6 +40,30 @@ It has no options.
   none left the window is absent, never guessed. An unloaded model on a
   router has no `meta`, so `context_length` is all it has.
 
+- **The weights.** A router-mode `llama-server` lists the command line each
+  model runs with (`status.args`). Its `--model` file, without the
+  directory, `.gguf` and a shard label (`-00001-of-00003`), is the model's
+  artifact (`Llama-3.2-1B-Instruct-UD-Q6_K_XL`), else its `--hf-repo`
+  without the `:quant` tag. A single-model server's id is its model file
+  when it has no `--alias`. A metadata catalog that knows models by their
+  weights looks the model up by it (`metadata-huggingface`: its effort
+  ladder from the upstream chat template); the id, an alias, names nothing.
+- **The operator's reasoning settings.** A command line that settles
+  reasoning -- `--reasoning off` (`-rea`), `--reasoning-effort <level>`
+  (not `default`), or the same through `--chat-template-kwargs`
+  (`{"enable_thinking": false}`, `{"reasoning_effort": ...}`) -- gives the
+  model no ladder, which stands over any metadata catalog's: the server's
+  setting applies to every request. Only the listed command line is read;
+  a setting in the server's environment (`LLAMA_ARG_REASONING`) is not
+  seen.
+- **The rungs.** The chat template reads the effort word as given, so every
+  `@effort` rung is sent verbatim as `reasoning_effort` (`@max` is not
+  folded into `high`). `@none` is thinking off:
+  `chat_template_kwargs: {"enable_thinking": false}`, which every
+  `llama-server` with template kwargs passes to the template, and
+  `reasoning_effort: "none"`, which a newer one reads the same way. That
+  `chat_template_kwargs` replaces the entry's own on the `@none` variant.
+
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on
 llama-server's message beside it, which names the context size) and the
