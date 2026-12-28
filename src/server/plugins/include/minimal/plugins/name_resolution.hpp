@@ -31,6 +31,7 @@ struct RegistrationNames {
     std::vector<NameCollision> collisions;          // fatal; sorted by (space, surface)
     std::vector<std::string> dangling_aliases;      // alias keys nothing claims; sorted
     std::vector<std::string> slot_aliases;          // alias keys only a service/hook point claims
+    std::vector<std::string> core_aliases;          // alias keys naming a core registration
     std::vector<std::string> ambiguous_identities;  // fatal; sorted
 
     // surface_name -> permission_key for every resolved TOOL. The permission key

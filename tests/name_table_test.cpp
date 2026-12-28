@@ -107,3 +107,16 @@ TEST_CASE("RouteAliases applies an alias to every name table claiming it", "[nam
     CHECK(commands.Resolve().entries[0].surface_name == "y");
     CHECK(services.Resolve().entries[0].surface_name == "svc");
 }
+
+TEST_CASE("RouteAliases never applies an alias to a core registration", "[name_table]") {
+    // Core's reservation (".spawn_subagent") renamed would hide the fatal
+    // collision a plugin tool of that name must meet.
+    NameTable tools(Policy::kName);
+    tools.Register("", "spawn_subagent");
+    tools.Register("p", "spawn_subagent");
+    const std::array<NameTable*, 1> tables{&tools};
+    const auto routing = RouteAliases({{".spawn_subagent", "spawn"}}, tables);
+    CHECK(routing.targets_core == std::vector<std::string>{".spawn_subagent"});
+    CHECK(routing.dangling.empty());
+    CHECK_FALSE(tools.Resolve().collisions.empty());
+}

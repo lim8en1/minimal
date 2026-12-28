@@ -627,6 +627,11 @@ ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
     for (const auto& key : routing.dangling) {
         resolution.warnings.push_back("client plugin alias '" + key + "' names nothing registered");
     }
+    for (const auto& key : routing.targets_core) {
+        resolution.warnings.push_back("client plugin alias '" + key +
+                                      "' names a core registration, which cannot be aliased -- "
+                                      "ignored");
+    }
     for (const auto& key : routing.targets_slot) {
         resolution.warnings.push_back(
             "client plugin alias '" + key +

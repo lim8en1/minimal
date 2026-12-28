@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_store.hpp"
@@ -52,6 +53,7 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
     for (auto& core : core_files) {
         Entry entry;
         entry.name = core.name;
+        entry.declared_name = core.name;
         entry.core = true;
         entry.path = std::move(core.path);
         entry.label = core.name;
@@ -70,6 +72,7 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
     for (const auto& record : records) {
         Entry entry;
         entry.name = record.file.stem().string();
+        entry.declared_name = record.name.empty() ? entry.name : record.name;
         entry.file = record.file.filename().string();
         entry.path = config_dir_ / common::kPluginConfigDirName / (entry.name + ".json");
         entry.label = common::PluginConfigLabel(common::kPluginConfigDirName, entry.name);
@@ -83,7 +86,7 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
         // (the loader's attribution), which need not be its file's stem. A
         // plugin never loaded has no declared name; the stem is all there is,
         // and it owns no spec to describe either way.
-        const std::string owner = record.name.empty() ? entry.name : record.name;
+        const std::string& owner = entry.declared_name;
         if (permissions.describe) entry.permissions_field = permissions.describe(owner);
         if (permissions.validate && !entry.permissions_field.is_null()) {
             entry.validate_permissions = [validate = permissions.validate,
@@ -181,7 +184,13 @@ void PluginConfigEndpoint::Inspect(Entry& entry) {
     if (entry.inspected) return;
     entry.inspected = true;
     const auto inspected = InspectPluginConfig(entry.module);
-    if (!inspected.error.empty()) return;
+    if (!inspected.error.empty()) {
+        // Said, not read as "no configuration": the module is what is wrong.
+        entry.inspect_error = inspected.error;
+        common::DefaultLogger().warn("plugin '{}': could not open {} for its configuration: {}",
+                                     entry.name, entry.module.string(), inspected.error);
+        return;
+    }
     entry.symbols = inspected.config;
     AdoptSymbols(entry);
 }
@@ -259,17 +268,27 @@ json PluginConfigEndpoint::ChecksOf(const Entry& entry) const {
             {"results", it->second.results}};
 }
 
-PluginConfigEndpoint::Entry& PluginConfigEndpoint::Find(const json& request) {
+PluginConfigEndpoint::Entry& PluginConfigEndpoint::Lookup(const json& request) {
     const std::string name = Need(request, "name");
     const auto it = entries_.find(name);
     if (it == entries_.end()) throw std::invalid_argument("no plugin '" + name + "'");
-    Inspect(it->second);
     return it->second;
+}
+
+PluginConfigEndpoint::Entry& PluginConfigEndpoint::Find(const json& request) {
+    Entry& entry = Lookup(request);
+    Inspect(entry);
+    return entry;
 }
 
 PluginConfigEndpoint::Entry& PluginConfigEndpoint::Require(const json& request) {
     Entry& entry = Find(request);
     if (entry.schema.is_null()) {
+        if (!entry.inspect_error.empty()) {
+            throw std::invalid_argument("plugin '" + entry.name +
+                                        "' could not be opened to read its configuration: " +
+                                        entry.inspect_error);
+        }
         throw std::invalid_argument("plugin '" + entry.name + "' has no configuration");
     }
     return entry;
@@ -366,8 +385,10 @@ json PluginConfigEndpoint::ReadFile(const Entry& entry) const {
 std::vector<std::string> PluginConfigEndpoint::PluginsRegisteredUnder(const std::string& label) const {
     std::vector<std::string> out;
     for (const auto& [name, entry] : entries_) {
+        // The declared name: what the registry (an advisor's key) and the
+        // core file's value use, whatever the module's file is called.
         if (!entry.core && entry.provides.is_object() && entry.provides.contains(label)) {
-            out.push_back(name);
+            out.push_back(entry.declared_name);
         }
     }
     return out;
@@ -408,7 +429,8 @@ json PluginConfigEndpoint::UnselectedOf(const Entry& entry) const {
                 continue;   // the core row reports the broken file
             }
             const json* value = common::ConfigGet(file, field);
-            if (value == nullptr || !value->is_string() || value->get<std::string>() != entry.name) {
+            if (value == nullptr || !value->is_string() ||
+                value->get<std::string>() != entry.declared_name) {
                 out.push_back({{"file", core.name}, {"field", field}});
             }
         }
@@ -564,7 +586,9 @@ std::string PluginConfigEndpoint::Call(const std::string& method, const std::str
             if (!request.contains("enabled") || !request.at("enabled").is_boolean()) {
                 throw std::invalid_argument("'enabled' (true or false) is required");
             }
-            return SetEnabled(Find(request), request.at("enabled").get<bool>()).dump();
+            // Lookup, not Find: enabling needs no config symbols, and opening
+            // a disabled plugin is what "disabled" exists to avoid.
+            return SetEnabled(Lookup(request), request.at("enabled").get<bool>()).dump();
         }
         if (method == "set" || method == "unset") {
             Entry& entry = Require(request);

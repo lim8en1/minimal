@@ -110,8 +110,9 @@ struct PluginRegistrationContext {
     ServiceRegistry* services = nullptr;
 
     // Per-plugin persistent KV storage, namespaced by this plugin's name --
-    // pass the namespace as the first argument of every call; no plugin can
-    // reach another's rows. Null when the host does not offer the seam, which a
+    // pass the namespace as the first argument of every call. Isolation is by
+    // that convention (plugin_storage.hpp): plugins are trusted code, and
+    // nothing stops one naming another's namespace. Null when the host does not offer the seam, which a
     // plugin treats as "storage unavailable" and DEGRADES with a clear message,
     // not as a fatal condition. Values are opaque strings (serialize your own
     // JSON). For state that does not fit a KV shape, data_dir below is the
@@ -245,8 +246,8 @@ const char* minimal_plugin_version();
 extern "C" {
 
 // OPTIONAL, additive: many plugins may each contribute tools. The context
-// carries the verbatim `tools` object from settings.json AND this plugin's own
-// `config` object from its plugins.json entry.
+// carries this plugin's own settings (context.config: its plugins.d/<name>.json,
+// less the `permissions` member core reads).
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry&,
                                    const minimal::plugins::PluginRegistrationContext&);
 

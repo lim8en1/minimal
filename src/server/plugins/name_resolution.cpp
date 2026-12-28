@@ -116,6 +116,7 @@ RegistrationNames ResolveRegistrationNames(const tools::ToolRegistry& registry,
     AliasRouting routing = RouteAliases(aliases, tables);
     resolution.dangling_aliases = std::move(routing.dangling);
     resolution.slot_aliases = std::move(routing.targets_slot);
+    resolution.core_aliases = std::move(routing.targets_core);
 
     for (const auto& [space, table] : spaces) {
         NameTable::Result result = table->Resolve();

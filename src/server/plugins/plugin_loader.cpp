@@ -486,9 +486,9 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
         }
     }
 
-    // Everything the registration hooks see: the shared settings.json `tools`
-    // object plus THIS plugin's own plugins.d file. Built once per plugin,
-    // before any hook runs.
+    // Everything the registration hooks see: THIS plugin's own plugins.d
+    // file, the services, storage and data dir. Built once per plugin, before
+    // any hook runs.
     PluginRegistrationContext context;
     // Always an object: "no config" is {}, never null, so every plugin parser
     // sees one shape. The `permissions` member is core's -- the operator's

@@ -82,6 +82,10 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
                           std::span<NameTable* const> tables) {
     AliasRouting routing;
     for (const auto& [key, alias] : aliases) {
+        if (key.empty() || key.front() == '.') {
+            routing.targets_core.push_back(key);
+            continue;
+        }
         bool named = false;
         bool slotted = false;
         for (NameTable* table : tables) {

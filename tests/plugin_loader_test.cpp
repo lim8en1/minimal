@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <unistd.h>
 
@@ -1585,7 +1586,15 @@ TEST_CASE("the plugins endpoint never opens a disabled plugin until a request na
     const auto list = CallJson(endpoint, "list", {});
     REQUIRE(list.size() == 1);
     CHECK(list[0].at("configurable") == true);   // not opened yet
-    CHECK(CallJson(endpoint, "describe", {{"name", "ghost"}}).contains("error"));
+    // Enabling needs no config symbols: it opens nothing.
+    CHECK(CallJson(endpoint, "enable", {{"name", "ghost"}, {"enabled", false}})
+              .at("applied") == "none");
+    CHECK(CallJson(endpoint, "list", {})[0].at("configurable") == true);   // still unopened
+    // Opening it fails, and says why -- not "has no configuration".
+    const auto described = CallJson(endpoint, "describe", {{"name", "ghost"}});
+    REQUIRE(described.contains("error"));
+    CHECK_THAT(described.at("error").get<std::string>(),
+               Catch::Matchers::ContainsSubstring("could not be opened"));
     CHECK(CallJson(endpoint, "list", {})[0].at("configurable") == false);   // opened, nothing there
 }
 
@@ -1795,6 +1804,31 @@ plugins::PluginRecord AdvisorRecord(const std::string& name) {
 }
 
 }  // namespace
+
+TEST_CASE("the plugins endpoint offers and checks a plugin by its declared name, not its file",
+          "[plugin_loader][config_endpoint][core_config]") {
+    // The advisor registry and settings.json key on minimal_plugin_name; a
+    // plugin whose file is named otherwise was offered as its stem and
+    // flagged unselected forever.
+    TempDir config_dir;
+    std::ofstream(config_dir.path() / "settings.json")
+        << R"({"permissions": {"advisor": "judge"}})";
+    plugins::PluginRecord record = AdvisorRecord("judge");
+    record.file = "/plugins/libjudge-advisor.so";
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), {record}, {}, {}, nullptr,
+                                           {SettingsCoreFile(config_dir.path())});
+    const auto described = CallJson(endpoint, "describe", {{"name", "settings.json"}});
+    bool offered = false;
+    for (const auto& field : described.at("schema").at("fields")) {
+        if (field.at("path") == "permissions.advisor") {
+            offered = field.at("choices") == nlohmann::json::array({"judge"});
+        }
+    }
+    CHECK(offered);
+    for (const auto& row : CallJson(endpoint, "list", {})) {
+        CHECK_FALSE(row.contains("unselected"));   // selected, by its declared name
+    }
+}
 
 TEST_CASE("the plugins endpoint edits settings.json as a core entry",
           "[plugin_loader][config_endpoint][core_config]") {

@@ -187,6 +187,10 @@ void ToolRegistry::ApplyAliases(const std::map<std::string, std::string>& aliase
     std::vector<Move> moves;
     for (std::size_t i = 0; i < attributions_.size(); ++i) {
         const auto& attr = attributions_[i];
+        // Core's own tools are never aliased (RouteAliases reports such a
+        // key): renaming the reservation would hide the collision a plugin
+        // tool of that name must meet.
+        if (attr.plugin_name.empty()) continue;
         const auto alias = aliases.find(attr.plugin_name + "." + attr.tool_name);
         if (alias == aliases.end()) continue;  // no alias: stays under its original name
 

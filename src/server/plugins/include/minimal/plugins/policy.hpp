@@ -12,8 +12,10 @@
 namespace minimal::plugins {
 
 // One PluginStorage value: the KV seam is a plugin's persistence, not scratch
-// space, and one buggy or hostile plugin must not grow the host's database
-// without limit. Real state blobs are kilobytes.
+// space, and a buggy plugin's one runaway blob must not balloon the host's
+// database. A cap per value, not per plugin -- plugins are trusted code, and a
+// total quota would guard against nothing they could not do anyway. Real
+// state blobs are kilobytes.
 inline constexpr std::size_t kMaxPluginStorageValueBytes = common::kMiB;
 
 // Idle heartbeat on a plugin's push subscription (the checklist and cost

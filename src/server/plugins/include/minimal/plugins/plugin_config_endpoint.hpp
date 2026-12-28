@@ -131,6 +131,10 @@ public:
 private:
     struct Entry {
         std::string name;  // the module's stem (plugins.d/<name>.json), or a core file's name
+        // The plugin's declared name (minimal_plugin_name), which registries
+        // and settings.json key on -- not always the stem. The stem for a
+        // plugin never loaded (it declared nothing) and for a core file.
+        std::string declared_name;
         std::string file;  // the module's basename, its plugins.json key; "" for a core file
         bool core = false;
         std::filesystem::path path;  // the config file
@@ -153,6 +157,8 @@ private:
         // yet: it is opened (from `module`) only when a request names it.
         bool inspected = true;
         std::filesystem::path module;
+        // Why opening it for those symbols failed ("" when it did not).
+        std::string inspect_error;
     };
 
     // schema/validate from entry.symbols.
@@ -161,8 +167,11 @@ private:
     static void Inspect(Entry& entry);
 
     Entry& Require(const nlohmann::json& request);
-    // The plugin by name, configurable or not.
+    // The plugin by name, configurable or not; a disabled one is opened for
+    // its config symbols (Inspect).
     Entry& Find(const nlohmann::json& request);
+    // The same, never opening anything: for what needs no symbols (enable).
+    Entry& Lookup(const nlohmann::json& request);
     // plugins.json's enabled value for each plugin, as the file says now.
     std::map<std::string, bool> EnabledInFile() const;
     nlohmann::json SetEnabled(Entry& entry, bool enabled);

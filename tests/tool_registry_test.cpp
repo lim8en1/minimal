@@ -151,6 +151,16 @@ TEST_CASE("PluginOf resolves a qualified permission key to its plugin",
     CHECK(registry.PluginOf("b.shared") == "b");
 }
 
+TEST_CASE("ApplyAliases never renames a core tool", "[tool_registry][plugins]") {
+    // A core tool (no plugin) keyed ".name" stays under its name: renamed,
+    // it would hide the collision a plugin tool of that name must meet.
+    tools::ToolRegistry registry;
+    registry.Register(std::make_unique<FakeTool>("core_tool"));
+    registry.ApplyAliases({{".core_tool", "renamed"}});
+    CHECK(registry.Find("core_tool") != nullptr);
+    CHECK(registry.Find("renamed") == nullptr);
+}
+
 TEST_CASE("PermissionKeysByPlugin groups live permission keys by registering plugin",
           "[tool_registry][plugins]") {
     tools::ToolRegistry registry;

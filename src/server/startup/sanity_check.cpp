@@ -506,6 +506,11 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
         results.push_back(Warning("aliases", "aliases key '" + key +
                                   "' resolves to nothing registered (typo, or the providing plugin is disabled)"));
     }
+    for (const auto& key : resolution.core_aliases) {
+        results.push_back(Warning("aliases", "aliases key '" + key +
+                                  "' names a core registration, which cannot be aliased -- "
+                                  "ignored"));
+    }
     for (const auto& key : resolution.slot_aliases) {
         results.push_back(Warning("aliases", "aliases key '" + key +
                                   "' names a service or hook point, which cannot be aliased "

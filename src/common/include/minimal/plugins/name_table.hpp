@@ -91,11 +91,14 @@ private:
 
 // Routes each alias to EVERY kName table claiming its key (a plugin providing
 // a tool and a command under one name aliases both). A key only slot tables
-// claim lands in `targets_slot`; a key nothing claims in `dangling`. Both
-// sorted.
+// claim lands in `targets_slot`; a key nothing claims in `dangling`; a key
+// naming a core registration (empty plugin: ".spawn_subagent") in
+// `targets_core` -- never applied, since renaming core's reservation would
+// hide the collision it exists to show. All sorted.
 struct AliasRouting {
     std::vector<std::string> dangling;
     std::vector<std::string> targets_slot;
+    std::vector<std::string> targets_core;
 };
 AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
                           std::span<NameTable* const> tables);
