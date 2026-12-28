@@ -1219,7 +1219,8 @@ replaces them, so repeat `"**/.env", "**/.env.*"` in your list to keep them
 `edit`).
 
 The bundled presets set their own slices over these defaults, so that each
-one's normal work runs without a prompt:
+one's normal work runs without a prompt (`tests/bundled_presets_acceptance_test.cpp`
+holds each preset to it, under the shipped `settings.json` with no advisor):
 
 | Preset | `write`, `edit` | `bash` |
 |---|---|---|

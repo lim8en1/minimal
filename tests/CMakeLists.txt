@@ -29,6 +29,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     structured_compaction_test.cpp
     node_plugin_test.cpp
     bundled_assets_test.cpp
+    bundled_presets_acceptance_test.cpp
     examples_parse_test.cpp
     chat_request_bench.cpp
     permission_bench.cpp
