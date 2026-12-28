@@ -22,7 +22,7 @@
 #include <string>
 
 #include "minimal/config/project_trust.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 
 namespace minimal::plugins {
 

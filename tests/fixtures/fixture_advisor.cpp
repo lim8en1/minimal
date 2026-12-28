@@ -3,6 +3,7 @@
 // the E2E can prove both directions over a real socket -- the auto-answered
 // path and the fall-through to a real wire prompt.
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/tools/permission_advisor.hpp"
 
 namespace {
 

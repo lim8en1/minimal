@@ -36,10 +36,15 @@
 // "model error, not malice" threat model as bash applies: against an
 // adversarial model holding an interpreter, only a container helps.
 
+#include "minimal/agent/session_observer.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "permission.hpp"
 

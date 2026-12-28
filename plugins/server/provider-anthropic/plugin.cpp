@@ -14,7 +14,13 @@
 // across calls -- one CURL handle per call, stream-reassembly state local to
 // the call. Same contract provider-openai's implementation satisfies.
 
+#include "minimal/config/provider_config_extensions.hpp"
+#include "minimal/llm/model_catalog.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/variant_params.hpp"
+#include "minimal/net/http_client.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 #include <memory>
 

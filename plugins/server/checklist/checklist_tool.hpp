@@ -16,7 +16,6 @@
 
 #include "checklist_hub.hpp"
 #include "checklist_store.hpp"
-#include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/tool.hpp"
 
 namespace minimal::checklist {

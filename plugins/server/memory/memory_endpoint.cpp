@@ -1,4 +1,4 @@
-// The memory view's endpoint, Provided as "memory.endpoint" (plugin_abi.h's
+// The memory view's endpoint, Provided as "memory.endpoint" (plugin_endpoint.hpp's
 // PluginEndpoint convention). Unary only; every payload names the focused
 // session, whose project the server resolves. A tab has no session until its
 // first message, so the payload may also carry "project_root": the directory
@@ -18,7 +18,7 @@
 #include <algorithm>
 
 #include "memory_runtime.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 
 namespace minimal::memory {
 namespace {

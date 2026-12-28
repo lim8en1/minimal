@@ -17,8 +17,8 @@
 #include "minimal/agent/session_support_service.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/session/session_reader.hpp"
 #include "minimal/tools/tool.hpp"
 
 // The bundled plugin's tool factory -- built into this test binary directly

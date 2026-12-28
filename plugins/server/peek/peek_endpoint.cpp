@@ -8,6 +8,7 @@
 
 #include "minimal/agent/session_event_service.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
 #include "peek_policy.hpp"
 #include "peek_text.hpp"
 

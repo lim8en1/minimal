@@ -9,6 +9,8 @@
 #include <string>
 #include <type_traits>
 
+#include "minimal/commands/command_context.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 namespace {

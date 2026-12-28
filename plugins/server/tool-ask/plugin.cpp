@@ -21,6 +21,7 @@
 
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 #include "permission.hpp"
 

@@ -34,7 +34,7 @@
 
 #include "checklist_store.hpp"
 #include "minimal/agent/session_observer.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/policy.hpp"
 #include "policy.hpp"
 

@@ -1,10 +1,16 @@
 // A well-formed plugin: correct ABI tag, registers one tool and one provider kind.
+#include "minimal/agent/context_contributor.hpp"
+#include "minimal/agent/mention_resolver.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider.hpp"
+#include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/tool.hpp"
+#include "minimal/tools/tool_registry.hpp"
 
 // The module's stem, which names its plugins.d file: this source is also
 // built as fixture-user (tests/fixtures/CMakeLists.txt).

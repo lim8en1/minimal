@@ -77,6 +77,8 @@ minimal/tools/fwd.hpp                 # Tool, ToolContext, PermissionPolicy, Per
 minimal/tools/tool_references.hpp     # {tool:<name>} in descriptions and result text
 minimal/tools/tool_output_spill.hpp
 minimal/plugins/plugin_abi.h
+minimal/plugins/plugin_context.hpp # PluginRegistrationContext: what every registration hook is handed
+minimal/plugins/plugin_endpoint.hpp  # PluginEndpoint, PluginSubscriptionSink: the generic client channel
 minimal/plugins/config_check.hpp   # minimal_plugin_check_config: the context, the report, the probes
 minimal/plugins/plugin_refusal.hpp # a refused PluginEndpoint call (shared with the client host)
 

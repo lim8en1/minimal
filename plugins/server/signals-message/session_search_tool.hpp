@@ -7,7 +7,7 @@
 
 #include <memory>
 
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/tool.hpp"
 
 namespace minimal::signals_message {

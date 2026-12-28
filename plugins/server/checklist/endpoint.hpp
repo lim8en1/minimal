@@ -1,7 +1,7 @@
 #pragma once
 
 // The generic client channel's endpoint, provided as "checklist.endpoint"
-// (plugin_abi.h's PluginEndpoint convention). The server's PluginCall
+// (plugin_endpoint.hpp's PluginEndpoint convention). The server's PluginCall
 // dispatch prefers ".endpoint" over ".rpc", so once this is Provided every
 // client PluginCall lands here:
 //   - Call(method, payload) is the ".rpc" service verbatim (rpc_service.hpp).
@@ -14,7 +14,7 @@
 #include <string>
 
 #include "checklist_hub.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "rpc_service.hpp"
 
 namespace minimal::checklist {

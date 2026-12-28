@@ -3,6 +3,7 @@
 // implemented inside this .so; the consumer casts Find's result to the header
 // type and calls through the vtable).
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 #include <string>
 #include <vector>

@@ -30,7 +30,7 @@
 #include <thread>
 #include <vector>
 
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/policy.hpp"
 #include "policy.hpp"
 #include "task_index.hpp"

@@ -2,6 +2,7 @@
 // service name. Loaded together they exercise the fatal service-namespace
 // collision -- fatal, not shadowed, and diagnosable down to both plugins.
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 namespace {
 

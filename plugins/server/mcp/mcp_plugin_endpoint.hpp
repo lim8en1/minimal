@@ -1,6 +1,6 @@
 #pragma once
 
-// The client channel's endpoint, Provided as "mcp.endpoint" (plugin_abi.h's
+// The client channel's endpoint, Provided as "mcp.endpoint" (plugin_endpoint.hpp's
 // PluginEndpoint convention) -- what the mcp-view client plugin's picker
 // talks to. Unary only:
 //
@@ -15,7 +15,7 @@
 #include <string>
 
 #include "minimal/mcp/mcp_client_manager.hpp"
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 
 namespace minimal::mcp {
 

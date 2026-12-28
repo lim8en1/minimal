@@ -34,6 +34,7 @@
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/config/project_dirs.hpp"
+#include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 namespace {

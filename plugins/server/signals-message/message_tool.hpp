@@ -18,7 +18,7 @@
 // DEGRADE: a host without the service (null registry or Find miss) answers
 // with a clear error result -- a runtime condition, not a crash.
 
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/tool.hpp"
 
 namespace minimal::signals_message {

@@ -16,6 +16,9 @@
 //   Call("kept-closed", ...)        -> "true" when the sink "keep-refuse" kept
 //                                      reads closed, "false" otherwise
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/plugin_refusal.hpp"
+#include "minimal/plugins/service_registry.hpp"
 
 #include <atomic>
 #include <memory>

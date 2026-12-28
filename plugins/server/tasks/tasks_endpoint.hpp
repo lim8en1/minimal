@@ -10,7 +10,7 @@
 #include <memory>
 #include <string>
 
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
 #include "tasks_rpc_service.hpp"
 #include "tasks_hub.hpp"
 

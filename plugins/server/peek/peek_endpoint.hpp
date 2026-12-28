@@ -17,7 +17,8 @@
 #include <memory>
 #include <string>
 
-#include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/plugin_endpoint.hpp"
+#include "minimal/plugins/service_registry.hpp"
 
 namespace minimal::peek {
 
