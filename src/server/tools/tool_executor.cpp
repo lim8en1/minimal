@@ -93,7 +93,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     // 1. Whose rules govern this call. The PERMISSION key (the non-alias
     //    name), never the surface name: a rule keeps governing a tool when an
     //    alias changes what the model sees. A tool may route one input to a
-    //    sibling's rule (edit's `view` is a read).
+    //    sibling's rule (Tool::rule_key_for).
     const std::string_view permission_key = registry_.PermissionKeyFor(tool.spec().name);
     const auto sibling = tool.rule_key_for(input);
     const std::string rule_key =

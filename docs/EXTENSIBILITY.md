@@ -423,8 +423,8 @@ Core kinds (v1):
 
 | kind | fields | emitted by |
 |---|---|---|
-| `diff` | `path`, `created`, `hunks[]{old_start, old_count, new_start, new_count, lines[]{op, text}}`; `op` is `" "`, `"-"` or `"+"`, and an empty side's start is the line before the hunk | `edit` (str_replace, insert, create), `write` |
-| `file` | `path`, `start_line`, `end_line`, `total_lines`, `truncated`, `lines[]` (raw, unnumbered) | `read`, `edit view` |
+| `diff` | `path`, `created`, `hunks[]{old_start, old_count, new_start, new_count, lines[]{op, text}}`; `op` is `" "`, `"-"` or `"+"`, and an empty side's start is the line before the hunk | `edit`, `write` |
+| `file` | `path`, `start_line`, `end_line`, `total_lines`, `truncated`, `lines[]` (raw, unnumbered) | `read` |
 | `process` | `command`, `cwd`, `duration_ms`, `exit_code` or `signal` (neither when unknown), `cancelled`, `timed_out`, `output` (a tail of at most 16 KiB), `output_truncated` | `bash` |
 | `markdown` | `text` (optional; absent means the result text) | `checklist`, `skill` |
 

@@ -17,7 +17,9 @@
 #include "policy.hpp"
 #include "tools-fs/permission.hpp"
 #include "minimal/tools/permission_spec.hpp"
+#include "minimal/agent/context_compactor.hpp"
 #include "minimal/tools/tool_executor.hpp"
+#include "minimal/tools/tool_registry.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -168,68 +170,34 @@ TEST_CASE("write creates missing parent directories", "[tools_fs][write]") {
     CHECK(f.Read("sub/dir/out.txt") == "x");
 }
 
-TEST_CASE("edit create also creates missing parent directories", "[tools_fs][edit]") {
-    Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute(
-        {{"command", "create"}, {"path", "a/b/c.txt"}, {"file_text", "hello"}}, ctx);
-
-    CHECK_FALSE(result.is_error);
-    CHECK(f.Read("a/b/c.txt") == "hello");
-}
-
 // --- edit --------------------------------------------------------------------
 
-TEST_CASE("edit view is governed by read's rule so viewing never prompts to write",
+namespace {
+
+nlohmann::json EditCall(const char* path, std::string old_str, std::string new_str) {
+    return {{"path", path}, {"old_str", std::move(old_str)}, {"new_str", std::move(new_str)}};
+}
+
+}  // namespace
+
+TEST_CASE("edit is one operation: every field it needs is required, nothing else accepted",
           "[tools_fs][edit][invariant]") {
+    // The overloaded edit (view/create/str_replace/insert behind `command`)
+    // could require only command and path; under constrained decoding a model
+    // legally omitted new_str and looped. One operation, one fixed schema.
     Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-
-    CHECK(tool->rule_key_for({{"command", "view"}}) == "read");
-    // Mutating commands fall through to the tool's own (edit) rule.
-    CHECK(tool->rule_key_for({{"command", "str_replace"}}) == std::nullopt);
-    CHECK(tool->rule_key_for({{"command", "insert"}}) == std::nullopt);
-    CHECK(tool->rule_key_for({{"command", "create"}}) == std::nullopt);
-}
-
-TEST_CASE("edit view honours view_range", "[tools_fs][edit]") {
-    Fixture f;
-    f.Write("a.txt", "one\ntwo\nthree\nfour\n");
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute(
-        {{"command", "view"}, {"path", "a.txt"}, {"view_range", {2, 3}}}, ctx);
-
-    CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("two") != std::string::npos);
-    CHECK(result.content_text.find("three") != std::string::npos);
-    CHECK(result.content_text.find("four") == std::string::npos);
-}
-
-TEST_CASE("edit view's footer pages with view_range, not read's offset", "[tools_fs][edit]") {
-    // edit ignores an unknown `offset`, so a footer naming it returned the
-    // same window again and the model looped.
-    Fixture f;
-    std::string content;
-    for (int i = 1; i <= 10; ++i) content += "line" + std::to_string(i) + "\n";
-    f.Write("a.txt", content);
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto first =
-        tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {1, 4}}}, ctx);
-    REQUIRE_FALSE(first.is_error);
-    CHECK(first.content_text.find("view_range=[5, 8]") != std::string::npos);
-    CHECK(first.content_text.find("offset") == std::string::npos);
-
-    // The next window is clipped to the file's end, never past it.
-    const auto last =
-        tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {5, 8}}}, ctx);
-    REQUIRE_FALSE(last.is_error);
-    CHECK(last.content_text.find("view_range=[9, 10]") != std::string::npos);
+    const auto edit = tools_fs::MakeEditTool(f.settings);
+    const auto& schema = edit->spec().definition.input_schema;
+    CHECK(schema.at("required") == nlohmann::json::array({"path", "old_str", "new_str"}));
+    CHECK(schema.at("additionalProperties") == false);
+    CHECK(schema.at("properties").size() == 4);
+    CHECK(schema.at("properties").at("replace_all").at("type") == "boolean");
+    CHECK_FALSE(schema.at("properties").contains("command"));
+    // read and write are fixed-shape too.
+    for (const auto& tool : {tools_fs::MakeReadTool(f.settings), tools_fs::MakeWriteTool(f.settings)}) {
+        INFO(tool->spec().name);
+        CHECK(tool->spec().definition.input_schema.at("additionalProperties") == false);
+    }
 }
 
 TEST_CASE("write over the byte cap does not steer the model to a shell", "[tools_fs][write]") {
@@ -245,56 +213,37 @@ TEST_CASE("write over the byte cap does not steer the model to a shell", "[tools
     CHECK(result.content_text.find("shell") == std::string::npos);
 }
 
-TEST_CASE("edit create writes a new file and overwrites an existing one",
-          "[tools_fs][edit]") {
-    // Overwrite matches text_editor_20250728's `create`; diverging would defeat
-    // the reason for adopting that vocabulary.
-    Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    CHECK_FALSE(
-        tool->execute({{"command", "create"}, {"path", "n.txt"}, {"file_text", "a"}}, ctx).is_error);
-    CHECK(f.Read("n.txt") == "a");
-
-    CHECK_FALSE(
-        tool->execute({{"command", "create"}, {"path", "n.txt"}, {"file_text", "b"}}, ctx).is_error);
-    CHECK(f.Read("n.txt") == "b");
-}
-
-TEST_CASE("str_replace requires exactly one match", "[tools_fs][edit][invariant]") {
+TEST_CASE("edit requires exactly one match unless replace_all", "[tools_fs][edit][invariant]") {
     Fixture f;
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
 
     SECTION("exactly one succeeds") {
         f.Write("a.txt", "alpha\nbeta\n");
-        const auto result = tool->execute(
-            {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "beta"}, {"new_str", "GAMMA"}},
-            ctx);
+        const auto result = tool->execute(EditCall("a.txt", "beta", "GAMMA"), ctx);
         CHECK_FALSE(result.is_error);
+        CHECK(result.content_text == "Replaced 1 occurrence in a.txt");
         CHECK(f.Read("a.txt") == "alpha\nGAMMA\n");
     }
 
     SECTION("zero matches fails and leaves the file alone") {
         f.Write("a.txt", "alpha\n");
-        const auto result = tool->execute(
-            {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "nope"}, {"new_str", "x"}},
-            ctx);
+        const auto result = tool->execute(EditCall("a.txt", "nope", "x"), ctx);
         CHECK(result.is_error);
+        CHECK(result.content_text.find("not found") != std::string::npos);
         CHECK(f.Read("a.txt") == "alpha\n");
     }
 
-    SECTION("multiple matches fails without modifying anything") {
+    SECTION("multiple matches fails without modifying anything, and names both ways out") {
         // The case that matters: silently replacing the first of several would
         // edit a line the caller never looked at, and the corruption is nearly
         // invisible in review.
         f.Write("a.txt", "x = 1\ny = 1\n");
-        const auto result = tool->execute(
-            {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "= 1"}, {"new_str", "= 2"}},
-            ctx);
+        const auto result = tool->execute(EditCall("a.txt", "= 1", "= 2"), ctx);
         CHECK(result.is_error);
-        CHECK(result.content_text.find("exactly once") != std::string::npos);
+        CHECK(result.content_text.find("appears 2 times") != std::string::npos);
+        CHECK(result.content_text.find("more surrounding text") != std::string::npos);
+        CHECK(result.content_text.find("replace_all") != std::string::npos);
         CHECK(f.Read("a.txt") == "x = 1\ny = 1\n");
     }
 
@@ -305,69 +254,177 @@ TEST_CASE("str_replace requires exactly one match", "[tools_fs][edit][invariant]
         // uniqueness check passed and replaced a location the caller never
         // uniquely identified.
         f.Write("a.txt", "aaa\n");
-        const auto result = tool->execute(
-            {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "aa"}, {"new_str", "Z"}},
-            ctx);
+        const auto result = tool->execute(EditCall("a.txt", "aa", "Z"), ctx);
         CHECK(result.is_error);
-        CHECK(result.content_text.find("exactly once") != std::string::npos);
         CHECK(f.Read("a.txt") == "aaa\n");
+    }
+
+    SECTION("an empty old_str is refused") {
+        f.Write("a.txt", "alpha\n");
+        const auto result = tool->execute(EditCall("a.txt", "", "x"), ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("must not be empty") != std::string::npos);
+        CHECK(f.Read("a.txt") == "alpha\n");
+    }
+
+    SECTION("a missing file is an error, not a create") {
+        const auto result = tool->execute(EditCall("new.txt", "a", "b"), ctx);
+        CHECK(result.is_error);
+        CHECK_FALSE(std::filesystem::exists(f.dir.path() / "new.txt"));
     }
 }
 
-TEST_CASE("str_replace without new_str says it is missing and how to delete",
-          "[tools_fs][edit]") {
-    // The case seen live: a weak model sent str_replace with old_str (and a
-    // stray view_range) but no new_str, meaning to delete. The error must
-    // name the field as missing -- not as the wrong type -- and say that ""
-    // is how a deletion is spelled.
+TEST_CASE("edit replace_all replaces every occurrence, left to right", "[tools_fs][edit]") {
+    Fixture f;
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    f.Write("a.txt", "x = 1\ny = 1\nz = 1\n");
+    auto call = EditCall("a.txt", "= 1", "= 2");
+    call["replace_all"] = true;
+    const auto result = tool->execute(call, ctx);
+    REQUIRE_FALSE(result.is_error);
+    CHECK(result.content_text == "Replaced 3 occurrences in a.txt");
+    CHECK(f.Read("a.txt") == "x = 2\ny = 2\nz = 2\n");
+
+    // A replacement is never matched again, and an overlap is replaced once,
+    // where it starts.
+    f.Write("b.txt", "aaa a");
+    auto overlap = EditCall("b.txt", "a", "aa");
+    overlap["replace_all"] = true;
+    REQUIRE_FALSE(tool->execute(overlap, ctx).is_error);
+    CHECK(f.Read("b.txt") == "aaaaaa aa");
+    f.Write("c.txt", "aaa");
+    auto pair = EditCall("c.txt", "aa", "Z");
+    pair["replace_all"] = true;
+    REQUIRE_FALSE(tool->execute(pair, ctx).is_error);
+    CHECK(f.Read("c.txt") == "Za");
+
+    // replace_all false is the default's exactly-once rule.
+    f.Write("d.txt", "q q");
+    auto once = EditCall("d.txt", "q", "r");
+    once["replace_all"] = false;
+    CHECK(tool->execute(once, ctx).is_error);
+    CHECK(f.Read("d.txt") == "q q");
+}
+
+TEST_CASE("an insert is an edit anchored on the neighbouring line", "[tools_fs][edit]") {
+    // The description's recipe for what the insert command used to do.
+    Fixture f;
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    f.Write("a.txt", "one\nthree\n");
+    REQUIRE_FALSE(tool->execute(EditCall("a.txt", "one\n", "one\ntwo\n"), ctx).is_error);
+    CHECK(f.Read("a.txt") == "one\ntwo\nthree\n");
+
+    // A file with no trailing newline keeps having none: only the named bytes
+    // change.
+    f.Write("b.txt", "one\ntwo");
+    REQUIRE_FALSE(tool->execute(EditCall("b.txt", "two", "two\nthree"), ctx).is_error);
+    CHECK(f.Read("b.txt") == "one\ntwo\nthree");
+}
+
+TEST_CASE("argument errors name every unknown, missing and mistyped field at once",
+          "[tools_fs][arguments]") {
+    // The case seen live: a weak model sent the old str_replace shape with a
+    // stray view_range and no new_str, meaning to delete. The error must name
+    // the stray field, the missing one and how a deletion is spelled -- in one
+    // message, so one retry can fix all of it.
     Fixture f;
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
     f.Write("a.txt", "keep\ndrop\n");
 
-    const auto missing = tool->execute({{"command", "str_replace"},
-                                        {"path", "a.txt"},
-                                        {"old_str", "drop\n"},
-                                        {"view_range", {1, 2}}},
-                                       ctx);
-    CHECK(missing.is_error);
-    CHECK(missing.content_text.find("missing required string field: new_str") != std::string::npos);
-    CHECK(missing.content_text.find("(pass \"\" to delete old_str)") != std::string::npos);
+    const auto mixed = tool->execute(
+        {{"path", "a.txt"}, {"old_str", "drop\n"}, {"view_range", {1, 2}}}, ctx);
+    CHECK(mixed.is_error);
+    CHECK(mixed.content_text ==
+          "`view_range` is not a field of edit; `new_str` is missing (use \"\" to delete old_str). "
+          "edit takes path, old_str, new_str; optional: replace_all");
     CHECK(f.Read("a.txt") == "keep\ndrop\n");
 
+    // The old command field is unknown, not ignored.
+    const auto command = tool->execute(
+        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", ""}}, ctx);
+    CHECK(command.is_error);
+    CHECK(command.content_text.find("`command` is not a field of edit") != std::string::npos);
+    CHECK(f.Read("a.txt") == "keep\ndrop\n");
+
+    // A wrong type names the type received; it is not reported as missing.
     const auto wrong_type = tool->execute(
-        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", 0}}, ctx);
+        {{"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", 0}, {"replace_all", "yes"}}, ctx);
     CHECK(wrong_type.is_error);
-    CHECK(wrong_type.content_text.find("new_str must be a string") != std::string::npos);
+    CHECK(wrong_type.content_text ==
+          "`new_str` must be a string, got integer; `replace_all` must be a boolean, got string");
 
     // Following the hint works.
-    const auto deleted = tool->execute(
-        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "drop\n"}, {"new_str", ""}}, ctx);
+    const auto deleted = tool->execute(EditCall("a.txt", "drop\n", ""), ctx);
     CHECK_FALSE(deleted.is_error);
     CHECK(f.Read("a.txt") == "keep\n");
 }
 
-TEST_CASE("edit's per-command fields each name their command", "[tools_fs][edit]") {
-    // `required` cannot vary by command, so the field descriptions carry it:
-    // each command-specific field says which command takes it.
+TEST_CASE("read and write name their argument errors the same way", "[tools_fs][arguments]") {
     Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    const auto& properties = tool->spec().definition.input_schema.at("properties");
-    const std::vector<std::pair<std::string, std::string>> owners = {
-        {"view_range", "view only"},          {"file_text", "create only"},
-        {"old_str", "str_replace only"},      {"new_str", "str_replace only"},
-        {"insert_line", "insert only"},       {"insert_text", "insert only"}};
-    for (const auto& [field, owner] : owners) {
-        INFO(field);
-        CHECK(properties.at(field).at("description").get<std::string>().rfind(owner, 0) == 0);
+    f.Write("a.txt", "x\n");
+    auto ctx = f.Context();
+    auto read = tools_fs::MakeReadTool(f.settings);
+    auto write = tools_fs::MakeWriteTool(f.settings);
+
+    // The old edit view's field on read: named, with read's own fields.
+    const auto ranged = read->execute({{"path", "a.txt"}, {"view_range", {1, 2}}}, ctx);
+    CHECK(ranged.is_error);
+    CHECK(ranged.content_text ==
+          "`view_range` is not a field of read. read takes path; optional: limit, offset");
+
+    const auto typed = read->execute({{"path", "a.txt"}, {"offset", "1"}, {"limit", 1.5}}, ctx);
+    CHECK(typed.is_error);
+    CHECK(typed.content_text.find("`offset` must be an integer, got string") != std::string::npos);
+    CHECK(typed.content_text.find("`limit` must be an integer, got number") != std::string::npos);
+
+    CHECK(read->execute(nlohmann::json(), ctx).content_text.find("`path` is missing") !=
+          std::string::npos);
+    CHECK(read->execute(nlohmann::json::object(), ctx).content_text.find("`path` is missing") !=
+          std::string::npos);
+    CHECK(read->execute({{"path", 7}}, ctx).content_text ==
+          "`path` must be a string, got integer");
+    CHECK(read->execute(nlohmann::json::array(), ctx).content_text ==
+          "the arguments of read must be a JSON object, got array");
+
+    // The old edit create's field on write.
+    const auto created = write->execute({{"path", "n.txt"}, {"file_text", "x"}}, ctx);
+    CHECK(created.is_error);
+    CHECK(created.content_text ==
+          "`file_text` is not a field of write; `content` is missing. write takes path, content");
+    CHECK_FALSE(std::filesystem::exists(f.dir.path() / "n.txt"));
+}
+
+TEST_CASE("the fs tool definitions cost no more tokens than the overloaded edit did",
+          "[tools_fs][budget]") {
+    // What the model receives per request: name, description and input
+    // schema, with {tool:...} references rendered -- RequestBuilder's own
+    // byte measure, at its bytes/4 estimate. Before the split (read, write,
+    // and edit with view/create/str_replace/insert) it was 3356 bytes, 839
+    // tokens. The split must not cost more than the tool it replaced.
+    constexpr std::int64_t kBeforeSplitTokens = 839;
+    Fixture f;
+    tools::ToolRegistry registry;
+    registry.Register(tools_fs::MakeReadTool(f.settings));
+    registry.Register(tools_fs::MakeWriteTool(f.settings));
+    registry.Register(tools_fs::MakeEditTool(f.settings));
+    auto definitions = registry.DefinitionsFor({"read", "write", "edit"});
+    REQUIRE(definitions.size() == 3);
+    registry.ResolveToolReferences(definitions);
+    std::int64_t bytes = 0;
+    for (const auto& definition : definitions) {
+        INFO(definition.description);
+        CHECK(definition.description.find("{tool:") == std::string::npos);
+        bytes += static_cast<std::int64_t>(definition.name.size() + definition.description.size()) +
+                 agent::JsonSizeEstimate(definition.input_schema);
     }
-    // And the tool description lists each command with its fields.
-    const std::string& description = tool->spec().definition.description;
-    for (const char* line : {"- view: view_range", "- create: file_text",
-                             "- str_replace: old_str and new_str", "- insert: insert_line and insert_text"}) {
-        INFO(line);
-        CHECK(description.find(line) != std::string::npos);
-    }
+    const std::int64_t tokens = agent::EstimatedTokensFromBytes(bytes);
+    INFO("bytes " << bytes << ", tokens " << tokens);
+    CHECK(tokens <= kBeforeSplitTokens);
 }
 
 TEST_CASE("read's description quotes the truncation markers read emits", "[tools_fs][read]") {
@@ -388,87 +445,22 @@ TEST_CASE("write and edit are not parallel-safe", "[tools_fs][invariant]") {
     CHECK_FALSE(tools_fs::MakeEditTool(f.settings)->parallel_safe());
 }
 
-TEST_CASE("insert places text at the requested line", "[tools_fs][edit]") {
-    Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    SECTION("line 0 inserts before the first line") {
-        f.Write("a.txt", "one\ntwo\n");
-        CHECK_FALSE(tool->execute({{"command", "insert"},
-                                    {"path", "a.txt"},
-                                    {"insert_line", 0},
-                                    {"insert_text", "zero"}},
-                                   ctx)
-                        .is_error);
-        CHECK(f.Read("a.txt") == "zero\none\ntwo\n");
-    }
-
-    SECTION("mid-file insert") {
-        f.Write("a.txt", "one\nthree\n");
-        CHECK_FALSE(tool->execute({{"command", "insert"},
-                                    {"path", "a.txt"},
-                                    {"insert_line", 1},
-                                    {"insert_text", "two"}},
-                                   ctx)
-                        .is_error);
-        CHECK(f.Read("a.txt") == "one\ntwo\nthree\n");
-    }
-
-    SECTION("insert at the last line appends") {
-        f.Write("a.txt", "one\n");
-        CHECK_FALSE(tool->execute({{"command", "insert"},
-                                    {"path", "a.txt"},
-                                    {"insert_line", 1},
-                                    {"insert_text", "two"}},
-                                   ctx)
-                        .is_error);
-        CHECK(f.Read("a.txt") == "one\ntwo\n");
-    }
-
-    SECTION("past the end fails rather than appending") {
-        // Usually means the model is working from a stale view of the file;
-        // quietly appending would hide that.
-        f.Write("a.txt", "one\n");
-        const auto result = tool->execute(
-            {{"command", "insert"}, {"path", "a.txt"}, {"insert_line", 99}, {"insert_text", "x"}},
-            ctx);
-        CHECK(result.is_error);
-        CHECK(f.Read("a.txt") == "one\n");
-    }
-
-    SECTION("a file with no trailing newline keeps having none") {
-        // str_replace never touches the terminator; Insert used to append '\n'
-        // to every line unconditionally, so this file GAINED one -- editing
-        // bytes the caller never named. Fails with the fix reverted.
-        f.Write("a.txt", "one\ntwo");
-        CHECK_FALSE(tool->execute({{"command", "insert"},
-                                    {"path", "a.txt"},
-                                    {"insert_line", 1},
-                                    {"insert_text", "mid"}},
-                                   ctx)
-                        .is_error);
-        CHECK(f.Read("a.txt") == "one\nmid\ntwo");
-    }
-}
-
 TEST_CASE("edit refuses a file over the byte cap", "[tools_fs][edit]") {
-    // Mutating commands must hold the whole file to rewrite it, unlike read
-    // which streams a window -- hence a bound.
+    // An edit must hold the whole file to rewrite it, unlike read which
+    // streams a window -- hence a bound.
     Fixture f;
     f.settings.edit_max_editable_file_bytes = 16;
     f.Write("big.txt", std::string(100, 'x'));
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
 
-    const auto result = tool->execute(
-        {{"command", "str_replace"}, {"path", "big.txt"}, {"old_str", "x"}, {"new_str", "y"}}, ctx);
+    const auto result = tool->execute(EditCall("big.txt", "x", "y"), ctx);
 
     CHECK(result.is_error);
     CHECK(result.content_text.find("limit") != std::string::npos);
 }
 
-TEST_CASE("str_replace refuses when the REPLACEMENT would push the file over the cap",
+TEST_CASE("edit refuses when the REPLACEMENT would push the file over the cap",
          "[tools_fs][edit]") {
     // The existing-file cap above bounds LoadWholeFile's input; new_str is
     // model-controlled and unbounded on its own. A small file plus a huge
@@ -480,75 +472,18 @@ TEST_CASE("str_replace refuses when the REPLACEMENT would push the file over the
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
 
-    const auto result = tool->execute({{"command", "str_replace"},
-                                       {"path", "small.txt"},
-                                       {"old_str", "x"},
-                                       {"new_str", std::string(100, 'y')}},
-                                      ctx);
+    const auto result = tool->execute(EditCall("small.txt", "x", std::string(100, 'y')), ctx);
 
     CHECK(result.is_error);
     CHECK(result.content_text.find("limit") != std::string::npos);
     CHECK(f.Read("small.txt") == "x");  // rejected before the write, not after
 }
 
-TEST_CASE("insert refuses when the INSERTED text would push the file over the cap",
-         "[tools_fs][edit]") {
-    Fixture f;
-    f.settings.edit_max_editable_file_bytes = 16;
-    f.Write("small.txt", "one\n");
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute({{"command", "insert"},
-                                       {"path", "small.txt"},
-                                       {"insert_line", 1},
-                                       {"insert_text", std::string(100, 'y')}},
-                                      ctx);
-
-    CHECK(result.is_error);
-    CHECK(result.content_text.find("limit") != std::string::npos);
-    CHECK(f.Read("small.txt") == "one\n");
-}
-
-TEST_CASE("edit create refuses file_text over the byte cap, same as write",
-         "[tools_fs][edit]") {
-    // edit create is the OTHER whole-file-write path, alongside `write`
-    // itself; it used to bypass edit_max_editable_file_bytes entirely.
-    Fixture f;
-    f.settings.edit_max_editable_file_bytes = 16;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute(
-        {{"command", "create"}, {"path", "new.txt"}, {"file_text", std::string(100, 'z')}}, ctx);
-
-    CHECK(result.is_error);
-    CHECK(result.content_text.find("limit") != std::string::npos);
-    CHECK_FALSE(std::filesystem::exists(f.dir.path() / "new.txt"));
-}
-
-TEST_CASE("edit create over the byte cap leaves no directory debris",
-         "[tools_fs][edit][invariant]") {
-    // Regression: CreateParents ran BEFORE the size check, so a rejected
-    // create with a nested path still left the empty parent directories
-    // behind it.
-    Fixture f;
-    f.settings.edit_max_editable_file_bytes = 16;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute(
-        {{"command", "create"},
-         {"path", "new/deep/dir/file.txt"},
-         {"file_text", std::string(100, 'z')}},
-        ctx);
-
-    CHECK(result.is_error);
-    CHECK_FALSE(std::filesystem::exists(f.dir.path() / "new"));
-}
-
 TEST_CASE("write over the byte cap leaves no directory debris",
          "[tools_fs][write][invariant]") {
+    // Regression: CreateParents ran BEFORE the size check, so a rejected
+    // write with a nested path still left the empty parent directories
+    // behind it.
     Fixture f;
     f.settings.edit_max_editable_file_bytes = 16;
     auto tool = tools_fs::MakeWriteTool(f.settings);
@@ -559,15 +494,6 @@ TEST_CASE("write over the byte cap leaves no directory debris",
 
     CHECK(result.is_error);
     CHECK_FALSE(std::filesystem::exists(f.dir.path() / "new"));
-}
-
-TEST_CASE("edit rejects an unknown command", "[tools_fs][edit]") {
-    Fixture f;
-    f.Write("a.txt", "x\n");
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    CHECK(tool->execute({{"command", "delete_everything"}, {"path", "a.txt"}}, ctx).is_error);
 }
 
 // --- permission disclosure ----------------------------------------------------
@@ -596,41 +522,38 @@ TEST_CASE("read's disclosure is incomplete when the path is missing", "[tools_fs
     CHECK_FALSE(disclosure.complete);
 }
 
-TEST_CASE("write discloses the path and that it creates or overwrites",
+TEST_CASE("write discloses the path, its size, and whether it creates or overwrites",
           "[tools_fs][write][disclosure]") {
     Fixture f;
     auto tool = tools_fs::MakeWriteTool(f.settings);
     auto ctx = f.Context();
     const auto disclosure = tool->Disclose({{"path", "out.txt"}, {"content", "hello"}}, ctx);
     CHECK(disclosure.summary.find("out.txt") != std::string::npos);
-    CHECK(disclosure.summary.find("creates or overwrites") != std::string::npos);
-    CHECK(disclosure.summary.find("5 bytes") != std::string::npos);
-}
-
-TEST_CASE("edit discloses the path and the command", "[tools_fs][edit][disclosure]") {
-    Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-    const auto disclosure = tool->Disclose(
-        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "x"}, {"new_str", "y"}}, ctx);
-    CHECK(disclosure.summary.find("a.txt") != std::string::npos);
-    CHECK(disclosure.summary.find("str_replace") != std::string::npos);
-    CHECK(disclosure.summary.find("replaces text") != std::string::npos);
-}
-
-TEST_CASE("edit create's disclosure says it creates the file", "[tools_fs][edit][disclosure]") {
-    Fixture f;
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-    const auto disclosure = tool->Disclose({{"command", "create"}, {"path", "new.txt"}}, ctx);
-    CHECK(disclosure.summary.find("new.txt") != std::string::npos);
     CHECK(disclosure.summary.find("creates this file") != std::string::npos);
+    CHECK(disclosure.summary.find("5 bytes") != std::string::npos);
 
-    // create replaces an existing file whole: the prompt says so.
+    // write replaces an existing file whole: the prompt says so, never
+    // "creates" -- the operator would approve a new file and lose an old one.
     f.Write("old.txt", "keep me");
-    const auto existing = tool->Disclose({{"command", "create"}, {"path", "old.txt"}}, ctx);
+    const auto existing = tool->Disclose({{"path", "old.txt"}, {"content", "x"}}, ctx);
     CHECK(existing.summary.find("overwrites this file") != std::string::npos);
     CHECK(existing.summary.find("creates") == std::string::npos);
+}
+
+TEST_CASE("edit discloses the path and what it replaces", "[tools_fs][edit][disclosure]") {
+    Fixture f;
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+    const auto disclosure = tool->Disclose(EditCall("a.txt", "x", "y"), ctx);
+    CHECK(disclosure.summary == "edit: a.txt -- replaces text in this file");
+    CHECK(disclosure.complete);
+
+    auto all = EditCall("a.txt", "x", "y");
+    all["replace_all"] = true;
+    CHECK(tool->Disclose(all, ctx).summary ==
+          "edit: a.txt -- replaces every occurrence of text in this file");
+
+    CHECK_FALSE(tool->Disclose({{"old_str", "x"}}, ctx).complete);
 }
 
 TEST_CASE("write and edit preview the change for the permission prompt",
@@ -642,13 +565,10 @@ TEST_CASE("write and edit preview the change for the permission prompt",
 
     CHECK(write->Disclose({{"path", "a.txt"}, {"content", "one\n  two\n"}}, ctx).preview ==
           "+ one\n+   two\n");
-    CHECK(edit->Disclose({{"command", "str_replace"}, {"path", "a.txt"},
-                          {"old_str", "x = 1"}, {"new_str", "x = 2\ny = 3"}}, ctx)
-              .preview == "- x = 1\n+ x = 2\n+ y = 3\n");
-    CHECK(edit->Disclose({{"command", "insert"}, {"path", "a.txt"}, {"insert_line", 0},
-                          {"insert_text", "top"}}, ctx)
-              .preview == "+ top\n");
-    CHECK(edit->Disclose({{"command", "view"}, {"path", "a.txt"}}, ctx).preview.empty());
+    CHECK(edit->Disclose(EditCall("a.txt", "x = 1", "x = 2\ny = 3"), ctx).preview ==
+          "- x = 1\n+ x = 2\n+ y = 3\n");
+    // A deletion previews only what goes.
+    CHECK(edit->Disclose(EditCall("a.txt", "gone\n", ""), ctx).preview == "- gone\n");
 
     // A long file is cut to the cap and says how much it left out.
     std::string big;
@@ -671,8 +591,7 @@ TEST_CASE("write and edit offer one project-wide edit grant, never outside or in
     CHECK(inside.grants[0].key.rfind("file_write:", 0) == 0);
     CHECK(inside.grants[0].label.find("any file in") != std::string::npos);
     // Same key from edit: one grant covers both tools.
-    const auto edited = edit->Disclose(
-        {{"command", "str_replace"}, {"path", "b.txt"}, {"old_str", "x"}, {"new_str", "y"}}, ctx);
+    const auto edited = edit->Disclose(EditCall("b.txt", "x", "y"), ctx);
     REQUIRE(edited.grants.size() == 1);
     CHECK(edited.grants[0].key == inside.grants[0].key);
 
@@ -681,6 +600,7 @@ TEST_CASE("write and edit offer one project-wide edit grant, never outside or in
     CHECK(write->Disclose({{"path", "/tmp/elsewhere.txt"}, {"content", "x"}}, ctx).grants.empty());
     CHECK(write->Disclose({{"path", ".git/hooks/pre-commit"}, {"content", "x"}}, ctx)
               .grants.empty());
+    CHECK(edit->Disclose(EditCall(".git/config", "x", "y"), ctx).grants.empty());
     // Any .git on the path (a nested repository runs its hooks too), in any
     // case (a case-insensitive file system opens .GIT as .git).
     for (const char* git : {"sub/.git/hooks/pre-commit", ".GIT/hooks/pre-commit",
@@ -690,8 +610,6 @@ TEST_CASE("write and edit offer one project-wide edit grant, never outside or in
     }
     // A name that only contains .git is an ordinary file.
     CHECK(write->Disclose({{"path", "docs/.gitignore"}, {"content", "x"}}, ctx).grants.size() == 1);
-    // view is read-only: it never asks, so it offers nothing.
-    CHECK(edit->Disclose({{"command", "view"}, {"path", "b.txt"}}, ctx).grants.empty());
 }
 
 TEST_CASE("disclosure names the destination a symlink hides", "[tools_fs][disclosure]") {
@@ -846,26 +764,21 @@ TEST_CASE("DiffDisplay: a line with no trailing newline diffs as a line", "[tool
     CHECK(lines[2] == DiffLine("+", "TWO"));
 }
 
-TEST_CASE("edit str_replace and insert return a diff payload naming the typed path",
-          "[tools_fs][display]") {
+TEST_CASE("edit returns a diff payload naming the typed path", "[tools_fs][display]") {
     Fixture f;
     f.Write("a.txt", "one\ntwo\nthree\n");
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
 
-    const auto replaced = tool->execute(
-        {{"command", "str_replace"}, {"path", "a.txt"}, {"old_str", "two"}, {"new_str", "2"}},
-        ctx);
+    const auto replaced = tool->execute(EditCall("a.txt", "two", "2"), ctx);
     REQUIRE_FALSE(replaced.is_error);
-    CHECK(replaced.content_text == "replaced 1 occurrence in a.txt");   // the model's view
+    CHECK(replaced.content_text == "Replaced 1 occurrence in a.txt");   // the model's view
     REQUIRE(replaced.display.at("kind") == "diff");
     CHECK(replaced.display.at("path") == "a.txt");
     CHECK(replaced.display.at("hunks")[0].at("lines")[1] == DiffLine("-", "two"));
     CHECK(replaced.display.at("hunks")[0].at("lines")[2] == DiffLine("+", "2"));
 
-    const auto inserted = tool->execute(
-        {{"command", "insert"}, {"path", "a.txt"}, {"insert_line", 1}, {"insert_text", "new"}},
-        ctx);
+    const auto inserted = tool->execute(EditCall("a.txt", "one\n", "one\nnew\n"), ctx);
     REQUIRE_FALSE(inserted.is_error);
     const auto& hunk = inserted.display.at("hunks")[0];
     CHECK(hunk.at("new_start") == 1);
@@ -1036,7 +949,7 @@ TEST_CASE("read windows are clamped to the configured ceiling; the clamp is disc
 
 TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clipped",
           "[tools_fs][read]") {
-    // `limit: 0` and `view_range [n, -1]` ask for the rest of the file. When
+    // `limit: 0` asks for the rest of the file. When
     // the rest fits under the ceiling nothing was cut, and a clip notice
     // there sent the model paging past the end.
     tools_fs::FsSettings settings;
@@ -1053,13 +966,6 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     CHECK(result.content_text.find("four") != std::string::npos);
     CHECK(result.content_text.find("clipped") == std::string::npos);
 
-    auto edit = tools_fs::MakeEditTool(settings);
-    result = edit->execute(
-        {{"command", "view"}, {"path", "short.txt"}, {"view_range", {2, -1}}}, ctx);
-    CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.find("four") != std::string::npos);
-    CHECK(result.content_text.find("clipped") == std::string::npos);
-
     // Exactly at the ceiling: still nothing cut.
     std::ofstream(dir.path() / "five.txt") << "1\n2\n3\n4\n5\n";
     result = read->execute({{"path", "five.txt"}, {"limit", 0}}, ctx);
@@ -1067,9 +973,9 @@ TEST_CASE("a to-the-end read of a file under the ceiling is not reported as clip
     CHECK(result.content_text.find("5\t5") != std::string::npos);
     CHECK(result.content_text.find("clipped") == std::string::npos);
 
-    // Past the ceiling the notice is still there, for view as for read.
+    // Past the ceiling the notice is still there.
     std::ofstream(dir.path() / "ten.txt") << "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
-    result = edit->execute({{"command", "view"}, {"path", "ten.txt"}, {"view_range", {2, -1}}}, ctx);
+    result = read->execute({{"path", "ten.txt"}, {"offset", 2}, {"limit", 0}}, ctx);
     CHECK_FALSE(result.is_error);
     CHECK(result.content_text.find("6\t6") != std::string::npos);
     CHECK(result.content_text.find("7\t7") == std::string::npos);
@@ -1107,82 +1013,32 @@ TEST_CASE("the clip notice is decided before the byte budget cuts the window",
     CHECK(result.content_text.find("[The requested window was clipped") != std::string::npos);
 }
 
-// --- review wave: CRLF, view_range -1, disclosure, settings, diff ------------
+// --- review wave: CRLF, disclosure, settings, diff ---------------------------
 
-TEST_CASE("insert into a CRLF file writes CRLF, never a bare LF line", "[tools_fs][edit]") {
-    Fixture f;
-    f.Write("w.txt", "one\r\ntwo\r\n");
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result = tool->execute({{"command", "insert"}, {"path", "w.txt"},
-                                       {"insert_line", 1}, {"insert_text", "a\nb\n"}},
-                                      ctx);
-    REQUIRE_FALSE(result.is_error);
-    CHECK(f.Read("w.txt") == "one\r\na\r\nb\r\ntwo\r\n");
-
-    // A mixed file is not normalized: only the inserted line is new bytes.
-    f.Write("m.txt", "one\r\ntwo\n");
-    REQUIRE_FALSE(tool->execute({{"command", "insert"}, {"path", "m.txt"}, {"insert_line", 0},
-                                 {"insert_text", "zero"}},
-                                ctx)
-                      .is_error);
-    CHECK(f.Read("m.txt") == "zero\none\r\ntwo\n");
-
-    // A \r ending an unterminated last line is content, not a terminator.
-    f.Write("u.txt", "one\r\ntwo\r");
-    REQUIRE_FALSE(tool->execute({{"command", "insert"}, {"path", "u.txt"}, {"insert_line", 0},
-                                 {"insert_text", "zero"}},
-                                ctx)
-                      .is_error);
-    CHECK(f.Read("u.txt") == "zero\r\none\r\ntwo\r");
-}
-
-TEST_CASE("str_replace matches an LF old_str in a CRLF file and keeps CRLF",
-          "[tools_fs][edit]") {
+TEST_CASE("edit matches an LF old_str in a CRLF file and keeps CRLF", "[tools_fs][edit]") {
     Fixture f;
     f.Write("w.txt", "alpha\r\nbeta\r\ngamma\r\n");
     auto tool = tools_fs::MakeEditTool(f.settings);
     auto ctx = f.Context();
 
-    const auto result = tool->execute({{"command", "str_replace"}, {"path", "w.txt"},
-                                       {"old_str", "alpha\nbeta"}, {"new_str", "A\nB"}},
-                                      ctx);
+    const auto result = tool->execute(EditCall("w.txt", "alpha\nbeta", "A\nB"), ctx);
     REQUIRE_FALSE(result.is_error);
     CHECK(f.Read("w.txt") == "A\r\nB\r\ngamma\r\n");
 
     // A single-line old_str matches exactly, yet a multi-line new_str still
     // lands as CRLF: the model cannot write the \r it never sees.
-    REQUIRE_FALSE(tool->execute({{"command", "str_replace"}, {"path", "w.txt"},
-                                 {"old_str", "gamma"}, {"new_str", "g\nG"}},
-                                ctx)
-                      .is_error);
+    REQUIRE_FALSE(tool->execute(EditCall("w.txt", "gamma", "g\nG"), ctx).is_error);
     CHECK(f.Read("w.txt") == "A\r\nB\r\ng\r\nG\r\n");
+
+    // An anchored insert lands as CRLF lines, never a bare LF one.
+    f.Write("i.txt", "one\r\ntwo\r\n");
+    REQUIRE_FALSE(tool->execute(EditCall("i.txt", "one\n", "one\na\nb\n"), ctx).is_error);
+    CHECK(f.Read("i.txt") == "one\r\na\r\nb\r\ntwo\r\n");
 
     // A mixed file is edited byte-exact.
     f.Write("m.txt", "one\r\ntwo\n");
-    REQUIRE_FALSE(tool->execute({{"command", "str_replace"}, {"path", "m.txt"},
-                                 {"old_str", "one"}, {"new_str", "a\nb"}},
-                                ctx)
-                      .is_error);
+    REQUIRE_FALSE(tool->execute(EditCall("m.txt", "one", "a\nb"), ctx).is_error);
     CHECK(f.Read("m.txt") == "a\nb\r\ntwo\n");
-}
-
-TEST_CASE("edit view accepts end -1 as 'to the end of the file'", "[tools_fs][edit]") {
-    Fixture f;
-    f.Write("a.txt", "one\ntwo\nthree\nfour\n");
-    auto tool = tools_fs::MakeEditTool(f.settings);
-    auto ctx = f.Context();
-
-    const auto result =
-        tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {3, -1}}}, ctx);
-    REQUIRE_FALSE(result.is_error);
-    CHECK(result.content_text.find("two") == std::string::npos);
-    CHECK(result.content_text.find("3\tthree") != std::string::npos);
-    CHECK(result.content_text.find("4\tfour") != std::string::npos);
-
-    CHECK(tool->execute({{"command", "view"}, {"path", "a.txt"}, {"view_range", {1, -2}}}, ctx)
-              .is_error);
 }
 
 TEST_CASE("disclosure does not call a cosmetic ./ or // spelling a redirect",
@@ -1243,12 +1099,8 @@ TEST_CASE("write and edit results name the path as typed", "[tools_fs][write][ed
           "Created sub/w.txt (3 bytes)");
     CHECK(write->execute({{"path", "sub/w.txt"}, {"content", "ab"}}, ctx).content_text ==
           "Wrote sub/w.txt (2 bytes)");
-    CHECK(edit->execute({{"command", "create"}, {"path", "sub/w.txt"}, {"file_text", "a"}}, ctx)
-              .content_text == "Overwrote sub/w.txt (1 bytes)");
-    CHECK(edit->execute({{"command", "insert"}, {"path", "sub/w.txt"}, {"insert_line", 1},
-                         {"insert_text", "b"}},
-                        ctx)
-              .content_text == "inserted after line 1 in sub/w.txt");
+    CHECK(edit->execute(EditCall("sub/w.txt", "ab", "abc"), ctx).content_text ==
+          "Replaced 1 occurrence in sub/w.txt");
 }
 
 TEST_CASE("DiffDisplay: a change to the final newline alone is a visible change",

@@ -301,6 +301,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     # Same pattern for tools-fs: pure logic depending only on core headers, so
     # linked directly rather than exercised through dlopen.
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs/fs_tools.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs/arguments.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs/fs_settings.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs/file_editor.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/tools-fs/line_diff.cpp"

@@ -337,10 +337,8 @@ public:
     virtual bool ends_turn() const { return false; }
 
     // The permission key whose rule governs THIS input, when it is not the
-    // tool's own: one tool spanning two kinds of call routes the milder one
-    // to the sibling that does only that (edit's `view` is governed by
-    // `read`'s rule). The key must be one the same plugin's spec declares.
-    // Default: the tool's own rule.
+    // tool's own: a sibling rule of the same plugin's spec. Default: the
+    // tool's own rule.
     virtual std::optional<std::string> rule_key_for(const nlohmann::json& input) const {
         (void)input;
         return std::nullopt;

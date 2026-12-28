@@ -11,6 +11,7 @@
 #include <string_view>
 #include <utility>
 
+#include "arguments.hpp"
 #include "file_editor.hpp"
 #include "line_diff.hpp"
 #include "policy.hpp"
@@ -41,15 +42,12 @@ constexpr const char* kPathDescription =
 
 // Resolves the model-supplied path for OPERATION. ToolExecutor has already
 // resolved it once to CLASSIFY permission -- different question, and a tool must
-// not operate on a path it did not itself resolve.
+// not operate on a path it did not itself resolve. Runs after CheckArguments,
+// so `path` is a string.
 ConfineResult ResolveForUse(const ToolContext& ctx, const nlohmann::json& input, bool must_exist,
                              std::string& error_out) {
-    ConfineResult resolved;
-    if (!input.contains("path") || !input.at("path").is_string()) {
-        error_out = "missing required string field: path";
-        return resolved;
-    }
-    resolved = tools::confine(ctx.project_root, input.at("path").get<std::string>(), must_exist);
+    ConfineResult resolved =
+        tools::confine(ctx.project_root, input.at("path").get<std::string>(), must_exist);
     if (!resolved.ok) error_out = resolved.error;
     return resolved;
 }
@@ -81,9 +79,9 @@ nlohmann::json WriteDisplay(const nlohmann::json& input, const std::optional<std
     return DiffDisplay(DisplayPath(input), previous.value_or(""), content, created);
 }
 
-// `write` and `edit create` make the directories the file needs, so the model
-// never has to detour through bash just to `mkdir -p`. The path is already
-// confined (canonicalized, no ".." surviving), so the directories are made
+// `write` makes the directories the file needs, so the model never has to
+// detour through bash just to `mkdir -p`. The path is already confined
+// (canonicalized, no ".." surviving), so the directories are made
 // exactly where the permission check judged the file to be: in the project,
 // or at an outside path the operator approved. Core write_file keeps its
 // refusal -- this is a tool-layer behavior, not a primitive one.
@@ -182,11 +180,11 @@ std::optional<tools::GrantOffer> ProjectEditGrant(const ToolContext& ctx, const 
                              "edits to any file in " + root.string() + " (write, edit)"};
 }
 
-// edit create replaces an existing file whole, so its prompt must not say
+// write replaces an existing file whole, so its prompt must not say
 // "creates" then: the operator would approve a new file and lose an old one.
 // Checked where the call will land (confined, symlinks resolved); when that
 // cannot be told, both are named.
-std::string CreateNote(const ToolContext& ctx, const std::string& typed) {
+std::string WriteNote(const ToolContext& ctx, const std::string& typed) {
     const ConfineResult resolved = tools::confine(ctx.project_root, typed, /*must_exist=*/false);
     std::error_code ec;
     const bool exists = resolved.ok && std::filesystem::exists(resolved.absolute_path, ec);
@@ -194,10 +192,10 @@ std::string CreateNote(const ToolContext& ctx, const std::string& typed) {
     return exists ? " -- overwrites this file" : " -- creates this file";
 }
 
-// THE MODEL-INPUT ALLOCATION CEILING for read windows, shared by read and
-// edit's view. "Memory proportional to `limit`, not file size" is hollow when
-// `limit` is model-controlled: `{"limit": 0}` meant the WHOLE FILE, and a
-// 10 GB log was an OOM on the session worker. Everything the model sends is
+// THE MODEL-INPUT ALLOCATION CEILING for read windows. "Memory proportional
+// to `limit`, not file size" is hollow when `limit` is model-controlled:
+// `{"limit": 0}` meant the WHOLE FILE, and a 10 GB log was an OOM on the
+// session worker. Everything the model sends is
 // range-checked in int64 (an out-of-range value is the model's mistake to see,
 // not a silent wrap), then clamped to `read.max_lines` -- `limit: 0` included,
 // whose "whole file" reading was exactly the unbounded case -- and a clamp
@@ -208,7 +206,7 @@ std::string CreateNote(const ToolContext& ctx, const std::string& typed) {
 // clip notice (the truncation footer still says how to page on).
 ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::path& path,
                             std::int64_t raw_offset, std::optional<std::int64_t> raw_limit,
-                            PagingArgs paging, const FsSettings& settings) {
+                            const FsSettings& settings) {
     if (raw_offset < 1 || raw_offset > std::numeric_limits<int>::max()) {
         return Error("offset must be a line number between 1 and " +
                      std::to_string(std::numeric_limits<int>::max()));
@@ -229,10 +227,10 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
     auto window = tools::read_window(path, static_cast<int>(raw_offset), limit,
                                      settings.read_max_line_length);
     if (!window.ok) return Error(window.error);
-    // Clipped only when the ceiling actually cut lines off: `limit: 0` and
-    // `view_range [n, -1]` on a short file asked for the rest and got it, and
-    // a clip notice there sent the model paging past the end. Taken before
-    // the byte budget below sets `truncated` for its own reason.
+    // Clipped only when the ceiling actually cut lines off: `limit: 0` on a
+    // short file asked for the rest and got it, and a clip notice there sent
+    // the model paging past the end. Taken before the byte budget below sets
+    // `truncated` for its own reason.
     clamped = clamped && window.truncated;
     // The byte budget: lines x line length alone allows megabytes (2000 lines
     // of a minified bundle), far more context than one read should take.
@@ -252,13 +250,10 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
             break;
         }
     }
-    std::string text = RenderWindow(window, paging);
+    std::string text = RenderWindow(window);
     if (budget_hit) {
         text += "\n[Stopped at the read byte budget (" + std::to_string(settings.read_max_bytes) +
-                " bytes); " +
-                (paging == PagingArgs::kOffsetLimit ? "pass a smaller limit, or the offset above"
-                                                    : "pass a narrower view_range, or the one above") +
-                " to continue.]";
+                " bytes); pass a smaller limit, or the offset above to continue.]";
     }
     if (clamped) {
         text += "\n[The requested window was clipped to the configured read ceiling (" +
@@ -267,23 +262,19 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
     return ToolResult{false, std::move(text), FileDisplay(input, window)};
 }
 
-// `write` and `edit create` -- the two whole-file-write paths -- share one
-// body, so the size ceiling, the parent creation and the diff payload cannot
-// drift between them. The ceiling is edit_max_editable_file_bytes, not a
+// The whole-file write. The ceiling is edit_max_editable_file_bytes, not a
 // separate knob: an uncapped write is just edit-with-larger-blast-radius --
 // the model hands over megabytes and the whole payload sits in memory twice
 // (input JSON plus the string) before a single byte lands. Checked BEFORE
 // CreateParents: a rejected write must not leave empty directory debris
-// behind it (`new/deep/dir` created, then refused). `field` names the input
-// field in the error; `overwrite_verb` is what the result calls replacing an
-// existing file. The error does not point at bash: that would route the
-// write around this tool's permission prompt and diff, and edit's own
-// commands are bounded by the same ceiling, so splitting is the honest step.
+// behind it (`new/deep/dir` created, then refused). The error does not point
+// at bash: that would route the write around this tool's permission prompt
+// and diff, and edit is bounded by the same ceiling, so splitting is the
+// honest step.
 ToolResult WriteWholeFile(const nlohmann::json& input, const std::filesystem::path& path,
-                          const std::string& content, const char* field,
-                          const char* overwrite_verb, const FsSettings& settings) {
+                          const std::string& content, const FsSettings& settings) {
     if (static_cast<std::int64_t>(content.size()) > settings.edit_max_editable_file_bytes) {
-        return Error(std::string(field) + " is " + std::to_string(content.size()) +
+        return Error("content is " + std::to_string(content.size()) +
                      " bytes, over the " + std::to_string(settings.edit_max_editable_file_bytes) +
                      "-byte limit on files write and edit handle; split the content across "
                      "smaller files");
@@ -295,7 +286,7 @@ ToolResult WriteWholeFile(const nlohmann::json& input, const std::filesystem::pa
     const auto outcome = common::write_file(path, content);
     if (!outcome.ok) return Error(outcome.error);
     return ToolResult{false,
-                      std::string(outcome.created ? "Created" : overwrite_verb) + " " +
+                      std::string(outcome.created ? "Created" : "Wrote") + " " +
                           DisplayPath(input) + " (" + std::to_string(outcome.bytes_written) +
                           " bytes)",
                       WriteDisplay(input, previous, content, outcome.created)};
@@ -325,10 +316,11 @@ public:
               {"limit",
                {{"type", "integer"},
                 {"description", "Maximum lines to return. Omitted: a default applies. 0, or "
-                                "more than the cap: the cap (the result says when it clipped). "
-                                "Negative: an error. A byte budget can end the window sooner; "
-                                "the footer then gives the offset to continue from."}}}}},
-            {"required", nlohmann::json::array({"path"})}};
+                                "over the largest window: the largest window (the result says "
+                                "when it clipped). Negative: an error. A byte budget can end "
+                                "the window sooner."}}}}},
+            {"required", nlohmann::json::array({"path"})},
+            {"additionalProperties", false}};
     }
 
     const ToolSpec& spec() const override { return spec_; }
@@ -364,25 +356,22 @@ public:
     }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
+        // Types checked before any value() below: nlohmann's value() throws
+        // type_error when the key is present with the wrong type, and the
+        // MODEL writes this input -- `{"offset": "1"}` is an ordinary mistake,
+        // not a bug to escape through.
+        if (auto problems = CheckArguments(spec_.name, spec_.definition.input_schema, input);
+            !problems.empty()) {
+            return Error(std::move(problems));
+        }
         std::string error;
         const auto resolved = ResolveForUse(ctx, input, /*must_exist=*/true, error);
         if (!error.empty()) return Error(error);
 
-        // Checked, not value()d: nlohmann's value() throws type_error when the
-        // key is present with the wrong type, and the MODEL writes this input --
-        // `{"offset": "1"}` is an ordinary mistake, not a bug to escape through.
-        // Same shape Insert() already uses.
-        if (input.contains("offset") && !input.at("offset").is_number_integer()) {
-            return Error("offset must be an integer");
-        }
-        if (input.contains("limit") && !input.at("limit").is_number_integer()) {
-            return Error("limit must be an integer");
-        }
         std::optional<std::int64_t> limit;
         if (input.contains("limit")) limit = input.at("limit").get<std::int64_t>();
         return ReadWindowResult(input, resolved.absolute_path,
-                                input.value("offset", static_cast<std::int64_t>(1)), limit,
-                                PagingArgs::kOffsetLimit, S());
+                                input.value("offset", static_cast<std::int64_t>(1)), limit, S());
     }
 
 private:
@@ -407,7 +396,8 @@ public:
             {"properties",
              {{"path", StringProperty(kPathDescription)},
               {"content", StringProperty("Full file content")}}},
-            {"required", nlohmann::json::array({"path", "content"})}};
+            {"required", nlohmann::json::array({"path", "content"})},
+            {"additionalProperties", false}};
     }
 
     const ToolSpec& spec() const override { return spec_; }
@@ -443,25 +433,24 @@ public:
         if (const auto it = input.find("content"); it != input.end() && it->is_string()) {
             size_note = " (" + std::to_string(it->get<std::string>().size()) + " bytes)";
         }
-        disclosure.summary =
-            "write: " + DisclosedPath(ctx, *path) + size_note + " -- creates or overwrites this file";
+        disclosure.summary = "write: " + DisclosedPath(ctx, *path) + size_note + WriteNote(ctx, *path);
         AppendPreviewLines(disclosure.preview, StringField(input, "content"), "+ ");
         if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
     }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
+        if (auto problems = CheckArguments(spec_.name, spec_.definition.input_schema, input);
+            !problems.empty()) {
+            return Error(std::move(problems));
+        }
         std::string error;
         // must_exist=false: writing a new file is the common case.
         const auto resolved = ResolveForUse(ctx, input, /*must_exist=*/false, error);
         if (!error.empty()) return Error(error);
 
-        if (!input.contains("content") || !input.at("content").is_string()) {
-            return Error("missing required string field: content");
-        }
-
         return WriteWholeFile(input, resolved.absolute_path, input.at("content").get<std::string>(),
-                              "content", "Wrote", S());
+                              S());
     }
 
 private:
@@ -473,59 +462,41 @@ private:
 
 // --- edit -------------------------------------------------------------------
 
+// One operation with one fixed schema, every field it needs required. The
+// tool used to take a `command` (view, create, str_replace, insert), each
+// with its own fields, and JSON Schema could require only `command` and
+// `path`: weak models mixed the field sets, and under constrained decoding a
+// model legally omitted new_str and retried the same failing call until the
+// repetition guard stopped the turn. Viewing is `read`, creating is `write`,
+// and inserting is a replace anchored on the neighbouring text.
 class EditTool : public tools::Tool {
 public:
     explicit EditTool(std::shared_ptr<const common::LiveValue<FsSettings>> live) : live_(std::move(live)) {
         spec_.name = "edit";
         spec_.definition.name = spec_.name;
-        // Each command needs a different set of fields, and JSON Schema's
-        // `required` cannot say so per command: the description lists them,
-        // and every field names its command. Weak models otherwise mix the
-        // sets -- a str_replace with view_range and no new_str, retried
-        // unchanged until the repetition guard stopped the turn.
         spec_.definition.description =
-            "View or change one file. Set command and pass that command's fields:\n"
-            "- view: view_range (optional). Shows lines in {tool:read}'s format.\n"
-            "- create: file_text. Writes the whole file; OVERWRITES an existing one.\n"
-            "- str_replace: old_str and new_str. Replaces old_str, which must occur exactly "
-            "once, with new_str; new_str \"\" deletes it.\n"
-            "- insert: insert_line and insert_text. Inserts the text as whole lines after "
-            "that line.\n"
-            "For plain reading prefer {tool:read}; for whole-file replacement prefer "
-            "{tool:write}.";
+            "Replace old_str with new_str in an existing file. If old_str is not found, or occurs "
+            "more than once without replace_all, the call fails and the file is unchanged. To "
+            "insert, set old_str to the line(s) beside the insertion point and repeat them in "
+            "new_str with the new lines. For a new file or a full rewrite, use {tool:write}.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
-             {{"command",
-               {{"type", "string"},
-                {"enum", nlohmann::json::array({"view", "create", "str_replace", "insert"})},
-                {"description", "The operation; the tool description lists the fields each takes"}}},
-              {"path", StringProperty(kPathDescription)},
-              {"view_range",
-               {{"type", "array"},
-                {"items", {{"type", "integer"}}},
-                {"description", "view only, optional: [start, end], 1-based inclusive; end -1 = to "
-                                "the end of the file. A window wider than the read cap is "
-                                "clipped to it (the result says so); end before start is an "
-                                "error. Omitted: from line 1, a default window"}}},
-              {"file_text", StringProperty("create only, required: the full file content")},
-              {"old_str", StringProperty("str_replace only, required: the exact text to replace, "
-                                         "without the `<number><TAB>` prefixes {tool:read} and view "
-                                         "show; must not be empty and must occur exactly once in the file")},
-              {"new_str", StringProperty("str_replace only, required: the replacement text; \"\" "
-                                         "deletes old_str")},
-              {"insert_line",
-               {{"type", "integer"},
-                {"description", "insert only, required: the line to insert after; 0 = before the "
-                                "first line; past the last line is an error"}}},
-              {"insert_text", StringProperty("insert only, required: the text to insert, as whole "
-                                             "lines; a trailing newline is optional")}}},
-            {"required", nlohmann::json::array({"command", "path"})}};
+             {{"path", StringProperty(kPathDescription)},
+              {"old_str", StringProperty("Text to replace, exactly as in the file, without the "
+                                         "`<number><TAB>` prefixes {tool:read} shows; not empty")},
+              {"new_str", StringProperty("Replacement text; \"\" deletes old_str")},
+              {"replace_all",
+               {{"type", "boolean"},
+                {"description", "Replace every occurrence instead of exactly one (default "
+                                "false)"}}}}},
+            {"required", nlohmann::json::array({"path", "old_str", "new_str"})},
+            {"additionalProperties", false}};
     }
 
     const ToolSpec& spec() const override { return spec_; }
     bool path_confinement_supported() const override { return true; }
-    // Same race as WriteTool (see its comment): str_replace/insert are also
+    // Same race as WriteTool (see its comment): an edit is also
     // read-modify-write over the whole file with no lock, so two edit calls
     // against the same path in one turn can silently lose one of them.
     bool parallel_safe() const override { return false; }
@@ -537,189 +508,48 @@ public:
     // call's row shows, having no diff to.
     std::string Summary(const nlohmann::json& input) const override { return DisplayPath(input); }
 
-    // `view` reads; the rest mutate. Routing `view` to read's rule means
-    // viewing a file never raises a write prompt, which is the same trick that
-    // keeps Read cheap.
-    std::optional<std::string> rule_key_for(const nlohmann::json& input) const override {
-        // CommandOf never throws: this runs during permission resolution,
-        // ahead of any validation execute() could do. A non-string command
-        // falls through to edit's own rule, which is the safe direction anyway.
-        if (CommandOf(input) == "view") return std::string("read");
-        return std::nullopt;
-    }
-
-    // See ReadTool::Disclose. `command` is named alongside the path: "edit"
-    // alone doesn't say whether this views, creates, or overwrites part of a
-    // file, and those are different questions to authorize.
+    // See ReadTool::Disclose. The preview is the change itself: old_str as
+    // removed lines, new_str as added ones.
     PermissionDisclosure Disclose(const nlohmann::json& input, const ToolContext& ctx) const override {
         PermissionDisclosure disclosure;
         const auto path = ExtractPathField(input);
-        const auto command = CommandOf(input);
-        if (!path || command.empty()) {
+        if (!path) {
             disclosure.summary = "edit: <invalid input>";
             disclosure.complete = false;
             return disclosure;
         }
-        std::string note;
-        if (command == "create") note = CreateNote(ctx, *path);
-        else if (command == "str_replace") note = " -- replaces text in this file";
-        else if (command == "insert") note = " -- inserts text into this file";
-        disclosure.summary = "edit (" + command + "): " + DisclosedPath(ctx, *path) + note;
-        if (command == "create") {
-            AppendPreviewLines(disclosure.preview, StringField(input, "file_text"), "+ ");
-        } else if (command == "str_replace") {
-            AppendPreviewLines(disclosure.preview, StringField(input, "old_str"), "- ");
-            AppendPreviewLines(disclosure.preview, StringField(input, "new_str"), "+ ");
-        } else if (command == "insert") {
-            AppendPreviewLines(disclosure.preview, StringField(input, "insert_text"), "+ ");
-        }
-        if (command != "view") {
-            if (auto grant = ProjectEditGrant(ctx, *path)) {
-                disclosure.grants.push_back(std::move(*grant));
-            }
-        }
+        const auto replace_all = input.find("replace_all");
+        const bool all = replace_all != input.end() && replace_all->is_boolean() &&
+                         replace_all->get<bool>();
+        disclosure.summary = "edit: " + DisclosedPath(ctx, *path) +
+                             (all ? " -- replaces every occurrence of text in this file"
+                                  : " -- replaces text in this file");
+        AppendPreviewLines(disclosure.preview, StringField(input, "old_str"), "- ");
+        AppendPreviewLines(disclosure.preview, StringField(input, "new_str"), "+ ");
+        if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
     }
 
     ToolResult execute(const nlohmann::json& input, ToolContext& ctx) override {
-        if (input.contains("command") && !input.at("command").is_string()) {
-            return Error("command must be a string");
+        if (auto problems = CheckArguments(spec_.name, spec_.definition.input_schema, input,
+                                           {{"new_str", "use \"\" to delete old_str"}});
+            !problems.empty()) {
+            return Error(std::move(problems));
         }
-        const auto command = CommandOf(input);
-        if (command.empty()) return Error("missing required string field: command");
-
-        const bool must_exist = (command != "create");
         std::string error;
-        const auto resolved = ResolveForUse(ctx, input, must_exist, error);
+        const auto resolved = ResolveForUse(ctx, input, /*must_exist=*/true, error);
         if (!error.empty()) return Error(error);
 
-        if (command == "view") return View(input, resolved.absolute_path);
-        if (command == "create") return Create(input, resolved.absolute_path);
-        if (command == "str_replace") return StrReplace(input, resolved.absolute_path);
-        if (command == "insert") return Insert(input, resolved.absolute_path);
-        return Error("unknown command: " + command);
+        const bool replace_all = input.value("replace_all", false);
+        const auto outcome = FileEditor::Replace(
+            resolved.absolute_path, input.at("old_str").get<std::string>(),
+            input.at("new_str").get<std::string>(), replace_all, S().edit_max_editable_file_bytes);
+        if (!outcome.ok) return Error(outcome.error);
+        return ToolResult{false, outcome.summary + " in " + DisplayPath(input),
+                          DiffDisplay(DisplayPath(input), outcome.before, outcome.after, false)};
     }
 
 private:
-    // The command name, or empty when absent or not a string. Never throws --
-    // rule_key_for() reads it before execute() has had a chance to validate.
-    static std::string CommandOf(const nlohmann::json& input) {
-        const auto it = input.find("command");
-        if (it == input.end() || !it->is_string()) return {};
-        return it->get<std::string>();
-    }
-
-    ToolResult View(const nlohmann::json& input, const std::filesystem::path& path) {
-        std::int64_t raw_offset = 1;
-        std::optional<std::int64_t> raw_limit;
-        if (auto it = input.find("view_range"); it != input.end()) {
-            // The SHAPE is checked too, not just the elements: a non-array or
-            // wrong-length view_range used to be silently ignored, and the
-            // model read the default window believing it had controlled the
-            // range. A malformed range is the model's mistake to see and
-            // correct. The arithmetic is int64: `end - offset + 1` in int was
-            // signed-overflow UB for far-apart values, and the wrapped
-            // negative landed in read_window as "unlimited".
-            if (!it->is_array() || it->size() != 2 || !(*it)[0].is_number_integer() ||
-                !(*it)[1].is_number_integer()) {
-                return Error("view_range must be an array of exactly two integers [start, end]");
-            }
-            raw_offset = (*it)[0].get<std::int64_t>();
-            const std::int64_t end = (*it)[1].get<std::int64_t>();
-            // Bounded to int range BEFORE the subtraction below, not after:
-            // ReadWindowResult rejects an out-of-[1, INT_MAX] offset anyway,
-            // but it never sees raw_limit until AFTER `end - raw_offset + 1`
-            // has already run. [start, end] = [INT64_MIN, INT64_MAX] passed
-            // the old `end < raw_offset` check and then overflowed that
-            // subtraction (UB). Checking both endpoints here first means the
-            // difference below can never exceed 2^32, nowhere near int64
-            // overflow. `end == -1` is text_editor's "to the end of the
-            // file", the vocabulary this tool adopts; it maps to limit 0,
-            // which is the read ceiling (clamp disclosed as usual).
-            if (raw_offset < 1 || raw_offset > std::numeric_limits<int>::max() ||
-                (end < 1 && end != -1) || end > std::numeric_limits<int>::max()) {
-                return Error("view_range values must be line numbers between 1 and " +
-                             std::to_string(std::numeric_limits<int>::max()) +
-                             " (end may be -1 for the end of the file)");
-            }
-            if (end == -1) {
-                raw_limit = 0;
-            } else if (end < raw_offset) {
-                // An inverted range is an error, not "unlimited": the old
-                // mapping through raw_limit = 0 produced a full read_max_lines
-                // window starting at `start` -- a huge read the model had not
-                // asked for, reported as an ordinary clamped read.
-                return Error("view_range end (" + std::to_string(end) +
-                             ") is before start (" + std::to_string(raw_offset) + ")");
-            } else {
-                raw_limit = end - raw_offset + 1;
-            }
-        }
-        return ReadWindowResult(input, path, raw_offset, raw_limit, PagingArgs::kViewRange, S());
-    }
-
-    ToolResult Create(const nlohmann::json& input, const std::filesystem::path& path) {
-        if (!input.contains("file_text") || !input.at("file_text").is_string()) {
-            return Error("missing required string field: file_text");
-        }
-        // Overwrites, matching text_editor_20250728's `create`. Diverging would
-        // defeat the point of adopting that vocabulary, and it is FileWrite-gated
-        // either way. Same body as `write` (WriteWholeFile): leaving this path
-        // uncapped once let the model bypass write's limit through it.
-        return WriteWholeFile(input, path, input.at("file_text").get<std::string>(), "file_text",
-                              "Overwrote", S());
-    }
-
-    ToolResult StrReplace(const nlohmann::json& input, const std::filesystem::path& path) {
-        if (!input.contains("old_str") || !input.at("old_str").is_string()) {
-            return Error("missing required string field: old_str");
-        }
-        const auto old_str = input.at("old_str").get<std::string>();
-        // Checked, not value(): a present-but-wrong-typed new_str (a number,
-        // an object) threw nlohmann's type_error out of the tool instead of
-        // reaching the model as a correctable field error. Absent and
-        // wrong-typed say different things: "must be a string" for an absent
-        // field reads as a type complaint about something the model never
-        // sent.
-        if (!input.contains("new_str")) {
-            return Error("missing required string field: new_str (pass \"\" to delete old_str)");
-        }
-        if (!input.at("new_str").is_string()) {
-            return Error("new_str must be a string (pass \"\" to delete old_str)");
-        }
-        const auto new_str = input.at("new_str").get<std::string>();
-        const auto outcome =
-            FileEditor::StrReplace(path, old_str, new_str, S().edit_max_editable_file_bytes);
-        if (!outcome.ok) return Error(outcome.error);
-        return ToolResult{false, outcome.summary + " in " + DisplayPath(input),
-                          DiffDisplay(DisplayPath(input), outcome.before, outcome.after, false)};
-    }
-
-    ToolResult Insert(const nlohmann::json& input, const std::filesystem::path& path) {
-        if (!input.contains("insert_line") || !input.at("insert_line").is_number_integer()) {
-            return Error("missing required integer field: insert_line");
-        }
-        if (!input.contains("insert_text") || !input.at("insert_text").is_string()) {
-            return Error("missing required string field: insert_text");
-        }
-        // Read as int64 and range-checked BEFORE narrowing: a value beyond int
-        // range truncated/wrapped in get<int>(), and a wrapped line number
-        // could pass FileEditor::Insert's own bounds check as a VALID-looking
-        // line.
-        const std::int64_t insert_line = input.at("insert_line").get<std::int64_t>();
-        if (insert_line < 0 ||
-            insert_line > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
-            return Error("insert_line is out of range");
-        }
-        const auto outcome =
-            FileEditor::Insert(path, static_cast<int>(insert_line),
-                                input.at("insert_text").get<std::string>(),
-                                S().edit_max_editable_file_bytes);
-        if (!outcome.ok) return Error(outcome.error);
-        return ToolResult{false, outcome.summary + " in " + DisplayPath(input),
-                          DiffDisplay(DisplayPath(input), outcome.before, outcome.after, false)};
-    }
-
     ToolSpec spec_;
     // The current settings: a reconfigure swaps them between calls.
     FsSettings S() const { return *live_->Get(); }
@@ -728,7 +558,7 @@ private:
 
 }  // namespace
 
-std::string RenderWindow(const tools::FileWindow& window, PagingArgs paging) {
+std::string RenderWindow(const tools::FileWindow& window) {
     if (window.lines.empty()) {
         return "[File has " + std::to_string(window.total_lines) +
                 " line(s); the requested range is past the end.]";
@@ -744,19 +574,8 @@ std::string RenderWindow(const tools::FileWindow& window, PagingArgs paging) {
     // there is no structured channel to signal "there is more" through.
     if (window.truncated) {
         out << "\n[Showing lines " << window.start_line << '-' << window.end_line << " of "
-            << window.total_lines << ". Pass ";
-        if (paging == PagingArgs::kOffsetLimit) {
-            out << "offset=" << (window.end_line + 1);
-        } else {
-            // A window the same size as this one, not `[N, -1]`: -1 maps to
-            // the read ceiling, and following the hint would then report a
-            // clip the model never asked for.
-            const std::int64_t span = window.end_line - window.start_line + 1;
-            const std::int64_t next_end =
-                std::min<std::int64_t>(window.total_lines, window.end_line + span);
-            out << "view_range=[" << (window.end_line + 1) << ", " << next_end << ']';
-        }
-        out << " to continue.]";
+            << window.total_lines << ". Pass offset=" << (window.end_line + 1)
+            << " to continue.]";
     }
     return out.str();
 }

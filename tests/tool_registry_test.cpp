@@ -95,7 +95,7 @@ TEST_CASE("PermissionKeys reflect the live registry, not a hardcoded name list",
 
 TEST_CASE("SiblingKey qualifies a rule key only when the name is contested",
           "[tool_registry][plugins]") {
-    // edit's `view` is ruled as `read`: when two plugins register `read`, the
+    // A call ruled by a sibling's rule: when two plugins register `read`, the
     // bare name would resolve to whichever one the policy keyed under it.
     tools::ToolRegistry registry;
     registry.SetAttribution("tools-fs");
