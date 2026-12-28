@@ -26,6 +26,7 @@
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/session/history_policy.hpp"
 #include "minimal/session/history_window.hpp"
 #include "minimal/session/session_database.hpp"
 #include "temp_dir.hpp"

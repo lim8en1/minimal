@@ -42,7 +42,7 @@
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/server.hpp"
 #include "minimal/rpc/session_service.hpp"
-#include "minimal/session/policy.hpp"
+#include "minimal/session/history_policy.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;

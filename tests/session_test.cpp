@@ -24,6 +24,7 @@
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/queue_policy.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/event_translator.hpp"
 #include "minimal/rpc/session_wiring.hpp"

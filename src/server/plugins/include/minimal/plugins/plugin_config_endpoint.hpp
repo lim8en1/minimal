@@ -67,7 +67,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/plugins/service_registry.hpp"

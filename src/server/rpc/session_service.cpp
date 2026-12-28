@@ -29,7 +29,7 @@
 
 #include "minimal/plugins/plugin_rpc.hpp"
 #include "minimal/rpc/policy.hpp"
-#include "minimal/session/policy.hpp"
+#include "minimal/session/history_policy.hpp"
 
 namespace minimal::rpc {
 namespace {
