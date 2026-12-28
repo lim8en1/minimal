@@ -218,7 +218,33 @@ message ClientEvent {
     // that is running NOW. Only calls whose started event said
     // backgroundable react; the rest finish as usual.
     BackgroundToolCalls background_tools = 15;
+    // The core switch for the session's sticky agent preset and model: what
+    // a client's picker applies, with no /-command involved, so it works
+    // whatever command plugins the server loads. Queued for the session
+    // worker like a mutating command: it lands at a turn boundary in this
+    // stream's order, so a pick sent just before a turn applies to that
+    // turn. Answered by a CommandResult echoing request_id (ERROR naming why
+    // nothing changed: an unknown preset or model, a refused switch); one
+    // that applied is also announced by a SessionMetadataEvent.
+    SetAgentPreset set_agent_preset = 16;
+    SetModel set_model = 17;
   }
+}
+
+// Switches the session's agent preset, keeping its model: the session's own
+// model choice when it has one, else the model it runs now.
+message SetAgentPreset {
+  string request_id = 1;  // client-generated, echoed on the CommandResult
+  string name = 2;        // the preset to switch to; empty is refused
+}
+
+// Switches the session's model and records it as the session's own choice,
+// so a later agent switch keeps it.
+message SetModel {
+  string request_id = 1;  // client-generated, echoed on the CommandResult
+  // "<provider>/<model>". Empty: back to the server's default model -- the
+  // session's own choice is cleared, so it follows the default from then on.
+  string model = 2;
 }
 
 // Moves every backgroundable tool call running at the moment this lands to
@@ -354,7 +380,9 @@ enum CommandDisplay {
 }
 
 message CommandResult {
-  string request_id = 1; // echoes CommandInvocation.request_id
+  // Echoes CommandInvocation.request_id, or SetAgentPreset's / SetModel's:
+  // the core switch answers the same way a command does.
+  string request_id = 1;
   CommandStatus status = 2;
   string message = 3;
   CommandDisplay display = 4;

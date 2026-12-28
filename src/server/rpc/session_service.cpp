@@ -408,6 +408,26 @@ void SessionServiceImpl::Dispatch(const v1::ClientEvent& event, agent::Session& 
             return;
         }
 
+        case v1::ClientEvent::kSetAgentPreset: {
+            // Queued for the worker like a mutating command (a preset swap
+            // must not land mid-turn); the worker answers the request_id.
+            agent::QueuedSelection selection;
+            selection.request_id = event.set_agent_preset().request_id();
+            selection.target = agent::QueuedSelection::Target::kAgentPreset;
+            selection.value = event.set_agent_preset().name();
+            session.SubmitSelection(std::move(selection));
+            return;
+        }
+
+        case v1::ClientEvent::kSetModel: {
+            agent::QueuedSelection selection;
+            selection.request_id = event.set_model().request_id();
+            selection.target = agent::QueuedSelection::Target::kModel;
+            selection.value = event.set_model().model();
+            session.SubmitSelection(std::move(selection));
+            return;
+        }
+
         case v1::ClientEvent::kSetRunMode: {
             // Applied on the READER, like kSetPaused: the executor's run mode
             // is a single atomic enum read lock-free by every tool dispatch,

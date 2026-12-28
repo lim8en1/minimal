@@ -136,8 +136,12 @@ struct ClientFixture {
             dir, config::LoadSettingsConfig(dir / "settings.json"));
         observers = std::make_unique<agent::SessionObserverRegistry>(common::DefaultLogger());
         db = std::make_unique<session::SessionDatabase>(dir / "sessions.db");
-        for (auto& command : commands_core::MakeCoreCommands()) commands.Register(std::move(command));
-        commands.Register(commands_core::MakeHelpCommand(commands));
+        if (with_core_commands) {
+            for (auto& command : commands_core::MakeCoreCommands()) {
+                commands.Register(std::move(command));
+            }
+            commands.Register(commands_core::MakeHelpCommand(commands));
+        }
         const plugins::HostRegistries registries{.tools = &tools,
                                                  .providers = &providers,
                                                  .commands = &commands,
@@ -186,6 +190,9 @@ struct ClientFixture {
     std::unique_ptr<rpc::Server> server;
     std::shared_ptr<SessionClient> client;
     std::chrono::milliseconds attach_guard = std::chrono::seconds(10);
+    // False before Start(): the server as with commands-core disabled -- no
+    // /agent, no /model, no /help.
+    bool with_core_commands = true;
 };
 
 // A minimal panel view stub for the HandleGlobalKey test below: the tests
@@ -1932,8 +1939,8 @@ TEST_CASE("staged /model rides the eventual CreateSession", "[app_state][session
 // THE DESIRED-STATE CONVERGENCE: on a sessioned tab, /agent (typed or
 // picker-selected) no longer sends a command at all -- it sets the tab's
 // desired state, shown immediately in the snapshot, and the ACTUAL switch
-// happens at the next turn start where SubmitChatTurn submits "/agent <name>"
-// ahead of the turn. Selection never touches a live session directly: the
+// happens at the next turn start where SubmitChatTurn sends the core
+// SetAgentPreset switch ahead of the turn. Selection never touches a live session directly: the
 // user can swap presets fifteen times between turns and the session sees
 // only the final value.
 TEST_CASE("a sessioned /agent selection converges at the next turn start, not before",
@@ -1962,53 +1969,93 @@ TEST_CASE("a sessioned /agent selection converges at the next turn start, not be
     CHECK(app.GetDetails(tab).agent_preset == "main");
     CHECK(app.GetDetails(tab).desired_agent_preset == "alt");
 
-    // Turn two converges: the /agent command runs ahead of the turn, and the
+    // Turn two converges: the switch runs ahead of the turn, and the
     // metadata event confirms the session now RUNS the desired preset.
     app.SubmitChatTurn(tab, "second");
     REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
         return s.agent_preset == "alt";
     }));
     // Sticky: the user's choice stands after convergence (equal to effective
-    // now, so ConvergenceCommands has nothing more to send).
+    // now, so PendingConvergence has nothing more to send).
     CHECK(app.GetDetails(tab).desired_agent_preset == "alt");
 }
 
-TEST_CASE("a staged /agent the server cannot run is dropped with a notice, not sent",
-          "[app_state][desired]") {
-    // Convergence applies a staged pick through commands-core's /agent; a
-    // server whose catalog does not list it (the plugin disabled) answered
-    // every turn's attempt with an unknown-command error. Interim rule: no
-    // listed command, no send -- the pick is dropped and said so.
+TEST_CASE("a staged agent and model converge with commands-core disabled",
+          "[app_state][desired][core_switch]") {
+    // The switch is core's wire verb, not commands-core's /agent and /model:
+    // a server with no such commands still applies a picker's choice.
     ClientFixture fixture;
+    fixture.with_core_commands = false;
     fixture.Write("agents/alt.md",
                   "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
     fixture.ScriptTwo("first reply", "second reply");
     fixture.Start();
+    REQUIRE(fixture.commands.Find("agent") == nullptr);
+    REQUIRE(fixture.commands.Find("model") == nullptr);
 
     AppState app(fixture.client);
-    std::vector<std::string> asked;
-    app.SetCommandListed([&asked](const std::string&, const std::string& name) {
-        asked.push_back(name);
-        return name != "agent";
-    });
-    const auto tab = app.OpenTab(fixture.Options("unlisted"));
+    const auto tab = app.OpenTab(fixture.Options("no-commands"));
     app.SubmitChatTurn(tab, "first");
     REQUIRE(WaitForSession(app, tab));
     REQUIRE(WaitForAttached(app, tab));
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.agent_preset == "main" && s.model == "main/test-model";
+    }));
     REQUIRE(app.StageAgentPreset(tab, "alt"));
+    REQUIRE(app.StageModel(tab, "main/other-model"));
 
     app.SubmitChatTurn(tab, "second");
-    CHECK(asked == std::vector<std::string>{"agent"});
-    const auto details = app.GetDetails(tab);
-    CHECK(details.desired_agent_preset.empty());   // dropped, not pending forever
-    REQUIRE(details.latest_notice.has_value());
-    CHECK(details.latest_notice->is_error);
-    CHECK(details.latest_notice->message.find("/agent") != std::string::npos);
-    // The turn itself still runs, on the preset already in force.
+    // Both switches ran ahead of the turn: the metadata says the session runs
+    // the staged pair, the model kept across the agent switch.
     REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
-        return !s.turn_in_flight && s.turns_ended >= 2;
+        return s.agent_preset == "alt" && s.model == "main/other-model" && !s.turn_in_flight &&
+               s.turns_ended >= 2;
+    }));
+    const auto details = app.GetDetails(tab);
+    CHECK(details.desired_agent_preset == "alt");   // sticky, and converged
+    CHECK(details.desired_model == "main/other-model");
+    // No unknown-command error: nothing went through the command path.
+    if (details.latest_notice.has_value()) CHECK_FALSE(details.latest_notice->is_error);
+
+    // Back to the default: the session's own choice is cleared.
+    REQUIRE(app.StageModel(tab, "main/test-model", /*is_default=*/true));
+    app.SendSetModel(SessionIdOf(app, tab), "");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.model == "main/test-model" && !s.turn_in_flight;
+    }));
+}
+
+TEST_CASE("a core switch that cannot apply answers with an error and changes nothing",
+          "[app_state][desired][core_switch]") {
+    ClientFixture fixture;
+    fixture.with_core_commands = false;
+    fixture.Script("reply");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("bad-switch"));
+    app.SubmitChatTurn(tab, "first");
+    REQUIRE(WaitForSession(app, tab));
+    REQUIRE(WaitForAttached(app, tab));
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.agent_preset == "main" && !s.turn_in_flight;
+    }));
+    const auto sid = SessionIdOf(app, tab);
+
+    app.SendSetAgentPreset(sid, "nonexistent");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.latest_notice.has_value() && s.latest_notice->is_error && !s.turn_in_flight;
     }));
     CHECK(app.GetDetails(tab).agent_preset == "main");
+
+    app.SendSetModel(sid, "main/nope");
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.latest_notice.has_value() &&
+               s.latest_notice->message.find("main/nope") != std::string::npos &&
+               !s.turn_in_flight;
+    }));
+    CHECK(app.GetDetails(tab).latest_notice->is_error);
+    CHECK(app.GetDetails(tab).model == "main/test-model");
 }
 
 // THE STARTUP-FLOW REGRESSION: a fresh client has ZERO tabs; a bare /agent

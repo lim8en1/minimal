@@ -281,26 +281,26 @@ std::string SessionState::DesiredPermissionMode() const {
     return desired_permission_mode_;
 }
 
-std::vector<std::string> SessionState::ConvergenceCommands() const {
+SessionState::Convergence SessionState::PendingConvergence() const {
     std::lock_guard lk(mtx_);
-    std::vector<std::string> out;
+    Convergence out;
     // No effective metadata yet: either the session was just created with the
     // desired state riding the request (the metadata event is in flight), or
     // this is a sessionless tab (nothing to converge into). Sending blind
     // switches against unknown effective state would be pure noise.
     if (agent_preset_.empty() && model_.empty()) return out;
-    // /agent FIRST: the server's precedence rule has a user-chosen model
-    // survive a preset switch, so ordering agent-then-model lands the desired
-    // pair exactly. (The reverse order would let /agent re-resolve the
-    // preset's own model and drop the /model choice.)
+    // The agent FIRST (the caller sends in this order): the server's
+    // precedence rule has a user-chosen model survive a preset switch, so
+    // agent-then-model lands the desired pair exactly. (The reverse order
+    // would let the agent switch re-resolve the preset's own model and drop
+    // the model choice.)
     if (!desired_agent_.empty() && desired_agent_ != agent_preset_) {
-        out.push_back("/agent " + desired_agent_);
+        out.agent_preset = desired_agent_;
     }
     if (!desired_model_.empty() && desired_model_ != model_) {
         // "Back to the default" clears the session's choice rather than
         // pinning the default's ref, so a later settings change still applies.
-        out.push_back(desired_model_default_ ? std::string("/model default")
-                                             : "/model " + desired_model_);
+        out.model = desired_model_default_ ? std::string() : desired_model_;
     }
     return out;
 }
@@ -2058,61 +2058,22 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
         return;
     }
     if (!sessioned.empty()) {
-        // DESIRED-STATE CONVERGENCE. The user's last /agent //model choice
-        // (or picker selection) is applied HERE, at the turn boundary, by
-        // submitting at most two commands ahead of the turn on the same
-        // stream -- FIFO ordering lands them at the server's turn boundary
-        // before the turn runs, never between a tool_use and its
-        // tool_result. Selection itself never touches a live session, so
-        // swapping models fifteen times between turns costs zero server
-        // traffic; only the final value is ever sent. A failed switch (an
-        // unknown ref) surfaces as its command-error notice while the turn
+        // DESIRED-STATE CONVERGENCE. The user's last agent/model choice
+        // (a picker selection or a command that staged it) is applied HERE,
+        // at the turn boundary, by sending at most two core switches ahead of
+        // the turn on the same stream -- FIFO ordering lands them at the
+        // server's turn boundary before the turn runs, never between a
+        // tool_use and its tool_result. Selection itself never touches a
+        // live session, so swapping models fifteen times between turns costs
+        // zero server traffic; only the final value is ever sent. A failed
+        // switch (an unknown ref) surfaces as its error notice while the turn
         // proceeds on the model already in force.
-        //
-        // INTERIM: those are commands-core's /agent and /model -- the wire
-        // has no core verb for the switch yet. A server whose catalog does
-        // not list them (commands-core disabled) would answer each turn's
-        // convergence with an unknown-command error, so the pick is dropped
-        // with one notice instead and the session keeps what it runs.
-        std::vector<std::string> unsupported;
         if (const auto state = GetState(sessioned)) {
-            std::function<bool(const std::string&, const std::string&)> listed;
-            {
-                std::lock_guard lk(mtx_);
-                listed = command_listed_;
-            }
-            for (const auto& line : state->ConvergenceCommands()) {
-                const std::string name = SplitCommand(line).name;
-                if (listed && !listed(sessioned, name)) {
-                    if (name == "agent") {
-                        state->SetDesiredAgentPreset("");
-                    } else {
-                        state->SetDesiredModel("", /*is_default=*/false);
-                    }
-                    unsupported.push_back(name);
-                    continue;
-                }
-                SendCommand(sessioned, line);
-            }
+            const auto pending = state->PendingConvergence();
+            if (pending.agent_preset) SendSetAgentPreset(sessioned, *pending.agent_preset);
+            if (pending.model) SendSetModel(sessioned, *pending.model);
         }
         SendChatTurn(sessioned, text);
-        // After the send: submitting a turn clears the tab's notice. One
-        // notice for both picks, or the second would overwrite the first.
-        if (!unsupported.empty()) {
-            std::string picks;
-            std::string commands;
-            for (const auto& name : unsupported) {
-                picks += (picks.empty() ? "" : " and ") + name;
-                commands += (commands.empty() ? "/" : " or /") + name;
-            }
-            v1::CommandResult notice;
-            notice.set_status(v1::COMMAND_STATUS_ERROR);
-            notice.set_message("the " + picks + " you picked " +
-                               (unsupported.size() == 1 ? "was" : "were") +
-                               " not applied: this server offers no " + commands +
-                               " command to switch a running session");
-            if (auto state = GetState(sessioned)) state->OnCommandResult(notice);
-        }
         return;
     }
     RunEnsure(tab_id);
@@ -2379,12 +2340,6 @@ void AppState::SetSelectionHooks(SelectionHooks hooks) {
     selection_hooks_ = std::move(hooks);
 }
 
-void AppState::SetCommandListed(
-    std::function<bool(const std::string& session_id, const std::string& name)> listed) {
-    std::lock_guard lk(mtx_);
-    command_listed_ = std::move(listed);
-}
-
 void AppState::RunSessionlessCommand(const std::string& tab_id, const std::string& line) {
     const auto state = GetStateByTab(tab_id);
     if (!state) return;
@@ -2594,6 +2549,27 @@ void AppState::SendCommand(const std::string& session_id, const std::string& lin
         }
         command->mutable_args()->set_raw(invocation.raw);
         if (auto state = GetState(session_id)) state->OnCommandSent(command->request_id());
+        return true;
+    });
+}
+
+void AppState::SendSetAgentPreset(const std::string& session_id, const std::string& preset_name) {
+    SendOnStream(session_id, "switch agent", [&](v1::ClientEvent& ev) {
+        auto* request = ev.mutable_set_agent_preset();
+        // The command counter: the answer is a CommandResult like a command's.
+        request->set_request_id(client_->NextCommandRequestId());
+        request->set_name(preset_name);
+        if (auto state = GetState(session_id)) state->OnCommandSent(request->request_id());
+        return true;
+    });
+}
+
+void AppState::SendSetModel(const std::string& session_id, const std::string& model_ref) {
+    SendOnStream(session_id, "switch model", [&](v1::ClientEvent& ev) {
+        auto* request = ev.mutable_set_model();
+        request->set_request_id(client_->NextCommandRequestId());
+        request->set_model(model_ref);
+        if (auto state = GetState(session_id)) state->OnCommandSent(request->request_id());
         return true;
     });
 }
