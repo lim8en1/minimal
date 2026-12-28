@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -476,16 +477,16 @@ TEST_CASE("a resync replaces the commands in flight, the echoes and the prompts 
 
     CHECK(EchoTexts(state) == std::vector<std::string>{"c", "d", "e"});
     const auto echoes = state.TakeSnapshot().pending_user_messages;
-    CHECK(echoes[0].turn_id == 3);
-    CHECK(echoes[1].turn_id == 4);   // matched by text: its ack was lost
-    CHECK(echoes[2].turn_id == 0);   // its ack is still coming
+    CHECK(echoes[0].turn_id == 3U);
+    CHECK(echoes[1].turn_id == 4U);   // matched by text: its ack was lost
+    CHECK(echoes[2].turn_id == 0U);   // its ack is still coming
     auto snap = state.TakeSnapshot();
     REQUIRE(snap.pending_permission.has_value());
     CHECK(snap.pending_permission->request_id == "p2");
 
     // The ack queued behind the notice does not hand d's id to e.
     state.OnTurnQueued(4, "d", false);
-    CHECK(state.TakeSnapshot().pending_user_messages[2].turn_id == 0);
+    CHECK(state.TakeSnapshot().pending_user_messages[2].turn_id == 0U);
 
     // The turn the server says runs, then ends; only c2's answer is owed.
     v1::TurnCompletedEvent completed;
@@ -516,12 +517,12 @@ TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never ext
     // 3 and 4; the SessionRewoundEvent was dropped. A delta from the held
     // newest (5) would fetch nothing and keep the cut rows 3..5 on screen.
     SessionState state("s");
-    state.ApplyScrollbackPage(Page({{5, v1::ROLE_ASSISTANT, "old five"},
-                                    {4, v1::ROLE_USER, "old four"},
-                                    {3, v1::ROLE_ASSISTANT, "old three"},
-                                    {2, v1::ROLE_USER, "two"},
-                                    {1, v1::ROLE_ASSISTANT, "one"},
-                                    {0, v1::ROLE_USER, "zero"}}),
+    state.ApplyScrollbackPage(Page({{5, v1::ROLE_ASSISTANT, "old five", "", ""},
+                                    {4, v1::ROLE_USER, "old four", "", ""},
+                                    {3, v1::ROLE_ASSISTANT, "old three", "", ""},
+                                    {2, v1::ROLE_USER, "two", "", ""},
+                                    {1, v1::ROLE_ASSISTANT, "one", "", ""},
+                                    {0, v1::ROLE_USER, "zero", "", ""}}),
                               /*delta=*/false);
     REQUIRE(state.ScrollbackDeltaCursor() == 5);
     // A message the user sent after the rewind, still queued at the notice.
@@ -536,11 +537,11 @@ TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never ext
     CHECK(state.ScrollbackDeltaCursor() == -1);
     CHECK(state.CurrentRewindEpoch() != epoch);
 
-    state.ApplyScrollbackPage(Page({{4, v1::ROLE_ASSISTANT, "new four"},
-                                    {3, v1::ROLE_USER, "new three"},
-                                    {2, v1::ROLE_USER, "two"},
-                                    {1, v1::ROLE_ASSISTANT, "one"},
-                                    {0, v1::ROLE_USER, "zero"}}),
+    state.ApplyScrollbackPage(Page({{4, v1::ROLE_ASSISTANT, "new four", "", ""},
+                                    {3, v1::ROLE_USER, "new three", "", ""},
+                                    {2, v1::ROLE_USER, "two", "", ""},
+                                    {1, v1::ROLE_ASSISTANT, "one", "", ""},
+                                    {0, v1::ROLE_USER, "zero", "", ""}}),
                               /*delta=*/false);
     const auto snap = state.TakeSnapshot();
     REQUIRE(snap.scrollback_page->size() == 5);
@@ -550,14 +551,14 @@ TEST_CASE("a rewind the gap swallowed: the resync replaces the window, never ext
     // The queued echo was rebased onto the new window: "new three" is not
     // its row, and its own row (seq 5) retires it.
     CHECK(EchoTexts(state) == std::vector<std::string>{"again"});
-    state.ApplyScrollbackPage(Page({{5, v1::ROLE_USER, "again"}}), /*delta=*/true);
+    state.ApplyScrollbackPage(Page({{5, v1::ROLE_USER, "again", "", ""}}), /*delta=*/true);
     CHECK(EchoTexts(state).empty());
 }
 
 TEST_CASE("a resync replace drops compactions the gap's rewind cut",
           "[session_state][resync]") {
     SessionState state("s");
-    auto page = Page({{6, v1::ROLE_ASSISTANT, "six"}, {5, v1::ROLE_USER, "five"}});
+    auto page = Page({{6, v1::ROLE_ASSISTANT, "six", "", ""}, {5, v1::ROLE_USER, "five", "", ""}});
     auto* compaction = page.add_compactions();
     compaction->set_at_seq(6);
     compaction->set_created_at_unix_ms(1);
@@ -565,7 +566,7 @@ TEST_CASE("a resync replace drops compactions the gap's rewind cut",
     REQUIRE(state.TakeSnapshot().compactions->size() == 1);
 
     state.OnResyncRequired("overflow", false, nullptr);
-    state.ApplyScrollbackPage(Page({{2, v1::ROLE_USER, "two"}}), /*delta=*/false);
+    state.ApplyScrollbackPage(Page({{2, v1::ROLE_USER, "two", "", ""}}), /*delta=*/false);
     const auto snap = state.TakeSnapshot();
     CHECK(snap.compactions->empty());
     REQUIRE(snap.scrollback_page->size() == 1);
