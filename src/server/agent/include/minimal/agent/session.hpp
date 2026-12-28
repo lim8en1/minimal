@@ -253,8 +253,8 @@ struct SessionParams {
     // Tools this session is never offered and may not run, whatever its preset
     // (or a later /agent) lists: their declared names (ToolRegistry::
     // OriginalNameFor), so an alias withholds the tool too. Copied into the
-    // loop's config (LoopConfig::withheld_tools). A child withholds what its
-    // parent withholds, plus what its starter asks.
+    // loop's config (LoopConfig::withheld_tools). A child's are what its
+    // starter asks (ChildSpec::withheld_tools), never its parent's.
     std::vector<std::string> withheld_tools;
     // Child sessions only: fired ONCE on the worker when the session's single
     // seeded turn ends -- every exit path, success or failure, since a waiter
@@ -381,8 +381,8 @@ public:
 
     // Reader thread. Applies a permission run-mode change (shift+tab)
     // IMMEDIATELY, like SetPaused flips the pause state: the executor's run
-    // mode is a single atomic enum whose every read (tool dispatch, spawner
-    // clamps, metadata) is lock-free, so the write is as safe from the reader
+    // mode is a single atomic enum whose every read (tool dispatch, a child
+    // session's start, metadata) is lock-free, so the write is as safe from the reader
     // as from the worker -- and unlike a queued work item, the new posture
     // gates the VERY NEXT tool call of an in-flight turn. A permission Ask
     // already on the wire is not retroactively answered; the operator still
@@ -408,8 +408,8 @@ public:
                               std::optional<InjectionGate> gate = std::nullopt);
 
     // Gates a plugin's non-tool subject for this session
-    // (ToolExecutor::CheckSubject: the plugin's model, the operator's denies,
-    // run mode, grants, the human prompt). Runs ON THE
+    // (ToolExecutor::CheckSubject: the plugin's model, run mode, grants, the
+    // human prompt). Runs ON THE
     // WORKER: inline when called there, otherwise queued as non-turn work and
     // waited for -- so from another thread it answers between turns (a
     // running turn finishes first). Refused from inside a tool call (the

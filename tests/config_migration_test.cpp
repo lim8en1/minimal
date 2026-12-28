@@ -223,6 +223,7 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
             tools::ToolContext ctx{common::DefaultLogger()};
             ctx.session_id = "s";
             ctx.project_root = dir.path();
+            ctx.preset_key = stem;  // a spawn's default target: the preset itself
 
             std::map<std::string, std::pair<tools::PermissionMode, std::string>> out;
             for (const auto& [probe, unused] : probes.items()) {
@@ -252,7 +253,9 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
             if (now == old_mode.get<std::string>()) continue;
             // Intended: a trusted preset's spawn of a preset its allow-list
             // names is allowed by default now -- the allow-list is the
-            // operator's own word on what it may start.
+            // operator's own word on what it may start. (The probe binds no
+            // allow-list, so its target is a named one; an unlisted target's
+            // deny is subagents_plugin_test's.)
             if (probe.rfind("spawn_subagent ", 0) == 0 && now == "allow") continue;
             unexpected.push_back(stem + ": " + probe + ": was " + old_mode.get<std::string>() +
                                  ", now " + now + " (" + reason + ")");

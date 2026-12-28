@@ -192,8 +192,8 @@ public:
     // Same as Create(), but the caller supplies the ALREADY RESOLVED preset
     // instead of having it looked up by params.agent_preset. Starting a child
     // session is the consumer (ChildSessions::Start): it adapts the resolved
-    // preset first (the starter's prompt prefix, allowed lists intersected
-    // with the parent's), and no name-based lookup could express that.
+    // preset first (the starter's prompt prefix, the start's round bound), and
+    // no name-based lookup could express that.
     // params.agent_preset still names the preset for the database row and for
     // SessionInfo.
     //

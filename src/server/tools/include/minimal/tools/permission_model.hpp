@@ -176,7 +176,8 @@ public:
     bool Register(std::shared_ptr<const PermissionModel> model);
 
     // A plugin's spec, keyed the same way; registered outside a plugin's
-    // window (core's own tools) it is keyed kCorePermissionOwner. A second
+    // window (a test harness's; core registers none) it is keyed
+    // kCorePermissionOwner. A second
     // spec from one owner is a collision.
     bool RegisterSpec(PermissionSpec spec);
 

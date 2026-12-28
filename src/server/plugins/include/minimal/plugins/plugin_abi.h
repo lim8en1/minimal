@@ -296,10 +296,10 @@ void minimal_plugin_register_permission_advisor(
 // plugin's own tools, keyed by the plugin's name (tools/permission_model.hpp).
 // The model claims its tools and replaces core resolution stages for them
 // (the base mode, the network fold); core keeps everything around those
-// stages -- operator per-tool denies, out_of_workdir, run
-// modes, grants, the advisor and the human. Its configuration is opaque to
-// core: permissions.json `plugins.<plugin>` and a preset's
-// `plugin_permissions.<plugin>`, handed to BuildLayer. Claiming a tool
+// stages -- project-local narrowing, out_of_workdir, run modes, grants,
+// the advisor and the human. Its configuration is opaque to core: the
+// "permissions" member of plugins.d/<plugin>.json and the slice on the
+// preset's `plugins: - <plugin>:` entry, handed to BuildLayer. Claiming a tool
 // another plugin registered is FATAL at startup; a model that throws at
 // resolve time is answered with Deny.
 void minimal_plugin_register_permission_models(

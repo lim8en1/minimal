@@ -133,7 +133,8 @@ struct ChildSpec {
 enum class ChildStartError {
     kNone,
     kParentGone,         // the parent session is not live
-    kUnavailable,        // the preset or model cannot be resolved (`detail`: why, for logs)
+    kUnavailable,        // the preset or model cannot be resolved, or the session cannot be
+                         // built from them (`detail`: why, for logs)
     kRefused,            // `prepare` refused (`detail`: its text)
     kSourceUnavailable,  // a tool-source member cannot come up (`detail`: the member)
     kNotRecorded,        // the session store could not record the row

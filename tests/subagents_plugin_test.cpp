@@ -301,6 +301,30 @@ TEST_CASE("a trusted preset's spawn rules replace the operator's; a project-loca
           tools::PermissionMode::Ask);
     CHECK(SpawnVerdict(op, own, false, {{"agent_preset", "explore"}}).mode ==
           tools::PermissionMode::AlwaysDeny);
+    // Neither a project-local default nor a mode alone widens: not past the
+    // untrusted default (ask), not past an operator's deny.
+    CHECK(SpawnVerdict(nullptr, {{"default", "allow"}}, false, {{"agent_preset", "x"}}).mode ==
+          tools::PermissionMode::Ask);
+    CHECK(SpawnVerdict(nullptr, "allow", false, {{"agent_preset", "x"}}).mode ==
+          tools::PermissionMode::Ask);
+    CHECK(SpawnVerdict({{"targets", {{"general", "deny"}}}}, {{"targets", {{"general", "allow"}}}},
+                       false, {{"agent_preset", "general"}})
+              .mode == tools::PermissionMode::AlwaysDeny);
+    // Nor past its own allow-list: a target it does not name is denied.
+    const nlohmann::json allowed = {{"allowed", {"explore"}}};
+    CHECK(SpawnVerdict(nullptr, {{"targets", {{"general", "allow"}}}}, false,
+                       {{"agent_preset", "general"}}, "lead", &allowed)
+              .mode == tools::PermissionMode::AlwaysDeny);
+    // A project-local default narrows like a target entry does.
+    CHECK(SpawnVerdict(nullptr, {{"default", "deny"}}, false, {{"agent_preset", "x"}}).mode ==
+          tools::PermissionMode::AlwaysDeny);
+}
+
+TEST_CASE("a spawn with no target preset to name asks", "[subagents][permission]") {
+    // The default child is the caller's own preset; one with no key (never a
+    // resolved preset's) names nothing a rule could vouch for.
+    CHECK(SpawnVerdict(nullptr, nullptr, true, {{"task", "x"}}, "").mode ==
+          tools::PermissionMode::Ask);
 }
 
 TEST_CASE("a malformed spawn permission slice is refused, named", "[subagents][permission]") {
@@ -310,6 +334,9 @@ TEST_CASE("a malformed spawn permission slice is refused, named", "[subagents][p
     CHECK_THROWS_WITH(model->BuildLayer(nullptr, {{"tragets", {}}}, true),
                       ContainsSubstring("unknown key 'tragets'"));
     CHECK_THROWS(model->BuildLayer(nlohmann::json::array({"allow"}), nullptr, true));
+    // A target is a preset key: "every preset" is `default`.
+    CHECK_THROWS_WITH(model->BuildLayer({{"targets", {{"*", "allow"}}}}, nullptr, true),
+                      ContainsSubstring("default"));
     // A mode alone is the default.
     CHECK(SpawnVerdict("ask", nullptr, true, {{"agent_preset", "explore"}}).mode ==
           tools::PermissionMode::Ask);
@@ -347,6 +374,10 @@ TEST_CASE("the spawn permission is described per target, to the operator and the
     CHECK(model->Describe(layer.get()) ==
           "spawn_subagent: explore=deny general=ask, other allowed presets=allow");
     const auto rules = model->DescribeForModel(layer.get());
+    // The /config field: the slice whole, documented as layered.
+    const auto field = model->DescribeSlice();
+    CHECK(field.at("path") == "permissions");
+    CHECK(field.at("doc").get<std::string>().find("only narrows") != std::string::npos);
     REQUIRE(rules.entries.size() == 2);
     CHECK(rules.entries[0].subject == "`explore`");
     CHECK(rules.entries[0].mode == tools::PermissionMode::AlwaysDeny);

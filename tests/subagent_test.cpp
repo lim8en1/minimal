@@ -6,8 +6,9 @@
 //   - blocking spawn returns the child's final text as the parent's result;
 //   - non-blocking completion is injected at a turn boundary;
 //   - the concurrency limit is an error the model adapts to, not a queue;
-//   - a child can never spawn, never outrun its parent's permissions, and
-//     inherits its grants;
+//   - a child runs its own preset's rules in its parent's run mode, with none
+//     of its parent's grants, and spawns nothing past the depth limit;
+//   - spawning is a permission per target preset;
 //   - termination and cancellation unblock a waiting parent instead of hanging.
 
 #include <algorithm>
@@ -3030,4 +3031,93 @@ TEST_CASE("a project-local parent preset's spawn asks: a repository cannot grant
     const auto* result = ResultFor(page, "call-spawn");
     REQUIRE(result != nullptr);
     CHECK(TextOf(*result) == "child done");
+}
+
+TEST_CASE("core.child_sessions ends only children, never a session a client owns",
+          "[subagent][seam]") {
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    const std::string parent_id = parent->info().session_id;
+    fixture.child_sessions->Terminate(parent_id);
+    CHECK(fixture.sessions->Find(parent_id) != nullptr);
+    CHECK_FALSE(parent->terminated());
+    fixture.child_sessions->Terminate("no-such-session");  // a no-op, not a throw
+}
+
+TEST_CASE("a default child under a per-turn borrow runs the borrowed preset",
+          "[subagent][override][seam]") {
+    // The default child is the preset the parent's TURN runs: a borrow's,
+    // addressed by its key -- never the session's sticky preset.
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(
+        testing::ToolUseResponse("call-spawn", "spawn_subagent", {{"task", "same as me"}}));
+    parent_script->Push(testing::TextResponse("borrowed done"));
+    child_script->Push(testing::TextResponse("child done"));
+
+    agent::QueuedTurn borrowed;
+    borrowed.text = "delegate";
+    borrowed.agent_preset = "child-allow";
+    REQUIRE(parent->SubmitTurnWithOverrides(std::move(borrowed)));
+    REQUIRE(parent->WaitForIdleForTesting(30s));
+
+    std::optional<session::SessionSummary> child;
+    for (const auto& row : fixture.db->ListSessions({.include_subagents = true})) {
+        if (row.parent_session_id == parent->info().session_id) child = row;
+    }
+    REQUIRE(child.has_value());
+    CHECK(child->agent_preset == "child-allow");
+    CHECK(parent->info().agent_preset == "main");  // the sticky preset is untouched
+}
+
+TEST_CASE("core.child_sessions calls on_started, then on_finished exactly once",
+          "[subagent][seam]") {
+    // A blocking caller waits on on_finished, and a caller's bookkeeping
+    // (a slot, a task) starts in on_started: an end reported before its start,
+    // twice, or never would strand or corrupt either.
+    SubagentFixture fixture;
+    fixture.with_plugin = false;  // core alone: the callbacks are the test's
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+
+    struct Log {
+        std::mutex mu;
+        std::vector<std::string> events;
+        void Add(std::string event) {
+            std::lock_guard<std::mutex> lock(mu);
+            events.push_back(std::move(event));
+        }
+        std::vector<std::string> Get() {
+            std::lock_guard<std::mutex> lock(mu);
+            return events;
+        }
+    };
+    const auto run = [&](bool terminate) {
+        auto log = std::make_shared<Log>();
+        agent::ChildSpec spec;
+        spec.parent_session_id = parent->info().session_id;
+        spec.agent_preset = "child";
+        spec.task = "work";
+        spec.on_started = [log](const std::string&) { log->Add("started"); };
+        spec.on_finished = [log](const agent::ChildOutcome&) { log->Add("finished"); };
+        const auto start = fixture.child_sessions->Start(std::move(spec));
+        REQUIRE(start.error == agent::ChildStartError::kNone);
+        if (terminate) fixture.child_sessions->Terminate(start.child_id);
+        REQUIRE(WaitForSpawned([&] { return log->Get().size() >= 2; }, 30s));
+        std::this_thread::sleep_for(50ms);  // a second on_finished would land by now
+        CHECK(log->Get() == std::vector<std::string>{"started", "finished"});
+    };
+    SECTION("a turn that ends") {
+        fixture.scripts["child-script"]->Push(testing::TextResponse("done"));
+        run(false);
+    }
+    SECTION("a child terminated as it starts") {
+        fixture.scripts["child-script"]->Push(testing::TextResponse("done"));
+        run(true);
+    }
+    fixture.sessions->TerminateAll();
 }

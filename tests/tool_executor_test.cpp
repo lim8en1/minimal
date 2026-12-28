@@ -445,6 +445,35 @@ TEST_CASE("a granted key silences later prompts for the same invocation",
     CHECK(f.tool->calls.size() == 2);
 }
 
+TEST_CASE("a grant outlives a preset switch until it is revoked",
+          "[tool_executor][grants]") {
+    // Grants are the session's, not the preset's: SetPolicies keeps them, and
+    // /permissions revoke drops one or all.
+    Fixture f;
+    auto& tool = f.AddTool("bash");
+    tool.set_disclosure(Disclosing({"bash:/usr/bin/git"}));
+    GrantingPermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AskBashPolicy(), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    CHECK(executor.granted_keys().empty());  // a session starts with none
+    CHECK_FALSE(executor.Run("tu1", "bash", {{"command", "git status"}}, ctx).is_error);
+    CHECK(executor.granted_keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+
+    executor.SetPolicies(AskBashPolicy(), {});
+    CHECK(executor.granted_keys() == std::vector<std::string>{"bash:/usr/bin/git"});
+    CHECK_FALSE(executor.Run("tu2", "bash", {{"command", "git log"}}, ctx).is_error);
+    CHECK(checker.seen.size() == 1);  // the grant answered
+
+    CHECK_FALSE(executor.RevokeGrant("bash:/usr/bin/other"));
+    CHECK(executor.RevokeGrant("bash:/usr/bin/git"));
+    CHECK(executor.granted_keys().empty());
+    CHECK_FALSE(executor.Run("tu3", "bash", {{"command", "git log"}}, ctx).is_error);
+    CHECK(checker.seen.size() == 2);  // asked again
+    CHECK(executor.RevokeAllGrants() == 1);
+    CHECK(executor.granted_keys().empty());
+}
+
 TEST_CASE("every disclosed key must be granted, not just one",
           "[tool_executor][grants]") {
     // The invariant that stops `git status; rm -rf /` from riding in on a grant

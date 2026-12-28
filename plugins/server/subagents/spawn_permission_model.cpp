@@ -55,6 +55,10 @@ Rules ParseSlice(const nlohmann::json& slice, const std::string& where) {
             for (const auto& [target, mode] : value.items()) {
                 if (config::IsCommentKey(target)) continue;
                 if (target.empty()) throw std::runtime_error(where + ": empty target preset");
+                if (target == "*") {
+                    throw std::runtime_error(where + ".targets: \"*\" is not a preset key -- "
+                                             "every preset is \"default\"");
+                }
                 rules.targets[target] = ParseMode(mode, where + ".targets." + target);
             }
         } else if (!config::IsCommentKey(key)) {
@@ -134,6 +138,13 @@ public:
     // read of it logs why.
     tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         const std::string target = TargetOf(query);
+        if (target.empty()) {
+            // Only a preset with no key (never a resolved one's): no rule
+            // can vouch for a start that names nothing.
+            return {kUntrustedSpawnMode, "the spawn names no target preset",
+                    tools::model_rule_text("starting a subagent of no named preset",
+                                           kUntrustedSpawnMode)};
+        }
         const auto allowed = AllowedOfSlice(query.ctx.tool_config);
         if (allowed && std::find(allowed->begin(), allowed->end(), target) == allowed->end()) {
             return {kUnlistedSpawnMode,
@@ -156,8 +167,10 @@ public:
             {"doc", "Whether spawn_subagent may start a preset, per target preset key: "
                     "{\"default\": allow|ask|deny, \"targets\": {\"<preset>\": allow|ask|deny}}, "
                     "or a mode alone. Unset: allow for a target a trusted preset's "
-                    "tool_config.subagents.allowed names, ask from a project-local preset. A "
-                    "preset's `plugins:` entry overrides it per target."},
+                    "tool_config.subagents.allowed names, ask from a project-local preset; a "
+                    "target the allow-list does not name is denied whatever this says. A "
+                    "trusted preset's `plugins:` entry overrides it per target; a "
+                    "project-local one's only narrows."},
             {"apply", "restart"}};
     }
 

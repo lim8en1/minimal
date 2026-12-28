@@ -468,8 +468,8 @@ private:
             if (std::string violations =
                     contracts->CheckInput(*contract->input_schema, *request.input);
                 !violations.empty()) {
-                return "`input` does not match agent preset '" + plan.preset_key +
-                       "''s input schema -- fix it and spawn again:\n" + violations +
+                return "`input` does not match the input schema of agent preset '" +
+                       plan.preset_key + "' -- fix it and spawn again:\n" + violations +
                        "\nThe schema: " + schema;
             }
             // JSON only, no budget line: the child's prompt is its input
