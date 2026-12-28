@@ -30,6 +30,13 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
 
         auto [it, opened] = seen_.try_emplace(snap.tab_id);
         Seen& seen = it->second;
+        // The tab shows another member of its unit now: its turn counters
+        // are that session's, and a swap is no turn of either (the focus
+        // change below says the shown session moved).
+        if (!opened && seen.info.session_id != info.session_id && !seen.info.session_id.empty()) {
+            seen.turns_started = snap.turns_started;
+            seen.turns_ended = snap.turns_ended;
+        }
         seen.info = info;
         if (opened) events.push_back({Kind::TabOpened, info});
 

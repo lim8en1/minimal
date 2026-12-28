@@ -696,11 +696,8 @@ void HostActionQueue::OpenSession(const std::string& session_id, bool is_live) {
     Enqueue([session_id, is_live](HostActions& host) { host.OpenSession(session_id, is_live); });
 }
 
-void HostActionQueue::OpenSubagent(const std::string& session_id,
-                                   const std::string& parent_session_id, bool is_live) {
-    Enqueue([session_id, parent_session_id, is_live](HostActions& host) {
-        host.OpenSubagent(session_id, parent_session_id, is_live);
-    });
+void HostActionQueue::SelectMember(const std::string& session_id) {
+    Enqueue([session_id](HostActions& host) { host.SelectMember(session_id); });
 }
 
 void HostActionQueue::SetClientPluginEnabled(const std::string& id, bool enabled,

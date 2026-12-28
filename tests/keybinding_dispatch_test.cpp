@@ -23,129 +23,122 @@
 #include "minimal/client/sdk/key_event_parser.hpp"
 
 using minimal::client::AnyWorkInFlight;
-using minimal::client::ApplyTabFilterToggle;
 using minimal::client::AppState;
+using minimal::client::CloseAsk;
+using minimal::client::CloseAskFor;
 using minimal::client::ClosePluginModal;
 using minimal::client::CyclePanelFocus;
-using minimal::client::FilterTabs;
 using minimal::client::FocusPanelOnClose;
 using minimal::client::FocusPanelOnOpen;
+using minimal::client::IsWaiting;
 using minimal::client::Keybindings;
-using minimal::client::NextAttentionTab;
-using minimal::client::NextRootGroup;
-using minimal::client::NextVisibleTab;
+using minimal::client::MemberRow;
+using minimal::client::MemberState;
+using minimal::client::NextMemberWhere;
+using minimal::client::NextTab;
 using minimal::client::ResolvedKeymap;
-using minimal::client::ResolveGroupRoot;
 using minimal::client::SessionStateKind;
-using minimal::client::TabFilter;
-using minimal::client::TabsToClose;
 using minimal::client::TabBusyForInterrupt;
+using minimal::client::UnitKind;
 
 namespace {
 
-AppState::TabSnapshot Tab(std::string id, bool is_subagent = false, int64_t root_ordinal = 0,
-                          char attention_glyph = '\0',
-                          SessionStateKind state = SessionStateKind::Idle,
+AppState::TabSnapshot Tab(std::string id, SessionStateKind state = SessionStateKind::Idle,
                           bool turn_in_flight = false) {
     AppState::TabSnapshot tab;
     // The dispatch functions key on the TAB id (the UI's handle, valid for
     // sessionless tabs too), not the session id.
     tab.tab_id = std::move(id);
-    tab.is_subagent = is_subagent;
-    tab.root_ordinal = root_ordinal;
-    tab.attention_glyph = attention_glyph;
     tab.state = state;
     tab.turn_in_flight = turn_in_flight;
     return tab;
 }
 
+MemberRow Member(std::string id, std::string launched_by = "",
+                 MemberState state = MemberState::kIdle, bool failed = false) {
+    MemberRow row;
+    row.session_id = std::move(id);
+    row.launched_by = std::move(launched_by);
+    row.state = state;
+    row.failed = failed;
+    return row;
+}
+
+// A tab showing `shown` of a unit made of `members`.
+AppState::TabSnapshot UnitTab(std::string id, std::vector<MemberRow> members, std::string shown) {
+    AppState::TabSnapshot tab = Tab(std::move(id));
+    tab.members = std::move(members);
+    tab.session_id = std::move(shown);
+    return tab;
+}
+
 }  // namespace
 
-TEST_CASE("NextRootGroup cycles among root tabs only, skipping subagents",
-         "[keybinding_dispatch]") {
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("root1", /*is_subagent=*/false, /*root_ordinal=*/0),
-        Tab("child1", /*is_subagent=*/true, /*root_ordinal=*/0),
-        Tab("root2", /*is_subagent=*/false, /*root_ordinal=*/1),
-        Tab("root3", /*is_subagent=*/false, /*root_ordinal=*/2),
-    };
-
-    CHECK(NextRootGroup(tabs, "root1", /*forward=*/true) == "root2");
-    CHECK(NextRootGroup(tabs, "root2", /*forward=*/true) == "root3");
-    CHECK(NextRootGroup(tabs, "root3", /*forward=*/true) == "root1");   // wraps
-    CHECK(NextRootGroup(tabs, "root2", /*forward=*/false) == "root1");
-    CHECK(NextRootGroup(tabs, "root1", /*forward=*/false) == "root3");   // wraps back
-}
-
-TEST_CASE("NextRootGroup from a subagent or from nothing starts where the header says",
-         "[keybinding_dispatch]") {
-    // An unmatched `focused` used to count as the FIRST root: forward
-    // skipped root1, and from child2 (root2's group) "next" was root2 itself.
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("root1", /*is_subagent=*/false, /*root_ordinal=*/0),
-        Tab("root2", /*is_subagent=*/false, /*root_ordinal=*/1),
-        Tab("child2", /*is_subagent=*/true, /*root_ordinal=*/1),
-        Tab("root3", /*is_subagent=*/false, /*root_ordinal=*/2),
-    };
-    CHECK(NextRootGroup(tabs, "child2", /*forward=*/true) == "root3");
-    CHECK(NextRootGroup(tabs, "child2", /*forward=*/false) == "root1");
-    CHECK(NextRootGroup(tabs, "", /*forward=*/true) == "root1");
-    CHECK(NextRootGroup(tabs, "", /*forward=*/false) == "root3");
-}
-
-TEST_CASE("NextRootGroup with no root tabs returns empty", "[keybinding_dispatch]") {
-    CHECK(NextRootGroup({}, "anything", true).empty());
-}
-
-TEST_CASE("NextAttentionTab starts scanning AFTER the focused tab, not a fixed index",
-         "[keybinding_dispatch][regression]") {
-    // Regression for the bug fixed alongside this extraction: the scan used
-    // to always start at index 1 regardless of which tab was focused.
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("a"), Tab("b", false, 0, '!'), Tab("c"), Tab("d", false, 0, '!'),
-    };
-
-    // Focused on "c" (index 2): the next Waiting tab going forward is "d",
-    // never "b" -- a fixed-index-1 scan would have found "b" instead.
-    CHECK(NextAttentionTab(tabs, "c") == "d");
-    // Focused on "d" itself: wraps all the way around to "b".
-    CHECK(NextAttentionTab(tabs, "d") == "b");
-    // Focused on "a": "b" is the next one forward.
-    CHECK(NextAttentionTab(tabs, "a") == "b");
-}
-
-TEST_CASE("NextAttentionTab answers nothing when the focused tab is the only match",
-         "[keybinding_dispatch]") {
-    // Only ONE tab is Waiting, and it is the focused one: there is nowhere to
-    // jump. The scan used to wrap back to the focused tab itself, against
-    // the header's promise of "".
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("a"), Tab("b", false, 0, '!'), Tab("c"),
-    };
-    CHECK(NextAttentionTab(tabs, "b").empty());
-    // With nothing focused the first '!' is still found, wherever it sits.
-    CHECK(NextAttentionTab({Tab("a", false, 0, '!'), Tab("b")}, "") == "a");
-}
-
-TEST_CASE("NextAttentionTab with no Waiting tabs returns empty", "[keybinding_dispatch]") {
+TEST_CASE("NextTab cycles every tab and wraps; from nothing it starts at an edge",
+          "[keybinding_dispatch]") {
     const std::vector<AppState::TabSnapshot> tabs = {Tab("a"), Tab("b"), Tab("c")};
-    CHECK(NextAttentionTab(tabs, "a").empty());
+    CHECK(NextTab(tabs, "a", /*forward=*/true) == "b");
+    CHECK(NextTab(tabs, "c", /*forward=*/true) == "a");    // wraps
+    CHECK(NextTab(tabs, "a", /*forward=*/false) == "c");   // wraps back
+    CHECK(NextTab(tabs, "", /*forward=*/true) == "a");
+    CHECK(NextTab(tabs, "gone", /*forward=*/false) == "c");
+    CHECK(NextTab({}, "", true).empty());
 }
 
-TEST_CASE("NextAttentionTab on an empty tab list returns empty without dividing by zero",
-         "[keybinding_dispatch]") {
-    CHECK(NextAttentionTab({}, "").empty());
+TEST_CASE("NextMemberWhere starts scanning AFTER the shown member, across units",
+          "[keybinding_dispatch][regression]") {
+    // The attention jump's old bug, kept fixed for members: the scan must
+    // start just after where the user is, never at a fixed index, and cross
+    // into the next tab's unit.
+    const auto waiting = [](const MemberRow& row) { return IsWaiting(row); };
+    const std::vector<AppState::TabSnapshot> tabs = {
+        UnitTab("t1",
+                {Member("r1"), Member("a", "r1", MemberState::kWaiting), Member("b", "r1"),
+                 Member("c", "r1", MemberState::kWaiting)},
+                "b"),
+        UnitTab("t2", {Member("r2"), Member("d", "r2", MemberState::kWaiting)}, "r2"),
+    };
+    // Showing b: c is next in this unit (not a, which is behind).
+    auto next = NextMemberWhere(tabs, "t1", waiting);
+    REQUIRE(next);
+    CHECK(next->tab_id == "t1");
+    CHECK(next->session_id == "c");
+    // From the second tab's root: its own d, then around to t1's a.
+    next = NextMemberWhere(tabs, "t2", waiting);
+    REQUIRE(next);
+    CHECK(next->session_id == "d");
+    auto at_d = tabs;
+    at_d[1].session_id = "d";
+    next = NextMemberWhere(at_d, "t2", waiting);
+    REQUIRE(next);
+    CHECK(next->tab_id == "t1");
+    CHECK(next->session_id == "a");
+}
+
+TEST_CASE("NextMemberWhere answers nothing when the shown member is the only match",
+          "[keybinding_dispatch]") {
+    const auto failed = [](const MemberRow& row) { return row.failed; };
+    const std::vector<AppState::TabSnapshot> tabs = {
+        UnitTab("t1", {Member("r1"), Member("x", "r1", MemberState::kDone, /*failed=*/true)}, "x"),
+    };
+    CHECK_FALSE(NextMemberWhere(tabs, "t1", failed));
+    // Shown elsewhere, it is found; with nothing focused too.
+    CHECK(NextMemberWhere(tabs, "", failed)->session_id == "x");
+    auto at_root = tabs;
+    at_root[0].session_id = "r1";
+    CHECK(NextMemberWhere(at_root, "t1", failed)->session_id == "x");
+    CHECK_FALSE(NextMemberWhere({}, "", failed));
 }
 
 TEST_CASE("AnyWorkInFlight is true iff a named tab is Thinking, Working, or Waiting",
          "[keybinding_dispatch]") {
     const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("idle", false, 0, '\0', SessionStateKind::Idle),
-        Tab("thinking", false, 0, '\0', SessionStateKind::Thinking),
-        Tab("working", false, 0, '\0', SessionStateKind::Working),
-        Tab("waiting", false, 0, '\0', SessionStateKind::Waiting),
-        Tab("done", false, 0, '\0', SessionStateKind::Done),
-        Tab("error", false, 0, '\0', SessionStateKind::Error),
+        Tab("idle", SessionStateKind::Idle),
+        Tab("thinking", SessionStateKind::Thinking),
+        Tab("working", SessionStateKind::Working),
+        Tab("waiting", SessionStateKind::Waiting),
+        Tab("done", SessionStateKind::Done),
+        Tab("error", SessionStateKind::Error),
     };
 
     CHECK_FALSE(AnyWorkInFlight(tabs, {"idle"}));
@@ -158,6 +151,11 @@ TEST_CASE("AnyWorkInFlight is true iff a named tab is Thinking, Working, or Wait
     CHECK(AnyWorkInFlight(tabs, {"idle", "done", "working"}));
     CHECK_FALSE(AnyWorkInFlight(tabs, {}));
     CHECK_FALSE(AnyWorkInFlight(tabs, {"no-such-id"}));
+
+    // A tab whose shown member idles while a run in its unit works: busy.
+    auto unit = Tab("unit", SessionStateKind::Idle);
+    unit.unit_busy = true;
+    CHECK(AnyWorkInFlight({unit}, {"unit"}));
 }
 
 // Regression (the ESC-interrupt probe): the busy verdict used to be the
@@ -193,163 +191,31 @@ TEST_CASE("AnyWorkInFlight counts a silent in-flight turn, so closing its tab co
     // close (or quit) went through without a confirmation, terminating a
     // live turn.
     const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("silent", false, 0, '\0', SessionStateKind::Idle, /*turn_in_flight=*/true),
-        Tab("idle", false, 0, '\0', SessionStateKind::Idle),
+        Tab("silent", SessionStateKind::Idle, /*turn_in_flight=*/true),
+        Tab("idle", SessionStateKind::Idle),
     };
     CHECK(AnyWorkInFlight(tabs, {"silent"}));
     CHECK_FALSE(AnyWorkInFlight(tabs, {"idle"}));
 }
 
-TEST_CASE("TabsToClose on a subagent closes only itself", "[keybinding_dispatch]") {
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("root1", false, 0), Tab("child1", true, 0), Tab("child2", true, 0),
-    };
-    CHECK(TabsToClose(tabs, "child1") == std::vector<std::string>{"child1"});
-}
+TEST_CASE("CloseAskFor: an idle unit closes; a busy one asks what its kind may do",
+          "[keybinding_dispatch][close]") {
+    auto session = Tab("s");
+    CHECK(CloseAskFor(session) == CloseAsk::kNone);
+    session.unit_busy = true;
+    CHECK(CloseAskFor(session) == CloseAsk::kStopOrDetach);
 
-TEST_CASE("TabsToClose on a root closes its whole group, root first",
-         "[keybinding_dispatch]") {
-    const std::vector<AppState::TabSnapshot> tabs = {
-        Tab("root1", false, 0), Tab("child1", true, 0), Tab("child2", true, 0),
-        Tab("root2", false, 1), Tab("child3", true, 1),
-    };
-    // Render order, which is close order: the root, then its children;
-    // root2's group untouched.
-    CHECK(TabsToClose(tabs, "root1") == std::vector<std::string>{"root1", "child1", "child2"});
-}
+    // A run group is never this tab's to stop: detach or cancel.
+    auto group = Tab("g");
+    group.unit_kind = UnitKind::kGroup;
+    group.unit_busy = true;
+    CHECK(CloseAskFor(group) == CloseAsk::kDetachOnly);
 
-TEST_CASE("TabsToClose on an unknown session id closes nothing", "[keybinding_dispatch]") {
-    const std::vector<AppState::TabSnapshot> tabs = {Tab("root1", false, 0)};
-    CHECK(TabsToClose(tabs, "no-such-id").empty());
-}
-
-// --- Tab-bar filter (tab.filter_group / tab.filter_agents) -------------------
-
-// Two roots, each with a child -- the shape every filter test below works on.
-namespace {
-std::vector<AppState::TabSnapshot> TwoGroups() {
-    return {
-        Tab("root1", /*is_subagent=*/false, /*root_ordinal=*/0),
-        Tab("child1", /*is_subagent=*/true, /*root_ordinal=*/0),
-        Tab("root2", /*is_subagent=*/false, /*root_ordinal=*/1),
-        Tab("child2", /*is_subagent=*/true, /*root_ordinal=*/1),
-    };
-}
-}  // namespace
-
-TEST_CASE("FilterTabs: All returns every tab, Agents keeps roots only",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-
-    const auto all = FilterTabs(tabs, TabFilter::All, "root1");
-    REQUIRE(all.size() == 4);
-
-    const auto agents = FilterTabs(tabs, TabFilter::Agents, "child1");
-    REQUIRE(agents.size() == 2);
-    CHECK(agents[0].tab_id == "root1");
-    CHECK(agents[1].tab_id == "root2");
-}
-
-TEST_CASE("FilterTabs: Group keeps the focused tab's group and contains the focused tab",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-
-    // Focused on group 1's child: the whole group 1 survives, group 2 does
-    // not, and the focused tab itself is always in view.
-    const auto group = FilterTabs(tabs, TabFilter::Group, "child1");
-    REQUIRE(group.size() == 2);
-    CHECK(group[0].tab_id == "root1");
-    CHECK(group[1].tab_id == "child1");
-
-    // Focused on a root: same group, same result.
-    const auto from_root = FilterTabs(tabs, TabFilter::Group, "root2");
-    REQUIRE(from_root.size() == 2);
-    CHECK(from_root[0].tab_id == "root2");
-    CHECK(from_root[1].tab_id == "child2");
-}
-
-TEST_CASE("FilterTabs: Group on an unknown focused handle falls back to the full list",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    // "" on an empty app, or a stale handle after a close: an empty bar
-    // reads as "the app lost my tabs", not as a filter.
-    CHECK(FilterTabs(tabs, TabFilter::Group, "").size() == 4);
-    CHECK(FilterTabs(tabs, TabFilter::Group, "no-such-tab").size() == 4);
-}
-
-TEST_CASE("ResolveGroupRoot: a subagent resolves to its root, a root to itself",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    CHECK(ResolveGroupRoot(tabs, "child1") == "root1");
-    CHECK(ResolveGroupRoot(tabs, "root1") == "root1");
-    CHECK(ResolveGroupRoot(tabs, "child2") == "root2");
-    CHECK(ResolveGroupRoot(tabs, "no-such-tab").empty());
-}
-
-TEST_CASE("NextVisibleTab cycles within the filtered set and wraps",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-
-    // Agents filter: only the roots cycle.
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "root1", /*forward=*/true) == "root2");
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "root2", true) == "root1");       // wraps
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "root2", /*forward=*/false) == "root1");
-
-    // Group filter: the cycle stays inside the visible group.
-    CHECK(NextVisibleTab(tabs, TabFilter::Group, "root1", true) == "child1");
-    CHECK(NextVisibleTab(tabs, TabFilter::Group, "child1", true) == "root1");       // wraps
-
-    // All filter: unchanged cycle over everything.
-    CHECK(NextVisibleTab(tabs, TabFilter::All, "child1", true) == "root2");
-}
-
-TEST_CASE("NextVisibleTab: a focused tab outside the visible set starts at the edge",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    // Defensive (the toggle's refocus should prevent this): forward starts
-    // at the first visible tab, backward at the last.
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "child1", true) == "root1");
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "child1", false) == "root2");
-    CHECK(NextVisibleTab(tabs, TabFilter::Agents, "child1", true) != "child1");
-
-    // Nothing visible at all: empty, never a crash.
-    CHECK(NextVisibleTab({}, TabFilter::All, "", true).empty());
-}
-
-TEST_CASE("ApplyTabFilterToggle: the active filter toggles back to All",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    const auto off = ApplyTabFilterToggle(TabFilter::Group, TabFilter::Group, tabs, "root1");
-    CHECK(off.filter == TabFilter::All);
-    CHECK(off.focus_tab_id.empty());   // unfiltering hides nothing
-}
-
-TEST_CASE("ApplyTabFilterToggle: the other filter replaces the active one",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    const auto swapped =
-        ApplyTabFilterToggle(TabFilter::Group, TabFilter::Agents, tabs, "root1");
-    CHECK(swapped.filter == TabFilter::Agents);
-    // "root1" is a root: hidden by nothing, focus stays.
-    CHECK(swapped.focus_tab_id.empty());
-}
-
-TEST_CASE("ApplyTabFilterToggle: Agents over a focused subagent refocuses the group root",
-          "[keybinding_dispatch][tab_filter]") {
-    const auto tabs = TwoGroups();
-    const auto decision =
-        ApplyTabFilterToggle(TabFilter::All, TabFilter::Agents, tabs, "child1");
-    CHECK(decision.filter == TabFilter::Agents);
-    CHECK(decision.focus_tab_id == "root1");
-}
-
-TEST_CASE("ApplyTabFilterToggle: Group over a focused subagent needs no refocus",
-          "[keybinding_dispatch][tab_filter]") {
-    // Group always contains the focused tab, so focus never has to move.
-    const auto tabs = TwoGroups();
-    const auto decision = ApplyTabFilterToggle(TabFilter::All, TabFilter::Group, tabs, "child2");
-    CHECK(decision.filter == TabFilter::Group);
-    CHECK(decision.focus_tab_id.empty());
+    // A popped-out member drops only its own view: no question.
+    auto popped = Tab("p");
+    popped.popped_out = true;
+    popped.unit_busy = true;
+    CHECK(CloseAskFor(popped) == CloseAsk::kNone);
 }
 
 // --- NextPermissionRunMode (permission.cycle) -------------------------------
@@ -425,12 +291,12 @@ TEST_CASE("ResolvedKeymap: a key spec with multiple candidate encodings matches 
          "[keybinding_dispatch][keymap]") {
     // alt+g has three candidate encodings (ESC g, kitty, modifyOtherKeys);
     // Build() must retain all of them, not just the first.
-    const auto keys = Keybindings::Parse(R"({"group.previous": "alt+g"})");
+    const auto keys = Keybindings::Parse(R"({"member.previous": "alt+g"})");
     const auto keymap = ResolvedKeymap::Build(keys);
 
-    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b" "g")));
-    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b[103;3u")));
-    CHECK(keymap.Matches("group.previous", ftxui::Event::Special("\x1b[27;3;103~")));
+    CHECK(keymap.Matches("member.previous", ftxui::Event::Special("\x1b" "g")));
+    CHECK(keymap.Matches("member.previous", ftxui::Event::Special("\x1b[103;3u")));
+    CHECK(keymap.Matches("member.previous", ftxui::Event::Special("\x1b[27;3;103~")));
 }
 
 TEST_CASE("ResolvedKeymap: every core default binds to something", "[keybinding_dispatch][keymap]") {
@@ -815,10 +681,10 @@ TEST_CASE("a slot's fixed key taken by a dispatching binding is warned once, oth
     using minimal::client::FixedKeyShadowWarnings;
     using minimal::client::Keybindings;
     namespace plugins = minimal::client::plugins;
-    // group.previous on alt+left: a file from the version whose default sat
-    // there. "old.view" names nothing that runs, so it takes nothing.
+    // member.previous on alt+left: a file that put it where group.previous's
+    // old default sat. "old.view" names nothing that runs, so it takes nothing.
     Keybindings keys = Keybindings::Parse(
-        R"({"group.previous": "alt+left", "old.view": "ctrl+left"})");
+        R"({"member.previous": "alt+left", "old.view": "ctrl+left"})");
     keys.ApplyDefaults();
     // A running view's default, added after the slots': still checked.
     REQUIRE(keys.EnsureDefault("my.view", "ctrl+right"));
@@ -833,8 +699,8 @@ TEST_CASE("a slot's fixed key taken by a dispatching binding is warned once, oth
     const auto lines = FixedKeyShadowWarnings(keys, "prompt editor", actions, dispatches);
     REQUIRE(lines.size() == 2);
     CHECK(lines[0] ==
-          "'alt+left' bound to 'group.previous' takes alt+left before the prompt editor's "
-          "'prompt.word_left' sees it -- rebind 'group.previous' in keybindings.json to get it "
+          "'alt+left' bound to 'member.previous' takes alt+left before the prompt editor's "
+          "'prompt.word_left' sees it -- rebind 'member.previous' in keybindings.json to get it "
           "back");
     CHECK(lines[1].find("'my.view'") != std::string::npos);
     CHECK(lines[1].find("'prompt.word_right'") != std::string::npos);

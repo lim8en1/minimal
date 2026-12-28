@@ -1,9 +1,10 @@
 #pragma once
 
-// Per-tab UI caches and the frame's maintenance pass, factored out of
+// Per-session UI caches and the frame's maintenance pass, factored out of
 // RunTui (app.cpp). TabUi is genuinely UI-plumbing data (a streaming view,
 // grant-checkbox state, a ChatView instance) that RunTui's still-inline
-// render body indexes directly by session id -- it stays a plain
+// render body indexes directly by VIEW id (AppState::TabSnapshot::view_id:
+// one per session shown, shared by every tab showing it) -- it stays a plain
 // std::map<std::string, TabUi> RunTui owns, the same as before; only the
 // LOGIC that maintains it (TabMaintenance) moves into a class here.
 //
@@ -165,9 +166,12 @@ public:
         bool& show_confirmation;
         std::shared_ptr<ftxui::Component>& prompt_child;
         bool& show_prompt;
-        // Makes tab `tab_id`'s chat pane (the chat surface's Make, contained:
-        // null when it threw).
-        std::function<std::unique_ptr<plugins::ChatPane>(const std::string& tab_id)> make_chat_pane;
+        // Makes view `view_id`'s chat pane (the chat surface's Make,
+        // contained: null when it threw).
+        std::function<std::unique_ptr<plugins::ChatPane>(const std::string& view_id)> make_chat_pane;
+        // A view's caches are about to go (its session's slot is gone):
+        // whatever else keys on them lets go first. Optional.
+        std::function<void(TabUi& ui)> forget_view;
     };
 
     explicit TabMaintenance(Dependencies deps);
@@ -188,9 +192,11 @@ public:
     // THE chat pane builder for a tab (no-op when `ui` already has one): the
     // maintenance pass calls it for the focused tab, and FrameRenderer for
     // the race where a frame renders a tab this pass has not processed yet.
-    void EnsureChatPane(const std::string& tab_id, TabUi& ui);
+    void EnsureChatPane(const std::string& view_id, TabUi& ui);
 
     const std::string& Focused() const { return focused_; }
+    // The focused tab's shown member's VIEW id: what `tab_ui` is keyed by.
+    const std::string& FocusedView() const { return focused_view_; }
     const SessionState::Snapshot& FocusedDetails() const { return focused_details_; }
     // The chat surface's view of FocusedDetails(), built with it -- once per
     // pass, not per render (ftxui renders on every event, mouse moves too).
@@ -214,7 +220,7 @@ public:
                             std::chrono::steady_clock::now()) const;
 
 private:
-    SessionState::Snapshot Maintain(const std::string& tab_id, SessionState::Snapshot snap);
+    SessionState::Snapshot Maintain(const std::string& view_id, SessionState::Snapshot snap);
     void HandleNotice(const SessionState::Snapshot& snap);
     // The permission/confirmation modals: rebuilt when the focused tab's
     // outstanding request changes, shown while unanswered. Only called when
@@ -224,6 +230,7 @@ private:
 
     Dependencies deps_;
     std::string focused_;
+    std::string focused_view_;
     SessionState::Snapshot focused_details_;
     plugins::ChatFrame focused_frame_;
     // Sentinel, not 0: forces the first call (before the loop starts) to

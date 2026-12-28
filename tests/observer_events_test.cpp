@@ -121,6 +121,24 @@ TEST_CASE("observer events: a turn inside one frame reports both edges", "[obser
     CHECK(done.front().completed);
 }
 
+TEST_CASE("observer events: showing another member of the unit is a focus change, no turn",
+          "[observer_events]") {
+    plugins::ObserverEventDeriver deriver;
+    auto tab = Tab("t1", "root", true);
+    tab.turns_started = 1;
+    tab.turns_ended = 1;
+    deriver.Derive({tab});
+    // The tab now shows a run with three turns behind it: those are not
+    // turns of this frame.
+    auto member = Tab("t1", "child", true);
+    member.turns_started = 3;
+    member.turns_ended = 3;
+    CHECK(Kinds(deriver.Derive({member})) == std::vector<Kind>{Kind::FocusChanged});
+    // Its next turn is.
+    member.turns_started = 4;
+    CHECK(Kinds(deriver.Derive({member})) == std::vector<Kind>{Kind::TurnStarted});
+}
+
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {
     plugins::ObserverEventDeriver deriver;
     auto tab = Tab("t1", "s1", true);

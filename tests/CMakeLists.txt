@@ -171,6 +171,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     session_state_test.cpp
     session_state_invariants_test.cpp
     app_state_test.cpp
+    unit_index_test.cpp
     observer_events_test.cpp
     view_factory_test.cpp
     chat_view_scroll_test.cpp

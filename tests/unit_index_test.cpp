@@ -1,0 +1,267 @@
+// Pure tier for the client's units of work (unit_index.hpp): the member
+// index fed by launch events, listings and the status watch, its bound, and
+// the navigation rules over a unit's rows. No server, no clock.
+
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "minimal/client/unit_index.hpp"
+
+using minimal::client::MemberMove;
+using minimal::client::MemberMoveTarget;
+using minimal::client::MemberRow;
+using minimal::client::MemberState;
+using minimal::client::ShouldFollow;
+using minimal::client::UnitIndex;
+namespace v1 = minimal::v1;
+
+namespace {
+
+v1::SessionLaunchedEvent Launched(const std::string& id, const std::string& by,
+                                  const std::string& root, int depth,
+                                  const std::string& title = "") {
+    v1::SessionLaunchedEvent evt;
+    evt.set_session_id(id);
+    evt.set_launched_by_session_id(by);
+    evt.set_root_session_id(root);
+    evt.set_depth(depth);
+    evt.set_title(title);
+    evt.set_owned(true);
+    return evt;
+}
+
+v1::SessionStatus Status(const std::string& id, const std::string& by, const std::string& root,
+                         int depth, v1::SessionLiveState state, const std::string& group = "") {
+    v1::SessionStatus status;
+    status.set_session_id(id);
+    status.set_launched_by_session_id(by);
+    status.set_root_session_id(root);
+    status.set_depth(depth);
+    status.set_live_state(state);
+    status.set_group_id(group);
+    return status;
+}
+
+std::vector<std::string> Ids(const std::vector<const minimal::client::MemberStatus*>& rows) {
+    std::vector<std::string> out;
+    for (const auto* row : rows) out.push_back(row->session_id);
+    return out;
+}
+
+MemberRow Row(const std::string& id, const std::string& by = "") {
+    MemberRow row;
+    row.session_id = id;
+    row.launched_by = by;
+    return row;
+}
+
+}  // namespace
+
+TEST_CASE("UnitIndex: launches build the tree in launch order, once per session",
+          "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("a", "root", "root", 1, "explore"));
+    index.OnLaunched(Launched("b", "root", "root", 1));
+    index.OnLaunched(Launched("a1", "a", "root", 2));
+    // Heard again on another stream of ours (every owning ancestor's): one row.
+    index.OnLaunched(Launched("a", "root", "root", 1, "a later title"));
+    CHECK(index.size() == 3);
+    CHECK(Ids(index.Subtree("root")) == std::vector<std::string>{"a", "a1", "b"});
+    CHECK(Ids(index.Subtree("a")) == std::vector<std::string>{"a1"});
+    CHECK(index.Find("a")->title == "explore");   // the first title stands
+    CHECK(index.Find("a")->state == MemberState::kRunning);
+    CHECK(index.IsWithin("a1", "root"));
+    CHECK(index.IsWithin("a1", "a1"));
+    CHECK_FALSE(index.IsWithin("b", "a"));
+    CHECK_FALSE(index.IsWithin("stranger", "root"));
+}
+
+TEST_CASE("UnitIndex: a task's end marks done, failed or gone; a continue clears it",
+          "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("ok", "root", "root", 1));
+    index.OnLaunched(Launched("bad", "root", "root", 1));
+    index.OnLaunched(Launched("gone", "root", "root", 1));
+    const auto end = [&](const std::string& id, v1::StopReason reason, bool session_ended) {
+        v1::SessionLaunchEndedEvent evt;
+        evt.set_session_id(id);
+        evt.set_stop_reason(reason);
+        evt.set_session_ended(session_ended);
+        index.OnLaunchEnded(evt);
+    };
+    end("ok", v1::STOP_REASON_END_TURN, false);
+    end("bad", v1::STOP_REASON_MAX_TOKENS, false);
+    end("gone", v1::STOP_REASON_UNSPECIFIED, true);   // ended with no task: not a failure
+    end("never-announced", v1::STOP_REASON_END_TURN, false);
+    CHECK(index.Find("ok")->state == MemberState::kDone);
+    CHECK_FALSE(index.Find("ok")->failed);
+    CHECK(index.Find("bad")->failed);
+    CHECK(index.Find("gone")->state == MemberState::kGone);
+    CHECK_FALSE(index.Find("gone")->failed);
+    CHECK(index.Find("never-announced") == nullptr);
+    index.OnLaunched(Launched("bad", "root", "root", 1));   // continued
+    CHECK_FALSE(index.Find("bad")->failed);
+}
+
+TEST_CASE("UnitIndex: a watch status replaces the row; removed drops it", "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("a", "root", "root", 1, "explore"));
+    index.OnWatchStatus(Status("a", "root", "root", 1, v1::SESSION_LIVE_STATE_WAITING));
+    CHECK(index.Find("a")->state == MemberState::kWaiting);
+    CHECK(index.Find("a")->title == "explore");   // an unnamed status keeps the label
+    // A member no stream of ours announced (launched under one we hold no
+    // stream to) arrives from the watch alone.
+    index.OnWatchStatus(Status("deep", "a", "root", 2, v1::SESSION_LIVE_STATE_RUNNING));
+    CHECK(Ids(index.Subtree("root")) == std::vector<std::string>{"a", "deep"});
+    v1::SessionStatus removed;
+    removed.set_session_id("deep");
+    removed.set_removed(true);
+    index.OnWatchStatus(removed);
+    CHECK(index.Find("deep") == nullptr);
+}
+
+TEST_CASE("UnitIndex: a snapshot replaces its scope, except what a truncated one left out",
+          "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("stale", "root", "root", 1));
+    index.OnLaunched(Launched("other-unit", "top2", "top2", 1));
+    v1::SessionStatusSnapshot snapshot;
+    *snapshot.add_members() = Status("fresh", "root", "root", 1, v1::SESSION_LIVE_STATE_IDLE);
+    snapshot.set_truncated(true);
+    index.OnWatchSnapshot("root", "", snapshot);
+    CHECK(index.Find("stale") != nullptr);   // truncated: arrives when it next changes
+    CHECK(index.Find("fresh") != nullptr);
+    snapshot.set_truncated(false);
+    index.OnWatchSnapshot("root", "", snapshot);
+    CHECK(index.Find("stale") == nullptr);
+    CHECK(index.Find("fresh")->state == MemberState::kIdle);
+    CHECK(index.Find("other-unit") != nullptr);   // another scope: untouched
+
+    // A group's scope is its members and the sessions under them.
+    v1::SessionStatusSnapshot group;
+    *group.add_members() = Status("m1", "", "", 0, v1::SESSION_LIVE_STATE_RUNNING, "g");
+    *group.add_members() = Status("m1-child", "m1", "m1", 1, v1::SESSION_LIVE_STATE_IDLE, "g");
+    index.OnWatchSnapshot("", "g", group);
+    index.OnWatchStatus(Status("m2", "", "", 0, v1::SESSION_LIVE_STATE_RUNNING, "g"));
+    CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m1", "m2"});
+    CHECK(index.GroupOf("m1-child") == "g");
+    v1::SessionStatusSnapshot shrunk;
+    *shrunk.add_members() = Status("m2", "", "", 0, v1::SESSION_LIVE_STATE_IDLE, "g");
+    index.OnWatchSnapshot("", "g", shrunk);
+    CHECK(Ids(index.GroupMembers("g")) == std::vector<std::string>{"m2"});
+    CHECK(index.Find("m1-child") == nullptr);
+}
+
+TEST_CASE("UnitIndex: a launch under a group's member is in the member's group",
+          "[unit_index]") {
+    UnitIndex index;
+    index.OnWatchStatus(Status("m1", "", "", 0, v1::SESSION_LIVE_STATE_RUNNING, "g"));
+    index.OnLaunched(Launched("sub", "m1", "m1", 1));
+    CHECK(index.Find("sub")->group_id == "g");
+    CHECK(index.GroupOf("sub") == "g");
+    CHECK(index.GroupOf("stranger").empty());
+}
+
+TEST_CASE("UnitIndex: a listing row says where a stored session sits", "[unit_index]") {
+    UnitIndex index;
+    v1::SessionSummary row;
+    row.set_session_id("child");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_name("stored child");
+    row.set_live_state(v1::SESSION_LIVE_STATE_NOT_LIVE);
+    row.mutable_outcome()->set_failure("the tool gave up");
+    index.OnListed(row);
+    CHECK(index.Find("child")->state == MemberState::kGone);
+    CHECK(index.Find("child")->failed);
+    CHECK(index.Find("child")->title == "stored child");
+    CHECK_FALSE(index.Find("child")->run);
+    // A run its launcher's process started: launched, yet its own unit's top.
+    v1::SessionSummary run;
+    run.set_session_id("run");
+    run.set_launched_by_session_id("root");
+    run.set_is_live(true);
+    index.OnListed(run);
+    CHECK(index.Find("run")->run);
+    CHECK(index.Find("run")->state == MemberState::kIdle);
+}
+
+TEST_CASE("UnitIndex: bounded -- an ended member is evicted before a live one, oldest first",
+          "[unit_index]") {
+    UnitIndex index(/*capacity=*/3);
+    index.OnLaunched(Launched("live-old", "root", "root", 1));
+    index.OnLaunched(Launched("ended-old", "root", "root", 1));
+    index.OnLaunched(Launched("ended-new", "root", "root", 1));
+    for (const char* id : {"ended-old", "ended-new"}) {
+        v1::SessionLaunchEndedEvent evt;
+        evt.set_session_id(id);
+        evt.set_stop_reason(v1::STOP_REASON_END_TURN);
+        index.OnLaunchEnded(evt);
+    }
+    index.OnLaunched(Launched("new", "root", "root", 1));
+    CHECK(index.size() == 3);
+    CHECK(index.Find("ended-old") == nullptr);
+    CHECK(index.Find("live-old") != nullptr);
+    CHECK(index.Find("ended-new") != nullptr);
+    // The other ended one next; then, nothing ended left, the oldest live
+    // one. Never more than the bound.
+    index.OnLaunched(Launched("newer", "root", "root", 1));
+    index.OnLaunched(Launched("newest", "root", "root", 1));
+    CHECK(index.size() == 3);
+    CHECK(index.Find("newest") != nullptr);
+}
+
+TEST_CASE("UnitIndex: a launch-link cycle does not hang the tree walk", "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("x", "y", "root", 1));
+    index.OnLaunched(Launched("y", "x", "root", 1));
+    CHECK(index.Subtree("x").size() == 1);
+    CHECK_FALSE(index.IsWithin("x", "root"));
+}
+
+TEST_CASE("MemberMoveTarget: up, down, to the root, and sibling steps that wrap",
+          "[unit_index][navigation]") {
+    // root
+    //  ├ a
+    //  │ └ a1
+    //  ├ b
+    //  └ c
+    const std::vector<MemberRow> rows = {Row("root"), Row("a", "root"), Row("a1", "a"),
+                                         Row("b", "root"), Row("c", "root")};
+    CHECK(MemberMoveTarget(rows, "a1", MemberMove::kLauncher) == "a");
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kLauncher).empty());
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kFirstChild) == "a");
+    CHECK(MemberMoveTarget(rows, "a", MemberMove::kFirstChild) == "a1");
+    CHECK(MemberMoveTarget(rows, "b", MemberMove::kFirstChild).empty());
+    CHECK(MemberMoveTarget(rows, "a1", MemberMove::kRoot) == "root");
+    CHECK(MemberMoveTarget(rows, "root", MemberMove::kRoot).empty());   // already there
+    CHECK(MemberMoveTarget(rows, "a", MemberMove::kNextSibling) == "b");
+    CHECK(MemberMoveTarget(rows, "c", MemberMove::kNextSibling) == "a");   // wraps
+    CHECK(MemberMoveTarget(rows, "a", MemberMove::kPreviousSibling) == "c");
+    CHECK(MemberMoveTarget(rows, "a1", MemberMove::kNextSibling).empty());   // an only child
+    CHECK(MemberMoveTarget(rows, "stranger", MemberMove::kRoot).empty());
+}
+
+TEST_CASE("MemberMoveTarget: a group's members are siblings; a pop-out's root has no launcher",
+          "[unit_index][navigation]") {
+    // Two group members (no launcher), one with a child.
+    const std::vector<MemberRow> group = {Row("m1"), Row("m1a", "m1"), Row("m2")};
+    CHECK(MemberMoveTarget(group, "m1", MemberMove::kNextSibling) == "m2");
+    CHECK(MemberMoveTarget(group, "m1a", MemberMove::kRoot) == "m1");
+    CHECK(MemberMoveTarget(group, "m1", MemberMove::kLauncher).empty());
+    // A popped-out member: its launcher is outside the tab's rows.
+    const std::vector<MemberRow> popped = {Row("a", "root"), Row("a1", "a")};
+    CHECK(MemberMoveTarget(popped, "a", MemberMove::kLauncher).empty());
+    CHECK(MemberMoveTarget(popped, "a1", MemberMove::kRoot) == "a");
+}
+
+TEST_CASE("ShouldFollow: only on, only from the launcher, only over an empty prompt",
+          "[unit_index][follow]") {
+    CHECK(ShouldFollow(true, true, true));
+    CHECK_FALSE(ShouldFollow(false, true, true));
+    CHECK_FALSE(ShouldFollow(true, false, true));
+    CHECK_FALSE(ShouldFollow(true, true, false));
+}

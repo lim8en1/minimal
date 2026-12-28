@@ -570,7 +570,10 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
         std::vector<std::string> unknown;
         for (const auto& [action, key] : keys.all()) {
             // "" is a deliberate unbind, not a binding: nothing to warn about.
+            // A removed core action: loading named it already, with what
+            // replaced it.
             if (key.empty() || Keybindings::IsCoreAction(action) ||
+                Keybindings::IsRemovedAction(action) ||
                 slot_actions.count(action) != 0 || view_actions.count(action) != 0 ||
                 out.registries.views.Find(action) != nullptr) {
                 continue;

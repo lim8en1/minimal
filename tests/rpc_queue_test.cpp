@@ -203,7 +203,7 @@ TEST_CASE("RpcQueue: Submit after Stop() is a silent no-op") {
 TEST_CASE("RpcQueue: a throwing job doesn't take the worker down with it") {
     // Nothing caught this before: an uncaught exception escapes the thread
     // function and calls std::terminate, killing the whole client over a
-    // single bad job (EnsureSession, a scrollback fetch, a sessionless
+    // single bad job (ConnectSlot, a scrollback fetch, a sessionless
     // command are all real jobs running arbitrary downstream code).
     RpcQueue queue;
     std::atomic<bool> threw{false};

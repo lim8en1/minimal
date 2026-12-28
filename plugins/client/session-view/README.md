@@ -30,9 +30,10 @@ The session and subagent pickers.
   badge. The focused session's, or the one `→` named in the session list.
   The server filters and pages the list: the active children by default,
   `ctrl+a` asks for the ended ones too, and arrowing past the last row loads
-  the next page. Enter focuses an open
-  tab, attaches a live one into its parent's tab group, or resumes a stored one
-  there (`HostActions::OpenSubagent`).
+  the next page. Enter shows the run in the focused tab -- a run is a member
+  of its launcher's unit: attached when live, its transcript when stored (a
+  message sent there resumes it) -- or, outside the unit, opens its own
+  (`HostActions::SelectMember`).
 
 The ids are roles: core opens `sessions` for `ctrl+o` and a bare `/sessions`
 on a tab without a session, and the server's `/sessions` and `/subagents`

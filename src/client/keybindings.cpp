@@ -2,6 +2,8 @@
 
 #include <fstream>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -30,20 +32,27 @@ const std::unordered_map<std::string, std::string>& DefaultBindings() {
         {"tab.goto.7", "alt+7"},
         {"tab.goto.8", "alt+8"},
         {"tab.goto.9", "alt+9"},
-        // Not alt+left/right: global actions dispatch BEFORE the prompt
-        // editor, and those are its word motion (macOS Option+arrow). alt+,
-        // and alt+. read as < and >; not alt+[ / alt+]: after ESC those open
-        // a CSI / OSC sequence the terminal parser waits to complete.
-        {"group.previous", "alt+,"},
-        {"group.next", "alt+."},
-        // Tab-bar filters (keybinding_dispatch.hpp's FilterTabs): alt+v
-        // shows only the focused tab's group, alt+o only the agent (root)
-        // tabs. The active filter pressed again returns to all. Plain
-        // alt+letters, unclaimed by any other core action and by the editor
-        // (alt+f is its word-right).
-        {"tab.filter_group", "alt+v"},
-        {"tab.filter_agents", "alt+o"},
+        // Moves within the focused tab's unit (keybinding_dispatch.cpp,
+        // MemberMoveTarget). Never alt+left/right or alt+b/f: global actions
+        // dispatch BEFORE the prompt editor, and those are its word motion
+        // (macOS Option+arrow sends ESC b / ESC f). alt+, and alt+. read as
+        // < and > (the sibling steps); alt+- and alt+= a level up and down;
+        // alt+0 the top. Not alt+[ / alt+]: after ESC those open a CSI / OSC
+        // sequence the terminal parser waits to complete.
+        {"member.previous", "alt+,"},
+        {"member.next", "alt+."},
+        {"member.launcher", "alt+-"},
+        {"member.first_child", "alt+="},
+        {"member.root", "alt+0"},
+        // The shown run, into a tab of its own ("window").
+        {"member.pop_out", "alt+w"},
+        // The rescue jumps, across every unit: the next run waiting on you,
+        // the next failed one.
         {"jump.attention", "alt+a"},
+        {"jump.failed", "alt+e"},
+        // The follow rule (a blocking run shown when it starts, over an
+        // empty prompt on its launcher): on by default.
+        {"tree.follow", "alt+n"},
         {"session.picker", "ctrl+o"},
         {"agent.picker", "alt+g"},
         {"model.picker", "alt+m"},
@@ -84,6 +93,20 @@ const std::unordered_map<std::string, std::string>& ReservedKeys() {
         {"app cancel/quit (Event::CtrlC, keybinding_dispatch.cpp)", "ctrl+c"},
     };
     return kReserved;
+}
+
+// Core actions that are gone, and what took their place ("" nothing). A file
+// naming one is kept as it is (unknown names are kept, see the header) but
+// said at startup: the binding is inert. `minimal-server --migrate-config`
+// rewrites it (startup/config_migration.cpp keeps the same table).
+const std::unordered_map<std::string, std::string>& RemovedActions() {
+    static const std::unordered_map<std::string, std::string> kRemoved{
+        {"group.next", "member.next"},
+        {"group.previous", "member.previous"},
+        {"tab.filter_group", ""},
+        {"tab.filter_agents", ""},
+    };
+    return kRemoved;
 }
 
 }  // namespace
@@ -133,6 +156,13 @@ Keybindings Keybindings::Parse(std::string_view json) {
         // addressable from here by runtime-chosen ids, and this file may predate
         // or postdate any given build. See the header comment.
         out.bindings_[it.key()] = key;
+        if (const auto removed = RemovedActions().find(it.key()); removed != RemovedActions().end()) {
+            out.warnings_.push_back(
+                "keybindings.json: '" + it.key() + "' is no longer an action" +
+                (removed->second.empty() ? std::string(" (a tab is a unit now; nothing replaces it)")
+                                         : " ('" + removed->second + "' replaced it)") +
+                " -- its key does nothing; `minimal-server --migrate-config` rewrites the file");
+        }
     }
     return out;
 }
@@ -175,6 +205,10 @@ Keybindings Keybindings::Load(const std::filesystem::path& config_dir) {
 
 bool Keybindings::IsCoreAction(std::string_view action) {
     return DefaultBindings().count(std::string(action)) != 0;
+}
+
+bool Keybindings::IsRemovedAction(std::string_view action) {
+    return RemovedActions().count(std::string(action)) != 0;
 }
 
 void Keybindings::ApplyDefaults() {

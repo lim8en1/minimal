@@ -3773,6 +3773,61 @@ void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
     }
 }
 
+// keybindings.json (the TUI's, in the same config dir): the actions a tab
+// per unit of work removed. group.next / group.previous became member.next /
+// member.previous, their keys kept (unless the file binds the new name
+// already); the tab filters went with the flat tab list -- their entries go,
+// their keys are free. The client warns at startup about any left over
+// (src/client/keybindings.cpp RemovedActions, the same table). Key order and
+// every other entry are kept as they are.
+std::optional<std::string> MigrateKeybindingsJson(const std::string& text,
+                                                  std::vector<std::string>& notes) {
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) return std::nullopt;
+    Json doc;
+    try {
+        doc = Json::parse(text);
+    } catch (const std::exception& e) {
+        throw std::runtime_error("keybindings.json: " + std::string(e.what()));
+    }
+    if (!doc.is_object()) {
+        throw std::runtime_error("keybindings.json: not a JSON object of action -> key");
+    }
+    static const std::map<std::string, std::string> kRenamed{
+        {"group.next", "member.next"},
+        {"group.previous", "member.previous"},
+    };
+    static const std::set<std::string> kRemoved{"tab.filter_group", "tab.filter_agents"};
+    bool changed = false;
+    Json out = Json::object();
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        const std::string& action = it.key();
+        const std::string key = it.value().is_string() ? it.value().get<std::string>()
+                                                       : it.value().dump();
+        if (const auto renamed = kRenamed.find(action); renamed != kRenamed.end()) {
+            changed = true;
+            if (doc.contains(renamed->second)) {
+                notes.push_back("keybindings.json: '" + action + "' removed -- '" +
+                                renamed->second + "', which replaced it, has a key already");
+                continue;
+            }
+            out[renamed->second] = it.value();
+            notes.push_back("keybindings.json: '" + action + "' is now '" + renamed->second +
+                            "' (its key '" + key + "' kept)");
+            continue;
+        }
+        if (kRemoved.count(action) != 0) {
+            changed = true;
+            notes.push_back("keybindings.json: '" + action +
+                            "' removed (a tab is a unit of work now; no filter replaces it) -- '" +
+                            key + "' is free");
+            continue;
+        }
+        out[action] = it.value();
+    }
+    if (!changed) return std::nullopt;
+    return out.dump(2) + "\n";
+}
+
 }  // namespace
 
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
@@ -3943,6 +3998,14 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // --- client-plugins.d: keyed by the plugin's name -----------------------
     if (!host.bundled_client_plugin_dir.empty()) {
         RenameClientPluginConfigs(config_dir, host.bundled_client_plugin_dir, dry_run, report);
+    }
+
+    // --- keybindings.json: the actions a tab per unit removed ----------------
+    // Nothing above touches it.
+    if (const auto keybindings = config_dir / "keybindings.json";
+        std::filesystem::exists(keybindings, ec)) {
+        RewriteAfterPermissions(keybindings, "keybindings.json", MigrateKeybindingsJson, dry_run,
+                                report);
     }
 
     // --- 1.2's tool shapes: presets naming a split tool --------------------

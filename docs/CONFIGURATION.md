@@ -1420,6 +1420,17 @@ that replaced them are `tools.auto_detach_s` and `tools.max_runtime_s`.
 `cmake --install` runs it when a plugins.d file still holds one of those
 timeouts or a rule on `checklist`.
 
+### Tabs per unit of work (keybindings.json)
+
+1.2's TUI opens one tab per unit of work (a session and its runs, or a run
+group) instead of one per session, so the flat tab list's actions went:
+`group.next` / `group.previous` and `tab.filter_group` /
+`tab.filter_agents` do nothing (startup names each). `--migrate-config`
+renames the first two to `member.next` / `member.previous`, keeping their
+keys (a file that already binds the new name keeps that one), and removes
+the filters, freeing their keys. `cmake --install` runs it when
+`keybindings.json` names one of them.
+
 ---
 
 ## hooks.json
@@ -1568,18 +1579,51 @@ action; an empty string (`""`) unbinds the action. Unknown action names are **ke
 register runtime ids (a view's id, or its `client-plugins.json` alias when one
 renames it). Bundled actions (see `bundled/keybindings.json`):
 `tab.next`, `tab.previous`, `tab.goto.1` … `tab.goto.9` (`alt+1` … `alt+9`, the
-number the tab bar shows), `group.previous` / `group.next` (`alt+,` /
-`alt+.`), `tab.filter_group` (`alt+v`), `tab.filter_agents` (`alt+o`),
-`jump.attention`, `session.picker`, `agent.picker`, `model.picker`,
-`permission.cycle`, `panel.focus.next`, `panel.focus.prev`,
+number the tab bar shows), `jump.attention`, `session.picker`, `agent.picker`,
+`model.picker`, `permission.cycle`, `panel.focus.next`, `panel.focus.prev`,
 `tab.close`, `chat.load_older`, `notice.dismiss` (`alt+x`: closes the error
 notice, like clicking its `[x]`), `turn.cancel`, `turn.background`
 (`ctrl+alt+b`: moves the running tool calls to the background),
-`session.pause`, `app.quit`.
+`session.pause`, `app.quit`, and the unit keys below.
+
+A tab is a **unit of work**: a session and the runs under it (its subagents,
+theirs), or a run group and its members -- one tab each, however many runs
+it has. Its chat shows one **member** at a time, and these move between them
+(each consumed even when there is nowhere to go):
+
+| Action | Default | Does |
+|---|---|---|
+| `member.launcher` | `alt+-` | shows the run that launched the shown one (up a level) |
+| `member.first_child` | `alt+=` | shows the first run it launched (down a level) |
+| `member.root` | `alt+0` | shows the unit's root (in a group: the member it is under) |
+| `member.next` / `member.previous` | `alt+.` / `alt+,` | the next / previous run its launcher launched, wrapping |
+| `member.pop_out` | `alt+w` | opens the shown run in a tab of its own, after its unit's |
+| `jump.attention` | `alt+a` | the next run waiting on you, in any tab: focuses the tab, shows the run |
+| `jump.failed` | `alt+e` | the next failed run, the same way |
+| `tree.follow` | `alt+n` | follow on / off (below) |
+
+Sibling stepping is a convenience; the jumps are how a unit of many runs is
+crossed. A run you are not looking at holds no stream: it is attached when
+shown (a stored one shows its transcript, and a message sent there resumes
+it) or when it waits on you, and let go 30 seconds after nothing needs it.
+**Follow**, on by default: a run its launcher waits on (a blocking subagent)
+is shown when it starts -- only if you are looking at that launcher and the
+prompt is empty; anywhere else it never takes the chat. Closing a tab whose
+runs are still working asks first: `detach` (they keep running;
+`/sessions` reattaches), `stop all` (the session ends, and the runs it owns
+with it) or `cancel`; a run group's tab offers `detach` / `cancel` only --
+its members are other runs. A popped-out run's tab closes without asking.
+
+`group.next` / `group.previous` and `tab.filter_group` / `tab.filter_agents`
+are gone (a tab is a unit; there is no flat list to filter). A
+`keybindings.json` naming them keeps the lines, which do nothing, and startup
+says so; `minimal-server --migrate-config` renames the first two to
+`member.next` / `member.previous` (their keys kept) and removes the filters.
 
 Global actions see a key before the prompt does, so no default binding uses a
-prompt-editing key. Earlier versions shipped `turn.background` on `alt+b`,
-`tab.filter_group` on `alt+f` and `group.previous` / `group.next` on
+prompt-editing key, and none is `alt+left` / `alt+right` or `alt+b` /
+`alt+f` (macOS word motion). Earlier versions shipped `turn.background` on
+`alt+b`, `tab.filter_group` on `alt+f` and `group.previous` / `group.next` on
 `alt+left` / `alt+right` — the prompt's word keys, which is why macOS
 Option+arrow did not move by word — and the chat view's `chat.scroll_down`
 on `ctrl+alt+j`, which sends the same bytes as one `alt+enter` encoding
@@ -1739,8 +1783,8 @@ words, so motion and deletion cross lines. Whatever those four are bound to,
 backspace: kitty keyboard protocol or xterm modifyOtherKeys). macOS
 terminals send Option+left/right either as `alt+b` / `alt+f` (ESC b / ESC f)
 or as `alt+left` / `alt+right`; both work (a global action bound to one of
-those aliases -- an older `keybindings.json`'s `group.previous` on
-`alt+left` -- takes it first, and startup says so). Option+Delete is `alt+backspace`
+those aliases -- an older `keybindings.json`'s `member.previous` (or
+`group.previous`) on `alt+left` -- takes it first, and startup says so). Option+Delete is `alt+backspace`
 once Option is configured as Alt/Meta (see Prompt newline above).
 
 Prompt clear (`prompt.clear`, default `ctrl+alt+u`): empties the whole

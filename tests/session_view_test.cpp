@@ -68,9 +68,7 @@ public:
     }
     void SetClientPluginEnabled(const std::string&, bool,
                                 std::function<void(const std::string&)>) override {}
-    void OpenSubagent(const std::string& id, const std::string& parent, bool live) override {
-        Record("subagent " + id + " of " + parent + (live ? " live" : ""));
-    }
+    void SelectMember(const std::string& id) override { Record("member " + id); }
 
     std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
                                            int) override {
@@ -383,7 +381,7 @@ TEST_CASE("the subagents view: the focused session's children, ended ones behind
     CHECK(host.queries.back().live_states.empty());
     minimal_test::SendEvent(component, ftxui::Event::Return);
     CHECK(host.log() ==
-          std::vector<std::string>{"subagent c1 of parent-1 live", "close subagents"});
+          std::vector<std::string>{"member c1", "close subagents"});
 }
 
 TEST_CASE("the subagents view: arrow-down past the last child loads the next page",

@@ -32,7 +32,7 @@ public:
     void SetSubagentModel(const std::string&) override {}
     void NewTab() override {}
     void OpenSession(const std::string&, bool) override {}
-    void OpenSubagent(const std::string&, const std::string&, bool) override {}
+    void SelectMember(const std::string&) override {}
     void SetClientPluginEnabled(const std::string&, bool,
                                 std::function<void(const std::string&)>) override {}
 

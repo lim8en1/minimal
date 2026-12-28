@@ -2,8 +2,7 @@
 // ComputeTabBarWindow decides which contiguous slice of tabs to show and how
 // many are hidden on each side, with no FTXUI involved (ARCHITECTURE.md
 // "Testing": render output itself is not unit-tested, the logic behind it is).
-// ComputeTabBarBadge -- the tab filter's trailing badge, including the
-// hidden-'!' count -- is the same tier: pure over TabSnapshot lists.
+// The bar's render is checked for what it says (its labels), not its look.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -16,25 +15,8 @@
 #include "minimal/client/view/tab_activity.hpp"
 
 using minimal::client::AppState;
-using minimal::client::ComputeTabBarBadge;
 using minimal::client::tab_bar::ComputeTabBarWindow;
-using minimal::client::plugins::TabBarBadge;
 using minimal::client::tab_bar::TabBarWindow;
-using minimal::client::TabFilter;
-
-namespace {
-
-AppState::TabSnapshot FilterTab(std::string id, bool is_subagent, int64_t root_ordinal,
-                                char attention_glyph = '\0') {
-    AppState::TabSnapshot tab;
-    tab.tab_id = std::move(id);
-    tab.is_subagent = is_subagent;
-    tab.root_ordinal = root_ordinal;
-    tab.attention_glyph = attention_glyph;
-    return tab;
-}
-
-}  // namespace
 
 TEST_CASE("everything fits: no hidden tabs, no markers reserved", "[tab_bar]") {
     // 5 tabs of width 10 each == 50; well under a generous budget.
@@ -131,67 +113,6 @@ TEST_CASE("an empty tab list produces an empty window", "[tab_bar]") {
     CHECK(window.hidden_after == 0);
 }
 
-// --- ComputeTabBarBadge (the tab filter's trailing badge) --------------------
-
-TEST_CASE("ComputeTabBarBadge: no filter, no badge", "[tab_bar][tab_filter]") {
-    const std::vector<AppState::TabSnapshot> tabs = {FilterTab("root1", false, 0)};
-    const auto badge = ComputeTabBarBadge(tabs, tabs, TabFilter::All);
-    CHECK_FALSE(badge.active);
-}
-
-TEST_CASE("ComputeTabBarBadge: counts what the filter hides, names the filter",
-          "[tab_bar][tab_filter]") {
-    const std::vector<AppState::TabSnapshot> all = {
-        FilterTab("root1", false, 0),
-        FilterTab("child1", true, 0),
-        FilterTab("root2", false, 1),
-        FilterTab("child2", true, 1),
-    };
-
-    // Agents hides the two children.
-    const auto agents = ComputeTabBarBadge(all, {all[0], all[2]}, TabFilter::Agents);
-    CHECK(agents.active);
-    CHECK(agents.label == "agents");
-    CHECK(agents.hidden == 2);
-    CHECK(agents.attention == 0);
-
-    // Group hides the other group entirely.
-    const auto group = ComputeTabBarBadge(all, {all[0], all[1]}, TabFilter::Group);
-    CHECK(group.active);
-    CHECK(group.label == "group");
-    CHECK(group.hidden == 2);
-}
-
-TEST_CASE("ComputeTabBarBadge: hidden tabs carrying '!' are counted, visible ones are not",
-          "[tab_bar][tab_filter]") {
-    // child1 (hidden by the Agents filter) waits; root2 (visible) waits too.
-    const std::vector<AppState::TabSnapshot> all = {
-        FilterTab("root1", false, 0),
-        FilterTab("child1", true, 0, '!'),
-        FilterTab("root2", false, 1, '!'),
-        FilterTab("child2", true, 1),
-    };
-    const auto badge = ComputeTabBarBadge(all, {all[0], all[2]}, TabFilter::Agents);
-    CHECK(badge.hidden == 2);
-    // Exactly one hidden '!' (child1): root2's attention is VISIBLE, so it
-    // must not inflate the badge -- the badge's only job is the attention
-    // the bar can no longer show.
-    CHECK(badge.attention == 1);
-}
-
-TEST_CASE("ComputeTabBarBadge: identical lists stay inactive regardless of filter",
-          "[tab_bar][tab_filter]") {
-    // A filter that hides nothing (Agents over an all-roots app) is still
-    // labeled -- the user did press a filter key and the bar should say so.
-    const std::vector<AppState::TabSnapshot> all = {FilterTab("root1", false, 0),
-                                                    FilterTab("root2", false, 1)};
-    const auto badge = ComputeTabBarBadge(all, all, TabFilter::Agents);
-    CHECK(badge.active);
-    CHECK(badge.label == "agents");
-    CHECK(badge.hidden == 0);
-    CHECK(badge.attention == 0);
-}
-
 namespace {
 
 minimal::client::plugins::TabActivity BarTab(std::string id, std::string name,
@@ -244,44 +165,42 @@ TEST_CASE("tab bar: an unnamed tab reads as a new session", "[tab_bar]") {
     CHECK(Draw(bar).find("1 new session") != std::string::npos);
 }
 
-TEST_CASE("tab bar: hidden for a lone tab, shown for it under a filter", "[tab_bar]") {
+TEST_CASE("tab bar: hidden for a lone tab of one session, shown once it has runs",
+          "[tab_bar]") {
     minimal::client::plugins::TabBarModel model;
     model.tabs = {BarTab("a", "alpha", true)};
     minimal::client::plugins::TabBarHits hits;
     CHECK(minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits) == nullptr);
-    model.badge = {.active = true, .label = "agents", .hidden = 2, .attention = 1};
+    // The unit has two runs besides its root, and the chat shows one of them:
+    // which chat this is, and how many there are.
+    model.tabs[0].members = 2;
+    model.tabs[0].selected_title = "explore-api";
     const auto bar = minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits);
     REQUIRE(bar != nullptr);
     const std::string row = Draw(bar);
-    CHECK(row.find("agents ·2") != std::string::npos);
-    CHECK(row.find("!1") != std::string::npos);
+    INFO(row);
+    CHECK(row.find("alpha \u203a explore-api") != std::string::npos);
+    CHECK(row.find("+2") != std::string::npos);
 }
 
-TEST_CASE("tab bar: a filter that matches no tab draws just the badge", "[tab_bar]") {
-    minimal::client::plugins::TabBarModel model;   // no tabs at all
-    model.badge = {.active = true, .label = "agents", .hidden = 3, .attention = 0};
-    minimal::client::plugins::TabBarHits hits;
-    const auto bar = minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits);
-    REQUIRE(bar != nullptr);
-    CHECK(Draw(bar).find("agents ·3") != std::string::npos);
-    CHECK(hits.cells.empty());
-}
-
-TEST_CASE("tab bar: attention is a '!', a subagent a '↳'", "[tab_bar]") {
+TEST_CASE("tab bar: attention is a '!', a run group a '⧉' showing one member", "[tab_bar]") {
     minimal::client::plugins::TabBarModel model;
     auto waiting = BarTab("w", "waiter");
     waiting.state = "waiting";
     waiting.attention = true;
-    auto child = BarTab("c", "child");
-    child.subagent = true;
-    model.tabs = {BarTab("a", "alpha", true), waiting, child};
+    auto group = BarTab("g", "review-main");
+    group.unit_kind = "group";
+    group.members = 3;
+    group.selected_title = "node-auth";
+    model.tabs = {BarTab("a", "alpha", true), waiting, group};
     minimal::client::plugins::TabBarHits hits;
     const std::string row = Draw(minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits));
     INFO(row);
     const auto waiter = row.find("waiter");
     REQUIRE(waiter != std::string::npos);
-    CHECK(row.find('!', waiter) < row.find("child"));   // the mark rides the waiting tab
-    CHECK(row.find("↳") != std::string::npos);
+    CHECK(row.find('!', waiter) < row.find("review-main"));   // the mark rides the waiting tab
+    CHECK(row.find("\u29c9") != std::string::npos);
+    CHECK(row.find("review-main \u203a node-auth +3") != std::string::npos);
 }
 
 // A session name is the user's or a titler's text: a newline in it must not

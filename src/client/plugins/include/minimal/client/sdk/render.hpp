@@ -36,22 +36,10 @@ using LanguageFnPtr = minimal::client::LanguageFnPtr;
 
 // --- Tab bar (EXCLUSIVE, OPTIONAL) -----------------------------------------
 
-// What a tab filter (tab.filter_group / tab.filter_agents) keeps out of the
-// bar. A filter hides identity, so hidden ATTENTION has to surface here or a
-// filtered-out prompt would be invisible.
-struct TabBarBadge {
-    bool active = false;
-    std::string label;          // "group" | "agents"; "" while no filter is on
-    std::size_t hidden = 0;     // tabs the filter keeps out of the bar
-    std::size_t attention = 0;  // of those, carrying attention
-};
-
-// The bar's input, computed by core each frame: the VISIBLE tabs in order
-// (the filter applied -- the filter is a core verb), without tool rows, and
-// the badge.
+// The bar's input, computed by core each frame: every tab -- one per unit --
+// in order, without tool rows.
 struct TabBarModel {
     std::vector<TabActivity> tabs;
-    TabBarBadge badge;
 };
 
 // Where each drawn tab cell landed, for click-to-focus: the bar reports a box

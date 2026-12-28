@@ -41,6 +41,7 @@
 #include "minimal/client/view/prompt_host.hpp"
 #include "minimal/client/view/tab_activity.hpp"
 #include "minimal/client/view/tab_ui.hpp"
+#include "minimal/client/unit_policy.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/rpc/server.hpp"
@@ -265,7 +266,7 @@ bool WaitFor(AppState& app, const std::string& tab_id, Pred pred,
 }
 
 // Waits until the tab's session exists (the first SubmitChatTurn's
-// EnsureSession round trip resolved).
+// ConnectSlot round trip resolved).
 bool WaitForSession(AppState& app, const std::string& tab_id,
                     std::chrono::milliseconds timeout = kWaitTimeout) {
     return WaitFor(app, tab_id, [](const AppState::TabSnapshot& t) { return t.has_session; },
@@ -408,7 +409,7 @@ TEST_CASE("HostUi view requests queue from any thread and drain in order",
 }
 
 TEST_CASE("HasQueuedWork sees a sessionless tab's queued action before "
-          "EnsureSession resolves it",
+          "ConnectSlot resolves it",
           "[app_state]") {
     // AnyWorkInFlight (keybinding_dispatch.hpp) reads SessionStateKind, which
     // stays Idle for a freshly queued sessionless tab until its create round
@@ -424,7 +425,7 @@ TEST_CASE("HasQueuedWork sees a sessionless tab's queued action before "
     REQUIRE_FALSE(tab.empty());
     CHECK_FALSE(app.HasQueuedWork());   // nothing queued on a fresh, untouched tab
 
-    // Park the RPC worker first: SubmitChatTurn schedules EnsureSession onto
+    // Park the RPC worker first: SubmitChatTurn schedules ConnectSlot onto
     // it before returning, and against an in-process server the whole create
     // round trip can finish (draining the queue) before the check below runs.
     std::promise<void> release;
@@ -531,11 +532,12 @@ TEST_CASE("an attach that lands after quit's teardown latched registers no tab",
     CHECK(fixture.sessions->Find(created.session_id) != nullptr);
 }
 
-TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of the server",
-          "[app_state][list]") {
-    // The children are the server's children_of + live-state filter, not a
-    // client-side scan of every stored session: a stored subagent and a live
-    // launched run (the other edge) are not members of the group.
+TEST_CASE("AttachSessionGroup opens ONE tab for the unit, its live members listed, not attached",
+          "[app_state][list][unit]") {
+    // The members are the server's unit listing (root_session_id) in the
+    // live states, not a client-side scan of every stored session: a stored
+    // subagent and a live launched run (the other edge) are not members. Only
+    // the root is attached; the rest are attached when shown.
     ClientFixture fixture;
     fixture.attach_guard = std::chrono::minutes(5);  // the children are never attached
     fixture.Script("hi");
@@ -570,19 +572,33 @@ TEST_CASE("AttachSessionGroup attaches the root and its live subagents, asked of
     REQUIRE(make_live(run, root.session_id) != nullptr);
 
     AppState app(fixture.client);
-    REQUIRE_FALSE(app.AttachSessionGroup(root.session_id, /*unit_root=*/"").empty());
-    std::set<std::string> attached;
-    for (const auto& tab : app.GetAllTabs()) attached.insert(SessionIdOf(app, tab.tab_id));
-    CHECK(attached == std::set<std::string>{root.session_id, live_sub.session_id,
-                                            live_grand.session_id});
+    const auto tab = app.AttachSessionGroup(root.session_id, /*unit_root=*/"");
+    REQUIRE_FALSE(tab.empty());
+    const auto members_of = [](AppState& state, const std::string& tab_id) {
+        std::vector<std::string> ids;
+        for (const auto& snap : state.GetAllTabs()) {
+            if (snap.tab_id != tab_id) continue;
+            for (const auto& row : snap.members) ids.push_back(row.session_id);
+        }
+        return ids;
+    };
+    REQUIRE(app.GetAllTabs().size() == 1);
+    // Tree order: the root, its child, the child's child.
+    CHECK(members_of(app, tab) == std::vector<std::string>{root.session_id, live_sub.session_id,
+                                                           live_grand.session_id});
+    CHECK(app.AttachedSlotCount() == 1);
+    CHECK(SessionIdOf(app, tab) == root.session_id);
 
-    // A session under the unit's top opens with its own subtree, picked out
-    // of the same one listing of its unit.
+    // A session under a live top opens in the top's tab, shown there -- the
+    // same one listing of its unit.
     AppState under(fixture.client);
-    REQUIRE_FALSE(under.AttachSessionGroup(live_sub.session_id, root.session_id).empty());
-    std::set<std::string> subtree;
-    for (const auto& tab : under.GetAllTabs()) subtree.insert(SessionIdOf(under, tab.tab_id));
-    CHECK(subtree == std::set<std::string>{live_sub.session_id, live_grand.session_id});
+    const auto under_tab = under.AttachSessionGroup(live_sub.session_id, root.session_id);
+    REQUIRE_FALSE(under_tab.empty());
+    REQUIRE(under.GetAllTabs().size() == 1);
+    CHECK(members_of(under, under_tab).size() == 3);
+    CHECK(SessionIdOf(under, under_tab) == live_sub.session_id);
+    CHECK(WaitFor(under, under_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+    CHECK(under.AttachedSlotCount() == 2);   // the root and the shown member
 }
 
 TEST_CASE("AttachTab does not itself steal focus; callers must SetFocusedTab", "[app_state]") {
@@ -948,210 +964,408 @@ TEST_CASE("a rewind trims the tab's scrollback; redo clears it; a step back trim
     REQUIRE(rows(tab) == 3);
 }
 
-TEST_CASE("an owned run groups under its launcher and takes focus via OnSessionLaunched", "[app_state]") {
-    ClientFixture fixture;
-    fixture.Script("hi");
-    fixture.Start();
+namespace {
 
-    AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    REQUIRE_FALSE(parent_tab.empty());
-
-    // OnSessionLaunched parents by the launcher's SESSION id (the wire event
-    // carries session ids), so the parent tab needs a session first.
-    app.SubmitChatTurn(parent_tab, "hi");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-    REQUIRE_FALSE(parent_sid.empty());
-
-    // No real subagent spawning on this branch yet -- stand in with a second,
-    // independently-created real session and drive AppState's own grouping/focus
-    // logic directly, which is what this test actually exercises.
-    const auto created = fixture.client->CreateSession(fixture.Options("child"));
-    REQUIRE(created.status.ok());
-
-    v1::SessionLaunchedEvent blocking_evt;
-    blocking_evt.set_session_id(created.session_id);
-    blocking_evt.set_launched_by_session_id(parent_sid);
-    blocking_evt.set_owned(true);
-    blocking_evt.set_focus(true);
-    app.OnSessionLaunched(parent_sid, blocking_evt);
-
-    auto tabs = app.GetAllTabs();
-    const AppState::TabSnapshot* parent_snap = nullptr;
-    const AppState::TabSnapshot* child_snap = nullptr;
-    for (const auto& t : tabs) {
-        if (t.tab_id == parent_tab) parent_snap = &t;
-        if (t.session_id == created.session_id) child_snap = &t;
-    }
-    REQUIRE(parent_snap != nullptr);
-    REQUIRE(child_snap != nullptr);
-    CHECK(child_snap->is_subagent);
-    CHECK(child_snap->root_ordinal == parent_snap->root_ordinal);
-    CHECK(child_snap->is_focused);     // blocking -> auto-focus
-    CHECK_FALSE(parent_snap->is_focused);
+// A launch of `child` by `launcher`, as a stream of ours announces it.
+v1::SessionLaunchedEvent Launch(const std::string& child, const std::string& launcher,
+                                bool focus = false, const std::string& title = "") {
+    v1::SessionLaunchedEvent evt;
+    evt.set_session_id(child);
+    evt.set_launched_by_session_id(launcher);
+    evt.set_root_session_id(launcher);
+    evt.set_depth(1);
+    evt.set_owned(true);
+    evt.set_focus(focus);
+    evt.set_title(title);
+    return evt;
 }
 
-TEST_CASE("a non-blocking subagent attaches without moving focus", "[app_state]") {
-    ClientFixture fixture;
-    fixture.Script("hi");
-    fixture.Start();
-
-    AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    REQUIRE_FALSE(parent_tab.empty());
-    REQUIRE(app.GetAllTabs()[0].is_focused);
-
-    app.SubmitChatTurn(parent_tab, "hi");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-
-    const auto created = fixture.client->CreateSession(fixture.Options("child"));
-    REQUIRE(created.status.ok());
-
-    v1::SessionLaunchedEvent nonblocking_evt;
-    nonblocking_evt.set_session_id(created.session_id);
-    nonblocking_evt.set_launched_by_session_id(parent_sid);
-    nonblocking_evt.set_owned(true);
-    nonblocking_evt.set_focus(false);
-    app.OnSessionLaunched(parent_sid, nonblocking_evt);
-    // The same launch announced again -- on another stream of ours (its
-    // root's), or by a continue: one tab, still.
-    app.OnSessionLaunched("01ANOTHERSTREAM0000000000", nonblocking_evt);
-    app.OnSessionLaunched(parent_sid, nonblocking_evt);
-
-    int child_tabs = 0;
+std::optional<AppState::TabSnapshot> TabSnap(AppState& app, const std::string& tab_id) {
     for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id == parent_tab) CHECK(t.is_focused);
-        if (t.session_id == created.session_id) {
-            ++child_tabs;
-            CHECK_FALSE(t.is_focused);
-        }
+        if (t.tab_id == tab_id) return t;
     }
-    CHECK(child_tabs == 1);
-
-    // A duplicate that asks for focus (a blocking continue) moves it there.
-    nonblocking_evt.set_focus(true);
-    app.OnSessionLaunched(parent_sid, nonblocking_evt);
-    child_tabs = 0;
-    for (const auto& t : app.GetAllTabs()) {
-        if (t.session_id == created.session_id) {
-            ++child_tabs;
-            CHECK(t.is_focused);
-        }
-    }
-    CHECK(child_tabs == 1);
+    return std::nullopt;
 }
 
-TEST_CASE("an owned launch's title labels the tab only while the session is unnamed",
-          "[app_state]") {
-    ClientFixture fixture;
-    fixture.Script("hi");
-    fixture.Start();
+std::vector<std::string> MemberIds(AppState& app, const std::string& tab_id) {
+    std::vector<std::string> ids;
+    if (const auto tab = TabSnap(app, tab_id)) {
+        for (const auto& row : tab->members) ids.push_back(row.session_id);
+    }
+    return ids;
+}
 
-    AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    app.SubmitChatTurn(parent_tab, "hi");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-    const auto launch = [&](const std::string& session_id, const std::string& title) {
-        v1::SessionLaunchedEvent evt;
-        evt.set_session_id(session_id);
-        evt.set_launched_by_session_id(parent_sid);
-        evt.set_owned(true);
-        evt.set_title(title);
-        app.OnSessionLaunched(parent_sid, evt);
-        for (const auto& t : app.GetAllTabs()) {
-            if (t.session_id == session_id) return t.tab_id;
-        }
-        return std::string();
+// A parent tab with a session, and a second live session standing in for
+// its run (the server's subagent spawning is the subagents plugin's; what is
+// tested here is the client's unit model over the launch events).
+struct UnitFixture {
+    explicit UnitFixture(const std::string& script = "hi") {
+        // The stand-in runs are never attached until shown: the attach guard
+        // must not end them first.
+        fixture.attach_guard = std::chrono::minutes(5);
+        fixture.Script(script);
+        fixture.Start();
+        app = std::make_unique<AppState>(fixture.client);
+        parent_tab = app->OpenTab(fixture.Options("parent"));
+        app->SubmitChatTurn(parent_tab, "hi");
+        REQUIRE(WaitForSession(*app, parent_tab));
+        parent_sid = SessionIdOf(*app, parent_tab);
+    }
+
+    // A live child of the parent, server-side: in its unit (and so in the
+    // unit's watch), as a launched run would be -- with nobody attached.
+    std::string NewRun(const std::string& name = "") {
+        const auto row = fixture.db->CreateSession(name, (fixture.dir / "work").string(), "main",
+                                                   std::nullopt,
+                                                   minimal::testing::ChildOf(parent_sid));
+        agent::SessionParams params;
+        params.session_id = row.session_id;
+        params.name = name;
+        params.launched_by_session_id = parent_sid;
+        params.root_session_id = row.root_session_id.value_or("");
+        params.depth = row.depth;
+        params.agent_preset = "main";
+        params.project_root = fixture.dir / "work";
+        REQUIRE(fixture.sessions->Create(std::move(params)) != nullptr);
+        return row.session_id;
+    }
+
+    // A session outside the unit.
+    std::string Stranger() {
+        const auto created = fixture.client->CreateSession(fixture.Options("stranger"));
+        REQUIRE(created.status.ok());
+        return created.session_id;
+    }
+
+    ClientFixture fixture;
+    std::unique_ptr<AppState> app;
+    std::string parent_tab;
+    std::string parent_sid;
+};
+
+}  // namespace
+
+TEST_CASE("an owned run joins its launcher's unit without a stream; shown, it is attached",
+          "[app_state][unit]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("child");
+
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    // ONE tab: the unit's. The run is a member, not a tab, and holds no stream.
+    REQUIRE(app.GetAllTabs().size() == 1);
+    CHECK(MemberIds(app, unit.parent_tab) == std::vector<std::string>{unit.parent_sid, child});
+    CHECK(app.AttachedSlotCount() == 1);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);   // no focus steal
+
+    // Shown: the chat swaps to it, attached on the RPC worker.
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    CHECK(SessionIdOf(app, unit.parent_tab) == child);
+    CHECK(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+    CHECK(app.AttachedSlotCount() == 2);
+    // A session outside the unit is not shown there.
+    CHECK_FALSE(app.SelectMember(unit.parent_tab, unit.Stranger()));
+    CHECK(SessionIdOf(app, unit.parent_tab) == child);
+}
+
+TEST_CASE("a member's stream outlives its showing by the grace, and a return keeps it",
+          "[app_state][unit][slot]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("child");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+    REQUIRE(app.AttachedSlotCount() == 2);
+
+    // Back to the root: the child's slot is released, not dropped.
+    REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_FALSE(app.SweepSlots(t0));   // released here
+    CHECK_FALSE(app.SlotSweepDue(t0 + minimal::client::kSlotDetachGrace - 1ms));
+    CHECK_FALSE(app.SweepSlots(t0 + minimal::client::kSlotDetachGrace - 1ms));
+    CHECK(app.AttachedSlotCount() == 2);
+
+    // Shown again before the grace ran out: kept, and the clock starts over.
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    CHECK_FALSE(app.SweepSlots(t0 + minimal::client::kSlotDetachGrace));
+    CHECK(app.AttachedSlotCount() == 2);
+    REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
+    const auto t1 = t0 + minimal::client::kSlotDetachGrace;
+    CHECK_FALSE(app.SweepSlots(t1));
+
+    // The grace runs out: detached. The unit's root never is.
+    CHECK(app.SlotSweepDue(t1 + minimal::client::kSlotDetachGrace));
+    CHECK(app.SweepSlots(t1 + minimal::client::kSlotDetachGrace));
+    CHECK(app.AttachedSlotCount() == 1);
+    CHECK(MemberIds(app, unit.parent_tab) == std::vector<std::string>{unit.parent_sid, child});
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+}
+
+TEST_CASE("a launch heard on several streams is one member; its title labels it until named",
+          "[app_state][unit]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto unnamed = unit.NewRun();
+    const auto named = unit.NewRun("named run");
+
+    // Announced on the launcher's stream and its root's, and continued: one row.
+    for (int i = 0; i < 3; ++i) {
+        app.OnSessionLaunched(Launch(unnamed, unit.parent_sid, false, "find the bug"));
+    }
+    app.OnSessionLaunched(Launch(named, unit.parent_sid, false, "a title"));
+    REQUIRE(MemberIds(app, unit.parent_tab) ==
+            std::vector<std::string>{unit.parent_sid, unnamed, named});
+    CHECK(TabSnap(app, unit.parent_tab)->members[1].title == "find the bug");
+
+    // Shown, the session's own name wins over the title once it arrives.
+    REQUIRE(app.SelectMember(unit.parent_tab, named));
+    CHECK(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) {
+        return t.display_name == "named run";
+    }));
+    app.OnSessionLaunched(Launch(named, unit.parent_sid, false, "another title"));
+    CHECK(TabSnap(app, unit.parent_tab)->display_name == "named run");
+    CHECK(TabSnap(app, unit.parent_tab)->unit_title == "parent");
+}
+
+TEST_CASE("a run that is not owned is not a member", "[app_state][unit]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    auto run_evt = Launch(unit.NewRun("run"), unit.parent_sid, /*focus=*/true);
+    run_evt.set_owned(false);   // focus means nothing for a run with a client of its own
+    app.OnSessionLaunched(run_evt);
+    app.ApplyFollows([](const std::string&) { return true; });
+    CHECK(app.GetAllTabs().size() == 1);
+    CHECK(MemberIds(app, unit.parent_tab) == std::vector<std::string>{unit.parent_sid});
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+}
+
+TEST_CASE("follow: a blocking run is shown only from its launcher, over an empty prompt",
+          "[app_state][unit][follow]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto typed = [](const std::string&) { return false; };
+    const auto empty = [](const std::string&) { return true; };
+
+    // Something typed: the chat stays where the user is.
+    const auto first = unit.NewRun("first");
+    app.OnSessionLaunched(Launch(first, unit.parent_sid, /*focus=*/true));
+    app.ApplyFollows(typed);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+    // Heard once: a later pass does not act on it.
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+
+    // A non-blocking run is never followed.
+    app.OnSessionLaunched(Launch(unit.NewRun("background"), unit.parent_sid, /*focus=*/false));
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+
+    // Viewing the launcher with nothing typed: followed.
+    const auto second = unit.NewRun("second");
+    app.OnSessionLaunched(Launch(second, unit.parent_sid, /*focus=*/true));
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == second);
+
+    // Not viewing its launcher (the user is on `second`): not followed.
+    const auto third = unit.NewRun("third");
+    app.OnSessionLaunched(Launch(third, unit.parent_sid, /*focus=*/true));
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == second);
+
+    // tree.follow off: never.
+    REQUIRE(app.SelectMember(unit.parent_tab, unit.parent_sid));
+    app.SetFollow(false);
+    app.OnSessionLaunched(Launch(unit.NewRun("fourth"), unit.parent_sid, /*focus=*/true));
+    app.ApplyFollows(empty);
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+}
+
+TEST_CASE("a popped-out member opens in its own tab after its unit's, sharing its stream",
+          "[app_state][unit][pop_out]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto other = app.OpenTab(unit.fixture.Options("other"));
+    const auto child = unit.NewRun("child");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    REQUIRE(app.SelectMember(unit.parent_tab, child));
+    REQUIRE(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
+
+    // The root of a unit IS its tab: nothing to pop out.
+    CHECK(app.PopOut(unit.parent_tab, unit.parent_sid).empty());
+    const auto popped = app.PopOut(unit.parent_tab, child);
+    REQUIRE_FALSE(popped.empty());
+    CHECK(app.PopOut(unit.parent_tab, child) == popped);   // once
+    const auto tabs = app.GetAllTabs();
+    REQUIRE(tabs.size() == 3);
+    CHECK(tabs[0].tab_id == unit.parent_tab);
+    CHECK(tabs[1].tab_id == popped);
+    CHECK(tabs[2].tab_id == other);
+    CHECK(tabs[1].popped_out);
+    CHECK(tabs[1].session_id == child);
+    CHECK(tabs[1].view_id == tabs[0].view_id);   // one slot, one stream
+    CHECK(app.AttachedSlotCount() == 2);
+
+    // Closing the pop-out drops only its own reasons: the unit still shows it.
+    app.CloseTab(popped);
+    CHECK(app.AttachedSlotCount() == 2);
+    CHECK(SessionIdOf(app, unit.parent_tab) == child);
+    // Closing the unit drops what only it needed.
+    app.CloseTab(unit.parent_tab);
+    CHECK(app.AttachedSlotCount() == 0);
+    REQUIRE(app.GetAllTabs().size() == 1);
+}
+
+TEST_CASE("member keys move within the unit; the jumps cross units and select the member",
+          "[app_state][unit][keybinding_dispatch]") {
+    UnitFixture unit;
+    AppState& app = *unit.app;
+    const auto child = unit.NewRun("child");
+    const auto sibling = unit.NewRun("sibling");
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    app.OnSessionLaunched(Launch(sibling, unit.parent_sid));
+    // `sibling` ended its task in a failure.
+    v1::SessionLaunchEndedEvent ended;
+    ended.set_session_id(sibling);
+    ended.set_launched_by_session_id(unit.parent_sid);
+    ended.set_stop_reason(v1::STOP_REASON_MAX_TOKENS);
+    app.OnSessionLaunchEnded(ended);
+    const auto other_tab = app.OpenTab(unit.fixture.Options("other"));
+    app.SetFocusedTab(unit.parent_tab);
+
+    const auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
+    const auto keymap = minimal::client::ResolvedKeymap::Build(keys);
+    bool show_plugin_modal = false;
+    std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
+    std::shared_ptr<ftxui::Component> plugin_modal_child;
+    std::string focused = unit.parent_tab;
+    minimal::client::KeyContext ctx{
+        app, keymap, focused, focused,
+        show_plugin_modal,
+        plugin_views, plugin_modal_child,
+        [] {}, [] {}, [] {}, [] {},
+        [](const std::string&) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
+        {}, nullptr, nullptr,
+        [](const ftxui::Event&) { return false; }};
+    const auto press = [&](const char* spec) {
+        return minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec(spec).at(0));
     };
 
-    // Unnamed (a child row is created nameless): the title stands in.
-    const auto unnamed = fixture.client->CreateSession(fixture.Options());
-    REQUIRE(unnamed.status.ok());
-    const auto unnamed_tab = launch(unnamed.session_id, "find the bug");
-    REQUIRE_FALSE(unnamed_tab.empty());
-    CHECK(WaitFor(app, unnamed_tab,
-                  [](const AppState::TabSnapshot& t) { return t.display_name == "find the bug"; }));
+    CHECK(press("alt+="));   // down a level: the first run
+    CHECK(SessionIdOf(app, unit.parent_tab) == child);
+    CHECK(press("alt+."));   // its next sibling
+    CHECK(SessionIdOf(app, unit.parent_tab) == sibling);
+    CHECK(press("alt+."));   // wraps
+    CHECK(SessionIdOf(app, unit.parent_tab) == child);
+    CHECK(press("alt+-"));   // up to the launcher
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+    CHECK(press("alt+-"));   // the root has none: taken, nothing moves
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
+    REQUIRE(app.SelectMember(unit.parent_tab, sibling));
+    CHECK(press("alt+0"));   // the root
+    CHECK(SessionIdOf(app, unit.parent_tab) == unit.parent_sid);
 
-    // Named: the session's own name wins over the title.
-    const auto named = fixture.client->CreateSession(fixture.Options("named run"));
-    REQUIRE(named.status.ok());
-    const auto named_tab = launch(named.session_id, "a title");
-    REQUIRE_FALSE(named_tab.empty());
-    CHECK(WaitFor(app, named_tab,
-                  [](const AppState::TabSnapshot& t) { return t.display_name == "named run"; }));
-    // Announced again once its name is known (a continue): the name stays.
-    REQUIRE(launch(named.session_id, "another title") == named_tab);
-    for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id == named_tab) CHECK(t.display_name == "named run");
-    }
+    // The failed-run jump, from another tab: focuses the unit, shows the run.
+    app.SetFocusedTab(other_tab);
+    focused = other_tab;
+    CHECK(press("alt+e"));
+    CHECK(app.FocusedTabId() == unit.parent_tab);
+    CHECK(SessionIdOf(app, unit.parent_tab) == sibling);
+    // Nothing waits on the user: the attention jump stays put.
+    focused = unit.parent_tab;
+    CHECK(press("alt+a"));
+    CHECK(SessionIdOf(app, unit.parent_tab) == sibling);
 }
 
-TEST_CASE("the picker opens a child the list called live but that has ended: resumed, grouped",
-          "[app_state][resume][picker]") {
-    // is_live was stale (the child ended between the listing and the
-    // click): the attach finds nothing, and the open falls through to a
-    // resume into its launcher's group -- one live tab, focused.
-    ClientFixture fixture;
-    fixture.Script("first reply");
-    fixture.Start();
+TEST_CASE("a stored run shows its transcript in its launcher's tab and resumes on a message",
+          "[app_state][unit][resume]") {
+    // A finished child is a session like any other: shown in its unit's tab
+    // (no read-only view), a person's turn there resumes it in place.
+    UnitFixture unit("first reply");
+    AppState& app = *unit.app;
+    const auto child = unit.fixture.db->CreateSession(
+        "child", (unit.fixture.dir / "work").string(), "main", std::nullopt,
+        minimal::testing::ChildOf(unit.parent_sid));
+    // Not known to the index: the store says where it sits (the picker's path).
+    CHECK_FALSE(app.SelectMember(unit.parent_tab, child.session_id));
+    const auto row = unit.fixture.client->GetSession(child.session_id);
+    REQUIRE(row.status.ok());
+    app.NoteListed(row.summary);
+    REQUIRE(app.SelectMember(unit.parent_tab, child.session_id));
+    const auto shown = TabSnap(app, unit.parent_tab);
+    REQUIRE(shown);
+    CHECK(shown->session_id == child.session_id);
+    CHECK_FALSE(shown->has_session);   // a stored view: no stream yet
+    CHECK(app.GetAllTabs().size() == 1);
 
-    AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    app.SubmitChatTurn(parent_tab, "first message");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-    const auto child = fixture.db->CreateSession("child", (fixture.dir / "work").string(),
-                                                 "main", std::nullopt,
-                                                 minimal::testing::ChildOf(parent_sid));
-    int64_t parent_ordinal = -1;
-    for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id == parent_tab) parent_ordinal = t.root_ordinal;
-    }
-
-    client::PickerController picker({*fixture.client, app, [] { return std::string(); },
-                             [](const std::string&) { return false; }});
-    picker.OpenSubagent(child.session_id, parent_sid, /*is_live=*/true);
+    app.SubmitChatTurn(unit.parent_tab, "one more thing");
+    CHECK(WaitFor(app, unit.parent_tab, [](const AppState::TabSnapshot& t) { return t.has_session; }));
     const auto deadline = std::chrono::steady_clock::now() + 10s;
-    std::optional<AppState::TabSnapshot> opened;
-    while (!opened && std::chrono::steady_clock::now() < deadline) {
-        for (const auto& t : app.GetAllTabs()) {
-            if (t.session_id == child.session_id && t.is_focused) opened = t;
-        }
-        if (!opened) std::this_thread::sleep_for(10ms);
+    while (std::chrono::steady_clock::now() < deadline &&
+           unit.fixture.db->GetSession(child.session_id)->message_count < 1) {
+        std::this_thread::sleep_for(20ms);
     }
-    REQUIRE(opened);
-    CHECK(opened->has_session);
-    CHECK(opened->is_subagent);
-    CHECK(opened->root_ordinal == parent_ordinal);
-    int tabs = 0;
-    for (const auto& t : app.GetAllTabs()) tabs += t.session_id == child.session_id ? 1 : 0;
-    CHECK(tabs == 1);
+    const auto stored = unit.fixture.db->LoadMessages(child.session_id);
+    REQUIRE_FALSE(stored.empty());
+    CHECK(std::get<llm::TextBlock>(stored.front().message.content.front()).text ==
+          "one more thing");
 }
 
-TEST_CASE("a run that is not owned opens no tab", "[app_state]") {
+TEST_CASE("the picker opens a stored run into its launcher's open tab",
+          "[app_state][resume][picker][unit]") {
+    UnitFixture unit("first reply");
+    AppState& app = *unit.app;
+    const auto child = unit.fixture.db->CreateSession(
+        "child", (unit.fixture.dir / "work").string(), "main", std::nullopt,
+        minimal::testing::ChildOf(unit.parent_sid));
+    client::PickerController picker({*unit.fixture.client, app, [] { return std::string(); },
+                                     [](const std::string&) { return false; }});
+    picker.OpenSession(child.session_id, /*is_live=*/true);   // the listing's is_live was stale
+    CHECK(WaitFor(app, unit.parent_tab, [&](const AppState::TabSnapshot& t) {
+        return t.session_id == child.session_id && t.is_focused;
+    }));
+    CHECK(app.GetAllTabs().size() == 1);
+}
+
+TEST_CASE("the watch adds a member no stream of ours announced",
+          "[app_state][unit][watch]") {
+    // A run launched under a member this client holds no stream to: only the
+    // unit's status watch says it is there.
     ClientFixture fixture;
+    fixture.attach_guard = std::chrono::minutes(5);
     fixture.Script("hi");
     fixture.Start();
+    const auto root = fixture.client->CreateSession(fixture.Options("root"));
+    REQUIRE(root.status.ok());
+    const std::string work = (fixture.dir / "work").string();
+    const auto make_live = [&](const session::SessionSummary& row, const std::string& parent) {
+        agent::SessionParams params;
+        params.session_id = row.session_id;
+        params.launched_by_session_id = parent;
+        params.root_session_id = row.root_session_id.value_or("");
+        params.depth = row.depth;
+        params.agent_preset = "main";
+        params.project_root = fixture.dir / "work";
+        return fixture.sessions->Create(std::move(params));
+    };
+    const auto sub = fixture.db->CreateSession("sub", work, "main", std::nullopt,
+                                               minimal::testing::ChildOf(root.session_id));
+    REQUIRE(make_live(sub, root.session_id) != nullptr);
 
     AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    app.SubmitChatTurn(parent_tab, "hi");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-    const auto created = fixture.client->CreateSession(fixture.Options("run"));
-    REQUIRE(created.status.ok());
+    const auto tab = app.AttachSessionGroup(root.session_id, "");
+    REQUIRE_FALSE(tab.empty());
+    REQUIRE(MemberIds(app, tab).size() == 2);
 
-    v1::SessionLaunchedEvent run_evt;
-    run_evt.set_session_id(created.session_id);
-    run_evt.set_launched_by_session_id(parent_sid);
-    run_evt.set_owned(false);
-    run_evt.set_focus(true);  // focus means nothing for a run with a client of its own
-    app.OnSessionLaunched(parent_sid, run_evt);
-    CHECK(app.GetAllTabs().size() == 1);
-    CHECK(app.GetAllTabs()[0].is_focused);
+    const auto grand = fixture.db->CreateSession("grand", work, "main", std::nullopt,
+                                                 minimal::testing::ChildOf(sub.session_id));
+    REQUIRE(make_live(grand, sub.session_id) != nullptr);
+    CHECK(WaitFor(app, tab, [&](const AppState::TabSnapshot& t) {
+        return t.members.size() == 3 && t.members[2].session_id == grand.session_id &&
+               t.members[2].level == 2;
+    }));
+    CHECK(app.AttachedSlotCount() == 1);   // still the root's alone
 }
 
 TEST_CASE("CloseTab removes the tab and reassigns focus", "[app_state]") {
@@ -1464,7 +1678,7 @@ TEST_CASE("a wire confirmation is answered and unwedges the tab", "[app_state][c
     const auto tab = app.OpenTab(fixture.Options("confirm-me"));
     REQUIRE_FALSE(tab.empty());
 
-    // SubmitCommand on a sessionless tab runs EnsureSession first, then the
+    // SubmitCommand on a sessionless tab runs ConnectSlot first, then the
     // command on the created session -- the same path a sessioned tab takes
     // once the create resolves.
     app.SubmitCommand(tab, "/clear");
@@ -1785,53 +1999,6 @@ TEST_CASE("a resume refused for a deleted preset recovers through /agent on the 
     }
     CHECK(count == 2);   // the queued message ran on the resumed session
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).size() == 1);
-}
-
-TEST_CASE("a stored child session resumes into its launcher's tab group",
-          "[app_state][resume]") {
-    // A finished child is a session like any other: the picker reopens it by
-    // a resume -- no read-only view -- and it takes its place in the group of
-    // the launcher open here.
-    ClientFixture fixture;
-    fixture.Script("first reply");
-    fixture.Start();
-
-    AppState app(fixture.client);
-    const auto parent_tab = app.OpenTab(fixture.Options("parent"));
-    app.SubmitChatTurn(parent_tab, "first message");
-    REQUIRE(WaitForSession(app, parent_tab));
-    const auto parent_sid = SessionIdOf(app, parent_tab);
-    const auto child = fixture.db->CreateSession("child", (fixture.dir / "work").string(),
-                                                 "main", std::nullopt,
-                                                 minimal::testing::ChildOf(parent_sid));
-
-    int64_t parent_ordinal = -1;
-    for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id == parent_tab) parent_ordinal = t.root_ordinal;
-    }
-    const auto child_tab = app.ResumeTab(child.session_id, parent_ordinal);
-    REQUIRE_FALSE(child_tab.empty());
-    bool found = false;
-    for (const auto& t : app.GetAllTabs()) {
-        if (t.tab_id != child_tab) continue;
-        found = true;
-        CHECK(t.is_subagent);
-        CHECK(t.root_ordinal == parent_ordinal);
-        CHECK(t.has_session);  // a live stream: it can be sent to
-    }
-    CHECK(found);
-    // It takes a person's turn like any session: the turn lands in its
-    // transcript.
-    app.SubmitChatTurn(child_tab, "one more thing");
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (std::chrono::steady_clock::now() < deadline &&
-           fixture.db->GetSession(child.session_id)->message_count < 1) {
-        std::this_thread::sleep_for(20ms);
-    }
-    const auto stored = fixture.db->LoadMessages(child.session_id);
-    REQUIRE_FALSE(stored.empty());
-    CHECK(std::get<llm::TextBlock>(stored.front().message.content.front()).text ==
-          "one more thing");
 }
 
 TEST_CASE("ResumeTab on an already-open tab focuses it instead of duplicating",
@@ -2293,13 +2460,13 @@ TEST_CASE("HandleGlobalKey: an open suggestion list gets Escape before "
     bool quit_requested = false;
 
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {},
         [&] { quit_requested = true; },
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,   // the chat surface's actions and mouse: none here
         // The editor claims keys while its list is open (PromptEditor::Claims).
         [&](const ftxui::Event&) { return suggestions_open_value; }};
@@ -2343,13 +2510,13 @@ TEST_CASE("HandleGlobalKey: an idle Escape clears a lingering notice, but only "
     bool quit_requested = false;
 
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {},
         [&] { quit_requested = true; },
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,   // the chat surface's actions and mouse: none here
         [](const ftxui::Event&) { return false; }};   // the editor claims nothing
 
@@ -2376,12 +2543,12 @@ TEST_CASE("HandleGlobalKey: with no tab open, Escape clears the welcome screen's
     std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     minimal::client::KeyContext ctx{
-        app, keymap, no_tab,
+        app, keymap, no_tab, no_tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,
         [](const ftxui::Event&) { return false; }};
 
@@ -2409,12 +2576,12 @@ TEST_CASE("HandleGlobalKey: pause and the permission cycle on a sessionless tab 
     std::vector<minimal::client::plugins::PluginViewEntry> plugin_views;
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,
         [](const ftxui::Event&) { return false; }};
 
@@ -2449,12 +2616,12 @@ TEST_CASE("HandleGlobalKey: notice.dismiss and a click on [x] close the persiste
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     bool on_close = false;   // whether (x, y) is on the [x], as the renderer would say
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,
         [](const ftxui::Event&) { return false; },
         nullptr,
@@ -2510,12 +2677,12 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     int quits = 0;
 
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [&] { ++quits; },
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,   // the chat surface's actions and mouse: none here
         // An open suggestion list: the editor would claim every key.
         [](const ftxui::Event&) { return true; }};
@@ -2529,8 +2696,10 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     wheel.button = ftxui::Mouse::WheelDown;
     wheel.motion = ftxui::Mouse::Pressed;
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Mouse("", wheel)));
-    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
-    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::All);   // the panel took it
+    // session.pause on a sessionless tab says why on the notice line: not
+    // here, the panel took the key.
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+p").at(0)));
+    CHECK_FALSE(app.GetDetails(tab).latest_notice.has_value());   // the panel took it
     // ctrl+c is the app's, not the panel's: idle, it quits.
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::CtrlC));
     CHECK(quits == 1);
@@ -2543,8 +2712,8 @@ TEST_CASE("HandleGlobalKey: a focused panel holds the keyboard",
     // still run.
     CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("ctrl+x").at(0)));
     CHECK(plugin_views[1].focused);
-    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+v").at(0)));
-    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::Group);
+    CHECK(minimal::client::HandleGlobalKey(ctx, minimal::client::ParseKeySpec("alt+p").at(0)));
+    CHECK(app.GetDetails(tab).latest_notice.has_value());   // core's binding ran
     // Escape it declines: back to the prompt.
     CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Escape));
     CHECK_FALSE(plugin_views[1].focused);
@@ -2698,12 +2867,12 @@ TEST_CASE("HandleGlobalKey: a key a focused panel declines never drives the chat
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     std::vector<std::string> ran;
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {"chat.test_action"},
         [&ran](const std::string&, std::string_view action) { ran.emplace_back(action); },
         nullptr, nullptr, nullptr, nullptr};
@@ -2907,13 +3076,13 @@ TEST_CASE("HandleGlobalKey: turn.background with nothing that can move says so o
     std::shared_ptr<ftxui::Component> plugin_modal_child;
 
     minimal::client::KeyContext ctx{
-        app, keymap, tab,
+        app, keymap, tab, tab,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {},
         [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,
         [](const ftxui::Event&) { return false; }};
 
@@ -2928,15 +3097,15 @@ TEST_CASE("HandleGlobalKey: the shipped defaults leave the prompt's word keys al
     // alt+b was turn.background, alt+f tab.filter_group and alt+left/right
     // group.previous/next: global actions dispatch before the editor, so
     // macOS Option+arrow (ESC b / ESC f, CSI 1;3D/C) never moved the caret.
-    // Those actions moved to ctrl+alt+b, alt+v and alt+, / alt+. -- and
-    // still fire there.
+    // The member moves sit on alt+, alt+. alt+- alt+= alt+0 instead -- and
+    // fire there.
     ClientFixture fixture;
     fixture.Script("hi");
     fixture.Start();
 
     AppState app(fixture.client);
     const auto first = app.OpenTab(fixture.Options("first"));
-    const auto second = app.OpenTab(fixture.Options("second"));
+    (void)app.OpenTab(fixture.Options("second"));
     app.SetFocusedTab(first);
 
     const auto keys = minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
@@ -2946,12 +3115,12 @@ TEST_CASE("HandleGlobalKey: the shipped defaults leave the prompt's word keys al
     std::shared_ptr<ftxui::Component> plugin_modal_child;
     std::string focused = first;
     minimal::client::KeyContext ctx{
-        app, keymap, focused,
+        app, keymap, focused, focused,
         show_plugin_modal,
         plugin_views, plugin_modal_child,
         [] {}, [] {}, [] {}, [] {},
         [](const std::string&) {},
-        [](std::vector<std::string>) {},
+        [](const std::string&, minimal::client::CloseAsk) {},
         {}, nullptr, nullptr,
         [](const ftxui::Event&) { return false; }};
 
@@ -2961,19 +3130,12 @@ TEST_CASE("HandleGlobalKey: the shipped defaults leave the prompt's word keys al
         CHECK_FALSE(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special(word_key)));
     }
     CHECK(app.FocusedTabId() == first);
-    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::All);
 
-    // group.next / group.previous on alt+. / alt+,
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special("\x1b.")));
-    CHECK(app.FocusedTabId() == second);
-    focused = second;
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special("\x1b,")));
+    // The member keys are core's: taken (a sessionless tab has no member to
+    // move to, so nothing moves), never left to the editor.
+    for (const char* member_key : {"\x1b,", "\x1b.", "\x1b-", "\x1b=", "\x1b" "0"}) {
+        INFO("key bytes: " << member_key + 1);
+        CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special(member_key)));
+    }
     CHECK(app.FocusedTabId() == first);
-    focused = first;
-
-    // tab.filter_group on alt+v: pressed again, back to all.
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special("\x1b" "v")));
-    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::Group);
-    CHECK(minimal::client::HandleGlobalKey(ctx, ftxui::Event::Special("\x1b" "v")));
-    CHECK(app.ActiveTabFilter() == minimal::client::TabFilter::All);
 }

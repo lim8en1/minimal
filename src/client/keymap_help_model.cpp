@@ -16,7 +16,7 @@ struct Group {
     std::array<const char*, 4> prefixes;
 };
 constexpr std::array<Group, 7> kGroups = {{
-    {"tabs", {"tab.", "group.", "jump.", nullptr}},
+    {"tabs", {"tab.", "member.", "jump.", "tree."}},
     // The notice line sits on the chat, under the transcript; unlisted,
     // notice.dismiss fell into the plugins' "views" group.
     {"chat", {"chat.", "notice.", nullptr, nullptr}},
@@ -48,11 +48,15 @@ constexpr KnownAction kKnown[] = {
     {"tab.goto.8", "go to tab 8"},
     {"tab.goto.9", "go to tab 9"},
     {"tab.close", "close the tab"},
-    {"group.next", "next tab group"},
-    {"group.previous", "previous tab group"},
-    {"tab.filter_group", "show only the focused tab's group"},
-    {"tab.filter_agents", "show only agent tabs (hide subagents)"},
-    {"jump.attention", "jump to the tab that needs you"},
+    {"member.launcher", "show the run's launcher"},
+    {"member.first_child", "show the first run it launched"},
+    {"member.root", "show the unit's root"},
+    {"member.next", "show the next sibling run"},
+    {"member.previous", "show the previous sibling run"},
+    {"member.pop_out", "open the shown run in a tab of its own"},
+    {"jump.attention", "jump to the next run that needs you"},
+    {"jump.failed", "jump to the next failed run"},
+    {"tree.follow", "follow blocking runs on / off"},
     {"chat.load_older", "load earlier messages"},
     {"notice.dismiss", "close the error notice"},
     {"turn.cancel", "interrupt the turn"},

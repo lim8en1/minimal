@@ -1,0 +1,305 @@
+#include "minimal/client/unit_index.hpp"
+
+#include <algorithm>
+#include <unordered_set>
+#include <utility>
+
+namespace minimal::client {
+
+bool IsWaiting(const MemberRow& row) { return row.state == MemberState::kWaiting; }
+
+bool NeedsAttention(const MemberRow& row) { return IsWaiting(row) || row.raised; }
+
+bool IsBusy(const MemberRow& row) {
+    return row.state == MemberState::kRunning || row.state == MemberState::kWaiting;
+}
+
+MemberState MemberStateOf(v1::SessionLiveState state) {
+    switch (state) {
+        case v1::SESSION_LIVE_STATE_NOT_LIVE: return MemberState::kGone;
+        case v1::SESSION_LIVE_STATE_IDLE: return MemberState::kIdle;
+        case v1::SESSION_LIVE_STATE_RUNNING: return MemberState::kRunning;
+        case v1::SESSION_LIVE_STATE_WAITING: return MemberState::kWaiting;
+        case v1::SESSION_LIVE_STATE_ENDED: return MemberState::kDone;
+        default: return MemberState::kUnknown;
+    }
+}
+
+namespace {
+
+// How a task ended, as a failure: what a run that finished its job on its
+// own, was paused or was cancelled never is. A session that ended with no
+// task running (UNSPECIFIED) is not a failure either.
+bool FailedStop(v1::StopReason reason, bool session_ended) {
+    switch (reason) {
+        case v1::STOP_REASON_END_TURN:
+        case v1::STOP_REASON_STOP_SEQUENCE:
+        case v1::STOP_REASON_PAUSED:
+        case v1::STOP_REASON_CANCELLED:
+            return false;
+        case v1::STOP_REASON_UNSPECIFIED:
+            return !session_ended;
+        default:
+            return true;
+    }
+}
+
+}  // namespace
+
+UnitIndex::UnitIndex(std::size_t capacity) : capacity_(std::max<std::size_t>(capacity, 1)) {}
+
+void UnitIndex::EvictOne() {
+    auto victim = members_.end();
+    bool victim_ended = false;
+    for (auto it = members_.begin(); it != members_.end(); ++it) {
+        const bool ended = it->second.state == MemberState::kDone ||
+                           it->second.state == MemberState::kGone;
+        // An ended member goes before any live one; among equals, the oldest.
+        if (victim == members_.end() || (ended && !victim_ended) ||
+            (ended == victim_ended && it->second.order < victim->second.order)) {
+            victim = it;
+            victim_ended = ended;
+        }
+    }
+    if (victim != members_.end()) members_.erase(victim);
+}
+
+MemberStatus& UnitIndex::Upsert(const std::string& session_id) {
+    if (const auto it = members_.find(session_id); it != members_.end()) return it->second;
+    if (members_.size() >= capacity_) EvictOne();
+    MemberStatus& row = members_[session_id];
+    row.session_id = session_id;
+    row.order = next_order_++;
+    return row;
+}
+
+void UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
+    if (evt.session_id().empty()) return;
+    MemberStatus& row = Upsert(evt.session_id());
+    row.launched_by = evt.launched_by_session_id();
+    row.root_session_id = evt.root_session_id();
+    row.depth = evt.depth();
+    if (!evt.title().empty() && row.title.empty()) row.title = evt.title();
+    if (!evt.agent_preset().empty()) row.agent_preset = evt.agent_preset();
+    // Announced (again): a task is starting -- a continue clears the last
+    // one's failure.
+    row.state = MemberState::kRunning;
+    row.failed = false;
+    // The event names no group: a session under a group's member is in the
+    // member's group, which its launcher's row already says.
+    if (row.group_id.empty()) {
+        if (const auto* launcher = Find(row.launched_by)) row.group_id = launcher->group_id;
+    }
+}
+
+void UnitIndex::OnLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
+    const auto it = members_.find(evt.session_id());
+    if (it == members_.end()) return;   // never announced here: nothing to mark
+    it->second.state = evt.session_ended() ? MemberState::kGone : MemberState::kDone;
+    it->second.failed = FailedStop(evt.stop_reason(), evt.session_ended());
+}
+
+void UnitIndex::OnListed(const v1::SessionSummary& summary) {
+    if (summary.session_id().empty()) return;
+    MemberStatus& row = Upsert(summary.session_id());
+    row.launched_by = summary.launched_by_session_id();
+    row.root_session_id = summary.root_session_id();
+    row.depth = summary.depth();
+    if (!summary.group_id().empty()) row.group_id = summary.group_id();
+    if (!summary.name().empty()) row.title = summary.name();
+    if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
+    const MemberState state = MemberStateOf(summary.live_state());
+    row.state = state != MemberState::kUnknown ? state
+                : summary.is_live()            ? MemberState::kIdle
+                                               : MemberState::kGone;
+    row.failed = !summary.outcome().failure().empty();
+    // Launched, yet the top of its own unit: its launcher's process started it.
+    row.run = summary.depth() == 0 && !summary.launched_by_session_id().empty();
+}
+
+void UnitIndex::OnWatchStatus(const v1::SessionStatus& status) {
+    if (status.session_id().empty()) return;
+    if (status.removed()) {
+        members_.erase(status.session_id());
+        return;
+    }
+    MemberStatus& row = Upsert(status.session_id());
+    row.launched_by = status.launched_by_session_id();
+    row.root_session_id = status.root_session_id();
+    row.depth = status.depth();
+    row.group_id = status.group_id();
+    if (!status.name().empty()) row.title = status.name();
+    if (!status.agent_preset().empty()) row.agent_preset = status.agent_preset();
+    row.state = MemberStateOf(status.live_state());
+    // The watch says nothing of outcomes: a failure stands until the member
+    // works again.
+    if (row.state == MemberState::kRunning || row.state == MemberState::kWaiting) {
+        row.failed = false;
+    }
+}
+
+void UnitIndex::OnWatchSnapshot(const std::string& scope_root, const std::string& scope_group,
+                                const v1::SessionStatusSnapshot& snapshot) {
+    std::unordered_set<std::string> present;
+    for (const auto& member : snapshot.members()) {
+        if (member.removed()) continue;
+        present.insert(member.session_id());
+    }
+    // The scope as it stands REPLACES what was held -- except what a
+    // truncated snapshot left out, which arrives when it next changes.
+    if (!snapshot.truncated()) {
+        for (auto it = members_.begin(); it != members_.end();) {
+            const MemberStatus& row = it->second;
+            const bool in_scope =
+                !scope_root.empty()
+                    ? (row.session_id == scope_root || row.root_session_id == scope_root)
+                    : (!scope_group.empty() && row.group_id == scope_group);
+            if (in_scope && present.count(row.session_id) == 0) {
+                it = members_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (const auto& member : snapshot.members()) OnWatchStatus(member);
+}
+
+const MemberStatus* UnitIndex::Find(const std::string& session_id) const {
+    if (session_id.empty()) return nullptr;
+    const auto it = members_.find(session_id);
+    return it == members_.end() ? nullptr : &it->second;
+}
+
+std::vector<const MemberStatus*> UnitIndex::Subtree(const std::string& root) const {
+    std::unordered_map<std::string, std::vector<const MemberStatus*>> children;
+    for (const auto& [id, row] : members_) {
+        if (!row.launched_by.empty() && id != root) children[row.launched_by].push_back(&row);
+    }
+    for (auto& [launcher, kids] : children) {
+        std::sort(kids.begin(), kids.end(),
+                  [](const auto* a, const auto* b) { return a->order < b->order; });
+    }
+    std::vector<const MemberStatus*> out;
+    // Depth-first; `seen` guards a launch-link cycle (no server makes one, but
+    // a stale row must not hang the frame).
+    std::unordered_set<std::string> seen{root};
+    std::vector<const MemberStatus*> stack;
+    const auto push_children = [&](const std::string& of) {
+        const auto it = children.find(of);
+        if (it == children.end()) return;
+        for (auto kid = it->second.rbegin(); kid != it->second.rend(); ++kid) stack.push_back(*kid);
+    };
+    push_children(root);
+    while (!stack.empty()) {
+        const MemberStatus* row = stack.back();
+        stack.pop_back();
+        if (!seen.insert(row->session_id).second) continue;
+        out.push_back(row);
+        push_children(row->session_id);
+    }
+    return out;
+}
+
+std::vector<const MemberStatus*> UnitIndex::GroupMembers(const std::string& group_id) const {
+    std::vector<const MemberStatus*> out;
+    if (group_id.empty()) return out;
+    for (const auto& [id, row] : members_) {
+        if (row.group_id == group_id && row.depth == 0) out.push_back(&row);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const auto* a, const auto* b) { return a->order < b->order; });
+    return out;
+}
+
+bool UnitIndex::IsWithin(const std::string& session_id, const std::string& ancestor) const {
+    if (session_id.empty() || ancestor.empty()) return false;
+    std::string at = session_id;
+    // Bounded by the index: a chain longer than it has a cycle in it.
+    for (std::size_t hops = 0; hops <= members_.size(); ++hops) {
+        if (at == ancestor) return true;
+        const MemberStatus* row = Find(at);
+        if (row == nullptr || row->launched_by.empty()) return false;
+        at = row->launched_by;
+    }
+    return false;
+}
+
+std::string UnitIndex::GroupOf(const std::string& session_id) const {
+    std::string at = session_id;
+    for (std::size_t hops = 0; hops <= members_.size(); ++hops) {
+        const MemberStatus* row = Find(at);
+        if (row == nullptr) return {};
+        if (!row->group_id.empty()) return row->group_id;
+        if (row->launched_by.empty()) return {};
+        at = row->launched_by;
+    }
+    return {};
+}
+
+// --- Navigation ----------------------------------------------------------------
+
+namespace {
+
+const MemberRow* RowOf(const std::vector<MemberRow>& rows, const std::string& id) {
+    for (const auto& row : rows) {
+        if (row.session_id == id) return &row;
+    }
+    return nullptr;
+}
+
+// The row's launcher WITHIN the unit: "" for the root or a group's member --
+// a launcher outside the rows (a popped-out member's) is no level to go up to.
+std::string ParentInUnit(const std::vector<MemberRow>& rows, const MemberRow& row) {
+    if (row.launched_by.empty() || RowOf(rows, row.launched_by) == nullptr) return {};
+    return row.launched_by;
+}
+
+}  // namespace
+
+std::string MemberMoveTarget(const std::vector<MemberRow>& rows, const std::string& selected,
+                             MemberMove move) {
+    const MemberRow* at = RowOf(rows, selected);
+    if (at == nullptr) return {};
+    switch (move) {
+        case MemberMove::kLauncher:
+            return ParentInUnit(rows, *at);
+        case MemberMove::kFirstChild:
+            for (const auto& row : rows) {
+                if (row.launched_by == selected) return row.session_id;
+            }
+            return {};
+        case MemberMove::kRoot: {
+            // Up the launch links to the top that is in the unit; the unit's
+            // root for a session unit, the member above it in a group.
+            const MemberRow* top = at;
+            for (std::size_t hops = 0; hops < rows.size(); ++hops) {
+                const std::string parent = ParentInUnit(rows, *top);
+                if (parent.empty()) break;
+                top = RowOf(rows, parent);
+            }
+            return top->session_id == selected ? std::string() : top->session_id;
+        }
+        case MemberMove::kNextSibling:
+        case MemberMove::kPreviousSibling: {
+            const std::string parent = ParentInUnit(rows, *at);
+            std::vector<const MemberRow*> siblings;
+            for (const auto& row : rows) {
+                if (ParentInUnit(rows, row) == parent) siblings.push_back(&row);
+            }
+            if (siblings.size() < 2) return {};
+            std::size_t index = 0;
+            while (index < siblings.size() && siblings[index] != at) ++index;
+            const std::size_t n = siblings.size();
+            const std::size_t next = move == MemberMove::kNextSibling ? (index + 1) % n
+                                                                      : (index + n - 1) % n;
+            return siblings[next]->session_id;
+        }
+    }
+    return {};
+}
+
+bool ShouldFollow(bool follow_enabled, bool viewing_launcher, bool editor_empty) {
+    return follow_enabled && viewing_launcher && editor_empty;
+}
+
+}  // namespace minimal::client

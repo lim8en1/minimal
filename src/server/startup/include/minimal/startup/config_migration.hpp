@@ -63,6 +63,11 @@
 // comments survive; a split name carrying a permission slice there is left
 // to the user, with a note.
 //
+// And the TUI's keybindings.json, for 1.2's tab per unit of work:
+// group.next / group.previous become member.next / member.previous (their
+// keys kept, unless the new name has one already); tab.filter_group and
+// tab.filter_agents go, their keys freed. Each change is a note.
+//
 // Beta-only: deleted together with the category model's last users.
 
 #include <filesystem>

@@ -115,15 +115,21 @@ constexpr std::string_view kUnnamedLabel = "new session";
 // Digits in a 1-based tab index, for the label prefix's width.
 int DigitWidth(std::size_t n) { return static_cast<int>(std::to_string(n).size()); }
 
-// One tab's label -- "<index> <name>", name column-truncated (see
-// utf8.hpp: codepoint-width, not byte length, so a CJK/emoji name isn't cut
-// to a fraction of the visible characters an ASCII name of the same budget
-// would get) -- with room reserved for the attention glyph, and its
-// rendered width in display columns.
+// The label of a shown member that has no name yet.
+constexpr std::string_view kUnnamedMember = "run";
+// " › ": between the unit's name and the shown member's.
+constexpr std::string_view kShownSeparator = " \u203a ";
+constexpr int kShownSeparatorWidth = 3;  // NOLINT(readability-magic-numbers): the columns of " › "
+
+// One tab's label -- "<index> <unit>[ › <shown member>][ +<members>]", the
+// names column-truncated (see utf8.hpp: codepoint-width, not byte length, so
+// a CJK/emoji name isn't cut to a fraction of the visible characters an
+// ASCII name of the same budget would get) -- with room reserved for the
+// attention glyph, and its rendered width in display columns.
 std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::size_t index,
                                           std::size_t name_cap) {
     const std::string prefix = std::to_string(index) + " ";
-    // The name is a session's (a /rename, a titler's): a newline in it would
+    // The names are sessions' (a /rename, a titler's): a newline in one would
     // turn the one-row bar into two.
     // An unnamed session (before its first turn's naming lands) reads as
     // what it is, never as its raw id.
@@ -133,11 +139,29 @@ std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::
     int width = DigitWidth(index) + 1 +
                 std::min<int>(static_cast<int>(name_cap),
                               static_cast<int>(Utf8ColumnWidth(name)));
+    // The member the chat shows, when it is not the unit's root: which chat
+    // of the unit this is.
+    // (A group's tab always shows one of its members.)
+    if (!tab.selected_title.empty() || tab.unit_kind == "group") {
+        const std::string shown = tab.selected_title.empty()
+                                      ? std::string(kUnnamedMember)
+                                      : StripControlChars(tab.selected_title);
+        label += std::string(kShownSeparator) + TruncateUtf8Columns(shown, name_cap);
+        width += kShownSeparatorWidth + std::min<int>(static_cast<int>(name_cap),
+                                                      static_cast<int>(Utf8ColumnWidth(shown)));
+    }
+    // How many sessions the unit has besides its root: the tab is more than
+    // the chat it shows.
+    if (tab.members > 0) {
+        const std::string count = " +" + std::to_string(tab.members);
+        label += count;
+        width += static_cast<int>(count.size());
+    }
     if (tab.attention) {
         label += ' ';
         width += 2;  // the separating space plus the glyph itself
     }
-    if (tab.subagent) width += 2;                  // the "↳ " marker
+    if (tab.unit_kind == "group") width += 2;   // the "⧉ " marker
     // The state glyph, when this state has one: one display column plus a
     // separating space, approximated as a flat +2 rather than the glyph's
     // own (multi-byte, UTF-8) string length -- StateGlyph's glyphs are all
@@ -176,9 +200,8 @@ ftxui::Element RenderTabCell(const plugins::TabActivity& tab, const std::string&
         content = hbox({std::move(content), text("!") | color(theme.ColorFor("attention")) |
                                                bold});
     }
-    // Children directly follow their parent; "↳" says so -- one space of
-    // indent, the old marker, was invisible in practice.
-    if (tab.subagent) content = hbox({text("↳ ") | Muted(theme), std::move(content)});
+    // A run group's tab: its members are other runs (they close detached).
+    if (tab.unit_kind == "group") content = hbox({text("\u29c9 ") | Muted(theme), std::move(content)});
 
     if (active) content |= bgcolor(theme.ColorFor("status_bar_bg"));
     return content;
@@ -190,12 +213,15 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
                            plugins::TabBarHits& hits) const {
     using namespace ftxui;
     const auto& tabs = model.tabs;
-    const auto& badge = model.badge;
-    // One tab: the bar would only repeat what the status bar and the chat
-    // already say, for a whole row. It appears with the second tab -- unless
-    // a filter is on, when the badge alone justifies the row (it names the
-    // filter and counts the hidden '!' tabs).
-    if (tabs.size() <= 1 && !badge.active) return nullptr;
+    // One tab of one session: the bar would only repeat what the status bar
+    // and the chat already say, for a whole row. It appears with the second
+    // tab -- or with the first run in a unit, when it says which of the
+    // unit's chats is shown and how many there are.
+    if (tabs.empty()) return nullptr;
+    if (tabs.size() == 1 && tabs.front().members == 0 && tabs.front().selected_title.empty() &&
+        tabs.front().unit_kind != "group") {
+        return nullptr;
+    }
 
     std::vector<std::string> labels;
     std::vector<int> widths;
@@ -204,9 +230,7 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     // The name cap follows the room there is: a flat 16 columns cut names
     // short on a wide terminal with two tabs. An even share of the width
     // (less the label's own chrome), clamped -- the overflow window below
-    // still handles "too many tabs" either way. A filter that matches no tab
-    // still draws the bar (the badge): at least one share, never a divide
-    // by zero.
+    // still handles "too many tabs" either way.
     const int shares = std::max(static_cast<int>(tabs.size()), 1);
     const int per_tab = Terminal::Size().dimx / shares - 10;
     const auto name_cap = static_cast<std::size_t>(std::clamp(per_tab, 12, 32));
@@ -223,24 +247,8 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     // overrun this by even one column is a TUI with 1000+ open tabs, an
     // extreme nobody hits in practice, and overrunning a text row by one
     // column is a cosmetic non-event, not a functional break.
-    // The filter badge (see the header) rides the bar's trailing edge; its
-    // width comes out of the overflow window's budget FIRST, so visible
-    // cells + markers + badge always fit together. Two strings: the muted
-    // "label ·N" and the attention-colored " !N" suffix, kept separate only
-    // for their colors -- the width is the sum.
-    std::string badge_text;
-    std::string badge_attention;
-    int badge_width = 0;
-    if (badge.active) {
-        badge_text = badge.label;
-        if (badge.hidden > 0) badge_text += " ·" + std::to_string(badge.hidden);
-        if (badge.attention > 0) badge_attention = " !" + std::to_string(badge.attention);
-        badge_width = static_cast<int>(Utf8ColumnWidth(badge_text) +
-                                       Utf8ColumnWidth(badge_attention)) +
-                      kSeparatorWidth;   // plus the separator that joins it
-    }
-    const auto window = ComputeTabBarWindow(widths, Terminal::Size().dimx - badge_width,
-                                            focused_index, kOverflowMarkerWidth);
+    const auto window =
+        ComputeTabBarWindow(widths, Terminal::Size().dimx, focused_index, kOverflowMarkerWidth);
 
     Elements cells;
     if (window.hidden_before > 0) {
@@ -256,15 +264,6 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     }
     if (window.hidden_after > 0) {
         cells.push_back(text(" " + std::to_string(window.hidden_after) + "»") | Muted(theme));
-    }
-    if (badge.active) {
-        if (!cells.empty()) cells.push_back(text(" │ ") | Muted(theme));
-        Element badge_el = text(badge_text) | Muted(theme);
-        if (!badge_attention.empty()) {
-            badge_el = hbox({std::move(badge_el),
-                             text(badge_attention) | color(theme.ColorFor("attention")) | bold});
-        }
-        cells.push_back(std::move(badge_el));
     }
     return hbox(std::move(cells));
 }

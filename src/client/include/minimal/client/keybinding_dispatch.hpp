@@ -6,7 +6,7 @@
 // the attention-jump scan starting from a fixed index instead of the focused
 // tab (so it could jump backwards, or land back on the very tab that was
 // Waiting), and the group-navigation cycle needing the same "find my own
-// index among a filtered subset" shape. `RunTui` (tui_app.cpp) is one long
+// index among a subset" shape -- now the member moves and jumps. `RunTui` (tui_app.cpp) is one long
 // function with no test surface reachable through it (three of the TUI's
 // worst bugs shipped and went unnoticed for a full milestone specifically
 // because nothing there is unit-testable); pulling the PURE parts out into
@@ -20,6 +20,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -36,85 +37,48 @@
 #include "minimal/client/sdk/client_registries.hpp"
 #include "minimal/client/sdk/prompt_editor.hpp"
 #include "minimal/client/state.hpp"
+#include "minimal/client/unit_index.hpp"
 
 namespace minimal::client {
 
-// group.next / group.previous: the next (or previous) ROOT tab to focus,
-// cycling among root tabs only (subagent tabs are not group boundaries).
-// "" if there are no root tabs. A focused subagent stands at its own group's
-// root. A `focused` matching no tab (including "") starts the cycle: forward
-// lands on the first root, backward on the last.
-std::string NextRootGroup(const std::vector<AppState::TabSnapshot>& tabs,
-                          const std::string& focused, bool forward);
+// tab.next / tab.previous: the next (or previous) tab after `focused`,
+// wrapping. A `focused` matching no tab (including "") starts the cycle: forward
+// lands on the first tab, backward on the last. "" when there are no tabs.
+std::string NextTab(const std::vector<AppState::TabSnapshot>& tabs, const std::string& focused,
+                    bool forward);
 
-// jump.attention: the next tab carrying the attention glyph ('!'), scanning
-// forward from JUST AFTER the focused tab and wrapping across every tab
-// (roots and subagents alike -- attention crosses groups). "" if none
-// qualify, including when the only qualifying tab is the focused one itself.
-std::string NextAttentionTab(const std::vector<AppState::TabSnapshot>& tabs,
-                             const std::string& focused);
+// A member to jump to: its tab and its session.
+struct MemberJump {
+    std::string tab_id;
+    std::string session_id;
+};
 
-// True if any of `ids` is Thinking, Working, or Waiting -- the busy states
-// that make closing/quitting destructive enough to confirm.
+// jump.attention / jump.failed: the next member `pick` accepts, scanning every
+// tab's members (tab order, then each unit's tree order) from JUST AFTER the
+// focused tab's shown member and wrapping across every tab. Nullopt if none
+// qualify, including when the only qualifying member is the one shown.
+std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapshot>& tabs,
+                                          const std::string& focused,
+                                          const std::function<bool(const MemberRow&)>& pick);
+
+// True if any of `ids` is Thinking, Working, or Waiting, or has anything in
+// its unit doing so -- the busy states that make closing/quitting
+// destructive enough to confirm.
 bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
                     const std::vector<std::string>& ids);
 
-// tab.close: the TAB ids to close for `tab_id`, in CLOSE order (root FIRST,
-// children after -- render order; so a confirmation or a close loop can act
-// on the list directly without re-deriving order). Closing a root tab closes
-// its whole group; closing a subagent tab closes only itself. Empty if
-// `tab_id` names no known tab.
-std::vector<std::string> TabsToClose(const std::vector<AppState::TabSnapshot>& tabs,
-                                     const std::string& tab_id);
-
-// --- Tab-bar filter (tab.filter_group / tab.filter_agents) -------------------
-//
-// The pure half of the tab-bar filter: which tabs are visible, what
-// navigation does among them, and what toggling a filter does to focus.
-// All pure over TabSnapshot -- no AppState, no FTXUI (the same tier as
-// NextRootGroup above); HandleGlobalKey applies the results through
-// SetTabFilter/SetFocusedTab.
-
-// The tabs `filter` keeps, in render order. All: unchanged. Agents: root
-// tabs only. Group: the focused tab's group -- its root (matched by
-// root_ordinal) plus the children sharing it -- which contains the focused
-// tab itself by construction. When `focused` names no tab at all ("" on an
-// empty app, a stale handle after a close), Group falls back to the FULL
-// list rather than an empty bar: an empty bar reads as "the app lost my
-// tabs", not as a filter.
-std::vector<AppState::TabSnapshot> FilterTabs(const std::vector<AppState::TabSnapshot>& tabs,
-                                              TabFilter filter, const std::string& focused);
-
-// The group's root for `focused`: `focused` itself when it is a root tab,
-// otherwise its group's root (the group's first non-subagent tab, by
-// root_ordinal -- the root precedes its children in render order). "" when
-// `focused` names no tab. This is the refocus target when a filter toggle
-// would hide the focused tab.
-std::string ResolveGroupRoot(const std::vector<AppState::TabSnapshot>& tabs,
-                             const std::string& focused);
-
-// tab.next/previous within the VISIBLE set: cycles the filtered list from
-// the focused tab, wrapping. A focused tab outside the list (not expected
-// after the toggle's refocus, but defensive) starts at the first (forward)
-// or last (backward) visible tab. "" when nothing is visible.
-std::string NextVisibleTab(const std::vector<AppState::TabSnapshot>& tabs, TabFilter filter,
-                           const std::string& focused, bool forward);
-
-// What toggling `requested` does given the current filter: the ACTIVE filter
-// pressed again returns to All; the other one replaces it (they are two
-// views of one list, not a stack). `focus_tab_id` is non-empty when the
-// focused tab would be hidden by the new filter and focus must move in the
-// same press (Agents over a subagent: to its group's root -- the agent that
-// owns the child being hidden), so focus is never left on a tab the bar
-// does not show. Only Agents can hide the focused tab: Group always
-// contains it, All hides nothing.
-struct TabFilterDecision {
-    TabFilter filter = TabFilter::All;
-    std::string focus_tab_id;   // "" = keep the current focus
+// tab.close: what closing `tab` asks first. Nothing busy in its unit, or a
+// popped-out member (its unit's own tab, open or not, is where its work is
+// decided): nothing, it closes. A session unit with work in flight: detach
+// (it keeps running) / stop all (the root ends, and the runs it owns with
+// it) / cancel. A run group: detach / cancel -- its members are other
+// processes' runs, not this tab's to stop.
+enum class CloseAsk {
+    kNone,
+    kStopOrDetach,
+    kDetachOnly,
 };
-TabFilterDecision ApplyTabFilterToggle(TabFilter current, TabFilter requested,
-                                       const std::vector<AppState::TabSnapshot>& tabs,
-                                       const std::string& focused);
+CloseAsk CloseAskFor(const AppState::TabSnapshot& tab);
 
 // The parsed form of a Keybindings document, built ONCE after keybindings.json
 // (plus every plugin view's EnsureDefault) has settled, rather than re-parsed
@@ -186,6 +150,9 @@ struct KeyContext {
     AppState& app;
     const ResolvedKeymap& keymap;
     const std::string& focused;   // the focused TAB id (TabMaintenance::Focused), this frame
+    // Its shown member's VIEW id (TabMaintenance::FocusedView): what the chat
+    // pane is keyed by.
+    const std::string& focused_view;
 
     bool& show_plugin_modal;
 
@@ -209,19 +176,20 @@ struct KeyContext {
     std::function<void()> open_model_picker;
     std::function<void()> request_quit;         // ctrl+q / idle ctrl+c: app.cpp owns the confirm-if-busy logic
     std::function<void(const std::string&)> close_tab;
-    // tab.close, when AnyWorkInFlight over `ids`: app.cpp stages its
-    // PendingClose and opens the confirmation modal. Not called when nothing
-    // is in flight -- HandleGlobalKey closes those tabs directly via close_tab.
-    std::function<void(std::vector<std::string> ids)> confirm_close;
+    // tab.close, when CloseAskFor says to ask: app.cpp stages its
+    // PendingClose and opens the confirmation modal with the choices `ask`
+    // names. Not called otherwise -- HandleGlobalKey closes the tab directly
+    // via close_tab.
+    std::function<void(const std::string& tab_id, CloseAsk ask)> confirm_close;
 
     // The chat surface's declared actions (ChatSurface::Actions ids): a key
     // bound to one goes to the focused tab's pane, which does the rest.
     std::vector<std::string> chat_actions;
-    std::function<void(const std::string& tab_id, std::string_view action)> chat_action;
+    std::function<void(const std::string& view_id, std::string_view action)> chat_action;
     // A mouse event (wheel, click) for the focused tab's pane: true when it
     // was over the chat and meant something there; a miss falls through to
     // the components below (panels, the editor, text selection).
-    std::function<bool(const std::string& tab_id, const ftxui::Event& event)> chat_mouse;
+    std::function<bool(const std::string& view_id, const ftxui::Event& event)> chat_mouse;
 
     // Whether the focused tab's prompt editor claims the KEY `event` ahead of
     // core's bindings (PromptEditor::Claims: an open suggestion list's keys)

@@ -585,6 +585,16 @@ bool SessionState::HasRunningTool() const {
     return tools_.AnyRunning();
 }
 
+SessionStateKind SessionState::Kind() const {
+    std::lock_guard lk(mtx_);
+    return state_;
+}
+
+std::string SessionState::DisplayName() const {
+    std::lock_guard lk(mtx_);
+    return display_name_;
+}
+
 bool SessionState::IsBusy() const {
     std::lock_guard lk(mtx_);
     return state_ == SessionStateKind::Thinking || state_ == SessionStateKind::Working;
@@ -1226,11 +1236,12 @@ std::string ErrorEventText(const v1::ErrorEvent& error) {
 AppState::AppState(std::shared_ptr<SessionClient> client) : client_(std::move(client)) {}
 
 // The whole point of ~AppState running CloseAllTabs: leave NO stream alive
-// when member destruction begins. Every tab's reader thread is joined inside
+// when member destruction begins. Every slot's reader thread is joined inside
 // stream->Close() (its on_closed_ callback still sees a fully-alive AppState
-// -- tabs_ cleared but valid), so by the time tabs_'s destructor runs no
-// callback can reach into this object. Detach would be wrong here: it leaves
-// the client threads running, exactly the half-destroyed-race this prevents.
+// -- slots_ cleared but valid), and every watch thread is joined, so by the
+// time the members' destructors run no callback can reach into this object.
+// Detach would be wrong here: it leaves the client threads running, exactly
+// the half-destroyed-race this prevents.
 AppState::~AppState() {
     // Per StopRpcQueue()'s own documented ordering contract (state.hpp): a
     // queued RPC job's completion callback touches SessionState/AppState the
@@ -1253,9 +1264,20 @@ void AppState::ApplyUiBounds(SessionState& state) const {
                                       : minimal::client::kDefaultToolOutputBufferBytes);
 }
 
-void AppState::WireOnClosed(SessionClient::Stream& stream, const std::string& session_id) {
-    stream.SetOnClosed([this, session_id, &stream](const grpc::Status& status) {
-        if (auto state = GetState(session_id)) {
+std::shared_ptr<SessionClient::Stream> AppState::MakeSlotStream(
+    const std::shared_ptr<SessionState>& state) {
+    // The slot's OWN state, weakly: a stream that outlives its slot (swept
+    // after its grace, its tab closed) dispatches into nothing -- never into
+    // a newer slot of the same session, which has a stream of its own.
+    return client_->MakeStream(
+        [this, weak = std::weak_ptr<SessionState>(state)](const v1::ServerEvent& e) {
+            DispatchToSlot(weak.lock(), e);
+        });
+}
+
+void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& weak) {
+    stream.SetOnClosed([this, weak, &stream](const grpc::Status& status) {
+        if (auto state = weak.lock()) {
             // The reader's Finish() status distinguishes transport death, an
             // attach refusal, and a clean server-side close: a crashed server
             // used to render as a happy "Done ✓" tab that silently swallowed
@@ -1284,9 +1306,338 @@ void AppState::WireOnClosed(SessionClient::Stream& stream, const std::string& se
     });
 }
 
+// --- Lookups (mutex held) ------------------------------------------------------
+
+AppState::Tab* AppState::FindTabLocked(const std::string& tab_id) {
+    for (auto& tab : tabs_) {
+        if (tab.tab_id == tab_id) return &tab;
+    }
+    return nullptr;
+}
+
+const AppState::Tab* AppState::FindTabLocked(const std::string& tab_id) const {
+    for (const auto& tab : tabs_) {
+        if (tab.tab_id == tab_id) return &tab;
+    }
+    return nullptr;
+}
+
+AppState::SessionSlot* AppState::FindSlotLocked(const std::string& slot_id) {
+    if (slot_id.empty()) return nullptr;
+    for (auto& slot : slots_) {
+        if (slot.slot_id == slot_id) return &slot;
+    }
+    return nullptr;
+}
+
+const AppState::SessionSlot* AppState::FindSlotLocked(const std::string& slot_id) const {
+    if (slot_id.empty()) return nullptr;
+    for (const auto& slot : slots_) {
+        if (slot.slot_id == slot_id) return &slot;
+    }
+    return nullptr;
+}
+
+AppState::SessionSlot* AppState::SlotForLocked(const std::string& id) {
+    if (const Tab* tab = FindTabLocked(id)) return FindSlotLocked(tab->shown_slot);
+    return FindSlotLocked(id);
+}
+
+const AppState::SessionSlot* AppState::SlotForLocked(const std::string& id) const {
+    if (const Tab* tab = FindTabLocked(id)) return FindSlotLocked(tab->shown_slot);
+    return FindSlotLocked(id);
+}
+
+AppState::SessionSlot* AppState::FindSlotBySession(const std::string& session_id) {
+    // A sessionless slot's session_id is "" -- an empty id here must never
+    // match it, or every session-keyed call made with an unresolved id (e.g.
+    // SendCancel(FocusedSessionId()) when the focused tab is sessionless)
+    // resolves to an ARBITRARY sessionless slot and surfaces its error notice
+    // on the wrong one.
+    if (session_id.empty()) return nullptr;
+    for (auto& slot : slots_) {
+        if (slot.session_id == session_id) return &slot;
+    }
+    return nullptr;
+}
+
+const AppState::SessionSlot* AppState::FindSlotBySession(const std::string& session_id) const {
+    if (session_id.empty()) return nullptr;
+    for (const auto& slot : slots_) {
+        if (slot.session_id == session_id) return &slot;
+    }
+    return nullptr;
+}
+
+std::string AppState::NewSlotLocked(const std::string& session_id) {
+    SessionSlot slot;
+    slot.slot_id = "v" + std::to_string(++next_slot_seq_);
+    slot.session_id = session_id;
+    slot.state = std::make_shared<SessionState>(session_id);
+    ApplyUiBounds(*slot.state);
+    slots_.push_back(std::move(slot));
+    return slots_.back().slot_id;
+}
+
+std::string AppState::MemberSlotLocked(const std::string& session_id) {
+    if (const SessionSlot* existing = FindSlotBySession(session_id)) return existing->slot_id;
+    const std::string id = NewSlotLocked(session_id);
+    SessionSlot* slot = FindSlotLocked(id);
+    const MemberStatus* member = index_.Find(session_id);
+    if (member != nullptr && member->state == MemberState::kGone) {
+        // Stored: the chat reads its transcript from the store, and a message
+        // sent there resumes it in place (ConnectSlot's resume).
+        slot->pending_create.resume_session_id = session_id;
+    } else {
+        slot->attach = true;
+    }
+    // Child rows are created nameless server-side: the launch's title stands
+    // in until a real name arrives (SessionMetadataEvent wins).
+    if (member != nullptr && !member->title.empty()) {
+        slot->state->SeedDisplayNameIfUnset(member->title);
+    }
+    return id;
+}
+
+bool AppState::NeedsConnect(const SessionSlot& slot) {
+    return slot.attach && slot.stream == nullptr && !slot.ensuring && !slot.session_id.empty();
+}
+
+bool AppState::InUnitLocked(const Tab& tab, const std::string& session_id) const {
+    if (session_id.empty() || tab.unit_id.empty()) return false;
+    if (tab.kind == UnitKind::kGroup) return index_.GroupOf(session_id) == tab.unit_id;
+    return session_id == tab.unit_id || index_.IsWithin(session_id, tab.unit_id);
+}
+
+std::vector<MemberRow> AppState::UnitRowsLocked(const Tab& tab) const {
+    std::vector<MemberRow> rows;
+    if (tab.unit_id.empty()) return rows;   // sessionless: no members yet
+    std::map<std::string, int> levels;
+    const auto add = [&](const std::string& session_id, const MemberStatus* member) {
+        MemberRow row;
+        row.session_id = session_id;
+        if (member != nullptr) {
+            row.launched_by = member->launched_by;
+            row.title = member->title;
+            row.state = member->state;
+            row.failed = member->failed;
+            row.run = member->run;
+        }
+        row.raised = plugin_attention_ != nullptr && plugin_attention_->TabRaised(session_id);
+        const auto parent = levels.find(row.launched_by);
+        row.level = parent == levels.end() ? 0 : parent->second + 1;
+        levels[session_id] = row.level;
+        if (const SessionSlot* slot = FindSlotBySession(session_id);
+            slot != nullptr && slot->stream != nullptr) {
+            // Its own stream outranks the index: that is what its chat shows.
+            row.attached = true;
+            switch (slot->state->Kind()) {
+                case SessionStateKind::Waiting: row.state = MemberState::kWaiting; break;
+                case SessionStateKind::Thinking:
+                case SessionStateKind::Working: row.state = MemberState::kRunning; break;
+                case SessionStateKind::Done: row.state = MemberState::kDone; break;
+                case SessionStateKind::Error: row.failed = true; break;
+                case SessionStateKind::Idle:
+                    if (row.state == MemberState::kRunning || row.state == MemberState::kUnknown) {
+                        row.state = MemberState::kIdle;
+                    }
+                    break;
+            }
+            if (std::string name = slot->state->DisplayName(); !name.empty()) {
+                row.title = std::move(name);
+            }
+        }
+        rows.push_back(std::move(row));
+    };
+    if (tab.kind == UnitKind::kGroup) {
+        for (const MemberStatus* member : index_.GroupMembers(tab.unit_id)) {
+            add(member->session_id, member);
+            for (const MemberStatus* under : index_.Subtree(member->session_id)) {
+                add(under->session_id, under);
+            }
+        }
+        return rows;
+    }
+    add(tab.unit_id, index_.Find(tab.unit_id));
+    // The root's launcher is outside the unit (a popped-out member's).
+    rows.front().level = 0;
+    levels[tab.unit_id] = 0;
+    for (const MemberStatus* member : index_.Subtree(tab.unit_id)) {
+        add(member->session_id, member);
+    }
+    return rows;
+}
+
+bool AppState::SlotNeededLocked(const SessionSlot& slot) const {
+    if (slot.ensuring || !slot.pending.empty() || slot.draining) return true;
+    for (const auto& tab : tabs_) {
+        if (tab.root_slot == slot.slot_id || tab.shown_slot == slot.slot_id) return true;
+    }
+    if (slot.session_id.empty() || slot.stream == nullptr) return false;
+    // A question waiting on the user: its prompt must reach the screen, so
+    // the stream that carries it stays while its unit is open.
+    const MemberStatus* member = index_.Find(slot.session_id);
+    const bool waiting = slot.state->Kind() == SessionStateKind::Waiting ||
+                         (member != nullptr && member->state == MemberState::kWaiting);
+    if (!waiting) return false;
+    return std::any_of(tabs_.begin(), tabs_.end(),
+                       [&](const Tab& tab) { return InUnitLocked(tab, slot.session_id); });
+}
+
+std::vector<std::shared_ptr<SessionClient::Stream>> AppState::DropUnneededSlotsLocked() {
+    std::vector<std::shared_ptr<SessionClient::Stream>> streams;
+    for (auto it = slots_.begin(); it != slots_.end();) {
+        if (SlotNeededLocked(*it)) {
+            ++it;
+            continue;
+        }
+        if (it->stream) streams.push_back(it->stream);
+        it = slots_.erase(it);
+    }
+    return streams;
+}
+
+std::string AppState::WatchKeyLocked(const Tab& tab) const {
+    if (tab.unit_id.empty()) return {};
+    if (tab.kind == UnitKind::kGroup) return "g:" + tab.unit_id;
+    // A watch's scope must top its unit: a popped-out member watches its
+    // unit's top (and reads its own subtree out of it).
+    const MemberStatus* root = index_.Find(tab.unit_id);
+    const std::string& top =
+        root != nullptr && !root->root_session_id.empty() ? root->root_session_id : tab.unit_id;
+    return "r:" + top;
+}
+
+void AppState::EnsureWatchLocked(const Tab& tab) {
+    const std::string key = WatchKeyLocked(tab);
+    if (key.empty() || shutting_down_.load(std::memory_order_acquire)) return;
+    if (const auto it = watches_.find(key); it != watches_.end()) {
+        if (!it->second.ended->load(std::memory_order_acquire)) return;   // running
+        // Its call returned (the server went away, a refused scope): a new
+        // member is a reason to try again. The thread has nothing left to
+        // do but return -- `ended` is its last act -- so joining is brief.
+        if (it->second.thread.joinable()) it->second.thread.join();
+        watches_.erase(it);
+    }
+    v1::WatchSessionsRequest request;
+    if (tab.kind == UnitKind::kGroup) {
+        request.set_group_id(tab.unit_id);
+    } else {
+        request.set_root_session_id(key.substr(2));
+    }
+    UnitWatch watch;
+    watch.cancel = std::make_shared<SessionClient::CallCanceller>();
+    watch.ended = std::make_shared<std::atomic<bool>>(false);
+    try {
+        watch.thread = std::thread([this, key, request, cancel = watch.cancel,
+                                    ended = watch.ended] {
+            RunWatch(key, request, cancel);
+            ended->store(true, std::memory_order_release);
+        });
+    } catch (const std::system_error& error) {
+        // No watch: the unit still works on what its streams say.
+        common::DefaultLogger().warn("no status watch for {}: {}", key, error.what());
+        return;
+    }
+    watches_.emplace(key, std::move(watch));
+}
+
+std::vector<AppState::UnitWatch> AppState::TakeUnusedWatchesLocked() {
+    std::set<std::string> used;
+    for (const auto& tab : tabs_) used.insert(WatchKeyLocked(tab));
+    std::vector<UnitWatch> out;
+    for (auto it = watches_.begin(); it != watches_.end();) {
+        if (used.count(it->first) != 0) {
+            ++it;
+            continue;
+        }
+        out.push_back(std::move(it->second));
+        it = watches_.erase(it);
+    }
+    return out;
+}
+
+void AppState::StopWatches(std::vector<UnitWatch> watches) {
+    if (watches.empty()) return;
+    for (auto& watch : watches) watch.cancel->Cancel();
+    // Joined off the calling thread when the closer runs: a watch thread can
+    // be inside an attach (its 5 s deadline) when it is cancelled.
+    auto held = std::make_shared<std::vector<UnitWatch>>(std::move(watches));
+    const auto join = [held] {
+        for (auto& watch : *held) {
+            if (watch.thread.joinable()) watch.thread.join();
+        }
+    };
+    if (!closer_.Submit(join, /*must_run=*/true)) join();
+}
+
+void AppState::RunWatch(const std::string& key, const v1::WatchSessionsRequest& request,
+                        const std::shared_ptr<SessionClient::CallCanceller>& cancel) {
+    grpc::Status status;
+    const auto outcome = client_->Watch(
+        request,
+        [this, &request](const v1::SessionStatusEvent& event) {
+            if (shutting_down_.load(std::memory_order_acquire)) return false;
+            OnWatchEvent(request, event);
+            return true;
+        },
+        &status, cancel);
+    if (outcome == SubscribeOutcome::kError && status.error_code() != grpc::StatusCode::CANCELLED) {
+        // An older server has no watch, a unit's top can be gone: the tab
+        // still works on what its own streams say.
+        common::DefaultLogger().info("status watch {} ended: {}", key, status.error_message());
+    }
+}
+
+void AppState::OnWatchEvent(const v1::WatchSessionsRequest& request,
+                            const v1::SessionStatusEvent& event) {
+    std::vector<std::string> connect;
+    {
+        std::lock_guard lk(mtx_);
+        std::vector<std::string> heard;
+        if (event.has_snapshot()) {
+            index_.OnWatchSnapshot(request.root_session_id(), request.group_id(), event.snapshot());
+            for (const auto& member : event.snapshot().members()) heard.push_back(member.session_id());
+        } else if (event.has_status()) {
+            index_.OnWatchStatus(event.status());
+            heard.push_back(event.status().session_id());
+        } else {
+            return;   // a resync: the snapshot after it says it all
+        }
+        if (shutting_down_.load(std::memory_order_acquire)) return;
+        // A member parked on a question, with no stream here: attach it, so
+        // the prompt replays into its slot and the tab carries the '!'.
+        for (const auto& session_id : heard) {
+            const MemberStatus* member = index_.Find(session_id);
+            if (member == nullptr || member->state != MemberState::kWaiting) continue;
+            if (const SessionSlot* slot = FindSlotBySession(session_id);
+                slot != nullptr && (slot->stream != nullptr || slot->ensuring)) {
+                continue;
+            }
+            const bool open = std::any_of(tabs_.begin(), tabs_.end(), [&](const Tab& tab) {
+                return InUnitLocked(tab, session_id);
+            });
+            if (!open) continue;
+            const std::string slot_id = MemberSlotLocked(session_id);
+            if (NeedsConnect(*FindSlotLocked(slot_id))) connect.push_back(slot_id);
+        }
+    }
+    BumpUiVersion();
+    // On this thread: the watch reads on once they are in.
+    for (const auto& slot_id : connect) ConnectSlot(slot_id);
+}
+
+void AppState::ConnectLater(const std::vector<std::string>& slot_ids) {
+    for (const auto& slot_id : slot_ids) {
+        RunOnRpcQueue([this, slot_id] { ConnectSlot(slot_id); });
+    }
+}
+
+// --- Tabs --------------------------------------------------------------------
+
 // Open a brand-new tab. Sessionless by construction: nothing is created
 // server-side and no stream exists until the first message forces one
-// (SubmitChatTurn -> EnsureSession). `opts` are parked as the tab's pending
+// (SubmitChatTurn -> ConnectSlot). `opts` are parked as the slot's pending
 // create-options -- including any /model //agent choices the user stages
 // before typing -- and go out verbatim with that eventual CreateSession.
 // Returns immediately; this is the property that makes "+ new session", /new
@@ -1295,108 +1646,90 @@ std::string AppState::OpenTab(const SessionClient::CreateOptions& opts) {
     std::string tab_id;
     {
         std::lock_guard lk(mtx_);
-        TabEntry entry;
-        entry.info.state = std::make_shared<SessionState>(/*session_id=*/"");
-        ApplyUiBounds(*entry.info.state);
-        entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
-        tab_id = entry.info.tab_id;
-        entry.pending_create = opts;
-        entry.info.parent_session_id = std::nullopt;   // root tab (a child gets its parent set)
-        entry.info.root_ordinal = ++next_root_ordinal_;   // a fresh group id
-        entry.info.spawn_seq = next_spawn_seq_++;
-
+        const std::string slot_id = NewSlotLocked("");
+        FindSlotLocked(slot_id)->pending_create = opts;
+        Tab tab;
+        tab.tab_id = "t" + std::to_string(++next_tab_seq_);
+        tab.root_slot = slot_id;
+        tab.shown_slot = slot_id;
+        tab_id = tab.tab_id;
         if (focused_id_.empty()) focused_id_ = tab_id;   // focus an empty app on its first tab
-        tabs_.push_back(std::move(entry));
+        tabs_.push_back(std::move(tab));
     }
     BumpUiVersion();
     return tab_id;
 }
 
-// Attach an existing server-side session as a tab. Same two-phase pattern: name+register,
-// then Resume() so its child's events find this entry rather than racing it.
-std::string AppState::AttachTab(const std::string& session_id, int64_t parent_ordinal) {
-    std::string registered;   // the new tab's tab_id, set once registration commits
-    // Duplicate refusal BEFORE any wire traffic: attaching an already-open
-    // session would create a second TabEntry whose events all route to the
-    // first (FindTab returns the first match), leaving a permanently dead
-    // tab. Picker resumes of an open session are the realistic path.
+// Attach an existing server-side session as the root of a tab of its own.
+// The slot connects BEFORE the tab registers, so a refused attach leaves no
+// tab behind (the caller falls back to a resume).
+std::string AppState::AttachTab(const std::string& session_id) {
+    if (session_id.empty()) return "";
+    std::string slot_id;
+    bool made = false;
     {
+        // Duplicate refusal BEFORE any wire traffic: a second tab rooted at
+        // one session would be a second view of the same unit.
         std::lock_guard lk(mtx_);
-        if (const TabEntry* found = FindTabBySession(session_id);
-            found != nullptr && !IsIdlePlaceholder(*found, session_id)) {
-            return "";
+        if (shutting_down_.load(std::memory_order_acquire)) return "";
+        for (const auto& tab : tabs_) {
+            if (tab.kind == UnitKind::kSession && !tab.popped_out && tab.unit_id == session_id) {
+                return "";
+            }
+        }
+        if (SessionSlot* existing = FindSlotBySession(session_id)) {
+            // Shown as a member elsewhere (or being attached): its slot, its
+            // stream -- one per session.
+            slot_id = existing->slot_id;
+            if (existing->stream == nullptr && !existing->ensuring) existing->attach = true;
+        } else {
+            slot_id = NewSlotLocked(session_id);
+            FindSlotLocked(slot_id)->attach = true;
+            made = true;
         }
     }
+    ConnectSlot(slot_id);   // a no-op on a slot already connected
 
-    auto stream = client_->MakeStream(
-        [this](const v1::ServerEvent& e) { DispatchToTab(e.session_id(), e); });
-
-    const auto attached = stream->Attach(session_id);   // names the stream (threads off)
-    if (!attached) return "";
-
-    bool duplicate = false;
-    {   // register under a lock, then drop it before starting the reader thread
+    std::string registered;
+    std::shared_ptr<SessionClient::Stream> orphan;
+    {
         std::lock_guard lk(mtx_);
-        if (shutting_down_.load(std::memory_order_acquire)) {
-            // Quit's teardown latched while the Attach above was on the wire
-            // (OnSessionLaunched's own check ran before it). The teardown
-            // latches, then snapshots tabs_ under this lock: seeing the latch
-            // here means that snapshot is taken or coming without this tab,
-            // so registering would leave a stream no teardown detaches, its
-            // reader dispatching into a dying AppState. Dropped like a
-            // duplicate: the naming event was never sent, so the session
-            // keeps running server-side and stays resumable.
-            duplicate = true;
-        } else if (TabEntry* found = FindTabBySession(session_id);
-                   found != nullptr && IsIdlePlaceholder(*found, session_id)) {
-            // The tab a failed resume left (stream-less, retrying on its
-            // next message) while the run is live after all -- an owned run
-            // announced again, which the server's initial-attach guard ends
-            // unless a stream names it: this stream takes the placeholder's
-            // place, as a live resume does (ResumeTab).
-            TakeOverPlaceholderLocked(*found, stream, session_id);
-            registered = found->info.tab_id;
-        } else if (found != nullptr) {
-            // A duplicate slipped through the race window (two concurrent
-            // AttachTab calls -- one launch announced on two streams of
-            // ours, its launcher's and its root's). Cancel the underlying
-            // call and drop it:
-            // its naming event was never sent, so the server never attached
-            // it and cancelling cannot terminate the real session the way
-            // Finish()-without-cancel could wedge or a close could destroy.
-            duplicate = true;
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        // Quit's teardown latched while the Attach was on the wire: ConnectSlot
+        // dropped the stream already (the session keeps running server-side
+        // and stays resumable). Not live (refused), or a racing AttachTab
+        // registered first: no tab.
+        bool duplicate = false;
+        for (const auto& tab : tabs_) {
+            if (tab.kind == UnitKind::kSession && !tab.popped_out && tab.unit_id == session_id) {
+                duplicate = true;
+            }
+        }
+        if (slot == nullptr || slot->stream == nullptr || duplicate ||
+            shutting_down_.load(std::memory_order_acquire)) {
+            if (slot != nullptr && made && !SlotNeededLocked(*slot)) {
+                orphan = slot->stream;
+                slots_.remove_if([&](const SessionSlot& s) { return s.slot_id == slot_id; });
+            }
         } else {
-            TabEntry entry;
-            entry.stream = stream;
-            entry.info.state = std::make_shared<SessionState>(session_id);
-            ApplyUiBounds(*entry.info.state);
-            entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
-            entry.info.session_id = session_id;
-
-            PlaceInGroupLocked(entry, parent_ordinal);
-
-            entry.info.spawn_seq = next_spawn_seq_++;
+            Tab tab;
+            tab.tab_id = "t" + std::to_string(++next_tab_seq_);
+            tab.unit_id = session_id;
+            tab.root_slot = slot_id;
+            tab.shown_slot = slot_id;
+            registered = tab.tab_id;
             // Focus an empty app on its first tab (OpenTab's rule): a picker
             // resume into a fresh session-less TUI must show the session, not
             // the welcome placeholder.
-            if (focused_id_.empty()) focused_id_ = entry.info.tab_id;
-            registered = entry.info.tab_id;
-            tabs_.push_back(std::move(entry));
+            if (focused_id_.empty()) focused_id_ = registered;
+            tabs_.push_back(std::move(tab));
         }
-    }   // lock released here, before the reader thread can dispatch back into us
-
-    if (duplicate) {
-        // Cancel and drop OUTSIDE mtx_: the stream's destructor runs Close(),
-        // whose Finish() plucks the gRPC completion queue -- a blocking call.
-        // Under mtx_ this is the one way an app-state lock holder blocks
-        // forever (a wedged call never unwinds), parking every sender and
-        // every reader callback behind it.
-        stream->Cancel();
-        return "";
     }
-
-    WireOnClosed(*stream, session_id);
-    stream->Resume();   // start threads AFTER unlock — same guard as OpenTab
+    // Outside mtx_: Close() joins the stream's threads.
+    if (orphan && !closer_.Submit([orphan] { orphan->Close(); }, /*must_run=*/true)) {
+        orphan->Close();
+    }
+    BumpUiVersion();
     return registered;
 }
 
@@ -1406,119 +1739,43 @@ std::string AppState::AttachTab(const std::string& session_id, int64_t parent_or
 // Bare attach (AttachTab) resolves its id against the LIVE registry only, so
 // it answered NOT_FOUND for every session from a previous run -- and the dead
 // stream then swallowed every prompt and /command silently while the tab still
-// rendered its history (scrollback reads the database directly). See
-// Stream::Open's resume branch for the wire shape.
-std::string AppState::ResumeTab(const std::string& session_id, int64_t parent_ordinal) {
-    std::string existing_tab_id;   // set when the session is already open here
-    {   // already open here: focusing it (the picker's next call) beats a
-        // duplicate stream against one live session
+// rendered its history (scrollback reads the database directly). The tab
+// registers FIRST: a refused resume leaves it, with the refusal as its
+// notice, and its next message retries.
+std::string AppState::ResumeTab(const std::string& session_id) {
+    std::string slot_id;
+    std::string tab_id;
+    {
         std::lock_guard lk(mtx_);
-        if (const TabEntry* found = FindTabBySession(session_id);
-            found != nullptr) {
-            existing_tab_id = found->info.tab_id;
-        }
-    }
-    if (!existing_tab_id.empty()) return existing_tab_id;
-
-    // Resume carries session_id (and the client-owned run_mode) ONLY: the
-    // stored row's name/preset/project_root govern, and the server rejects
-    // the rest (SessionServiceImpl::ResumeSession).
-    SessionClient::CreateOptions opts;
-    opts.resume_session_id = session_id;
-
-    auto stream = client_->MakeStream(
-        [this](const v1::ServerEvent& e) { DispatchToTab(e.session_id(), e); });
-    const auto opened = stream->Open(opts);
-    if (!opened) {
-        // The resume was refused and NOTHING was attached (Open names the bidi
-        // only on success): the stream object is inert and simply dropped. The
-        // refusal is not logged-and-forgotten either -- the tab below carries
-        // it visibly.
-        common::DefaultLogger().error("resume of session {} failed: {}", session_id,
-                                      stream->status().error_message());
-    }
-    const bool live = opened.has_value();
-    std::string registered;   // the new tab's tab_id, set once registration commits
-
-    bool duplicate = false;
-    {   // register under a lock, then drop it before starting the reader thread
-        std::lock_guard lk(mtx_);
-        TabEntry* found = FindTabBySession(session_id);
-        if (shutting_down_.load(std::memory_order_acquire)) {
-            // Quit's teardown latched during the Open RPC: AttachTab's rule
-            // (see there) -- registering now would leave a stream no
-            // teardown detaches. Dropped; the session stays resumable.
-            duplicate = true;
-        } else if (found != nullptr && live && IsIdlePlaceholder(*found, session_id)) {
-            // Two concurrent resumes of one id, and the one that registered
-            // first FAILED: its tab is the visible error placeholder below.
-            // Cancelling this live stream as a duplicate left that dead tab
-            // and the session detached on the server; the live stream takes
-            // the placeholder's place instead, on a fresh state that keeps
-            // whatever agent or model the user staged on the placeholder.
-            // (Not while sends are queued on it: they belong to its own
-            // retry, which drains them.)
-            TakeOverPlaceholderLocked(*found, stream, session_id);
-            // A placeholder a plain resume left as its own root joins the
-            // group this resume names (its launcher's).
-            if (parent_ordinal >= 0 && !found->info.parent_session_id.has_value() &&
-                found->info.root_ordinal != parent_ordinal) {
-                PlaceInGroupLocked(*found, parent_ordinal);
+        // Already open here: focusing it (the picker's next call) beats a
+        // duplicate stream against one live session.
+        for (const auto& tab : tabs_) {
+            if (tab.kind == UnitKind::kSession && !tab.popped_out && tab.unit_id == session_id) {
+                return tab.tab_id;
             }
-            registered = found->info.tab_id;
-        } else if (found != nullptr) {
-            // A duplicate slipped through the race window (two concurrent
-            // ResumeTab calls): same rule as AttachTab's -- the naming event
-            // was never sent (threads off), so cancelling the call cannot
-            // disturb the session the winning caller is resuming.
-            duplicate = true;
-            registered = found->info.tab_id;
+        }
+        if (shutting_down_.load(std::memory_order_acquire)) return "";
+        if (SessionSlot* existing = FindSlotBySession(session_id)) {
+            slot_id = existing->slot_id;
         } else {
-            TabEntry entry;
-            entry.stream = live ? stream : nullptr;   // copy: `stream` is used below
-            entry.info.state = std::make_shared<SessionState>(session_id);
-            ApplyUiBounds(*entry.info.state);
-            entry.info.tab_id = "t" + std::to_string(++next_tab_seq_);
-            entry.info.session_id = session_id;
-            // A resumed past session is its own root, unless it opens under a
-            // group (a child reopened from its launcher's list): AttachTab's
-            // leader lookup.
-            PlaceInGroupLocked(entry, parent_ordinal);
-            entry.info.spawn_seq = next_spawn_seq_++;
-            // Focus an empty app on its first tab (OpenTab's rule).
-            if (focused_id_.empty()) focused_id_ = entry.info.tab_id;
-            if (!live) {
-                // The refused tab RETRIES the resume on its next message
-                // (EnsureSession), carrying whatever /agent or /model the user
-                // stages meanwhile. Left with empty create options it would
-                // instead mint a brand-new session with no project root -- the
-                // dead end a deleted preset used to strand a session in.
-                entry.pending_create.resume_session_id = session_id;
-                std::string notice = "resume failed: " + stream->status().error_message();
-                if (stream->status().error_code() == grpc::StatusCode::FAILED_PRECONDITION) {
-                    notice += " -- pick another with /agent or /model; your next message retries";
-                }
-                entry.info.state->OnError(notice);
-            }
-            registered = entry.info.tab_id;
-            tabs_.push_back(std::move(entry));
+            slot_id = NewSlotLocked(session_id);
+            // Resume carries session_id (and the client-owned run_mode) ONLY:
+            // the stored row's name/preset/project_root govern, and the
+            // server rejects the rest (SessionServiceImpl::ResumeSession).
+            FindSlotLocked(slot_id)->pending_create.resume_session_id = session_id;
         }
-    }   // lock released here, before the reader thread can dispatch back into us
-
-    if (duplicate) {
-        // Cancel OUTSIDE mtx_ (see AttachTab): the stream destructor's
-        // Finish() plucks the completion queue and must never run under the
-        // app-state lock.
-        stream->Cancel();
-        return registered;
+        Tab tab;
+        tab.tab_id = "t" + std::to_string(++next_tab_seq_);
+        tab.unit_id = session_id;
+        tab.root_slot = slot_id;
+        tab.shown_slot = slot_id;
+        tab_id = tab.tab_id;
+        if (focused_id_.empty()) focused_id_ = tab_id;   // OpenTab's rule
+        tabs_.push_back(std::move(tab));
     }
     BumpUiVersion();
-
-    if (live) {
-        WireOnClosed(*stream, session_id);
-        stream->Resume();   // start threads AFTER unlock -- same guard as OpenTab/AttachTab
-    }
-    return registered;
+    ConnectSlot(slot_id);
+    return tab_id;
 }
 
 void AppState::ForkSession(const std::string& source_tab_id, const std::string& session_id,
@@ -1538,97 +1795,308 @@ void AppState::ForkSession(const std::string& source_tab_id, const std::string& 
     });
 }
 
-// The startup --resume path for a LIVE session (see the header): root tab
-// first, then its live subagent children as members of the same group. The
-// child scan runs AFTER the root attaches, both because the children need the
-// root's ordinal to group under and because a probe-then-attach caller can
-// only get fresher is_live data this way.
+// The startup --resume path for a LIVE session (see the header): one listing
+// of its unit fills the member index, then one tab -- the live top's, with
+// the session shown, or the session's own.
 std::string AppState::AttachSessionGroup(const std::string& session_id,
                                          const std::string& unit_root) {
-    const std::string root_tab = AttachTab(session_id);
-    if (root_tab.empty()) return "";
-
-    // The server filters: ONE listing of the session's unit (its top and
-    // every child session under it, from any project) in the live states.
-    // The session's own subtree is then picked out of it by launch links,
-    // level by level -- a child whose launcher is not live is not reached,
-    // as it is not through the tab tree either. Runs its process launched
-    // sit outside the unit (depth 0) and are not members of the tab group.
+    const std::string top = unit_root.empty() ? session_id : unit_root;
+    // The server filters: ONE listing of the unit (its top and every child
+    // session under it, from any project) in the live states. Runs its
+    // process launched sit outside the unit (depth 0) and are not members.
     SessionClient::ListSessionsOptions opts;
     opts.include_all_dirs = true;
-    opts.root_session_id = unit_root.empty() ? session_id : unit_root;
+    opts.root_session_id = top;
     opts.live_states = {v1::SESSION_LIVE_STATE_IDLE, v1::SESSION_LIVE_STATE_RUNNING,
                         v1::SESSION_LIVE_STATE_WAITING, v1::SESSION_LIVE_STATE_ENDED};
-    const auto listed = client_->ListAllSessions(
-        opts, [](const v1::SessionSummary& row) { return row.depth() > 0; });
+    const auto listed = client_->ListAllSessions(opts, [&top](const v1::SessionSummary& row) {
+        return row.depth() > 0 || row.session_id() == top;
+    });
     if (!listed.status.ok()) {
-        // The root tab is already open and usable; a failed listing must not
-        // undo it. The group opens with whatever children were listed.
+        // The unit still opens: its members arrive as they launch or change.
         common::DefaultLogger().warn("AttachSessionGroup({}): listing its unit failed: {}",
                                      session_id, listed.status.error_message());
     }
-    std::vector<std::string> live_children;
-    std::unordered_set<std::string> taken{session_id};
-    std::unordered_set<std::string> level{session_id};
-    // Bounded like the unit itself: a level that finds nothing ends it.
-    while (!level.empty()) {
-        std::unordered_set<std::string> next;
+    bool top_live = false;
+    {
+        std::lock_guard lk(mtx_);
         for (const auto& row : listed.sessions) {
-            if (level.count(row.launched_by_session_id()) == 0) continue;
-            if (!taken.insert(row.session_id()).second) continue;
-            live_children.push_back(row.session_id());
-            next.insert(row.session_id());
+            index_.OnListed(row);
+            if (row.session_id() == top) top_live = true;
         }
-        level = std::move(next);
     }
+    // Under a live top: the top's unit, the session shown in it. A top that
+    // is not live (or the session itself): the unit rooted at the session.
+    std::string tab;
+    if (top != session_id && top_live) tab = AttachTab(top);
+    const bool in_top = !tab.empty();
+    if (tab.empty()) tab = AttachTab(session_id);
+    if (tab.empty()) return "";
+    if (in_top) SelectMember(tab, session_id);
+    {
+        std::lock_guard lk(mtx_);
+        if (const Tab* opened = FindTabLocked(tab); opened != nullptr && UnitRowsLocked(*opened).size() > 1) {
+            EnsureWatchLocked(*opened);
+        }
+    }
+    return tab;
+}
 
-    // Children inherit the ROOT's ordinal, and only the root's: AttachTab's
-    // grouping matches the group leader by "this ordinal, no parent" -- the
-    // same lookup OnSessionLaunched does for the launcher before attaching.
-    int64_t root_ordinal = 0;
+std::string AppState::OpenGroup(const std::string& group_id, const std::string& show) {
+    if (group_id.empty()) return "";
+    std::string open;
     {
         std::lock_guard lk(mtx_);
         for (const auto& tab : tabs_) {
-            if (tab.info.tab_id == root_tab) {
-                root_ordinal = tab.info.root_ordinal;
-                break;
-            }
+            if (tab.kind == UnitKind::kGroup && tab.unit_id == group_id) open = tab.tab_id;
         }
     }
-    for (const auto& child : live_children) {
-        AttachTab(child, root_ordinal);
+    if (!open.empty()) {
+        if (!show.empty()) SelectMember(open, show);
+        return open;
     }
-    return root_tab;
+    SessionClient::ListSessionsOptions opts;
+    opts.include_all_dirs = true;   // a group crosses projects
+    opts.group_id = group_id;
+    const auto listed = client_->ListAllSessions(opts);
+    if (!listed.status.ok()) {
+        common::DefaultLogger().warn("OpenGroup({}): listing failed: {}", group_id,
+                                     listed.status.error_message());
+    }
+    std::string tab_id;
+    std::string slot_id;
+    {
+        std::lock_guard lk(mtx_);
+        if (shutting_down_.load(std::memory_order_acquire)) return "";
+        std::string title;
+        // The member to show: `show`, else the newest live member, else the
+        // newest.
+        const v1::SessionSummary* newest = nullptr;
+        const v1::SessionSummary* newest_live = nullptr;
+        bool show_listed = false;
+        for (const auto& row : listed.sessions) {
+            index_.OnListed(row);
+            if (title.empty()) title = !row.group_title().empty() ? row.group_title() : row.group_name();
+            if (row.depth() != 0) continue;
+            show_listed = show_listed || row.session_id() == show;
+            if (newest == nullptr || row.updated_at_unix_ms() > newest->updated_at_unix_ms()) {
+                newest = &row;
+            }
+            if (row.is_live() && (newest_live == nullptr ||
+                                  row.updated_at_unix_ms() > newest_live->updated_at_unix_ms())) {
+                newest_live = &row;
+            }
+        }
+        if (newest == nullptr) return "";   // no member: nothing to show
+        const std::string shown = show_listed            ? show
+                                  : newest_live != nullptr ? newest_live->session_id()
+                                                           : newest->session_id();
+        slot_id = MemberSlotLocked(shown);
+        Tab tab;
+        tab.tab_id = "t" + std::to_string(++next_tab_seq_);
+        tab.kind = UnitKind::kGroup;
+        tab.unit_id = group_id;
+        tab.title = title.empty() ? group_id : title;
+        tab.shown_slot = slot_id;
+        tab_id = tab.tab_id;
+        if (focused_id_.empty()) focused_id_ = tab_id;
+        tabs_.push_back(std::move(tab));
+        EnsureWatchLocked(tabs_.back());
+    }
+    BumpUiVersion();
+    ConnectSlot(slot_id);   // a no-op for a stored member (its transcript reads from the store)
+    return tab_id;
 }
 
 bool AppState::HasTab(const std::string& tab_id) const {
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id == tab_id) return true;
-    }
-    return false;
+    return FindTabLocked(tab_id) != nullptr;
 }
 
 bool AppState::HasQueuedWork() const {
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.stream == nullptr && !tab.pending.empty()) return true;
+    for (const auto& slot : slots_) {
+        if (slot.stream == nullptr && !slot.pending.empty()) return true;
     }
     return false;
 }
 
-// Reader-thread callback: route a ServerEvent to its owned tab. Defers subagent creation
-// until the app lock is released, so opening a child stream never happens while held.
-void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEvent& event) {
+std::string AppState::TabOfSession(const std::string& session_id) const {
+    std::lock_guard lk(mtx_);
+    for (const auto& tab : tabs_) {
+        if (tab.kind == UnitKind::kSession && !tab.popped_out && tab.unit_id == session_id) {
+            return tab.tab_id;
+        }
+    }
+    for (const auto& tab : tabs_) {
+        if (InUnitLocked(tab, session_id)) return tab.tab_id;
+    }
+    return "";
+}
+
+void AppState::NoteListed(const v1::SessionSummary& row) {
+    {
+        std::lock_guard lk(mtx_);
+        index_.OnListed(row);
+    }
+    BumpUiVersion();
+}
+
+bool AppState::SelectMember(const std::string& tab_id, const std::string& session_id) {
+    std::vector<std::string> connect;
+    {
+        std::lock_guard lk(mtx_);
+        Tab* tab = FindTabLocked(tab_id);
+        if (tab == nullptr || !InUnitLocked(*tab, session_id)) return false;
+        const std::string slot_id = MemberSlotLocked(session_id);
+        tab->shown_slot = slot_id;
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        slot->released_at.reset();
+        if (NeedsConnect(*slot)) connect.push_back(slot_id);
+    }
+    ConnectLater(connect);
+    BumpUiVersion();
+    return true;
+}
+
+std::string AppState::PopOut(const std::string& tab_id, const std::string& session_id) {
+    std::string popped;
+    std::vector<std::string> connect;
+    {
+        std::lock_guard lk(mtx_);
+        const Tab* source = FindTabLocked(tab_id);
+        if (source == nullptr || !InUnitLocked(*source, session_id)) return "";
+        // The root of a session unit IS that tab.
+        if (source->kind == UnitKind::kSession && session_id == source->unit_id) return "";
+        for (const auto& tab : tabs_) {
+            if (tab.popped_out && tab.unit_id == session_id) return tab.tab_id;   // already out
+        }
+        const std::string slot_id = MemberSlotLocked(session_id);
+        Tab tab;
+        tab.tab_id = "t" + std::to_string(++next_tab_seq_);
+        tab.unit_id = session_id;
+        tab.popped_out = true;
+        tab.root_slot = slot_id;
+        tab.shown_slot = slot_id;
+        popped = tab.tab_id;
+        const auto at = std::find_if(tabs_.begin(), tabs_.end(),
+                                     [&](const Tab& t) { return t.tab_id == tab_id; });
+        tabs_.insert(std::next(at), std::move(tab));
+        if (NeedsConnect(*FindSlotLocked(slot_id))) connect.push_back(slot_id);
+    }
+    ConnectLater(connect);
+    BumpUiVersion();
+    return popped;
+}
+
+bool AppState::Follow() const {
+    std::lock_guard lk(mtx_);
+    return follow_;
+}
+
+void AppState::SetFollow(bool follow) {
+    {
+        std::lock_guard lk(mtx_);
+        follow_ = follow;
+        if (!follow) follows_.clear();
+    }
+    BumpUiVersion();
+}
+
+void AppState::ApplyFollows(const std::function<bool(const std::string& tab_id)>& editor_empty) {
+    std::string tab_id;
+    std::string child;
+    bool viewing_launcher = false;
+    {
+        std::lock_guard lk(mtx_);
+        if (follows_.empty()) return;
+        std::map<std::string, std::string> heard;
+        heard.swap(follows_);
+        const Tab* tab = FindTabLocked(focused_id_);
+        const SessionSlot* shown = tab != nullptr ? FindSlotLocked(tab->shown_slot) : nullptr;
+        if (shown == nullptr) return;
+        const auto it = heard.find(shown->session_id);
+        if (it == heard.end() || !InUnitLocked(*tab, it->second)) return;
+        // A run that ended before this pass has nothing to follow.
+        const MemberStatus* member = index_.Find(it->second);
+        if (member != nullptr &&
+            (member->state == MemberState::kDone || member->state == MemberState::kGone)) {
+            return;
+        }
+        viewing_launcher = true;
+        tab_id = tab->tab_id;
+        child = it->second;
+        if (!follow_) return;
+    }
+    const bool empty = !editor_empty || editor_empty(tab_id);
+    if (ShouldFollow(/*follow_enabled=*/true, viewing_launcher, empty)) SelectMember(tab_id, child);
+}
+
+bool AppState::SweepSlots(std::chrono::steady_clock::time_point now) {
+    std::vector<std::shared_ptr<SessionClient::Stream>> to_close;
+    bool changed = false;
+    {
+        std::lock_guard lk(mtx_);
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            if (SlotNeededLocked(*it)) {
+                it->released_at.reset();   // a need came back in time: kept
+                ++it;
+                continue;
+            }
+            if (!it->released_at.has_value()) {
+                it->released_at = now;
+                ++it;
+                continue;
+            }
+            if (now - *it->released_at < kSlotDetachGrace) {
+                ++it;
+                continue;
+            }
+            if (it->stream) to_close.push_back(it->stream);
+            it = slots_.erase(it);
+            changed = true;
+        }
+    }
+    // A bare drop (the server reads it as a detach), off the loop thread.
+    for (auto& stream : to_close) {
+        if (!closer_.Submit([stream] { stream->Close(); }, /*must_run=*/true)) stream->Close();
+    }
+    if (changed) BumpUiVersion();
+    return changed;
+}
+
+bool AppState::SlotSweepDue(std::chrono::steady_clock::time_point now) const {
+    std::lock_guard lk(mtx_);
+    return std::any_of(slots_.begin(), slots_.end(), [&](const SessionSlot& slot) {
+        return slot.released_at.has_value() && now - *slot.released_at >= kSlotDetachGrace;
+    });
+}
+
+std::vector<std::string> AppState::ViewIds() const {
+    std::lock_guard lk(mtx_);
+    std::vector<std::string> out;
+    out.reserve(slots_.size());
+    for (const auto& slot : slots_) out.push_back(slot.slot_id);
+    return out;
+}
+
+std::size_t AppState::AttachedSlotCount() const {
+    std::lock_guard lk(mtx_);
+    return static_cast<std::size_t>(std::count_if(
+        slots_.begin(), slots_.end(), [](const SessionSlot& slot) { return slot.stream != nullptr; }));
+}
+
+// Reader-thread callback: apply a ServerEvent from a slot's own stream to that
+// slot's state. `target` is the stream's slot's state, owned for the call --
+// a sweep or a tab close can erase the slot (dropping its last shared_ptr)
+// while this dispatch is in flight.
+void AppState::DispatchToSlot(const std::shared_ptr<SessionState>& target,
+                              const v1::ServerEvent& event) {
     // Every wire event can change what the frame renders; bumped on the way
     // out, once the event has been applied.
     const UiVersionBumpOnExit bump{*this};
-    // Owning copy out of the lookup: CloseTab can erase the TabEntry (dropping
-    // the last shared_ptr) while this reader-thread dispatch is in flight — a
-    // raw pointer here was a use-after-free on every tab close with a live
-    // stream.
-    const auto target = GetState(session_id);
-    if (!target) return;   // orphaned / unknown id (e.g. pre-attach race) — ignore
+    if (!target) return;   // its slot is gone (a detached stream's last words)
+    const std::string& session_id = event.session_id();
 
     // Use has_* predicates (not the oneof case enum) so this stays correct across protobuf
     // codegen versions; each ServerEvent carries exactly one of these fields.
@@ -1770,12 +2238,9 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
     } else if (event.has_command_result()) {
         target->OnCommandResult(event.command_result());
     } else if (event.has_session_launched()) {
-        std::lock_guard lk(mtx_);   // append only; deferred attach happens after unlock below
-        pending_launches_.emplace_back(session_id, event.session_launched());
-        has_pending_launches_.store(true, std::memory_order_release);
+        OnSessionLaunched(event.session_launched());   // takes mtx_ itself; opens no stream
     } else if (event.has_session_launch_ended()) {
-        // The run's tab hears its own end (its TurnCompleted, its
-        // SessionEnded); nothing here needs the copy its launchers get.
+        OnSessionLaunchEnded(event.session_launch_ended());
     } else if (event.has_session_idle()) {
         // Headless's end-of-run signal (no turn, task or child left). The tab
         // already reads idle from the turn and tool events; nothing to do --
@@ -1793,175 +2258,155 @@ void AppState::DispatchToTab(const std::string& session_id, const v1::ServerEven
     }
     // command_result is stored as the tab's transient notice above (routed by
     // its display mode in RunTui); PluginCall data is a plugin's own path.
-
-    // The app lock is released now. Attach any deferred run tabs so their
-    // streams attach on their own reader threads without ever holding mtx_
-    // while opening (which could deadlock). Gated on the atomic (see its
-    // declaration): launches are rare relative to the stream/tool events that
-    // call DispatchToTab, and taking mtx_ a second time on every one of them
-    // just to swap out an empty vector was pure waste. A thread that reads
-    // `false` here needs no lock to know pending_launches_ is empty -- that is
-    // exactly what the release/acquire pairing on the flag guarantees.
-    if (has_pending_launches_.load(std::memory_order_acquire)) {
-        std::vector<std::pair<std::string, v1::SessionLaunchedEvent>> launched;
-        {
-            std::lock_guard lk(mtx_);
-            std::swap(pending_launches_, launched);   // drain under a fresh lock
-            has_pending_launches_.store(false, std::memory_order_release);
-        }
-        for (auto& [stream_id, evt] : launched) {
-            OnSessionLaunched(stream_id, evt);
-        }
-    }
 }
 
-void AppState::OnSessionLaunched(std::string_view stream_session_id,
-                                 const v1::SessionLaunchedEvent& evt) {
+void AppState::OnSessionLaunched(const v1::SessionLaunchedEvent& evt) {
     // A run that is not owned (a `minimal -p` its launcher's process started)
-    // has a client of its own: nothing to attach here.
+    // has a client of its own: not a member.
     if (!evt.owned()) return;
-    // Teardown race: a SessionLaunchedEvent can land on a reader thread while
-    // quit is running (DetachAllTabs/CloseAllTabs). Attaching then would open
-    // a stream AFTER the tabs_ snapshot -- teardown never sees it, never
-    // detaches it, and the tab's SessionState is touched mid-destruction.
-    // Drop the launch instead: the session keeps running server-side and is
-    // resumable, exactly like every other session outlived by a quit.
+    // Teardown race: nothing to remember for a client that is going away.
     if (shutting_down_.load(std::memory_order_acquire)) return;
-    std::string child_tab;
-    int64_t group = -1;
-    {   // the group BEFORE attaching, so the child inherits it stably: its
-        // launcher's tab when open here, else the tab it was announced on
+    {
         std::lock_guard lk(mtx_);
-        // Announced on another stream first, or continued -- not the tab a
-        // failed resume left: AttachTab gives that one this run's stream.
-        if (const TabEntry* open = FindTabBySession(evt.session_id());
-            open != nullptr && !IsIdlePlaceholder(*open, evt.session_id())) {
-            child_tab = open->info.tab_id;
+        // One launch may be announced on several streams of ours (every
+        // owning ancestor's): the index keeps one row, refreshed.
+        index_.OnLaunched(evt);
+        // Child rows are created nameless server-side, so the launch's title
+        // (the launcher model's own formulation of the job) labels a member
+        // already shown -- ONLY while it is unnamed, so a real
+        // SessionMetadataEvent name always wins.
+        if (SessionSlot* slot = FindSlotBySession(evt.session_id());
+            slot != nullptr && !evt.title().empty()) {
+            slot->state->SeedDisplayNameIfUnset(evt.title());
         }
+        // A blocking task pins its launcher's turn: shown if the user is
+        // looking at the launcher (ApplyFollows), never otherwise.
+        if (evt.focus() && !evt.launched_by_session_id().empty()) {
+            follows_[evt.launched_by_session_id()] = evt.session_id();
+        }
+        // The unit has members now: its watch says what the unattached ones do.
         for (const auto& tab : tabs_) {
-            if (tab.info.session_id.empty()) continue;  // a sessionless tab is nobody's
-            if (tab.info.session_id == evt.launched_by_session_id()) {
-                group = tab.info.root_ordinal;
-                break;
-            }
-            if (tab.info.session_id == stream_session_id) group = tab.info.root_ordinal;
+            if (InUnitLocked(tab, evt.session_id())) EnsureWatchLocked(tab);
         }
     }
-    if (child_tab.empty()) child_tab = AttachTab(evt.session_id(), group);
-    if (child_tab.empty()) {
-        // Another stream's announcement attached it first: its tab is the one.
+    BumpUiVersion();
+}
+
+void AppState::OnSessionLaunchEnded(const v1::SessionLaunchEndedEvent& evt) {
+    {
         std::lock_guard lk(mtx_);
-        if (const TabEntry* open = FindTabBySession(evt.session_id()); open != nullptr) {
-            child_tab = open->info.tab_id;
+        index_.OnLaunchEnded(evt);
+        // Ended before anyone looked: nothing to follow.
+        if (const auto it = follows_.find(evt.launched_by_session_id());
+            it != follows_.end() && it->second == evt.session_id()) {
+            follows_.erase(it);
         }
     }
-
-    // Child rows are created nameless server-side (the server's child start
-    // mints the row with name=""), so the child tab's label used to fall back
-    // to the raw session id until -- if ever -- a naming observer ran. The
-    // event's `title` (the launcher model's own formulation of the job) is the
-    // natural title; seed it ONLY while the tab is still unnamed, so a real
-    // SessionMetadataEvent name always wins. The seed never touches the
-    // child's derived state, so a racing live turn is not disturbed.
-    if (!evt.title().empty()) {
-        if (auto child_state = GetState(evt.session_id())) {
-            child_state->SeedDisplayNameIfUnset(evt.title());
-        }
-    }
-
-    // A blocking task pins its launcher's turn, so focus follows it (the launcher is stuck waiting).
-    if (evt.focus() && !child_tab.empty()) SetFocusedTab(child_tab);
+    BumpUiVersion();
 }
 
 void AppState::CloseTab(const std::string& tab_id) {
     const UiVersionBumpOnExit bump{*this};
-    std::shared_ptr<SessionClient::Stream> to_close;
-    bool was_focused = false;
+    std::vector<std::shared_ptr<SessionClient::Stream>> to_close;
+    std::vector<UnitWatch> watches;
     {
         std::lock_guard lk(mtx_);
-        for (auto it = tabs_.begin(); it != tabs_.end(); ++it) {
-            if (it->info.tab_id == tab_id) {
-                to_close = it->stream;
-                was_focused = (focused_id_ == tab_id);
-                // erase() returns an iterator to whatever tab shifted into
-                // the closed one's position -- the NEXT tab in render
-                // order, if any. Focusing that (falling back to the new
-                // last tab when the closed one WAS the last, i.e. `next`
-                // came back as end()) keeps focus on a NEIGHBOR of the tab
-                // that closed. Unconditionally jumping to tabs_.back()
-                // instead sent focus to the far end of the tab bar
-                // regardless of which tab closed -- closing tab 2 of 10
-                // landed on tab 10.
-                const auto next = tabs_.erase(it);
-                if (was_focused) {
-                    // ... and when the LAST tab closed there is no neighbor:
-                    // focus must clear (as CloseAllTabs/DetachAllTabs do), or
-                    // FocusedTabId() dangles on the closed id -- reads as
-                    // "a tab is focused" to every caller, and the next
-                    // picker-resume's focus-if-empty rule never fires.
-                    focused_id_ = !tabs_.empty()
-                                      ? (next != tabs_.end() ? next : std::prev(tabs_.end()))
-                                            ->info.tab_id
-                                      : std::string{};
-                }
-                break;
-            }
+        const auto it = std::find_if(tabs_.begin(), tabs_.end(),
+                                     [&](const Tab& tab) { return tab.tab_id == tab_id; });
+        if (it == tabs_.end()) return;
+        const bool was_focused = focused_id_ == tab_id;
+        // erase() returns an iterator to whatever tab shifted into the closed
+        // one's position -- the NEXT tab in render order, if any. Focusing
+        // that (falling back to the new last tab when the closed one WAS the
+        // last) keeps focus on a NEIGHBOR of the tab that closed. Jumping to
+        // tabs_.back() instead sent focus to the far end of the bar
+        // regardless of which tab closed -- closing tab 2 of 10 landed on 10.
+        const auto next = tabs_.erase(it);
+        if (was_focused) {
+            // ... and when the LAST tab closed there is no neighbor: focus
+            // must clear (as CloseAllTabs/DetachAllTabs do), or
+            // FocusedTabId() dangles on the closed id -- reads as "a tab is
+            // focused" to every caller, and the next picker-resume's
+            // focus-if-empty rule never fires.
+            focused_id_ = !tabs_.empty()
+                              ? (next != tabs_.end() ? next : std::prev(tabs_.end()))->tab_id
+                              : std::string{};
         }
+        // What only this tab needed goes now, not after the grace: a closed
+        // tab is not coming back.
+        to_close = DropUnneededSlotsLocked();
+        watches = TakeUnusedWatchesLocked();
     }
     // Bare drop (the server reads it as a DETACH), off the loop thread --
-    // see closer_.
-    // Inline once the closer has stopped (shutdown): nothing may leak.
-    if (to_close && !closer_.Submit([to_close] { to_close->Close(); }, /*must_run=*/true)) {
-        to_close->Close();
+    // see closer_. Inline once the closer has stopped (shutdown): nothing may
+    // leak.
+    for (auto& stream : to_close) {
+        if (!closer_.Submit([stream] { stream->Close(); }, /*must_run=*/true)) stream->Close();
     }
+    StopWatches(std::move(watches));
 }
 
 void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessionMode mode) {
     // Same shape as CloseTab/DetachAllTabs: copy the streams out from under
     // the lock -- Detach() drains and joins the writer (bounded), which must
     // never happen under mtx_ (nor, now, on the loop thread).
-    std::vector<std::shared_ptr<SessionClient::Stream>> to_end;
+    std::vector<std::shared_ptr<SessionClient::Stream>> terminate;
+    std::vector<std::shared_ptr<SessionClient::Stream>> detach;
     {
         std::lock_guard lk(mtx_);
-        for (const auto& tab_id : tab_ids) {
-            for (auto& tab : tabs_) {
-                if (tab.info.tab_id == tab_id && tab.stream) {
-                    to_end.push_back(tab.stream);
-                    break;
+        const std::set<std::string> closing(tab_ids.begin(), tab_ids.end());
+        // A slot another open tab still shows (a popped-out member whose
+        // unit closes) is that tab's business.
+        std::set<std::string> kept;
+        std::vector<const Tab*> ending;
+        for (const auto& tab : tabs_) {
+            if (closing.count(tab.tab_id) != 0) {
+                ending.push_back(&tab);
+            } else {
+                kept.insert(tab.root_slot);
+                kept.insert(tab.shown_slot);
+            }
+        }
+        for (const auto& slot : slots_) {
+            if (slot.stream == nullptr || kept.count(slot.slot_id) != 0) continue;
+            bool root = false;
+            bool in_unit = false;
+            for (const Tab* tab : ending) {
+                if (tab->root_slot == slot.slot_id || tab->shown_slot == slot.slot_id ||
+                    InUnitLocked(*tab, slot.session_id)) {
+                    in_unit = true;
+                }
+                // Only a session unit's own root ends with TERMINATE: the
+                // server cascades it over the runs it owns. A group's
+                // members and a popped-out member are other runs.
+                if (tab->kind == UnitKind::kSession && !tab->popped_out &&
+                    tab->root_slot == slot.slot_id) {
+                    root = true;
                 }
             }
+            if (!in_unit) continue;
+            (mode == EndSessionMode::kTerminate && root ? terminate : detach).push_back(slot.stream);
         }
     }
     // Off the loop thread (see closer_), ahead of the Close a following
-    // CloseTab queues for the same stream.
-    // One job for the whole group, detaching concurrently: a TERMINATE's
-    // retry against a wedged server would otherwise add up per tab.
-    if (to_end.empty()) return;
-    if (!closer_.Submit([to_end, mode] { DetachConcurrently(to_end, mode); }, /*must_run=*/true)) {
-        DetachConcurrently(to_end, mode);   // shutdown: the closer has stopped
-    }
+    // CloseTab queues for the same streams. One job for the whole unit,
+    // detaching concurrently: a TERMINATE's retry against a wedged server
+    // would otherwise add up per stream. The roots first, so their cascade
+    // is under way before the members' streams let go.
+    if (terminate.empty() && detach.empty()) return;
+    const auto end = [terminate, detach] {
+        DetachConcurrently(terminate, EndSessionMode::kTerminate);
+        DetachConcurrently(detach, EndSessionMode::kDetach);
+    };
+    if (!closer_.Submit(end, /*must_run=*/true)) end();   // shutdown: the closer has stopped
 }
 
 void AppState::SetFocusedTab(const std::string& tab_id) {
     const UiVersionBumpOnExit bump{*this};
     std::lock_guard lk(mtx_);
-    // FindTab, not HasTab: HasTab locks mtx_ itself, and this mutex is not
-    // recursive -- calling it here would deadlock every caller, including
-    // the blocking-subagent auto-focus path.
-    if (FindTab(tab_id) != nullptr) focused_id_ = tab_id;
-}
-
-
-void AppState::SetTabFilter(TabFilter filter) {
-    std::lock_guard lk(mtx_);
-    if (tab_filter_ == filter) return;   // same value: no repaint churn
-    tab_filter_ = filter;
-    BumpUiVersion();
-}
-
-TabFilter AppState::ActiveTabFilter() const {
-    std::lock_guard lk(mtx_);
-    return tab_filter_;
+    // FindTabLocked, not HasTab: HasTab locks mtx_ itself, and this mutex is
+    // not recursive.
+    if (FindTabLocked(tab_id) != nullptr) focused_id_ = tab_id;
 }
 
 void AppState::SendChatTurn(const std::string& session_id, const std::string& text) {
@@ -1999,30 +2444,35 @@ void AppState::SendChatTurn(const std::string& session_id, const std::string& te
     RequestScrollback(session_id, /*newest=*/true);
 }
 
-// --- Sessionless-tab submission layer ---------------------------------------
+
+// --- Sessionless-slot submission layer -----------------------------------------
 //
-// The only paths that can create a session. On a sessioned tab both delegate
-// inline (the loop thread's fire-and-forget enqueue, exactly as before); on a
-// sessionless tab the action is parked on the tab's pending queue and
-// EnsureSession runs once on the RPC worker -- so a message typed and a
-// /-command sent before the create resolves land on ONE session, and an
-// abandoned sessionless tab never reaches the server at all.
+// The only paths that can create (or resume, or attach) a session. On a
+// connected slot both delegate inline (the loop thread's fire-and-forget
+// enqueue, exactly as before); otherwise the action is parked on the slot's
+// pending queue and ConnectSlot runs once on the RPC worker -- so a message
+// typed and a /-command sent before the create resolves land on ONE session,
+// and an abandoned sessionless tab never reaches the server at all. The slot
+// is resolved ONCE, here: a member selected away from before the connect
+// lands keeps what was sent to it.
 
 void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text) {
     // The sessioned fast path MUST call SendChatTurn OUTSIDE the lock: the
     // senders take mtx_ themselves (GetStream/GetState), and this mutex is
     // not recursive.
     std::string sessioned;
+    std::string slot_id;
     {
         std::lock_guard lk(mtx_);
-        if (TabEntry* tab = FindTab(tab_id); tab != nullptr) {
-            if (tab->stream != nullptr && !tab->draining) {
-                // `draining` keeps the fast path closed until the create-time
+        if (SessionSlot* slot = SlotForLocked(tab_id); slot != nullptr) {
+            slot_id = slot->slot_id;
+            if (slot->stream != nullptr && !slot->draining) {
+                // `draining` keeps the fast path closed until the connect-time
                 // backlog is on the wire -- a send racing the drain would
-                // reorder FIFO submission order (see TabEntry::draining).
-                sessioned = tab->info.session_id;
+                // reorder FIFO submission order (see SessionSlot::draining).
+                sessioned = slot->session_id;
             } else {
-                tab->pending.push_back([this, text](const std::string& sid) {
+                slot->pending.push_back([this, text](const std::string& sid) {
                     SendChatTurn(sid, text);
                 });
             }
@@ -2049,7 +2499,7 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
         SendChatTurn(sessioned, text);
         return;
     }
-    RunEnsure(tab_id);
+    if (!slot_id.empty()) RunEnsure(slot_id);
 }
 
 void AppState::SubmitCommand(const std::string& tab_id, const std::string& line) {
@@ -2059,13 +2509,15 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
     // locked block below, not after: GetStateByTab takes mtx_ itself.
     if (auto state = GetStateByTab(tab_id)) state->ClearNotice();
     std::string sessioned;
+    std::string slot_id;
     {
         std::lock_guard lk(mtx_);
-        if (TabEntry* tab = FindTab(tab_id); tab != nullptr) {
-            if (tab->stream != nullptr && !tab->draining) {
-                sessioned = tab->info.session_id;
+        if (SessionSlot* slot = SlotForLocked(tab_id); slot != nullptr) {
+            slot_id = slot->slot_id;
+            if (slot->stream != nullptr && !slot->draining) {
+                sessioned = slot->session_id;
             } else {
-                tab->pending.push_back([this, line](const std::string& sid) {
+                slot->pending.push_back([this, line](const std::string& sid) {
                     SendCommand(sid, line);
                 });
             }
@@ -2075,13 +2527,13 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
         SendCommand(sessioned, line);
         return;
     }
-    RunEnsure(tab_id);
+    if (!slot_id.empty()) RunEnsure(slot_id);
 }
 
-// Kicks EnsureSession onto the RPC worker. Public entry points call this
+// Kicks ConnectSlot onto the RPC worker. Public entry points call this
 // without holding mtx_ (RunOnRpcQueue takes its own internal lock).
-void AppState::RunEnsure(const std::string& tab_id) {
-    RunOnRpcQueue([this, tab_id] { EnsureSession(tab_id); });
+void AppState::RunEnsure(const std::string& slot_id) {
+    RunOnRpcQueue([this, slot_id] { ConnectSlot(slot_id); });
 }
 
 void AppState::OnTabEnsureSession(const std::string& tab_id,
@@ -2089,104 +2541,147 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
     // Like SubmitChatTurn: the sessioned inline run must happen OUTSIDE the
     // lock (actions may re-enter AppState's own locked methods).
     std::string sessioned;
+    std::string slot_id;
     {
         std::lock_guard lk(mtx_);
-        TabEntry* tab = FindTab(tab_id);
-        if (tab == nullptr) return;
-        if (tab->stream != nullptr && !tab->draining) {
+        SessionSlot* slot = SlotForLocked(tab_id);
+        if (slot == nullptr) return;
+        slot_id = slot->slot_id;
+        if (slot->stream != nullptr && !slot->draining) {
             // The `draining` gate, same as SubmitChatTurn/SubmitCommand: an
-            // action must not overtake the create-time backlog still being
+            // action must not overtake the connect-time backlog still being
             // drained onto the wire.
-            sessioned = tab->info.session_id;
+            sessioned = slot->session_id;
         } else {
-            tab->pending.push_back(std::move(action));
+            slot->pending.push_back(std::move(action));
         }
     }
     if (!sessioned.empty()) {
         action(sessioned);   // sessioned: inline, no queue hop
         return;
     }
-    RunEnsure(tab_id);
+    RunEnsure(slot_id);
 }
 
-// RPC-worker ONLY (RunEnsure schedules it there): the blocking CreateSession
-// round trip must never run on the loop thread. Single-flight per app -- the
-// RPC queue has one worker, so a second kick while one create is in flight
-// queues behind it and finds the tab already sessioned.
-std::string AppState::EnsureSession(const std::string& tab_id) {
+// Never the loop thread (RunEnsure schedules it on the RPC worker; the
+// blocking openers and a watch call it on theirs): the blocking CreateSession
+// / Attach round trip must never run there. Single-flight per slot --
+// `ensuring` turns a second caller away, and the one in flight drains what
+// it queued.
+std::string AppState::ConnectSlot(const std::string& slot_id) {
     SessionClient::CreateOptions opts;
+    std::string attach_to;
+    std::shared_ptr<SessionState> state;
     {
         std::lock_guard lk(mtx_);
-        TabEntry* tab = FindTab(tab_id);
-        if (tab == nullptr) return "";   // closed while queued
-        if (tab->stream != nullptr) return tab->info.session_id;   // ensure raced a winner
-        if (tab->ensuring) return "";   // this call is queued behind the in-flight one
-        tab->ensuring = true;
-        opts = tab->pending_create;
-        // DESIRED-STATE OVERLAY. The user's /agent //model choices (typed or
-        // picker-selected on this tab, whenever made before the create
-        // resolved) ride the CreateSessionRequest: the session is BORN on
-        // them instead of being created on defaults and switched afterwards.
-        // On a RESUME (a tab whose resume was refused, retrying) they replace
-        // the stored row's choices -- the way past a preset deleted since.
-        const auto desired_model = tab->info.state->DesiredModel();
-        const auto desired_agent = tab->info.state->DesiredAgentPreset();
-        if (tab->info.state->DesiredModelIsDefault()) {
-            opts.model.clear();  // no override: the session runs default_model
-            opts.remembered_selection = false;
-        } else if (!desired_model.empty()) {
-            opts.model = desired_model;
-            // A choice made now is a decision, not a preference: refused
-            // when it does not resolve, never silently dropped.
-            opts.remembered_selection = false;
-        }
-        if (!desired_agent.empty()) {
-            opts.agent_preset = desired_agent;
-            opts.remembered_selection = false;
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr) return "";   // gone while queued
+        if (slot->stream != nullptr) return slot->session_id;   // raced a winner
+        if (slot->ensuring) return "";   // queued behind the one in flight
+        if (shutting_down_.load(std::memory_order_acquire)) return "";
+        slot->ensuring = true;
+        state = slot->state;
+        if (slot->attach && !slot->session_id.empty()) {
+            attach_to = slot->session_id;
+        } else {
+            opts = slot->pending_create;
+            // DESIRED-STATE OVERLAY. The user's /agent //model choices (typed
+            // or picker-selected on this tab, whenever made before the create
+            // resolved) ride the CreateSessionRequest: the session is BORN on
+            // them instead of being created on defaults and switched
+            // afterwards. On a RESUME (a tab whose resume was refused,
+            // retrying) they replace the stored row's choices -- the way past
+            // a preset deleted since.
+            const auto desired_model = state->DesiredModel();
+            const auto desired_agent = state->DesiredAgentPreset();
+            if (state->DesiredModelIsDefault()) {
+                opts.model.clear();  // no override: the session runs default_model
+                opts.remembered_selection = false;
+            } else if (!desired_model.empty()) {
+                opts.model = desired_model;
+                // A choice made now is a decision, not a preference: refused
+                // when it does not resolve, never silently dropped.
+                opts.remembered_selection = false;
+            }
+            if (!desired_agent.empty()) {
+                opts.agent_preset = desired_agent;
+                opts.remembered_selection = false;
+            }
         }
     }
 
-    auto stream = client_->MakeStream(
-        [this](const v1::ServerEvent& e) { DispatchToTab(e.session_id(), e); });
-    const auto sid = stream->Open(opts);   // creates session, names bidi (threads off)
+    auto stream = MakeSlotStream(state);
+    // Names the bidi (threads off): attaches the open member, or creates /
+    // resumes the session.
+    const std::optional<std::string> sid =
+        attach_to.empty() ? stream->Open(opts) : stream->Attach(attach_to);
 
-    bool tab_gone = false;      // closed while the create was in flight
-    bool create_failed = false; // the create was refused (or no server reachable)
-    bool dropped_agent = false; // a remembered pick the server did not honor
+    bool slot_gone = false;      // swept, closed, or quit while the RPC was out
+    bool attach_refused = false; // the member is not live any more
+    bool retry_as_resume = false;
+    bool connect_failed = false; // the create/resume was refused (or no server reachable)
+    bool dropped_agent = false;  // a remembered pick the server did not honor
     bool dropped_model = false;
     SelectionHooks selection_hooks;
     std::vector<std::function<void(const std::string&)>> drained;
     {
         std::lock_guard lk(mtx_);
-        TabEntry* tab = FindTab(tab_id);
-        if (tab == nullptr) {
-            // Closed while the create was in flight: the stream is inert
-            // (its naming event was sent but Resume() never started any
-            // thread to read or write more) -- cancelling ends the call
-            // without touching the session the server just minted beyond
-            // what the reaper's never-attached guard already collects.
-            tab_gone = true;
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr || shutting_down_.load(std::memory_order_acquire)) {
+            // The stream is inert (its naming event was sent but Resume()
+            // never started any thread to read or write more) -- cancelling
+            // ends the call without touching the session beyond what the
+            // reaper's never-attached guard already collects. A teardown that
+            // latched meanwhile has snapshotted the slots without this
+            // stream: registering it would leave one no teardown detaches.
+            if (slot != nullptr) slot->ensuring = false;
+            slot_gone = true;
         } else {
-            tab->ensuring = false;
-            if (!sid) {
-                // The create was refused (or no server reachable). The tab
-                // STAYS -- a sessionless tab is a real tab -- with the
-                // refusal visible, and everything queued behind the create
-                // is dropped: their senders see this notice, the same
-                // visible outcome a failed synchronous create always had.
-                tab->info.state->OnError("could not start a session: " +
-                                         stream->status().error_message());
-                create_failed = true;
+            slot->ensuring = false;
+            if (!sid && !attach_to.empty()) {
+                // Not open any more (it ended between the word that it was
+                // and this attach): its transcript, from the store -- the
+                // stored view; a message sent there resumes it.
+                attach_refused = true;
+                slot->attach = false;
+                slot->pending_create.resume_session_id = attach_to;
+                retry_as_resume = !slot->pending.empty();
+            } else if (!sid) {
+                // The create or resume was refused (or no server reachable).
+                // The slot STAYS -- a sessionless tab is a real tab, a
+                // refused resume retries on its next message -- with the
+                // refusal visible, and everything queued behind the connect
+                // is dropped: their senders see this notice, the same visible
+                // outcome a failed synchronous create always had.
+                std::string notice;
+                if (!opts.resume_session_id.empty()) {
+                    notice = "resume failed: " + stream->status().error_message();
+                    if (stream->status().error_code() == grpc::StatusCode::FAILED_PRECONDITION) {
+                        notice += " -- pick another with /agent or /model; your next message retries";
+                    }
+                } else {
+                    notice = "could not start a session: " + stream->status().error_message();
+                }
+                state->OnError(notice);
+                connect_failed = true;
                 // Dropped, as the header promises: left queued, the next
-                // create re-sent what the user was just told had failed, and
-                // HasQueuedWork stayed true for the tab forever. Swapped out
+                // connect re-sent what the user was just told had failed, and
+                // HasQueuedWork stayed true for the slot forever. Swapped out
                 // to die below, outside the lock (a closure's captures may
                 // take locks of their own on destruction).
-                drained.swap(tab->pending);
+                drained.swap(slot->pending);
             } else {
-                tab->stream = stream;
-                tab->info.session_id = *sid;
-                tab->info.state->SetSessionId(*sid);
+                slot->stream = stream;
+                slot->attach = false;
+                if (slot->session_id.empty()) {
+                    // A sessionless tab's session now exists: its unit has a
+                    // root.
+                    for (auto& tab : tabs_) {
+                        if (tab.root_slot == slot_id && tab.unit_id.empty()) tab.unit_id = *sid;
+                    }
+                }
+                slot->session_id = *sid;
+                state->SetSessionId(*sid);
                 if (opts.remembered_selection) {
                     // The server started without whatever part of the
                     // remembered pick no longer resolves: say so once, and
@@ -2207,7 +2702,7 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
                         notice.set_message("your last pick (" + what +
                                            ") is no longer available here; started with the "
                                            "defaults");
-                        tab->info.state->OnCommandResult(notice);
+                        state->OnCommandResult(notice);
                     }
                     selection_hooks = selection_hooks_;
                 }
@@ -2216,30 +2711,31 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
                 // otherwise overtake them (reordered FIFO submissions -- the
                 // server would start the LATER message's turn first and steer
                 // the backlog into it). Reopened when pending runs dry, below.
-                tab->draining = true;
-                drained.swap(tab->pending);
+                slot->draining = true;
+                drained.swap(slot->pending);
             }
         }
     }
     BumpUiVersion();
 
-    if (tab_gone) {
-        // Cancel OUTSIDE mtx_ (see AttachTab): the stream destructor's
-        // Finish() plucks the completion queue and must never run under the
-        // app-state lock.
+    if (slot_gone || attach_refused) {
+        // Cancel OUTSIDE mtx_: the stream destructor's Finish() plucks the
+        // completion queue and must never run under the app-state lock.
         stream->Cancel();
-        return "";
+        // A message waits on the stored member: resume it (the slot is in
+        // resume mode now, so this is not a loop).
+        return retry_as_resume ? ConnectSlot(slot_id) : "";
     }
-    if (create_failed) return "";
+    if (connect_failed) return "";
     if ((dropped_agent || dropped_model) && selection_hooks.dropped) {
         selection_hooks.dropped(dropped_agent, dropped_model);
     }
 
-    WireOnClosed(*stream, *sid);
-    stream->Resume();   // start threads AFTER unlock — a dispatched event must find this entry
+    WireOnClosed(*stream, state);
+    stream->Resume();   // start threads AFTER unlock — a dispatched event must find this slot
     // The drain LOOPS: anything submitted while `draining` is set lands on
-    // tab->pending instead of overtaking the backlog, and each pass sweeps it
-    // in arrival order. The flag only clears under mtx_ once a pass found
+    // slot->pending instead of overtaking the backlog, and each pass sweeps
+    // it in arrival order. The flag only clears under mtx_ once a pass found
     // pending empty -- from that instant, direct sends cannot reorder against
     // anything (the queue is gone).
     for (bool more = true; more;) {
@@ -2247,13 +2743,13 @@ std::string AppState::EnsureSession(const std::string& tab_id) {
         drained.clear();
         {
             std::lock_guard lk(mtx_);
-            TabEntry* tab = FindTab(tab_id);
-            if (tab == nullptr) break;   // closed mid-drain: pending dies with the tab
-            more = !tab->pending.empty();
+            SessionSlot* slot = FindSlotLocked(slot_id);
+            if (slot == nullptr) break;   // gone mid-drain: pending dies with the slot
+            more = !slot->pending.empty();
             if (more) {
-                drained.swap(tab->pending);
+                drained.swap(slot->pending);
             } else {
-                tab->draining = false;
+                slot->draining = false;
             }
         }
     }
@@ -2265,12 +2761,12 @@ bool AppState::StageModel(const std::string& tab_id, const std::string& model_re
     SelectionHooks hooks;
     {
         std::lock_guard lk(mtx_);
-        TabEntry* tab = FindTab(tab_id);
+        SessionSlot* tab = SlotForLocked(tab_id);
         if (tab == nullptr) return false;
-        // The same desired state on every tab (see the header): EnsureSession
+        // The same desired state on every tab (see the header): ConnectSlot
         // overlays it onto the create request, and SubmitChatTurn converges a
         // live session to it at the next turn boundary.
-        tab->info.state->SetDesiredModel(model_ref, is_default);
+        tab->state->SetDesiredModel(model_ref, is_default);
         hooks = selection_hooks_;
     }
     BumpUiVersion();
@@ -2282,9 +2778,9 @@ bool AppState::StageAgentPreset(const std::string& tab_id, const std::string& pr
     SelectionHooks hooks;
     {
         std::lock_guard lk(mtx_);
-        TabEntry* tab = FindTab(tab_id);
+        SessionSlot* tab = SlotForLocked(tab_id);
         if (tab == nullptr) return false;
-        tab->info.state->SetDesiredAgentPreset(preset_name);
+        tab->state->SetDesiredAgentPreset(preset_name);
         hooks = selection_hooks_;
     }
     BumpUiVersion();
@@ -2624,8 +3120,8 @@ void AppState::SendStepBack(const std::string& session_id) {
     });
 }
 
-// The /pause // /resume guard. The lookup is TAB-keyed (GetDetails matches
-// tab.info.tab_id): the state of the session the user is LOOKING at, which is
+// The /pause // /resume guard. The lookup is TAB-keyed (GetDetails resolves
+// the tab's shown member): the state of the session the user is LOOKING at, which is
 // what "already paused" means. It used to be fed FocusedSessionId() -- a ULID
 // can never equal a "t<n>" tab id, so the lookup always returned a default
 // snapshot reading paused=false, making typed /resume on a paused session
@@ -2813,17 +3309,17 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
 }
 
 uint64_t AppState::ToolsVersion() const {
-    // A hash over (tab, version) pairs, not a plain sum: after a tab closes,
+    // A hash over (slot, version) pairs, not a plain sum: after a slot goes,
     // the survivors' bumps could walk a sum back to a value the panel cache
-    // already holds (same tab count too), and the cache served a stale panel.
+    // already holds (same count too), and the cache served a stale panel.
     std::lock_guard lk(mtx_);
     uint64_t h = common::kFnv1a64OffsetBasis;
     const auto mix = [&h](uint64_t v) {
         h = common::Fnv1a64(std::string_view(reinterpret_cast<const char*>(&v), sizeof(v)), h);
     };
-    for (const auto& tab : tabs_) {
-        mix(std::hash<std::string>{}(tab.info.tab_id));
-        mix(tab.info.state->ToolsVersion());
+    for (const auto& slot : slots_) {
+        mix(std::hash<std::string>{}(slot.slot_id));
+        mix(slot.state->ToolsVersion());
     }
     return h;
 }
@@ -2833,22 +3329,22 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
     std::vector<TabSnapshot> out;
     out.reserve(tabs_.size());
     for (const auto& tab : tabs_) {
+        const SessionSlot* shown = FindSlotLocked(tab.shown_slot);
+        if (shown == nullptr) continue;   // not reachable: a tab's slots live as long as it
         TabSnapshot snap;
         // LIGHT: no scrollback/streaming copies; tool output only when asked.
-        const SessionState::Snapshot ss = tab.info.state->TakeLightSnapshot(include_tool_output);
+        const SessionState::Snapshot ss = shown->state->TakeLightSnapshot(include_tool_output);
         snap.tools = ss.tools;
         snap.running_command = ss.running_command;
-        snap.tab_id = tab.info.tab_id;
-        snap.session_id = tab.info.session_id;
-        snap.has_session = tab.stream != nullptr;
+        snap.tab_id = tab.tab_id;
+        snap.view_id = shown->slot_id;
+        snap.session_id = shown->session_id;
+        snap.has_session = shown->stream != nullptr;
         // "" until the session is named (TabStatus's documented contract):
         // the placeholder an unnamed tab shows is each view's own text, not
         // a name core makes up.
         snap.display_name = ss.display_name;
         snap.state = ss.state;
-        snap.is_subagent = tab.info.parent_session_id.has_value();
-        snap.root_ordinal = tab.info.root_ordinal;
-        snap.spawn_seq = tab.info.spawn_seq;
         snap.cancel_requested = ss.cancel_requested;
         snap.paused = ss.paused;
         snap.turn_in_flight = ss.turn_in_flight;
@@ -2859,67 +3355,92 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         snap.agent_preset = ss.agent_preset;
         snap.permission_mode = ss.permission_mode;
         snap.live_view_truncated = ss.live_view_truncated;
+
+        snap.unit_kind = tab.kind;
+        snap.unit_id = tab.unit_id;
+        snap.popped_out = tab.popped_out;
+        snap.members = UnitRowsLocked(tab);
+        if (tab.kind == UnitKind::kGroup) {
+            snap.unit_title = tab.title;
+        } else if (const SessionSlot* root = FindSlotLocked(tab.root_slot); root != nullptr) {
+            snap.unit_title = root == shown ? ss.display_name : root->state->DisplayName();
+        }
+        if (snap.unit_title.empty() && !snap.members.empty() && tab.kind == UnitKind::kSession) {
+            snap.unit_title = snap.members.front().title;
+        }
         // The glyph merge (docs/EXTENSIBILITY.md 4.2, "Attention sink"): core
         // event derivation is the default source; a plugin raise wins until
         // cleared. '!' stays the only color-independent signal whatever raised
-        // it, so both sources render the SAME glyph.
-        snap.attention_glyph =
-            (ss.state == SessionStateKind::Waiting ||
-             (plugin_attention_ != nullptr && plugin_attention_->TabRaised(tab.info.session_id)))
-                ? '!'
-                : '\0';
-        snap.is_focused = (focused_id_ == tab.info.tab_id);
+        // it, so both sources render the SAME glyph -- and it is the unit's:
+        // a member three levels down waiting on the user marks its tab.
+        bool attention = ss.state == SessionStateKind::Waiting ||
+                         (plugin_attention_ != nullptr &&
+                          plugin_attention_->TabRaised(shown->session_id));
+        snap.unit_busy = ss.turn_in_flight || ss.state == SessionStateKind::Thinking ||
+                         ss.state == SessionStateKind::Working ||
+                         ss.state == SessionStateKind::Waiting;
+        for (const auto& row : snap.members) {
+            // A run its launcher's process started is not this unit's work.
+            if (row.run) continue;
+            if (row.state == MemberState::kRunning) ++snap.members_running;
+            if (IsWaiting(row)) ++snap.members_waiting;
+            if (row.failed) ++snap.members_failed;
+            snap.unit_busy = snap.unit_busy || IsBusy(row);
+            attention = attention || NeedsAttention(row);
+            // The cross-session tools panel: every member this client is
+            // attached to, not only the shown one.
+            if (!row.attached || row.session_id == shown->session_id) continue;
+            if (const SessionSlot* member = FindSlotBySession(row.session_id)) {
+                const auto tools = member->state->TakeLightSnapshot(include_tool_output).tools;
+                snap.tools.insert(snap.tools.end(), tools.begin(), tools.end());
+            }
+        }
+        snap.attention_glyph = attention ? '!' : '\0';
+        snap.is_focused = (focused_id_ == tab.tab_id);
         out.push_back(std::move(snap));
     }
     return out;
 }
 
 SessionState::Snapshot AppState::GetDetails(const std::string& tab_id) const {
-    // The DEEP snapshot for ONE tab (track R's focused-tab pump redesign): the
-    // frame renders the focused tab only, so deep-copying every tab per frame
-    // -- under each tab's lock -- was pure waste. Keyed by tab_id: the focused
-    // handle may be a sessionless tab (whose session_id is still "").
+    // The DEEP snapshot for ONE member (track R's focused-tab pump redesign):
+    // the frame renders the focused tab's shown member only, so deep-copying
+    // every tab per frame -- under each tab's lock -- was pure waste. Keyed
+    // by tab or view id: the focused handle may be a sessionless tab (whose
+    // session_id is still "").
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id == tab_id) return tab.info.state->TakeSnapshot();
-    }
+    if (const SessionSlot* slot = SlotForLocked(tab_id)) return slot->state->TakeSnapshot();
     return SessionState::Snapshot{};
 }
 
 std::string AppState::FocusedSessionId() const {
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id == focused_id_) return tab.info.session_id;
-    }
-    return std::string{};
+    const SessionSlot* slot = SlotForLocked(focused_id_);
+    return slot != nullptr ? slot->session_id : std::string{};
 }
 
 AppState::TabSelection AppState::SelectionFor(const std::string& tab_id) const {
     std::lock_guard lk(mtx_);
     TabSelection out;
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id != tab_id) continue;
-        out.exists = true;
-        out.sessioned = !tab.info.session_id.empty();
-        out.project_root = tab.pending_create.project_root;
-        out.agent = tab.info.state->DesiredAgentPreset();
-        if (out.agent.empty()) out.agent = tab.pending_create.agent_preset;
-        out.model_default = tab.info.state->DesiredModelIsDefault();
-        out.model = tab.info.state->DesiredModel();
-        if (out.model.empty() && !out.model_default) out.model = tab.pending_create.model;
-        break;
-    }
+    const SessionSlot* slot = SlotForLocked(tab_id);
+    if (slot == nullptr) return out;
+    out.exists = true;
+    out.sessioned = !slot->session_id.empty();
+    out.project_root = slot->pending_create.project_root;
+    out.agent = slot->state->DesiredAgentPreset();
+    if (out.agent.empty()) out.agent = slot->pending_create.agent_preset;
+    out.model_default = slot->state->DesiredModelIsDefault();
+    out.model = slot->state->DesiredModel();
+    if (out.model.empty() && !out.model_default) out.model = slot->pending_create.model;
     return out;
 }
 
 AppState::CommandScope AppState::FocusedCommandScope() const {
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id != focused_id_) continue;
-        if (!tab.info.session_id.empty()) return {tab.info.session_id, {}};
-        return {{}, tab.pending_create.project_root};
-    }
-    return {};
+    const SessionSlot* slot = SlotForLocked(focused_id_);
+    if (slot == nullptr) return {};
+    if (!slot->session_id.empty()) return {slot->session_id, {}};
+    return {{}, slot->pending_create.project_root};
 }
 
 std::string AppState::FocusedTabId() const {
@@ -2927,6 +3448,11 @@ std::string AppState::FocusedTabId() const {
     return focused_id_;
 }
 
+std::string AppState::FocusedViewId() const {
+    std::lock_guard lk(mtx_);
+    const Tab* tab = FindTabLocked(focused_id_);
+    return tab != nullptr ? tab->shown_slot : std::string{};
+}
 
 bool AppState::FocusedTabHasRunningTool() const {
     // GetStateByTab takes mtx_ itself: resolve the tab id first, then release
@@ -2952,8 +3478,8 @@ bool AppState::AnyTabBusy() const {
     std::vector<std::shared_ptr<SessionState>> states;
     {
         std::lock_guard lk(mtx_);
-        states.reserve(tabs_.size());
-        for (const auto& tab : tabs_) states.push_back(tab.info.state);
+        states.reserve(slots_.size());
+        for (const auto& slot : slots_) states.push_back(slot.state);
     }
     for (const auto& state : states) {
         if (state && state->IsBusy()) return true;
@@ -2962,25 +3488,33 @@ bool AppState::AnyTabBusy() const {
 }
 
 void AppState::CloseAllTabs() {
-    // Latch BEFORE anything else -- before the tabs_ snapshot and the drain:
-    // a subagent spawn landing after the snapshot but before the clear is
-    // exactly the attach-we-never-detach race, and the latch is what makes
-    // OnSessionLaunched refuse it (see there).
+    // Latch BEFORE anything else -- before the slots snapshot and the drain:
+    // a connect landing after the snapshot but before the clear is exactly
+    // the attach-we-never-detach race, and the latch is what makes
+    // ConnectSlot refuse it (see there).
     shutting_down_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SessionClient::Stream>> to_close;
+    std::vector<UnitWatch> watches;
     {
         std::lock_guard lk(mtx_);
-        // A sessionless tab (no message sent yet) has a null stream -- CloseTab
-        // already guards this per-tab; the bulk variants must too, or the first
-        // sessionless tab (e.g. the one RunTui opens at startup) crashes here.
-        for (auto& tab : tabs_) {
-            if (tab.stream) to_close.push_back(tab.stream);
+        // A sessionless slot (no message sent yet) has a null stream.
+        for (auto& slot : slots_) {
+            if (slot.stream) to_close.push_back(slot.stream);
         }
+        slots_.clear();
         tabs_.clear();
         focused_id_.clear();
+        for (auto& [key, watch] : watches_) watches.push_back(std::move(watch));
+        watches_.clear();
     }
     // Outside the lock: Close() drains and joins the stream's threads.
     for (auto& stream : to_close) stream->Close();
+    // Joined here, not on the closer: this is the destructor's net, and the
+    // closer may already be stopped.
+    for (auto& watch : watches) watch.cancel->Cancel();
+    for (auto& watch : watches) {
+        if (watch.thread.joinable()) watch.thread.join();
+    }
 }
 
 void AppState::DetachAllTabs() {
@@ -2990,86 +3524,30 @@ void AppState::DetachAllTabs() {
     // server-side (any turn in flight completes unattended), rather than
     // being torn down just because the terminal closed.
     //
-    // Latch FIRST (before the tabs_ snapshot): a spawn landing after the
+    // Latch FIRST (before the slots snapshot): a connect landing after the
     // snapshot would open a stream no teardown will ever detach -- see
-    // OnSessionLaunched. Launches racing BEFORE the latch are still drained by
-    // the tabs_ copy below (they are already in tabs_).
+    // ConnectSlot. Connects racing BEFORE the latch are still drained by the
+    // slots copy below (they are already in slots_).
     shutting_down_.store(true, std::memory_order_release);
     std::vector<std::shared_ptr<SessionClient::Stream>> to_detach;
+    std::vector<UnitWatch> watches;
     {
         std::lock_guard lk(mtx_);
-        // Same null guard as CloseAllTabs(): a sessionless tab has no stream.
-        for (auto& tab : tabs_) {
-            if (tab.stream) to_detach.push_back(tab.stream);
+        // Same null guard as CloseAllTabs(): a sessionless slot has no stream.
+        for (auto& slot : slots_) {
+            if (slot.stream) to_detach.push_back(slot.stream);
         }
+        slots_.clear();
         tabs_.clear();
         focused_id_.clear();
+        for (auto& [key, watch] : watches_) watches.push_back(std::move(watch));
+        watches_.clear();
     }
+    for (auto& watch : watches) watch.cancel->Cancel();
     DetachConcurrently(to_detach, EndSessionMode::kDetach);
-}
-
-AppState::TabEntry* AppState::FindTab(const std::string& tab_id) {
-    for (auto& tab : tabs_) {
-        if (tab.info.tab_id == tab_id) return &tab;
+    for (auto& watch : watches) {
+        if (watch.thread.joinable()) watch.thread.join();
     }
-    return nullptr;
-}
-
-bool AppState::IsIdlePlaceholder(const TabEntry& tab, const std::string& session_id) {
-    return tab.stream == nullptr && tab.pending_create.resume_session_id == session_id &&
-           !tab.ensuring && tab.pending.empty();
-}
-
-void AppState::TakeOverPlaceholderLocked(TabEntry& tab,
-                                         const std::shared_ptr<SessionClient::Stream>& stream,
-                                         const std::string& session_id) {
-    // A fresh state that keeps whatever agent or model the user staged on
-    // the placeholder.
-    auto fresh = std::make_shared<SessionState>(session_id);
-    ApplyUiBounds(*fresh);
-    const auto& placeholder = *tab.info.state;
-    fresh->SetDesiredAgentPreset(placeholder.DesiredAgentPreset());
-    fresh->SetDesiredModel(placeholder.DesiredModel(), placeholder.DesiredModelIsDefault());
-    tab.stream = stream;
-    tab.pending_create = {};
-    tab.info.state = std::move(fresh);
-}
-
-void AppState::PlaceInGroupLocked(TabEntry& entry, int64_t group_ordinal) {
-    const TabEntry* anchor = nullptr;
-    if (group_ordinal >= 0) {
-        for (const auto& tab : tabs_) {
-            if (&tab == &entry || tab.info.root_ordinal != group_ordinal ||
-                tab.info.session_id.empty()) {
-                continue;
-            }
-            if (!tab.info.parent_session_id.has_value()) {
-                anchor = &tab;  // the leader: preferred
-                break;
-            }
-            if (anchor == nullptr) anchor = &tab;
-        }
-    }
-    if (anchor != nullptr) {
-        entry.info.parent_session_id = anchor->info.session_id;
-        entry.info.root_ordinal = group_ordinal;
-    } else {
-        entry.info.parent_session_id = std::nullopt;
-        entry.info.root_ordinal = ++next_root_ordinal_;
-    }
-}
-
-AppState::TabEntry* AppState::FindTabBySession(const std::string& session_id) {
-    // A sessionless tab's session_id is "" -- an empty id here must never
-    // match it, or every session-keyed call made with an unresolved id (e.g.
-    // SendCancel(FocusedSessionId()) when the focused tab is sessionless)
-    // resolves to an ARBITRARY sessionless tab and surfaces its error notice
-    // on the wrong one.
-    if (session_id.empty()) return nullptr;
-    for (auto& tab : tabs_) {
-        if (tab.info.session_id == session_id) return &tab;
-    }
-    return nullptr;
 }
 
 bool AppState::SendOnStream(const std::string& session_id, const std::string& what,
@@ -3080,8 +3558,8 @@ bool AppState::SendOnStream(const std::string& session_id, const std::string& wh
     const UiVersionBumpOnExit bump{*this};
     auto stream = GetStream(session_id);
     if (!stream) {
-        // A tab with no stream (a refused resume) must say why nothing
-        // happened -- a silent return reads as "ignored".
+        // A slot with no stream (a refused resume, a stored member) must say
+        // why nothing happened -- a silent return reads as "ignored".
         if (auto state = GetState(session_id)) {
             state->OnError("cannot " + what + ": this session is not attached");
         }
@@ -3123,33 +3601,22 @@ bool AppState::RefuseIfEnded(const std::string& session_id, const char* verb) {
 }
 
 std::shared_ptr<SessionClient::Stream> AppState::GetStream(const std::string& session_id) {
-    // Same empty-id guard as FindTabBySession: "" must never match a
-    // sessionless tab's session_id.
-    if (session_id.empty()) return nullptr;
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.session_id == session_id) return tab.stream;   // copy the shared_ptr, hold no state lock
-    }
-    return nullptr;
+    const SessionSlot* slot = FindSlotBySession(session_id);
+    return slot != nullptr ? slot->stream : nullptr;   // copy the shared_ptr, hold no state lock
 }
 
 std::shared_ptr<SessionState> AppState::GetState(const std::string& session_id) const {
-    if (session_id.empty()) return nullptr;
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.session_id == session_id) {
-            return tab.info.state;   // owning copy: survives CloseTab erasing the entry
-        }
-    }
-    return nullptr;
+    const SessionSlot* slot = FindSlotBySession(session_id);
+    // Owning copy: survives a close or sweep erasing the slot.
+    return slot != nullptr ? slot->state : nullptr;
 }
 
 std::shared_ptr<SessionState> AppState::GetStateByTab(const std::string& tab_id) const {
     std::lock_guard lk(mtx_);
-    for (const auto& tab : tabs_) {
-        if (tab.info.tab_id == tab_id) return tab.info.state;
-    }
-    return nullptr;
+    const SessionSlot* slot = SlotForLocked(tab_id);
+    return slot != nullptr ? slot->state : nullptr;
 }
 
 }  // namespace minimal::client

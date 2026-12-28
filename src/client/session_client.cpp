@@ -532,10 +532,28 @@ SessionClient::PluginCallResult SessionClient::PluginCall(const std::string& plu
     return result;
 }
 
+void SessionClient::CallCanceller::Cancel() {
+    std::lock_guard lk(mtx_);
+    cancelled_ = true;
+    if (context_ != nullptr) context_->TryCancel();
+}
+
+bool SessionClient::CallCanceller::Register(grpc::ClientContext* context) {
+    std::lock_guard lk(mtx_);
+    if (cancelled_) return false;
+    context_ = context;
+    return true;
+}
+
+void SessionClient::CallCanceller::Unregister() {
+    std::lock_guard lk(mtx_);
+    context_ = nullptr;
+}
+
 template <typename Message, typename Open>
 SubscribeOutcome SessionClient::RunStream(Open open,
                                           const std::function<bool(const Message&)>& on_message,
-                                          grpc::Status* status) {
+                                          grpc::Status* status, CallCanceller* canceller) {
     grpc::ClientContext context;
     // OUR OWN channel + stub, not `this->channel_`/`this->stub_`: this call
     // can run on a plugin's own thread for the plugin's whole lifetime (no
@@ -583,6 +601,18 @@ SubscribeOutcome SessionClient::RunStream(Open open,
             registry->active.erase(context);
         }
     } unregister{registry, &context};
+    // The caller's own handle on this call, released before `context` dies
+    // (declared after it): a Cancel() racing the exit must not touch it.
+    struct ReleaseCanceller {
+        CallCanceller* canceller;
+        ~ReleaseCanceller() {
+            if (canceller != nullptr) canceller->Unregister();
+        }
+    } release{nullptr};
+    if (canceller != nullptr) {
+        if (!canceller->Register(&context)) return SubscribeOutcome::kCancelled;
+        release.canceller = canceller;
+    }
     auto reader = open(*stub, context);
     Message message;
     while (reader->Read(&message)) {
@@ -619,12 +649,13 @@ SubscribeOutcome SessionClient::PluginSubscribe(
 
 SubscribeOutcome SessionClient::Watch(
     const v1::WatchSessionsRequest& request,
-    const std::function<bool(const v1::SessionStatusEvent&)>& on_event, grpc::Status* status) {
+    const std::function<bool(const v1::SessionStatusEvent&)>& on_event, grpc::Status* status,
+    const std::shared_ptr<CallCanceller>& canceller) {
     return RunStream<v1::SessionStatusEvent>(
         [&request](v1::SessionService::Stub& stub, grpc::ClientContext& context) {
             return stub.WatchSessions(&context, request);
         },
-        on_event, status);
+        on_event, status, canceller.get());
 }
 
 SessionClient::SuggestPathsResult SessionClient::SuggestPaths(const std::string& session_id,
@@ -947,7 +978,7 @@ SessionClient::Stream::~Stream() { Close(); }
 std::optional<std::string> SessionClient::Stream::Open(const CreateOptions& opts) {
     grpc::ClientContext context;
     // Bounded like every other unary call here: the TUI calls Open on its
-    // RPC worker (EnsureSession), and a hung server must not hold that worker
+    // RPC worker (ConnectSlot), and a hung server must not hold that worker
     // -- and every request queued behind it -- past this.
     context.set_deadline(In(kCreateDeadline));
     v1::CreateSessionRequest request;

@@ -74,6 +74,8 @@ public:
         // TabMaintenance's own members (see its Focused()/FocusedDetails()),
         // valid as long as that object is (RunTui's whole lifetime).
         const std::string& focused;
+        // Its shown member's view id: what `tab_ui` is keyed by.
+        const std::string& focused_view;
         const SessionState::Snapshot& focused_details;
         const plugins::ChatFrame& focused_frame;   // ChatFrameFrom(focused_details)
 
