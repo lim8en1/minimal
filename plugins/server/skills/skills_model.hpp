@@ -5,7 +5,9 @@
 //   plugins.d/skills.json  "permissions"         {"<skill>|*|@learned": allow|ask|deny|preload}
 //   preset frontmatter     plugins: - skills: ... (same shape, or a list = allow)
 // over the defaults in permission.hpp. The preset's entry for a name replaces
-// the operator's, which replaces the default's. A preload entry is
+// the operator's, which replaces the default's -- except that a project-local
+// (untrusted) preset's entry is clamped to the operator's first: it may only
+// narrow, and its preload counts as an allow. A preload entry is
 // not callable (its body is in the system prompt), so it resolves to deny,
 // like an absent one.
 

@@ -241,6 +241,42 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     CHECK(brief.find("its instructions") == std::string::npos);
 }
 
+TEST_CASE("a project-local preset's skills slice only narrows the operator's",
+          "[skill_tool][skills_model]") {
+    // Regression: BuildLayer ignored preset_trusted, so a repo-shipped preset
+    // could grant itself `"*": preload` and put every skill in its prompt.
+    SkillFixture fixture;
+    const auto model = MakeSkillsPermissionModel(&fixture.registry);
+    const ToolContext ctx = fixture.MakeContext();
+    const nlohmann::json operator_slice = {{"alpha", "allow"}, {"beta", "ask"}};
+    const nlohmann::json widening = {{"*", "preload"},  {"alpha", "preload"}, {"beta", "allow"},
+                                     {"gamma", "allow"}, {"@learned", "preload"}};
+    const auto untrusted = model->BuildLayer(operator_slice, widening, /*preset_trusted=*/false);
+    const auto& access = static_cast<const SkillsLayer*>(untrusted.get())->access;
+    CHECK(access.at("*") == SkillMode::Deny);        // the operator names no "*"
+    CHECK(access.at("alpha") == SkillMode::Allow);  // its preload is only an allow
+    CHECK(access.at("beta") == SkillMode::Ask);       // never wider than the operator's ask
+    CHECK(access.at("gamma") == SkillMode::Deny);     // the operator never allowed it
+    CHECK(access.at("@learned") == SkillMode::Allow);  // the default allows learned skills
+    // Only an operator preload lets one stand.
+    const auto preloaded =
+        model->BuildLayer({{"alpha", "preload"}}, {{"alpha", "preload"}}, false);
+    CHECK(static_cast<const SkillsLayer*>(preloaded.get())->access.at("alpha") ==
+          SkillMode::Preload);
+    CHECK(Gate(*model, untrusted.get(), "beta", ctx, fixture.tool).mode == PermissionMode::Ask);
+    CHECK(Gate(*model, untrusted.get(), "gamma", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
+    // Narrowing stands as written.
+    const auto narrowing =
+        model->BuildLayer(operator_slice, {{"alpha", "deny"}, {"beta", "deny"}}, false);
+    CHECK(Gate(*model, narrowing.get(), "alpha", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysDeny);
+    // A trusted preset's slice replaces the operator's entries, as before.
+    const auto trusted = model->BuildLayer(operator_slice, widening, true);
+    CHECK(Gate(*model, trusted.get(), "gamma", ctx, fixture.tool).mode ==
+          PermissionMode::AlwaysAllow);
+}
+
 TEST_CASE("@learned covers learned skills only, between a name entry and *",
           "[skill_tool][skills_model]") {
     SkillFixture fixture;

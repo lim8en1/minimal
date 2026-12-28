@@ -59,6 +59,21 @@ SkillAccess ResolveForRoot(const SkillAccess& access, const std::vector<SkillMet
     return out;
 }
 
+SkillMode ClampMode(SkillMode mode, SkillMode ceiling) {
+    if (mode == SkillMode::Deny || ceiling == SkillMode::Deny) return SkillMode::Deny;
+    const SkillMode clamped = std::max(ceiling, mode);
+    // A preload is never tool-loadable: the gate answers "already in your
+    // context". So against a preload ceiling a listed allow/ask entry would
+    // be a skill the model can neither load nor has: the body is the one
+    // form that passes. A preload against an allow (or preload) stays a
+    // preload; against an ask it is dropped -- preloading would skip that
+    // side's prompt.
+    if (ceiling == SkillMode::Preload || mode == SkillMode::Preload) {
+        return clamped == SkillMode::Ask ? SkillMode::Deny : SkillMode::Preload;
+    }
+    return clamped;
+}
+
 std::string RenderListing(const SkillAccess& resolved, const std::vector<SkillMeta>& merged) {
     std::string out;
     for (const auto& [name, mode] : resolved) {
