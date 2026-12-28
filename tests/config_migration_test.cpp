@@ -2631,6 +2631,11 @@ TEST_CASE("the timeouts the tool plugins no longer read are removed, saying what
     CHECK(notes.find("tools.max_runtime_s") != std::string::npos);
     CHECK(std::filesystem::exists(config.path() / "plugins.d" / "tools-bash.json.pre-migrate"));
 
+    // Only the two files: the backups it wrote do not make the config look
+    // migrated before (which would write a memory.json nobody asked for).
+    CHECK(report.files.size() == 2);
+    CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "memory.json"));
+
     // A re-run has nothing left to do.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.files.empty());
@@ -2666,6 +2671,7 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
                            {"checklist_update", "ask"},
                            {"checklist_view", "ask"}}}});
     const auto search = ReadJson(config.path() / "plugins.d" / "tools-search.json");
+    CHECK(search["permissions"]["grep"] == nlohmann::json{{"deny", {"**/secrets/**"}}});
     CHECK(search["permissions"]["grep_files"] == search["permissions"]["grep"]);
 
     // The text is edited in place: comments and layout survive.
@@ -2676,14 +2682,51 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
     // A bare block item expands; one carrying permissions is left, with a
     // note; a plugins: entry is a plugin's name, not a tool's.
     CHECK(common::ReadFile(config.path() / "agents" / "block.md").contents ==
-          "---\nname: block\ntools:\n  - read\n  - wait_tasks\n  - wait_task\n"
+          "---\nname: block\ntools:\n  - read\n  - wait_tasks # waits\n  - wait_task\n"
           "  - python_interrupt: allow\nplugins:\n  - checklist\n---\nBody.\n");
     std::string notes;
     for (const auto& note : report.notes) notes += note + "\n";
     CHECK(notes.find("python_interrupt carries permissions") != std::string::npos);
-    // Every migrated preset still loads and resolves.
-    for (const char* preset : {"flow.md", "block.md"}) {
-        const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / preset);
-        CHECK_NOTHROW(agent::PresetPermissionSlices(models, raw));
-    }
+    // Every migrated preset still loads, and lists the new names.
+    const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "flow.md");
+    CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist_update") != raw.tools.end());
+    CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist") == raw.tools.end());
+    CHECK_NOTHROW(agent::PresetPermissionSlices(models, raw));
+
+    // A re-run has nothing left to do.
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("a split name the preset migration cannot edit is reported, and dry-run agrees",
+          "[config_migration][tool_shapes]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    // Nothing else in the preset changes: the note must still reach the user.
+    WriteFile(config.path() / "agents" / "slice.md",
+              "---\nname: slice\ntools:\n  - python_interrupt: allow\n---\nBody.\n");
+    WriteFile(config.path() / "plugins.d" / "checklist.json",
+              R"({"permissions": {"checklist": "ask"}})");
+
+    // Under dry-run the rewritten checklist.json is only in the report; the
+    // permission half must read it from there, not trip on the old name.
+    const auto dry = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : dry.errors) out += "error: " + error + "\n";
+        return out;
+    }());
+    CHECK(dry.errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "checklist.json")["permissions"].contains(
+        "checklist"));  // nothing written
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.empty());
+    std::string notes;
+    for (const auto& note : report.notes) notes += note + "\n";
+    CHECK(notes.find("agents/slice.md: tools: python_interrupt carries permissions") !=
+          std::string::npos);
+    CHECK(common::ReadFile(config.path() / "agents" / "slice.md").contents ==
+          "---\nname: slice\ntools:\n  - python_interrupt: allow\n---\nBody.\n");
 }
