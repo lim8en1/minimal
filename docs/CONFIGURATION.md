@@ -52,7 +52,7 @@ error naming the file and the full path to the field:
 ```
 settings.json: compaction.auto_compact: must be true or false, got "yes"
 providers.json: providers.local.models.qwen4.max_tokens: must be an integer, got 4096.5
-plugins.d/tools-bash.json: timeout_ms: unknown field (known: background_max_timeout_s, ...)
+plugins.d/tools-bash.json: timeout_ms: unknown field (known: inherit_env, ...)
 ```
 
 Nothing falls back to a default silently. This covers the server files,
@@ -173,6 +173,18 @@ an error): tool plugins take their knobs from their own file,
 | `max_result_bytes` | int | `262144` (256 KiB) | ≥ 0; one tool result's text, the backstop for MCP and any tool that caps nothing; `0` disables the limit |
 | `max_result_window_percent` | int | `10` | 0..100; one result's share of the model's context window, converted to bytes at 2 bytes/token (10% of 200k tokens ≈ 40 KB, of 1M ≈ 200 KB); the cap is the smaller of this and `max_result_bytes`; `0` disables the window term |
 | `max_display_bytes` | int | `131072` | ≥ 0; a tool result's client-only display payload over this is dropped (the client shows the text); `0` disables the limit |
+| `auto_detach_s` | int | `120` (2 min) | ≥ 0; how long a call that can move its work to the background (`bash`, `python_exec`) holds the turn before it does, as ctrl+alt+b would: the result says the work is still running as a task, and its output and status arrive later. Nothing is killed. `0` = never |
+| `max_runtime_s` | int | `172800` (48 h) | ≥ 0; the most one call's work may run, foreground and background together -- the only automatic kill (`bash` kills the process group, `python_exec` interrupts the request, then kills the interpreter if it does not stop). A model's own `timeout` may only be shorter. `0` = no cap |
+
+**No kill deadline the model has to guess.** A model cannot know how long a
+build or a test run takes, and a guess that was too short threw the work
+away (and its retries multiplied the loss). So `bash` and `python_exec` have
+no default timeout: a call still running after `auto_detach_s` becomes a
+background task, `wait_task` waits for it without tokens, and only
+`max_runtime_s` -- the operator's safety net, not a budget -- stops it. A
+model may still pass a `timeout` when it knows one is right (a server that
+must answer within seconds), and `detach` starts the work in the background
+at once. The bundled `settings.json` writes both values out.
 
 **Cut output is spilled, not lost.** A result over its cap (the tool's own, or
 the core ceiling above) keeps its start and its end, and the whole output is
@@ -211,9 +223,6 @@ plugin.
 
 | Key | Type | Default |
 |---|---|---|
-| `timeout_s` | int | `120` — default per-command timeout, seconds |
-| `max_timeout_s` | int | `600` — ceiling on a model-supplied `timeout`; must be ≥ `timeout_s` |
-| `background_max_timeout_s` | int | `21600` (6 h) — ceiling for background commands; must be ≥ `timeout_s` |
 | `max_background_tasks` | int | `32` — per-session cap on live background tasks |
 | `max_output_bytes` | int | `65536` (64 KiB) — bounds the persisted result (start and end kept; the whole output is spilled) |
 | `max_file_size_bytes` | int | `1073741824` (1 GiB) — RLIMIT_FSIZE backstop |
@@ -226,11 +235,9 @@ plugin.
 | Key | Type | Default |
 |---|---|---|
 | `python` | string | `"python3"` — fallback interpreter (bare path + venv creation) |
-| `sync_wait_ceiling_s` | int | `300` — ceiling on a model-supplied sync `timeout`; `0` = unlimited; expiring DEMOTES to async, never kills |
 | `startup_timeout_s` | int | `10` — spawn + ready-handshake window (a broken venv is caught here) |
 | `install_timeout_s` | int | `300` — venv creation / package installation |
-| `grace_s` | int | `2` — how long `python_interrupt` waits for evidence the SIGINT landed, and how long a `max_runtime` expiry waits after its interrupt before the hard kill |
-| `background_max_runtime_s` | int | `0` (= unlimited) — kill deadline for a request that passes no `max_runtime` (an explicit `max_runtime: 0` is unlimited) |
+| `grace_s` | int | `2` — how long `python_interrupt` waits for evidence the SIGINT landed, and how long an expired kill deadline waits after its interrupt before the hard kill |
 | `rlimit_cpu_s` | int | `0` (= disabled) — RLIMIT_CPU backstop for the interpreter process |
 | `max_output_bytes` | int | `65536` (64 KiB) — persisted result cap per request (start and end kept; the whole text is spilled) |
 | `max_capture_bytes` | int | `1048576` (1 MiB) — driver-side per-stream stdout/stderr capture cap |
@@ -976,7 +983,7 @@ Each plugin's tools resolve over three layers, the more specific winning:
 
    ```json
    {
-     "timeout_s": 120,
+     "max_output_bytes": 65536,
      "permissions": { "default": "ask", "allow": ["git status", "git diff *"] }
    }
    ```
@@ -1390,6 +1397,24 @@ plugins it named, `core` (not optional), anything that was no plugin name.
 It does not disable a plugin: to keep a plugin's sections out, disable that
 plugin, which turns off the rest of it too. A `context_contributors` section
 left with nothing but comments is dropped, comments included.
+
+### Split tools and the tool timeouts
+
+1.2 gave every bundled tool one operation: `checklist` became
+`checklist_set`, `checklist_update` and `checklist_view`; `wait_tasks`
+gained `wait_task`, `python_output` `python_tasks`, `python_interrupt`
+`python_restart`, and `grep` `grep_files`. A `tools:` entry naming
+`checklist` names no tool (a startup warning), and a `"permissions"` rule on
+it is refused. `--migrate-config` lists the new names in place of a split
+one -- in a preset's `tools:` list, edited in its text so its comments
+survive (a split name there carrying permissions is reported, for you to
+move), and in a plugins.d `"permissions"` member, the rule copied to each.
+
+The tool timeouts moved to core: `tools-bash.json`'s `timeout_s`,
+`max_timeout_s` and `background_max_timeout_s` and `tools-python.json`'s
+`sync_wait_ceiling_s` and `background_max_runtime_s` are unknown fields
+(the plugin does not load). `--migrate-config` removes them; the settings
+that replaced them are `tools.auto_detach_s` and `tools.max_runtime_s`.
 
 ---
 
@@ -2130,14 +2155,15 @@ is diffed against the running interpreter on EVERY call:
 - a venv appearing under a bare (system-python) interpreter → a one-time
   notice; `python_restart` moves the next `python_exec` into it.
 
-**Timeouts demote, never destroy.** `python_exec(code, timeout=0)` runs
-async — when it finishes, the result reaches the model as a separate
-`<task-result>` message at the next turn boundary (not as the call's tool
-result; on an idle session, in the next turn), and the only deadline is
-`max_runtime` (omitted: `background_max_runtime_s`). Unlike bash's `timeout`,
-python's is how long to wait, never a kill. `timeout > 0` waits
-synchronously; at the deadline (or on turn cancel) the request CONVERTS to
-async — the interpreter and its state are untouched. The interpreter itself is killed only explicitly
+**Waits demote, never destroy.** `python_exec` waits for its code up to
+`tools.auto_detach_s`; then (or on alt+b, or on turn cancel) the request
+CONVERTS to async — the interpreter and its state are untouched, and when it
+finishes the result reaches the model as a separate `<task-result>` message
+at the next turn boundary (not as the call's tool result; on an idle
+session, in the next turn), or inside the turn through `wait_task`.
+`detach: true` converts at once. The kill deadline is the model's optional
+`timeout`, as in bash, never past `tools.max_runtime_s`, which applies when
+it passes none. The interpreter itself is killed only explicitly
 (`python_restart`, `/python restart`) or
 structurally (session terminate, server exit). A soft interrupt
 (`python_interrupt`, SIGINT) fails the running request with

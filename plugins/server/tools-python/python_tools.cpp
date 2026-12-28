@@ -120,8 +120,8 @@ std::string ConflictNotice(const std::vector<std::string>& conflicts,
            " once no other session depends on it]";
 }
 
-// How an async (or demoted) request's result reaches the model, worded once
-// for the `timeout` description and every ack: a separate User-role
+// How a request's result reaches the model once its code runs on in the
+// background, worded once for the `detach` description and every ack: a separate User-role
 // <task-result> message (llm::MakeTaskResultMessage), never a second
 // tool_result, so a model told "tool result" waits for something that never
 // comes. When the session is idle it lands in the next turn -- the one
@@ -204,23 +204,21 @@ public:
                                 "trailing expression's value is returned as the result."}}},
               {"timeout",
                {{"type", "integer"},
-                // Opens with the contrast: a model used to bash's kill
-                // deadline omits this for print(x) and gets "py-N started".
-                {"description",
-                 "Seconds to wait for the result -- unlike {tool:bash}'s timeout, this never stops "
-                 "the code (max_runtime does). Pass one (e.g. 30) for code you expect to finish "
-                 "soon; a configured ceiling may shorten the wait. 0 or omitted: returns "
-                 "'py-N started' immediately. If the wait ends first, the call returns 'still "
-                 "running' and the code keeps going. " +
-                     ResultDelivery("")}}},
-              {"max_runtime",
-               {{"type", "integer"},
+                // A kill deadline, as bash's `timeout` is: one word, one
+                // meaning across the tools (waits are `wait_s`). No
+                // configured numbers: the definition must not change with
+                // the config.
                 {"description",
                  "Kill deadline in seconds, counted from when the code starts running (queue "
-                 "time excluded). Omitted = the configured default; 0 = unlimited. On expiry "
-                 "the request is interrupted; if it ignores the interrupt, the whole "
-                 "interpreter is hard-killed and its state is LOST -- the only timer that "
-                 "destroys anything."}}}}},
+                 "time excluded), only when you know one is right. On expiry the code is "
+                 "interrupted; if it ignores the interrupt, the whole interpreter is "
+                 "hard-killed and its state is LOST. Omitted (the usual case): nothing stops "
+                 "the code early; code still running after a while continues in the "
+                 "background, and the result says so."}}},
+              {"detach",
+               {{"type", "boolean"},
+                {"description", "Start in the background now: returns 'py-N started' at once. " +
+                                    ResultDelivery("")}}}}},
             {"required", {"code"}}};
     }
 
@@ -291,20 +289,27 @@ public:
                          ctx.ResolveToolReferences("write it to a file with the {tool:write} tool "
                                                    "and exec the file instead"));
         }
-        // Both feed `now() + std::chrono::seconds(N)`: clamped (see
-        // kMaxSaneRuntimeSeconds).
-        std::int64_t timeout = 0;
-        if (auto it = input.find("timeout"); it != input.end() && it->is_number_integer() &&
-                                                it->get<std::int64_t>() >= 0) {
-            timeout = std::min(it->get<std::int64_t>(), kMaxSaneRuntimeSeconds);
+        // The request's kill deadline: the model's `timeout` when it passed
+        // one, else none of its own, never past the operator's cap
+        // (ToolContext::max_runtime). Seconds, feeding `now() +
+        // std::chrono::seconds(N)`: clamped (see kMaxSaneRuntimeSeconds).
+        // 0 = none.
+        std::int64_t requested = 0;
+        if (auto it = input.find("timeout"); it != input.end() && !it->is_null()) {
+            if (!it->is_number_integer() || it->get<std::int64_t>() <= 0) {
+                return Error("timeout must be a positive integer of seconds");
+            }
+            requested = std::min(it->get<std::int64_t>(), kMaxSaneRuntimeSeconds);
         }
-        // The request's own kill deadline: absent -> the operator's setting
-        // (default unlimited); explicit 0 = unlimited; negative is ignored.
-        std::int64_t max_runtime = S().background_max_runtime;
-        if (auto it = input.find("max_runtime"); it != input.end() && it->is_number_integer() &&
-                                                       it->get<std::int64_t>() >= 0) {
-            max_runtime = std::min(it->get<std::int64_t>(), kMaxSaneRuntimeSeconds);
+        bool detach = false;
+        if (auto it = input.find("detach"); it != input.end() && !it->is_null()) {
+            if (!it->is_boolean()) return Error("detach must be a boolean");
+            detach = it->get<bool>();
         }
+        const auto cap = std::chrono::ceil<std::chrono::seconds>(ctx.max_runtime).count();
+        const bool capped = requested > 0 && cap > 0 && requested > cap;
+        const std::int64_t max_runtime =
+            requested == 0 ? cap : (capped ? cap : requested);
 
         const auto parsed = SliceFor(ctx);
         if (!parsed) return Error(kBadSliceText);
@@ -322,7 +327,7 @@ public:
             if (!diff_error.empty()) return Error(diff_error);
         }
 
-        const bool async = timeout == 0;
+        const bool async = detach;
         std::string submit_error;
         std::size_t ahead = 0;
         RequestHandles handles = BuildHandles(ctx.tool_use_id, code, ctx);
@@ -336,18 +341,26 @@ public:
         const std::string queued =
             ahead == 0 ? "" : " Queued behind " + std::to_string(ahead) + " running/queued request(s).";
 
+        // The model's own deadline is worth repeating; the operator's cap is
+        // not the model's business.
+        std::string deadline_note;
+        if (requested > 0) {
+            deadline_note = " Timeout: " + std::to_string(max_runtime) + "s" +
+                            (capped ? " (capped: the longest code may run)" : "") + ".";
+        }
         if (async) {
-            std::string ack = *id + " started. " + StillRunning(ctx, /*interruptible=*/true) +
-                              queued;
-            if (max_runtime > 0) ack += " Deadline: " + std::to_string(max_runtime) + "s.";
-            return Ok(ack + advisory);
+            return Ok(*id + " started. " + StillRunning(ctx, /*interruptible=*/true) + queued +
+                      deadline_note + advisory);
         }
 
-        std::int64_t wait = timeout;
-        if (S().sync_wait_ceiling > 0 && wait > S().sync_wait_ceiling) {
-            wait = S().sync_wait_ceiling;
-        }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+        // The foreground wait: the operator's (ToolContext::auto_detach),
+        // after which the code continues in the background -- never a kill.
+        // Without a way to deliver the result later, the wait lasts until
+        // the code finishes.
+        const auto started = std::chrono::steady_clock::now();
+        const auto deadline = ctx.schedule_injection && ctx.auto_detach.count() > 0
+                                  ? started + ctx.auto_detach
+                                  : std::chrono::steady_clock::time_point::max();
         RequestOutcome outcome;
         switch (interp->WaitSync(*id, ctx.cancel_token, deadline, &outcome,
                                  [&ctx] { return ctx.BackgroundRequested(); })) {
@@ -362,8 +375,13 @@ public:
                 return result;
             }
             case Interpreter::WaitOutcome::kDemoted:
-                return Ok(*id + " is still running after " + std::to_string(wait) + "s. " +
-                          StillRunning(ctx, /*interruptible=*/true) + queued + advisory);
+                return Ok(*id + " is still running after " +
+                          std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                             std::chrono::steady_clock::now() - started)
+                                             .count()) +
+                          "s: it continues in the background. " +
+                          StillRunning(ctx, /*interruptible=*/true) + queued + deadline_note +
+                          advisory);
             case Interpreter::WaitOutcome::kBackgrounded:
                 return Ok(*id + " was moved to the background by the user; it continues in the "
                                 "interpreter. " +

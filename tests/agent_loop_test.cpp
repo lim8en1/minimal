@@ -826,6 +826,52 @@ TEST_CASE("a display payload over max_tool_display_bytes is dropped whole, text 
     CHECK(std::get<llm::TextBlock>(result->content.front()).text == "text");
 }
 
+// Records the operator's limits each call gets on its context.
+class LimitsProbe : public tools::Tool {
+public:
+    LimitsProbe() {
+        spec_.name = "limits";
+        spec_.definition.name = "limits";
+        spec_.definition.description = "records its context's limits";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        auto_detach = ctx.auto_detach;
+        max_runtime = ctx.max_runtime;
+        return {false, "ok"};
+    }
+    std::chrono::milliseconds auto_detach{-1};
+    std::chrono::milliseconds max_runtime{-1};
+
+private:
+    tools::ToolSpec spec_;
+};
+
+TEST_CASE("every tool call carries the operator's auto-detach wait and runtime cap",
+          "[agent_loop][tool_limits]") {
+    // settings.json tools.auto_detach_s and tools.max_runtime_s reach the
+    // tools that run processes through the loop's config, call by call.
+    Harness h;
+    auto owned = std::make_unique<LimitsProbe>();
+    auto* probe = owned.get();
+    h.registry.Register(std::move(owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "limits"));
+    h.provider.PushResponse(TextResponse("done"));
+    agent::LoopConfig config;
+    config.tool_auto_detach = std::chrono::seconds(7);
+    config.tool_max_runtime = std::chrono::hours(3);
+    h.Build({}, config);
+
+    h.loop->RunTurn(UserText("go"));
+
+    CHECK(probe->auto_detach == std::chrono::seconds(7));
+    CHECK(probe->max_runtime == std::chrono::hours(3));
+    // The defaults: two minutes, and 48 hours.
+    CHECK(agent::LoopConfig{}.tool_auto_detach == std::chrono::minutes(2));
+    CHECK(agent::LoopConfig{}.tool_max_runtime == std::chrono::hours(48));
+}
+
 TEST_CASE("max_tool_result_bytes == 0 disables the ceiling", "[agent_loop][invariant]") {
     Harness h;
     auto owned =

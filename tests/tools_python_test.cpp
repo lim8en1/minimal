@@ -99,17 +99,22 @@ struct Injected {
     std::mutex mu;
     // The injection is a task-result notification (the background-bash
     // shape, llm::MakeTaskResultMessage): plain TextBlocks only.
-    bool Has(const std::string& needle) {
+    bool Has(const std::string& needle) { return Count(needle) > 0; }
+
+    // How many injected messages carry `needle`.
+    int Count(const std::string& needle) {
         std::lock_guard<std::mutex> lock(mu);
+        int count = 0;
         for (const auto& message : messages) {
             for (const auto& block : message.content) {
                 if (std::holds_alternative<llm::TextBlock>(block) &&
                     std::get<llm::TextBlock>(block).text.find(needle) != std::string::npos) {
-                    return true;
+                    ++count;
+                    break;
                 }
             }
         }
-        return false;
+        return count;
     }
 
     // A ToolResultBlock here would be a SECOND tool_result for an already
@@ -193,10 +198,8 @@ TEST_CASE("python settings: defaults, seconds-suffixed keys, and named refusals"
           "[tools_python][settings]") {
     const auto defaults = ParsePythonSettings(nlohmann::json::object());
     CHECK(defaults.python == "python3");
-    CHECK(defaults.sync_wait_ceiling == 300);
     CHECK(defaults.startup_timeout == 10);
     CHECK(defaults.max_output_bytes > 0);
-    CHECK(defaults.background_max_runtime == 0);
     CHECK(defaults.stream_head_bytes == 256 * 1024);
     CHECK(defaults.stream_tail_bytes == 768 * 1024);
     CHECK(defaults.memory_max_percent == 50);
@@ -204,30 +207,31 @@ TEST_CASE("python settings: defaults, seconds-suffixed keys, and named refusals"
     CHECK_THROWS(ParsePythonSettings(nlohmann::json{{"memory_max_percent", 101}}));
 
     const auto configured = ParsePythonSettings(nlohmann::json{
-        {"python", "python3.12"}, {"sync_wait_ceiling_s", 5}, {"startup_timeout_s", 2},
-        {"stream_head_bytes", 4096}, {"stream_tail_bytes", 8192},
-        {"background_max_runtime_s", 60}});
+        {"python", "python3.12"}, {"startup_timeout_s", 2},
+        {"stream_head_bytes", 4096}, {"stream_tail_bytes", 8192}});
     CHECK(configured.python == "python3.12");
-    CHECK(configured.sync_wait_ceiling == 5);
     CHECK(configured.startup_timeout == 2);
     CHECK(configured.stream_head_bytes == 4096);
     CHECK(configured.stream_tail_bytes == 8192);
-    CHECK(configured.background_max_runtime == 60);
-    // 0 is the documented "unlimited" for the two bounds that have one.
-    CHECK(ParsePythonSettings({{"sync_wait_ceiling_s", 0}}).sync_wait_ceiling == 0);
 
     using Catch::Matchers::ContainsSubstring;
-    CHECK_THROWS_WITH(ParsePythonSettings({{"sync_wait_ceiling_s", -3}}),
-                      ContainsSubstring("plugins.d/tools-python.json: sync_wait_ceiling_s: must be at least 0"));
+    CHECK_THROWS_WITH(ParsePythonSettings({{"startup_timeout_s", 0}}),
+                      ContainsSubstring("plugins.d/tools-python.json: startup_timeout_s: must be at least 1"));
+    // The wait and kill timers are core's now (tools.auto_detach_s,
+    // tools.max_runtime_s): the old keys are refused by name.
+    for (const char* gone : {"sync_wait_ceiling_s", "background_max_runtime_s"}) {
+        CHECK_THROWS_WITH(ParsePythonSettings({{gone, 5}}),
+                          ContainsSubstring(std::string(gone) + ": unknown field"));
+    }
     CHECK_THROWS_WITH(ParsePythonSettings({{"python", ""}}),
                       ContainsSubstring("python: must not be empty"));
     // The pre-suffix spelling is an unknown field, not a silent no-op.
     CHECK_THROWS_WITH(ParsePythonSettings({{"startup_timeout", 2}}),
                       ContainsSubstring("startup_timeout: unknown field"));
-    // background_max_runtime_s feeds `now() + seconds(N)`; a value past the
-    // sane ceiling would overflow the nanosecond rep and wrap into the past.
-    CHECK_THROWS_WITH(ParsePythonSettings({{"background_max_runtime_s", 9999999999LL}}),
-                      ContainsSubstring("background_max_runtime_s: must be at most"));
+    // install_timeout_s feeds `now() + seconds(N)`; a value past the sane
+    // ceiling would overflow the nanosecond rep and wrap into the past.
+    CHECK_THROWS_WITH(ParsePythonSettings({{"install_timeout_s", 9999999999LL}}),
+                      ContainsSubstring("install_timeout_s: must be at most"));
 }
 
 TEST_CASE("python slice: null-safe parse of packages and requirements", "[tools_python][slice]") {
@@ -1643,13 +1647,13 @@ TEST_CASE("a ModuleNotFoundError result says how to install the package",
     CHECK(tool->spec().definition.description.find("ModuleNotFoundError") != std::string::npos);
 }
 
-TEST_CASE("python_exec timeout=0 acknowledges and injects later", "[tools_python][tool]") {
+TEST_CASE("python_exec detach=true acknowledges and injects later", "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
     CtxBuilder builder(f.dir.path());
 
-    const auto run = f.Exec(builder,
-                            nlohmann::json{{"code", "import time; time.sleep(1); 'bg done'"}});
+    const auto run = f.Exec(
+        builder, nlohmann::json{{"code", "import time; time.sleep(1); 'bg done'"}, {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     CHECK(run.result.content_text.find(
               "started. When it finishes, the result arrives as a separate <task-result") !=
@@ -1662,7 +1666,7 @@ TEST_CASE("python_exec timeout=0 acknowledges and injects later", "[tools_python
     CHECK(run.injected->Has("completed"));
 }
 
-TEST_CASE("python_exec demotes a timed-out sync wait without destroying state",
+TEST_CASE("python_exec auto-detaches after the operator's wait without destroying state",
           "[tools_python][tool]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -1671,11 +1675,17 @@ TEST_CASE("python_exec demotes a timed-out sync wait without destroying state",
     auto run = f.Exec(builder, nlohmann::json{{"code", "kept = 'survives'"}, {"timeout", 10}});
     REQUIRE_FALSE(run.result.is_error);
 
-    run = f.Exec(builder,
-                 nlohmann::json{{"code", "import time; time.sleep(3); 'late result'"},
-                                {"timeout", 1}});
+    // The operator's foreground wait (tools.auto_detach_s), short here: the
+    // code outlives it and continues in the background -- never killed.
+    builder.ctx.auto_detach = std::chrono::milliseconds(500);
+    const auto started = std::chrono::steady_clock::now();
+    run = f.Exec(builder, nlohmann::json{{"code", "import time; time.sleep(3); 'late result'"}});
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(2500));
     REQUIRE_FALSE(run.result.is_error);
-    CHECK(run.result.content_text.find("still running") != std::string::npos);
+    CHECK(run.result.content_text.find("still running after") != std::string::npos);
+    CHECK(run.result.content_text.find("it continues in the background") != std::string::npos);
+    CHECK(run.result.content_text.find("<task-result") != std::string::npos);
+    builder.ctx.auto_detach = std::chrono::milliseconds::zero();
 
     // The state survives AND the demoted result arrives.
     run = f.Exec(builder, nlohmann::json{{"code", "kept"}, {"timeout", 10}});
@@ -1700,8 +1710,8 @@ TEST_CASE("python_exec moves a sync wait to the background on alt+b",
         token->RequestBackground();
     });
     const auto started = std::chrono::steady_clock::now();
-    const auto run = f.Exec(builder, nlohmann::json{{"code", "import time; time.sleep(2); 'moved result'"},
-                                                    {"timeout", 30}});
+    const auto run =
+        f.Exec(builder, nlohmann::json{{"code", "import time; time.sleep(2); 'moved result'"}});
     presser.join();
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(1800));
     REQUIRE_FALSE(run.result.is_error);
@@ -1804,7 +1814,7 @@ TEST_CASE("a bare interpreter drifts onto the venv with a one-time notice, not a
     CHECK(run.result.content_text.find("project venv now exists") == std::string::npos);
 }
 
-TEST_CASE("max_runtime interrupts, then hard-kills a request that ignores the interrupt",
+TEST_CASE("a timeout interrupts, then hard-kills a request that ignores the interrupt",
           "[tools_python][tool][max_runtime]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -1821,13 +1831,14 @@ TEST_CASE("max_runtime interrupts, then hard-kills a request that ignores the in
                                       "signal.pthread_sigmask(signal.SIG_BLOCK, "
                                       "{signal.SIGINT})\n"
                                       "time.sleep(30)"},
-                                     {"max_runtime", 1}});
+                                     {"timeout", 1},
+                                     {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
-    CHECK(run.result.content_text.find("Deadline: 1s.") != std::string::npos);
+    CHECK(run.result.content_text.find("Timeout: 1s.") != std::string::npos);
 
     // Expiry soft-interrupts; the spin never yields, so after the grace the
     // reader hard-kills the interpreter and every pending gets the reason.
-    WaitFor([&] { return builder.injected->Has("exceeded its max_runtime"); },
+    WaitFor([&] { return builder.injected->Has("ran past its kill deadline"); },
             std::chrono::seconds(15));
     CHECK(builder.injected->Has("state lost"));
 
@@ -1839,7 +1850,7 @@ TEST_CASE("max_runtime interrupts, then hard-kills a request that ignores the in
     CHECK(run.result.content_text.find("42") != std::string::npos);
 }
 
-TEST_CASE("max_runtime that lands but does not stop the code still delivers the result",
+TEST_CASE("a timeout that lands but does not stop the code still delivers the result",
           "[tools_python][tool][max_runtime]") {
     if (!HavePython3()) SKIP("python3 not available");
     ToolFixture f;
@@ -1856,10 +1867,45 @@ TEST_CASE("max_runtime that lands but does not stop the code still delivers the 
                                       "except KeyboardInterrupt:\n"
                                       "    pass\n"
                                       "'survived'"},
-                                     {"max_runtime", 1}});
+                                     {"timeout", 1},
+                                     {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     WaitFor([&] { return builder.injected->Has("survived"); }, std::chrono::seconds(15));
-    CHECK(builder.injected->Has("[max_runtime hit"));
+    CHECK(builder.injected->Has("[kill deadline hit"));
+}
+
+TEST_CASE("python_exec's kill deadline is the operator's cap unless the model passes a shorter one",
+          "[tools_python][tool][max_runtime]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    f.settings.grace_seconds = 1;
+    CtxBuilder builder(f.dir.path());
+    builder.ctx.max_runtime = std::chrono::seconds(2);
+
+    // A longer timeout than the cap is capped, and the ack says so.
+    auto run = f.Exec(builder, nlohmann::json{{"code", "import time\ntime.sleep(30)"},
+                                              {"timeout", 600},
+                                              {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    CHECK(run.result.content_text.find("Timeout: 2s (capped") != std::string::npos);
+    WaitFor([&] { return builder.injected->Has("KeyboardInterrupt"); }, std::chrono::seconds(15));
+    CHECK(builder.injected->Has("KeyboardInterrupt"));
+
+    // No timeout at all: the cap still stops it, and the ack names no
+    // deadline of the operator's.
+    run = f.Exec(builder, nlohmann::json{{"code", "import time\ntime.sleep(30)\n'never'"},
+                                         {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    CHECK(run.result.content_text.find("Timeout:") == std::string::npos);
+    WaitFor([&] { return builder.injected->Count("KeyboardInterrupt") >= 2; },
+            std::chrono::seconds(15));
+    CHECK(builder.injected->Count("KeyboardInterrupt") >= 2);
+    CHECK_FALSE(builder.injected->Has("'never'"));
+
+    // A non-positive timeout is refused, not read as "none".
+    CHECK(f.Exec(builder, nlohmann::json{{"code", "1"}, {"timeout", 0}}).result.is_error);
+    CHECK(f.Exec(builder, nlohmann::json{{"code", "1"}, {"detach", "yes"}}).result.is_error);
+    f.Restart();
 }
 
 TEST_CASE("python_tasks lists tasks; python_output slices output and greps",
@@ -1871,7 +1917,8 @@ TEST_CASE("python_tasks lists tasks; python_output slices output and greps",
     const auto run =
         f.Exec(builder, nlohmann::json{{"code",
                                         "print('progress-line'); print('error-line'); "
-                                        "import time; time.sleep(30)"}});
+                                        "import time; time.sleep(30)"},
+                                       {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     const std::string ack = run.result.content_text;
     const auto id = ack.substr(0, ack.find(' '));
@@ -1949,7 +1996,8 @@ TEST_CASE("python_output's grep is RE2, immune to catastrophic backtracking",
     // grep), so this returns promptly regardless of input length.
     const std::string adversarial_line(4000, 'a');
     const auto run =
-        f.Exec(builder, nlohmann::json{{"code", "print('" + adversarial_line + "' + 'b')"}});
+        f.Exec(builder, nlohmann::json{{"code", "print('" + adversarial_line + "' + 'b')"},
+                                       {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     const std::string ack = run.result.content_text;
     const auto id = ack.substr(0, ack.find(' '));
@@ -1975,7 +2023,8 @@ TEST_CASE("python_output's grep never matches a gap marker",
     // and the 128 bytes between come back as a marker.
     const auto run = f.Exec(
         builder, nlohmann::json{{"code", "for i in range(20): print(f'line-{i:02}')\n"
-                                         "import time; time.sleep(30)"}});
+                                         "import time; time.sleep(30)"},
+                                {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     const std::string ack = run.result.content_text;
     const auto id = ack.substr(0, ack.find(' '));
@@ -2011,7 +2060,8 @@ TEST_CASE("python_input feeds a parked input() and the result arrives",
     ToolFixture f;
     CtxBuilder builder(f.dir.path());
 
-    auto run = f.Exec(builder, nlohmann::json{{"code", "name = input(); 'hello ' + name"}});
+    auto run = f.Exec(builder,
+                      nlohmann::json{{"code", "name = input(); 'hello ' + name"}, {"detach", true}});
     REQUIRE_FALSE(run.result.is_error);
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let input() park
 
@@ -2586,7 +2636,8 @@ TEST_CASE("an interrupt that kills the interpreter is reported as a death",
         {"code",
          "import os, signal, time\nsignal.signal(signal.SIGINT, lambda *a: os._exit(3))\n"
          "open(" + nlohmann::json(ready.string()).dump() + ", 'w').close()\n"
-         "while True: time.sleep(0.05)"}});
+         "while True: time.sleep(0.05)"},
+        {"detach", true}});
     REQUIRE_FALSE(started.result.is_error);
     WaitFor([&] { return std::filesystem::exists(ready); }, std::chrono::seconds(60));
     REQUIRE(std::filesystem::exists(ready));

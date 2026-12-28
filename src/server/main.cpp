@@ -1010,6 +1010,8 @@ static int RunServer(int argc, char** argv) {
     loop_config.max_tool_result_bytes = settings.tools.max_result_bytes;
     loop_config.max_tool_result_window_percent = settings.tools.max_result_window_percent;
     loop_config.max_tool_display_bytes = settings.tools.max_display_bytes;
+    loop_config.tool_auto_detach = settings.tools.auto_detach;
+    loop_config.tool_max_runtime = settings.tools.max_runtime;
     loop_config.estimate_zero_usage = settings.compaction.estimate_zero_usage;
     loop_config.max_retries = settings.provider_retry.max_retries;
     loop_config.retry_base_delay = std::chrono::milliseconds(settings.provider_retry.base_delay_ms);

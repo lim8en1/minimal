@@ -95,8 +95,9 @@ for it. See `examples/agents/node-extract.md`.
   request, under `final` the requests that demand a call (the reminder's, the
   last round's and its fallback).
 
-A node that starts background work (`bash` with `detach: true`, an async
-`python_exec`, a non-blocking subagent) cannot end its turn to wait for the
+A node that starts background work (`bash` or `python_exec` with
+`detach: true`, or still running past the foreground wait, a non-blocking
+subagent) cannot end its turn to wait for the
 result: the result arrives at the next turn boundary, and the node's turn
 ends only through `submit_result`. Grant the `tasks` plugin's `wait_tasks`
 and `wait_task` too, and have the prompt say to call one before

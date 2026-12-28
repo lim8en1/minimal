@@ -14,9 +14,6 @@ namespace minimal::tools_python {
 
 // --- plugins.json python.config defaults (seconds, per this plugin's schema) -----
 
-// A sync python_exec wait that reaches this demotes to async (never kills):
-// long enough for a real computation, short enough not to park the session.
-inline constexpr std::int64_t kDefaultSyncWaitCeilingSeconds = 300;
 // Spawn + handshake of a new interpreter: a healthy venv is up in a second or
 // two; a broken one is caught here, not mid-use.
 inline constexpr std::int64_t kDefaultStartupTimeoutSeconds = 10;

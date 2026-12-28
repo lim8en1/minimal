@@ -106,6 +106,14 @@ struct ToolsSettings {
     // Over it the payload is DROPPED, never truncated -- a cut diff misleads --
     // and the client falls back to the text. 0 disables.
     std::int64_t max_display_bytes = kDefaultMaxToolDisplayBytes;
+    // After this long in the foreground, a call that can move its work to
+    // the background (Tool::backgroundable) does, as the operator's alt+b
+    // would: the result says it is still running as a task. 0 = never.
+    std::chrono::seconds auto_detach = kDefaultToolAutoDetach;
+    // The most one call's work may run, foreground and background together;
+    // the tool kills it at this. The model's own `timeout` may only be
+    // shorter. 0 = no cap.
+    std::chrono::seconds max_runtime = kDefaultToolMaxRuntime;
 };
 
 struct ToolsViewSettings {

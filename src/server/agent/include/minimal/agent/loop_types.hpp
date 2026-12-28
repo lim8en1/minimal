@@ -113,6 +113,12 @@ struct LoopConfig {
     // tools.max_display_bytes). Over it the payload is dropped whole. 0 disables.
     std::int64_t max_tool_display_bytes = config::kDefaultMaxToolDisplayBytes;
 
+    // settings.json tools.auto_detach_s and tools.max_runtime_s, handed to
+    // every tool call on its context (ToolContext::auto_detach,
+    // ToolContext::max_runtime); the tools that run processes apply them.
+    std::chrono::milliseconds tool_auto_detach = config::kDefaultToolAutoDetach;
+    std::chrono::milliseconds tool_max_runtime = config::kDefaultToolMaxRuntime;
+
     // Exponential-with-EQUAL-jitter backoff between retries: half the ceiling
     // is a fixed floor, the other half random. Full jitter can legally draw
     // zero, which leaves a real 429 unbackoffed and makes the wait

@@ -207,6 +207,31 @@ TEST_CASE("ParseSettingsConfig: max_result_window_percent defaults to 10, 0..100
                     std::runtime_error);
 }
 
+TEST_CASE("ParseSettingsConfig: tools.auto_detach_s and tools.max_runtime_s",
+          "[settings_config]") {
+    // The operator's limits on a call's work: a 2-minute foreground wait
+    // before it moves to the background, and a 48-hour cap on the whole run.
+    const auto defaults = ParseSettingsConfig(nlohmann::json::object()).tools;
+    CHECK(defaults.auto_detach == std::chrono::minutes(2));
+    CHECK(defaults.max_runtime == std::chrono::hours(48));
+
+    const auto set = ParseSettingsConfig(
+                         nlohmann::json{{"tools", {{"auto_detach_s", 30}, {"max_runtime_s", 3600}}}})
+                         .tools;
+    CHECK(set.auto_detach == std::chrono::seconds(30));
+    CHECK(set.max_runtime == std::chrono::hours(1));
+    // 0 switches either off: never move, no cap.
+    const auto off = ParseSettingsConfig(
+                         nlohmann::json{{"tools", {{"auto_detach_s", 0}, {"max_runtime_s", 0}}}})
+                         .tools;
+    CHECK(off.auto_detach == std::chrono::seconds::zero());
+    CHECK(off.max_runtime == std::chrono::seconds::zero());
+    CHECK_THROWS_AS(ParseSettingsConfig(nlohmann::json{{"tools", {{"auto_detach_s", -1}}}}),
+                    std::runtime_error);
+    CHECK_THROWS_AS(ParseSettingsConfig(nlohmann::json{{"tools", {{"max_runtime_s", "2d"}}}}),
+                    std::runtime_error);
+}
+
 TEST_CASE("ParseSettingsConfig: max_display_bytes defaults to 128 KiB, must not be negative",
          "[settings_config]") {
     CHECK(ParseSettingsConfig(nlohmann::json::object()).tools.max_display_bytes == 128 * 1024);

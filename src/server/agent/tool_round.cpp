@@ -93,6 +93,8 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                               ctx.preset_key = preset_.key;
                               ctx.is_cancelled = is_cancelled_;
                              ctx.cancel_token = cancel_token_;
+                             ctx.auto_detach = config_.tool_auto_detach;
+                             ctx.max_runtime = config_.tool_max_runtime;
                              // Per invocation, from the Session-owned window: a
                              // subagent sees only its own transcript, because the
                              // window is bound to THIS session's id

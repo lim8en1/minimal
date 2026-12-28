@@ -15,7 +15,10 @@
     "scrollback_page_size": 100
   },
 
-  "tools": {},
+  "tools": {
+    "auto_detach_s": 120,
+    "max_runtime_s": 172800
+  },
 
   "tools_view": {
     "stdout_buffer_lines": 100

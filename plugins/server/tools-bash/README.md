@@ -18,11 +18,19 @@ registering `bash`.
   call returns immediately: `detach=true`, the one name for it. Tasks are killable
   (`kill -- -PID` from a later call) and killed when the session ends; a
   process-global SIGKILL sweep at server exit is the last-resort backstop.
+- **No default kill deadline**: a command runs until it finishes. One still
+  running after core's `tools.auto_detach_s` (2 min) moves to the background
+  as a task, exactly as ctrl+alt+b would: the model gets the output so far and the
+  task id, and the rest of the output and the exit status arrive later. Only
+  core's `tools.max_runtime_s` (48 h, counted from the command's start, the
+  foreground part included) kills a command the model gave no `timeout`; an
+  explicit `timeout` may only be shorter. Both are settings.json values,
+  not this plugin's.
 - **ctrl+alt+b**: the operator can move a running FOREGROUND command to the
-  background. The model gets the output so far plus the same acknowledgment
-  `detach` gives; the live process continues as a task under the background
-  ceiling (minus the time already run). At the task limit the command keeps
-  running in the foreground and its row says why.
+  background before that. The model gets the output so far plus how the rest
+  arrives; the live process continues as a task under the same deadline. At
+  the task limit (ctrl+alt+b or the automatic move) the command keeps running in
+  the foreground and its row says why; the automatic move is tried once.
 
 ### Long-running tasks
 
@@ -35,14 +43,14 @@ and env, but its own `cd`/`export` are not adopted (it reports after later
 foreground calls may have changed them); nor are those of a command the
 user moved to the background (ctrl+alt+b). A bare `nohup cmd &` in a FOREGROUND
 call is the one trap: the grandchild inherits
-the output pipe, which would hold the call to its deadline. The drain fails
-fast only when the grandchild is quiet — once the shell exits, a pipe still
-open with no data for `kIdleAfterReap` (tools-bash/policy.hpp) ends the run,
-kills the group, and the result carries a note pointing at `detach` or full
-redirection (`cmd > log 2>&1 < /dev/null &`, the deliberate escape hatch that
-releases the pipe and outlives the session). A grandchild that keeps writing
-resets that countdown and still holds the call to its deadline, where the
-group is killed as timed out; the tool description says both.
+the output pipe, which would hold the call. The drain fails fast when the
+grandchild is quiet — once the shell exits, a pipe still open with no data
+for `kIdleAfterReap` (tools-bash/policy.hpp) ends the run, kills the group,
+and the result carries a note pointing at `detach` or full redirection
+(`cmd > log 2>&1 < /dev/null &`, the deliberate escape hatch that releases
+the pipe and outlives the session). A grandchild that keeps writing resets
+that countdown, and the call moves to the background after the foreground
+wait like any long command.
 - **Where the shell is**: cwd and env persist across calls. While the cwd is
   anywhere but the project root (and on the call that returns to it), every
   result the tool returns ends with `[cwd: <path>; project_root: <path>]` --
@@ -71,9 +79,6 @@ outside 0-100) is a config error.
 
 ```json
 {
-  "timeout_s": 120,
-  "max_timeout_s": 600,
-  "background_max_timeout_s": 21600,
   "max_background_tasks": 32,
   "max_output_bytes": 65536,
   "max_file_size_bytes": 1073741824,
@@ -84,9 +89,6 @@ outside 0-100) is a config error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `timeout_s` | `120` | Wall-clock cap per invocation, seconds; the whole process group is killed at the deadline. The model-facing `timeout` tool input uses the same unit. |
-| `max_timeout_s` | `600` | Ceiling on the model-supplied `timeout`. A model may ask for longer than the default (a build is not `ls`) but not without bound. |
-| `background_max_timeout_s` | `21600` (6 h) | Detached tasks' own ceiling — generous, because long-running work (a build, a test suite, a headless agent run) is the point of the mode. A task with no `timeout` gets this ceiling itself. |
 | `max_background_tasks` | `32` | Per-session cap on live background tasks; over the limit is an error result, not a queue. |
 | `max_output_bytes` | `65536` (64 KiB) | Bounds the PERSISTED result — the model's view, sized for a context window (~16–32k tokens of dense output). Past it the start and the end are kept and the whole output streams to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names (a detached task's result too; a ctrl+alt+b-moved command's background part goes to `<tool_use_id>-background.txt`, and its result says the file starts at the move). A foreground command the user tried to move while the task limit was full keeps one file for its whole output. Live streaming is uncapped (lossy by design). |
 | `max_file_size_bytes` | `1073741824` (1 GiB) | RLIMIT_FSIZE backstop for written files. |
@@ -94,9 +96,12 @@ outside 0-100) is a config error.
 | `shell` | `/bin/sh` | A different POSIX shell, or a wrapper that enters a container, needs no code change. |
 | `inherit_env` | `allowlist` | How the session's shell environment is seeded. `allowlist` filters to `$HOME`, `$PATH`, `$TMPDIR`, ... (the server process env carries provider API keys; seeding all of it let `env` persist credentials into the transcript). `all` restores the full seed as an explicit operator choice. Any other value is a named startup error. |
 
-`max_timeout_s` below `timeout_s` (and `background_max_timeout_s` below
-`timeout_s`) is a config error: a *maximum* below the default would cut every
-command that did not ask for a timeout.
+The timeouts are not here: how long a command holds the turn and the most it
+may run are core's `tools.auto_detach_s` and `tools.max_runtime_s`
+(settings.json, docs/CONFIGURATION.md), one rule for every tool that runs
+processes. The old `timeout_s`, `max_timeout_s` and
+`background_max_timeout_s` are unknown fields; `minimal-server
+--migrate-config` removes them.
 
 ## Permissions
 

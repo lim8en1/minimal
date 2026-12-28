@@ -31,15 +31,15 @@ per tool, every field it needs required.
 - **Tool**: `python_restart` — kills the interpreter (SIGTERM then SIGKILL to
   the group): all state is lost, and the next `python_exec` starts fresh.
 - **Command**: `/python` — inspect or restart the session's interpreter.
-- **Lifetime contract**: unlike background bash, nothing SYNCHRONOUS ever
-  kills the interpreter — it is shared session state. A sync wait reaching
-  `sync_wait_ceiling_s` (or the operator pressing ctrl+alt+b) DEMOTES to async
-  instead of killing anything; kills are
-  always explicit (`python_restart`, `/python restart`, session terminate,
-  server exit). The one destructive timer is the request's own opt-in
-  `max_runtime`: on expiry the request is interrupted, and one that ignores
-  SIGINT for `grace_s` is hard-killed (state lost, by the caller's
-  explicit deadline).
+- **Lifetime contract**: nothing SYNCHRONOUS ever kills the interpreter —
+  it is shared session state. A sync wait reaching core's
+  `tools.auto_detach_s` (or the operator pressing ctrl+alt+b) DEMOTES to async
+  instead of killing anything, and `detach: true` demotes at once; kills
+  are explicit (`python_restart`, `/python restart`, session terminate,
+  server exit) or a request's kill deadline: the model's optional
+  `timeout`, never past core's `tools.max_runtime_s`, which applies when it
+  passes none. On expiry the request is interrupted, and one that ignores
+  SIGINT for `grace_s` is hard-killed (state lost).
 - **Environment contract**: state is per-session; the environment is ONE shared
   `.venv` per project, created on demand. Agent presets declare package
   contracts via `tool_config.python` frontmatter (see below); the declared set
@@ -63,16 +63,17 @@ per tool, every field it needs required.
 
 The plugin's own file, `plugins.d/<name>.json` (one per plugin, beside `plugins.json`). ALL times are
 SECONDS. Every field is optional; an unknown field or an out-of-range value is
-an error naming it, and the plugin does not load. `sync_wait_ceiling_s`,
-`rlimit_cpu_s`, `background_max_runtime_s` and `memory_max_percent` take 0 for
-disabled/unlimited.
+an error naming it, and the plugin does not load. `rlimit_cpu_s` and
+`memory_max_percent` take 0 for disabled/unlimited. The wait and kill timers
+are core's (`tools.auto_detach_s`, `tools.max_runtime_s`); the old
+`sync_wait_ceiling_s` and `background_max_runtime_s` are unknown fields, and
+`minimal-server --migrate-config` removes them.
 
 `plugins.d/tools-python.json`:
 
 ```json
 {
   "python": "python3",
-  "sync_wait_ceiling_s": 300,
   "startup_timeout_s": 10,
   "install_timeout_s": 300,
   "grace_s": 2,
@@ -82,18 +83,16 @@ disabled/unlimited.
   "max_file_size_bytes": 1073741824,
   "memory_max_percent": 50,
   "stream_head_bytes": 262144,
-  "stream_tail_bytes": 786432,
-  "background_max_runtime_s": 0
+  "stream_tail_bytes": 786432
 }
 ```
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `python` | `python3` | Fallback interpreter (bare-python path and venv creation); resolved on PATH at use time. |
-| `sync_wait_ceiling_s` | `300` | Ceiling on a model-supplied sync `timeout`. 0 = unlimited. Reaching the ceiling demotes the wait to async — it never destroys state. |
 | `startup_timeout_s` | `10` | Spawn + handshake window for a new interpreter (a broken venv is caught here, not mid-use). |
 | `install_timeout_s` | `300` | Bounded venv creation / package installation. |
-| `grace_s` | `2` | How long `python_interrupt` (and a `max_runtime` expiry) waits before reporting "no reaction" / escalating to the hard kill. |
+| `grace_s` | `2` | How long `python_interrupt` (and an expired kill deadline) waits before reporting "no reaction" / escalating to the hard kill. |
 | `max_output_bytes` | `65536` (64 KiB) | Bounds the persisted result text per request. Past it the start and the end are kept and the whole text is spilled to `.minimal/tool-output/<session>/<tool_use_id>.txt`, which the result names. |
 | `max_capture_bytes` | `1048576` (1 MiB) | Per-field capture cap (stdout, stderr, process output, result, exception message); the protocol-line limit is derived from it. |
 | `rlimit_cpu_s` | `0` (off) | RLIMIT_CPU backstop for the interpreter process. Off by default: the interpreter's clock is the session's clock, and a CPU-spinning live session is the model's/user's to interrupt. |
@@ -101,7 +100,6 @@ disabled/unlimited.
 | `memory_max_percent` | `50` | Interpreter memory ceiling, percent of RAM: the interpreter runs in a transient systemd scope with `MemoryMax`, so a runaway is OOM-killed alone. Applies to the next interpreter spawned. Linux with a user systemd manager only; `0` = off. |
 | `stream_head_bytes` | `262144` (256 KiB) | Live-output ring, head window (first bytes); `python_output` reads this while a task runs. |
 | `stream_tail_bytes` | `786432` (768 KiB) | Live-output ring, tail window (last bytes). Total live ring bound is head + tail; bytes outside both come back as explicit gap markers. |
-| `background_max_runtime_s` | `0` (off) | The `max_runtime` deadline for a request that passes none; a per-call value overrides it (`0` = unlimited). |
 
 ## Preset-declared packages
 

@@ -92,8 +92,8 @@ write are the units' briefs and the review itself.
    ```
 
    Then launch it: one `bash` call per unit, with `detach: true` and no
-   `timeout` (a review may take long; the default ceiling allows it), so
-   units run in parallel, at most 4 at a time:
+   `timeout` (a review may take long, and nothing stops it early), so units
+   run in parallel, at most 4 at a time:
 
    ```sh
    minimal --agent review-node --prompt-file .minimal/code-reviews/briefs/<unit>.json --output-format result

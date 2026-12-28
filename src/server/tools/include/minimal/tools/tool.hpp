@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <cstdint>
 #include <functional>
@@ -106,6 +107,19 @@ struct ToolContext {
     bool BackgroundRequested() const {
         return cancel_token && cancel_token->BackgroundGeneration() != background_base;
     }
+
+    // The operator's limits on how long a call's work runs (settings.json
+    // tools.auto_detach_s and tools.max_runtime_s), for a tool that runs
+    // processes. Zero = none. auto_detach: after this long in the
+    // foreground, a backgroundable call moves its work to the background
+    // as BackgroundRequested would -- the model is told it is still
+    // running as a task -- instead of holding the turn. A tool whose move
+    // is refused (its task limit) clears it and keeps waiting. max_runtime:
+    // the most the work may run, foreground and background together; the
+    // tool kills it at this, and a model-given deadline may only be
+    // shorter. Plain durations, measured by the tool from its own start.
+    std::chrono::milliseconds auto_detach{0};
+    std::chrono::milliseconds max_runtime{0};
 
     // Read-only access to the transcript this tool runs inside (session::HistoryWindow,
     // a bound, windowed slice of SessionReader). Set by the agent loop per
