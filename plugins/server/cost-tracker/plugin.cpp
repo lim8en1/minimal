@@ -345,10 +345,11 @@ void minimal_plugin_check_config(const nlohmann::json& config,
             std::min(context.remaining(), std::chrono::milliseconds(settings.rates_fetch_timeout_ms));
         const auto& source = settings.rate_sources[i];
         const std::string at = "rate_sources[" + std::to_string(i) + "].";
+        // A spent budget says nothing about the URL: not an error on it (the
+        // same call tools-web makes) -- and at startup, where nothing is
+        // probed anyway, nothing at all.
         if (timeout <= std::chrono::milliseconds::zero()) {
-            // A spent budget says nothing about the URL: not an error on it
-            // (the same call tools-web makes).
-            report.Warn(at + "url", "not checked: the check ran out of time");
+            if (!context.startup) report.Warn(at + "url", "not checked: the check ran out of time");
             continue;
         }
         std::string bearer;

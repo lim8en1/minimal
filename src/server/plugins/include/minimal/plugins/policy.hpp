@@ -31,8 +31,10 @@ inline constexpr std::chrono::milliseconds kConfigCheckBudget = std::chrono::sec
 
 // Every loaded plugin's config check at startup (ConfigCheckContext::startup:
 // no probes), one after another, before the server serves: a check that
-// answers from the config alone takes microseconds; this only bounds one
-// that ignores the flag.
+// answers from the config alone takes microseconds. The budget is the
+// check's own to honour (context.cancelled, remaining()), as on a save: the
+// host calls it inline and cannot cut it short, so a check that ignores the
+// startup flag and blocks holds startup up.
 inline constexpr std::chrono::milliseconds kStartupConfigCheckBudget = std::chrono::seconds(2);
 
 }  // namespace minimal::plugins

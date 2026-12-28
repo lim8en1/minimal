@@ -219,8 +219,8 @@ void minimal_plugin_register_provider_config_extensions(
 // definition builder (an empty-named definition withholds the tool from that
 // preset), system-prompt appendices and implied tools (the plugin's own tools
 // a preset gets whatever its `tools:` says), all run once per resolved preset
-// with the preset, its project root and, on the spawn path, the parent's
-// preset (agent/preset_extensions.hpp).
+// with the preset and its project root -- a child's preset resolves as any
+// session's (agent/preset_extensions.hpp).
 void minimal_plugin_register_preset_extensions(minimal::agent::PresetExtensionRegistry&,
                                                const minimal::plugins::PluginRegistrationContext&);
 
@@ -295,9 +295,10 @@ void minimal_plugin_register_permission_advisor(
 
 // OPTIONAL, one per plugin: contributes the PERMISSION MODEL for this
 // plugin's own tools, keyed by the plugin's name (tools/permission_model.hpp).
-// The model claims its tools and replaces core resolution stages for them
-// (the base mode, the network fold); core keeps everything around those
-// stages -- project-local narrowing, out_of_workdir, run modes, grants,
+// The model claims its tools and answers for them itself: the base mode, and
+// what it folds in -- a project-local preset's narrowing (BuildLayer's
+// preset_trusted), the network, the workdir -- are its own. Core keeps what
+// surrounds the answer -- the tool's own narrowing, run modes, grants, hooks,
 // the advisor and the human. Its configuration is opaque to core: the
 // "permissions" member of plugins.d/<plugin>.json and the slice on the
 // preset's `plugins: - <plugin>:` entry, handed to BuildLayer. Claiming a tool
@@ -417,7 +418,12 @@ bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error
 // to `out` (config_check.hpp's CheckReport::rows(): [{path, level: "ok" |
 // "warning" | "error", message}]). The host runs it off every request path,
 // after each save of the plugin's config and on demand (/config's `c`),
-// within `context.budget`, and shows each finding on its field. Findings are
+// within `context.budget`, and shows each finding on its field. It also runs
+// once at startup, synchronously before the server serves, with
+// `context.startup` set: no network probe and nothing slow then, and a probe
+// skipped for it is no finding; its warnings and errors join the startup
+// report, and a throw there is one warning. The budget is cooperative
+// (`context.cancelled`): the host cannot cut a check short. Findings are
 // information, never a refusal (validation refuses); no side effects beyond
 // the probes. Runs for a plugin that is not running too, with
 // `context.services` null. A throw is shown as one error.

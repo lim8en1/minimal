@@ -27,6 +27,7 @@
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/config_paths.hpp"
+#include "minimal/common/model_ref.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
@@ -1678,6 +1679,17 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     const YAML::Node& view = node;
     if (!view || !view.IsMap() || !view["allowed_subagents"]) return false;
     const YAML::Node allowed = YAML::Clone(view["allowed_subagents"]);
+    // `allowed_subagents:` with no value said nothing: no list, as if absent.
+    // Carried as a null list, the plugin would refuse the preset.
+    if (allowed.IsNull()) {
+        node.remove("allowed_subagents");
+        notes.push_back(file + ": allowed_subagents was empty and is dropped -- with no "
+                               "tool_config.subagents.allowed, each start asks");
+        return true;
+    }
+    if (!allowed.IsSequence()) {
+        throw std::runtime_error(file + ": allowed_subagents is not a list");
+    }
     const YAML::Node tool_config = view["tool_config"];
     if (tool_config && !tool_config.IsMap()) {
         throw std::runtime_error(file + ": tool_config is not a map");
@@ -1821,10 +1833,30 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                 }
                 if (!doc.is_object()) return std::nullopt;
                 SubagentSettings found;
+                // Checked as the plugin will parse them: a value it refuses
+                // would stop it loading once settings.json's copy is gone, so
+                // such a file is left as it is, with the reason.
                 if (const auto it = doc.find("max_concurrent_subagents"); it != doc.end()) {
+                    const bool in_range =
+                        it->is_number_integer() &&
+                        (!it->is_number_unsigned() ||
+                         it->get<std::uint64_t>() <=
+                             static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()));
+                    if (!in_range) {
+                        throw std::runtime_error(
+                            "settings.json: max_concurrent_subagents is " + it->dump() +
+                            ", not a whole number; fix it and run --migrate-config again");
+                    }
                     found.max_concurrent = *it;
                 }
                 if (const auto it = doc.find("default_subagent_model"); it != doc.end()) {
+                    if (!it->is_string() || (!it->get_ref<const std::string&>().empty() &&
+                                             !common::SplitModelRef(it->get<std::string>()))) {
+                        throw std::runtime_error(
+                            "settings.json: default_subagent_model is " + it->dump() +
+                            ", not a <provider>/<model> reference; fix it and run "
+                            "--migrate-config again");
+                    }
                     found.default_model = *it;
                 }
                 if (!found.max_concurrent && !found.default_model) return std::nullopt;
@@ -1867,6 +1899,13 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                             kSubagentsPlugin) {
                             continue;
                         }
+                        // The bundled plugin's entry: a user plugin that happens
+                        // to be named subagents is not what the setting turned off.
+                        if (const auto provenance = entry.find("provenance");
+                            provenance != entry.end() && provenance->is_string() &&
+                            provenance->get<std::string>() != "bundled") {
+                            continue;
+                        }
                         entry["enabled"] = false;
                         found = true;
                     }
@@ -1877,8 +1916,10 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                     }
                 },
                 dry_run, report);
-            report.notes.push_back("settings.json: max_concurrent_subagents was 0 -- the "
-                                   "subagents plugin is disabled in plugins.json instead");
+            report.notes.push_back("settings.json: max_concurrent_subagents was " +
+                                   moved.max_concurrent->dump() +
+                                   " (spawning off) -- the subagents plugin is disabled in "
+                                   "plugins.json instead");
         } catch (const std::exception& e) {
             report.errors.push_back(std::string(e.what()) +
                                     " -- plugins.json left unchanged; disable the subagents "
@@ -2483,6 +2524,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         }
     }
     for (const auto& [tool, mode] : global.per_tool) {
+        // Carried over above, as the subagents plugin's spawn default.
+        if (tool == kSpawnTool) continue;
         NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, nullptr, global,
                      models, report.notes);
         if (IsMcpName(tool)) operator_slices["mcp"]["tools"][tool] = Name(mode);
@@ -2721,9 +2764,11 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             if (!mcp.empty()) placement.plugin_slices["mcp"] = mcp;
             // As for the operator's: a rule written for spawn_subagent by name
             // is the preset's spawn default.
+            bool spawn_carried = false;
             if (const auto spawn = preset.per_tool.find(kSpawnTool);
                 spawn != preset.per_tool.end() && exposed(kSpawnTool, kSubagentsPlugin)) {
                 placement.plugin_slices[kSubagentsPlugin] = Name(spawn->second);
+                spawn_carried = true;
             }
             if (old_models && old_models.IsMap()) {
                 for (const auto& entry : old_models) {
@@ -2733,6 +2778,7 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 }
             }
             for (const auto& [tool, mode] : preset.per_tool) {
+                if (tool == kSpawnTool && spawn_carried) continue;
                 NoteOverride(file, "a rule on ", tool, mode, &preset, global, models,
                              preset_notes);
             }

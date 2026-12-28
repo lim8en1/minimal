@@ -2191,6 +2191,62 @@ TEST_CASE("a rule written for spawn_subagent by name becomes its spawn default",
     // Both slices are the model's own shape.
     const auto model = subagents::MakeSpawnPermissionModel();
     CHECK_NOTHROW(model->BuildLayer("ask", raw.plugin_slices["subagents"], true));
+    // Carried over, so never reported as dropped.
+    CHECK_FALSE(AnyContains(report.notes, "spawn_subagent=ask was not carried over"));
+    CHECK_FALSE(AnyContains(report.notes, "spawn_subagent=deny was not carried over"));
+}
+
+TEST_CASE("a subagent setting the plugin would refuse leaves settings.json as it is",
+          "[config_migration][subagents]") {
+    // Moved as it was, a value the plugin's parser refuses would stop it
+    // loading once settings.json's copy is gone.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    for (const std::string text : {R"({"max_concurrent_subagents": "four"})",
+                                   R"({"max_concurrent_subagents": 2.5})",
+                                   R"({"max_concurrent_subagents": 18446744073709551615})",
+                                   R"({"default_subagent_model": 7})",
+                                   R"({"default_subagent_model": "no-slash"})"}) {
+        INFO(text);
+        testing::TempDir config;
+        WriteFile(config.path() / "settings.json", text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        CHECK(AnyContains(report.errors, "settings.json"));
+        CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+        CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.d" / "subagents.json"));
+        CHECK_FALSE(std::filesystem::exists(config.path() / "plugins.json"));
+    }
+}
+
+TEST_CASE("a value plugins.d/subagents.json already holds wins over settings.json's",
+          "[config_migration][subagents]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "settings.json", R"({"max_concurrent_subagents": 6})");
+    WriteFile(config.path() / "plugins.d" / "subagents.json", R"({"max_concurrent": 2})");
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "subagents.json").at("max_concurrent") == 2);
+    CHECK(AnyContains(report.notes, "max_concurrent is already 2; settings.json's 6 was dropped"));
+    CHECK(ReadJson(config.path() / "settings.json") == nlohmann::json::object());
+}
+
+TEST_CASE("a plugins.d/subagents.json that cannot take the settings says they are gone",
+          "[config_migration][subagents]") {
+    // settings.json's keys are already erased when the plugin file refuses
+    // them: the error says where they went (nowhere) so they can be set by
+    // hand.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "settings.json", R"({"max_concurrent_subagents": 6})");
+    WriteFile(config.path() / "plugins.d" / "subagents.json", "[1, 2]");  // not an object
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    CHECK(AnyContains(report.errors, "plugins.d/subagents.json left unchanged"));
+    CHECK(AnyContains(report.errors, "set them there by hand"));
+    CHECK(ReadJson(config.path() / "settings.json") == nlohmann::json::object());
+    CHECK(common::ReadFile(config.path() / "plugins.d" / "subagents.json").contents == "[1, 2]");
 }
 
 TEST_CASE("a subagent limit of 0 becomes the subagents plugin disabled",

@@ -305,12 +305,18 @@ std::vector<config::CheckResult> StartupConfigChecks(const std::vector<PluginRec
             continue;
         }
         if (!rows.is_array()) continue;
+        // A row is the plugin's: a wrongly typed field is skipped, never a
+        // throw out of startup.
+        const auto text = [](const nlohmann::json& row, const char* key) {
+            const auto it = row.find(key);
+            return it != row.end() && it->is_string() ? it->get<std::string>() : std::string();
+        };
         for (const auto& row : rows) {
             if (!row.is_object()) continue;
-            const std::string level = row.value("level", "");
+            const std::string level = text(row, "level");
             if (level != "warning" && level != "error") continue;
-            const std::string path = row.value("path", "");
-            warn(label + (path.empty() ? "" : " " + path) + ": " + row.value("message", ""));
+            const std::string path = text(row, "path");
+            warn(label + (path.empty() ? "" : " " + path) + ": " + text(row, "message"));
         }
     }
     return out;
