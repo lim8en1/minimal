@@ -70,20 +70,6 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
     }
 }
 
-TEST_CASE("an OpenAI-shaped model list, and a model it does not serve", "[config_check]") {
-    test::LoopbackHttpServer server(
-        {Response(200, R"({"data": [{"id": "alpha"}, {"id": "beta"}]})"), Response(200, "{}")});
-    std::string problem;
-    const auto ids = plugins::ListOpenAiModels(server.url("/v1/"), "", 2s, kNever, problem);
-    REQUIRE(ids.has_value());
-    CHECK(*ids == std::vector<std::string>{"alpha", "beta"});
-    CHECK_THAT(server.requests().at(0), ContainsSubstring("GET /v1/models"));
-    CHECK_FALSE(plugins::ModelNotServed("alpha", *ids).has_value());
-    CHECK(plugins::ModelNotServed("alpah", *ids) == "not served here (it serves: alpha, beta)");
-    CHECK_FALSE(plugins::ListOpenAiModels(server.url("/v1"), "", 2s, kNever, problem).has_value());
-    CHECK_THAT(problem, ContainsSubstring("not with a model list"));
-}
-
 TEST_CASE("model refs need the running host; programs are found or not", "[config_check]") {
     CHECK(plugins::ModelRefProblem(nullptr, "local/x") == "not checked: the plugin is not running");
     CHECK_FALSE(plugins::ExecutableProblem("sh").has_value());

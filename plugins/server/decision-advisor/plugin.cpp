@@ -32,6 +32,7 @@
 #include "minimal/tools/permission_advisor.hpp"
 
 #include "advisor.hpp"
+#include "served_models.hpp"
 #include "settings.hpp"
 
 MINIMAL_PLUGIN_CONFIG_SCHEMA(
@@ -164,9 +165,9 @@ void minimal_plugin_check_config(const nlohmann::json& config,
         const auto slash = settings.endpoint.rfind('/');
         if (slash != std::string::npos) {
             std::string problem;
-            if (const auto served = minimal::plugins::ListOpenAiModels(
+            if (const auto served = minimal::decision_advisor::ListOpenAiModels(
                     settings.endpoint.substr(0, slash), key, context.remaining(), context.cancelled, problem)) {
-                if (const auto missing = minimal::plugins::ModelNotServed(settings.model, *served)) {
+                if (const auto missing = minimal::decision_advisor::ModelNotServed(settings.model, *served)) {
                     report.Fail("model", *missing);
                 }
             }

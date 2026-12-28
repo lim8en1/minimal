@@ -135,18 +135,18 @@ field. Restore a deleted file from `bundled/`.
 | `api_key` | per profile (`env:TYPESAFE_API_KEY` / `env:OPENROUTER_API_KEY` / `""`) | A key reference (docs/CONFIGURATION.md § Secrets). Read per call: an unset `env:` variable or a `secret:` not stored yet is a startup warning, and each call abstains naming the fix. Empty sends no `Authorization` header. |
 | `endpoint` | per profile | The System One URL. |
 | `model` | per profile | The model id sent in the body. Pin the versioned id (`jev-1.13.0` / `typesafe/jev-1.13`) once you tune thresholds — aliases move. |
-| `request_timeout_ms` | `2000` (`llama`: `5000`) | Per-attempt transfer cap. The healthy call is 0.1–0.5 s. Must not exceed `budget_ms`. |
+| `request_timeout_ms` | `2000` (`llama`: `5000`) | Per-attempt transfer cap, cut to what is left of `budget_ms` for a later attempt. The healthy call is 0.1–0.5 s. Must not exceed `budget_ms`. |
 | `budget_ms` | `2000` (`llama`: `5000`) | Total wall clock for one advisor call: attempts **and** backoff sleeps. When it runs out the advisor abstains. Keep below the host's `permissions.advisor_timeout_ms` in settings.json (default 30 s), which stays the outer ceiling. |
 | `retry.max_retries` | `2` | Retries after the first attempt, on 408/429/5xx, timeouts, connection failures, interrupted TLS handshakes and transfers broken mid-way (the TypeSafe SDK's retryable set). 401/422, 501 (llama-server: not a decision model), malformed bodies, TLS certificate failures and requests refused locally (a bad URL or header, a response past its cap) never retry — they recur, and the warn line is how you find out. |
 | `retry.backoff_initial_ms` / `retry.backoff_max_ms` | `100` / `2000` | Exponential backoff, doubling per attempt. |
 | `retry.jitter` | `0.25` | Fraction of each delay subtracted at random (0 = deterministic; the tests rely on that). |
-| `retry.retry_after_cap_ms` | `1000` | A server `Retry-After` is honored up to this — never past the budget. |
+| `retry.retry_after_cap_ms` | `1000` | A server `Retry-After` is honored up to this — never past the budget. The policy backoff is bounded by `retry.backoff_max_ms` alone. |
 | `min_probability_allow` | `0.75` (`llama`: `0.45`) | Census floor: the chosen option's probability must clear it. |
 | `min_probability_deny` | `0.85` (`llama`: `0.50`) | Deny's floor — stricter than allow's, deliberately. |
 | `min_margin` | `0.25` (`llama`: `0.20`) | Majority margin: the top option must beat the runner-up by this much. Both gates, because TypeSafe's own cookbook measured label flips exactly where top probabilities were close, and a floor alone cannot see a near-tie. |
 | `deny_message` | "the call looks destructive or out of scope -- ask the user before retrying" | What a denied model reads, after `auto-denied by decision-advisor (model M): p(deny)=P; `. |
 | `questions` | the rubric in the file | The questions map sent verbatim. The answer is read from its `"action"` key: `"type": "choice"` with `criteria` for exactly `allow`, `deny` and `review` (checked at load). Changing the wording changes the probabilities: re-tune the thresholds after. |
-| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. |
+| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. A key that repeats one of `questions` is refused at load: it would replace that question. |
 | `debug_decision_logging` | `false` | Append one JSON line per judged call to `<data dir>/plugins/decision-advisor/decisions.jsonl` (see Decision log). Holds tool input verbatim. |
 
 ### Fixed in code

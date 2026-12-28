@@ -395,6 +395,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/decision.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/systemone_client.cpp"
     "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/advisor.cpp"
+    "${CMAKE_SOURCE_DIR}/plugins/server/decision-advisor/served_models.cpp"
     decision_advisor_test.cpp
     # Same pattern for tools-python. The interpreter tests fork real python
     # processes, so they need the actual spawn code, not a seam around it.

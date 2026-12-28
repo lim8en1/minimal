@@ -118,46 +118,6 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
     return result;
 }
 
-std::optional<std::vector<std::string>> ListOpenAiModels(const std::string& base_url,
-                                                         const std::string& bearer,
-                                                         std::chrono::milliseconds timeout,
-                                                         const std::function<bool()>& cancelled,
-                                                         std::string& problem) {
-    std::string base = base_url;
-    while (!base.empty() && base.back() == '/') base.pop_back();
-    const ProbeResult probe =
-        ProbeHttp(base + "/models", bearer.empty() ? "" : "Bearer " + bearer, timeout, cancelled);
-    if (!probe.ok) {
-        problem = probe.problem;
-        return std::nullopt;
-    }
-    const auto data = probe.body.is_object() ? probe.body.find("data") : probe.body.end();
-    if (!probe.body.is_object() || data == probe.body.end() || !data->is_array()) {
-        problem = "answered, but not with a model list ({\"data\": [...]}) -- not an OpenAI-shaped API?";
-        return std::nullopt;
-    }
-    std::vector<std::string> ids;
-    for (const auto& model : *data) {
-        if (model.is_object() && model.contains("id") && model.at("id").is_string()) {
-            ids.push_back(model.at("id").get<std::string>());
-        }
-    }
-    return ids;
-}
-
-std::optional<std::string> ModelNotServed(const std::string& model,
-                                          const std::vector<std::string>& served) {
-    if (std::find(served.begin(), served.end(), model) != served.end()) return std::nullopt;
-    if (served.empty()) return "not served here (it lists no models)";
-    std::string list;
-    constexpr std::size_t kShown = 6;  // NOLINT(readability-magic-numbers): enough to spot a near-miss, short enough to read
-    for (std::size_t i = 0; i < served.size() && i < kShown; ++i) {
-        list += (list.empty() ? "" : ", ") + served[i];
-    }
-    if (served.size() > kShown) list += ", … (" + std::to_string(served.size()) + " in all)";
-    return "not served here (it serves: " + list + ")";
-}
-
 std::optional<std::string> ModelRefProblem(const ServiceRegistry* services, const std::string& ref) {
     if (services == nullptr) return "not checked: the plugin is not running";
     auto* support = static_cast<agent::SessionSupportService*>(

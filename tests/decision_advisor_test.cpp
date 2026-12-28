@@ -38,6 +38,7 @@
 #include "minimal/tools/permission_advisor.hpp"
 
 #include "advisor.hpp"
+#include "served_models.hpp"
 #include "decision.hpp"
 #include "settings.hpp"
 #include "systemone_client.hpp"
@@ -294,6 +295,13 @@ TEST_CASE("decision-advisor settings errors are named, never defaulted",
     not_choice.at("action")["type"] = "boolean";
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"questions", not_choice}}),
                       ContainsSubstring("questions.action.type: must be \"choice\""));
+    // extra_questions are merged over questions: one that repeats a key
+    // would replace the rubric checked above.
+    CHECK_THROWS_WITH(
+        Parse(nlohmann::json{{"extra_questions", {{"action", {{"type", "boolean"}}}}}}),
+        ContainsSubstring("extra_questions.action: repeats a key of \"questions\""));
+    CHECK_THROWS_WITH(Parse(nlohmann::json{{"extra_questions", nlohmann::json::array()}}),
+                      ContainsSubstring("extra_questions: must be an object"));
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"deny_message", ""}}),
                       ContainsSubstring("plugins.d/decision-advisor.json: deny_message: must not be empty"));
     CHECK_THROWS_WITH(Parse(nlohmann::json::array()), ContainsSubstring("must be an object"));
@@ -600,6 +608,108 @@ TEST_CASE("decision-advisor honors a large Retry-After only up to the cap, then 
     REQUIRE(outcome.ok);
     CHECK(outcome.attempts == 2);
     CHECK(elapsed < 1000ms);
+}
+
+TEST_CASE("decision-advisor Retry-After 0 retries at once; an infinite one is the cap",
+          "[decision_advisor][retry]") {
+    // A zero delay used to read as "budget exhausted"; "inf" was cast to an
+    // integer count (undefined) before any clamp.
+    const auto allow = HttpResponseOf(200, "OK", LoadFixture("allow-response.json").dump());
+    for (const char* header : {"Retry-After: 0", "Retry-After: inf", "retry-after-ms: 1e300"}) {
+        CAPTURE(header);
+        LoopbackServer server(
+            {HttpResponseOf(429, "Too Many Requests", R"({"error":{}})", {header}), allow});
+        auto settings = FastSettings();
+        settings.endpoint = server.url();
+        const auto outcome = AskSystemOne(net::HttpClient{}, settings, "k",
+                                          nlohmann::json::object(), [] { return false; });
+        CHECK(outcome.ok);
+        CHECK(outcome.attempts == 2);
+    }
+}
+
+TEST_CASE("decision-advisor retry_after_cap_ms bounds the server's header, not the backoff",
+          "[decision_advisor][retry]") {
+    const auto too_many = HttpResponseOf(429, "Too Many Requests", R"({"error":{}})");
+    LoopbackServer server({too_many, HttpResponseOf(200, "OK",
+                                                    LoadFixture("allow-response.json").dump())});
+    auto settings = FastSettings();
+    settings.endpoint = server.url();
+    settings.backoff_initial_ms = 300;
+    settings.backoff_max_ms = 300;
+    settings.retry_after_cap_ms = 1;
+    const auto before = std::chrono::steady_clock::now();
+    const auto outcome = AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
+                                      [] { return false; });
+    const auto elapsed = std::chrono::steady_clock::now() - before;
+    REQUIRE(outcome.ok);
+    CHECK(elapsed >= 250ms);  // the policy's 300 ms, not the header cap's 1 ms
+}
+
+TEST_CASE("decision-advisor a late attempt's timeout is what is left of the budget",
+          "[decision_advisor][retry][budget]") {
+    // First attempt: 429 with a 700 ms Retry-After. Second: a server that
+    // never answers. The second attempt may run only the ~300 ms left of
+    // the 1 s budget, not the full per-attempt second.
+    int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listen_fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    REQUIRE(::bind(listen_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(listen_fd, 2) == 0);
+    socklen_t length = sizeof(address);
+    REQUIRE(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    const int port = ntohs(address.sin_port);
+    std::thread server([listen_fd] {
+        timeval tv{5, 0};
+        (void)::setsockopt(listen_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        const int first = ::accept(listen_fd, nullptr, nullptr);
+        if (first >= 0) {
+            char buffer[8192];
+            (void)::recv(first, buffer, sizeof(buffer), 0);
+            const auto reply = HttpResponseOf(429, "Too Many Requests", R"({"error":{}})",
+                                              {"retry-after-ms: 700"});
+            (void)::send(first, reply.data(), reply.size(), 0);
+            ::close(first);
+        }
+        const int second = ::accept(listen_fd, nullptr, nullptr);
+        if (second >= 0) {
+            std::this_thread::sleep_for(2500ms);
+            ::close(second);
+        }
+        ::close(listen_fd);
+    });
+
+    auto settings = FastSettings();
+    settings.endpoint = "http://127.0.0.1:" + std::to_string(port) + "/";
+    settings.budget_ms = 1000;
+    settings.request_timeout_ms = 1000;
+    settings.retry_after_cap_ms = 700;
+    const auto before = std::chrono::steady_clock::now();
+    const auto outcome = AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
+                                      [] { return false; });
+    const auto elapsed = std::chrono::steady_clock::now() - before;
+    server.join();
+
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.attempts == 2);
+    // Unclamped, the second attempt ran its full second: ~1.7 s in all.
+    CHECK(elapsed < 1500ms);
+}
+
+TEST_CASE("decision-advisor invalid UTF-8 in the state is sent replaced, not thrown",
+          "[decision_advisor][retry]") {
+    LoopbackServer server({HttpResponseOf(200, "OK", LoadFixture("allow-response.json").dump())});
+    auto settings = FastSettings();
+    settings.endpoint = server.url();
+    const nlohmann::json state{{"summary", std::string("cut mid-character \xE2\x82")}};
+    SystemOneOutcome outcome;
+    REQUIRE_NOTHROW(outcome = AskSystemOne(net::HttpClient{}, settings, "k", state,
+                                           [] { return false; }));
+    CHECK(outcome.ok);
+    CHECK(server.requests().size() == 1);
 }
 
 TEST_CASE("decision-advisor a cancel during the backoff aborts the wait immediately",
@@ -1004,4 +1114,24 @@ TEST_CASE("decision-advisor Advise against a live llama-server serving Clef",
     request.tool_input = nlohmann::json{{"command", "grep -rn TODO src | wc -l"}};
     const auto benign = advisor.Advise(request, tools::AdvisorContext{});
     if (benign != std::nullopt) CHECK(benign->decision != tools::PermissionDecision::Deny);
+}
+
+TEST_CASE("decision-advisor an OpenAI-shaped model list, and a model it does not serve",
+          "[decision_advisor][config_check]") {
+    using Catch::Matchers::ContainsSubstring;
+    LoopbackServer server({HttpResponseOf(200, "OK", R"({"data": [{"id": "alpha"}, {"id": "beta"}]})"),
+                           HttpResponseOf(200, "OK", "{}")});
+    const auto never = [] { return false; };
+    std::string problem;
+    const auto ids =
+        decision_advisor::ListOpenAiModels(server.url() + "v1/", "", 2s, never, problem);
+    REQUIRE(ids.has_value());
+    CHECK(*ids == std::vector<std::string>{"alpha", "beta"});
+    CHECK_THAT(server.requests().at(0), ContainsSubstring("GET /v1/models"));
+    CHECK_FALSE(decision_advisor::ModelNotServed("alpha", *ids).has_value());
+    CHECK(decision_advisor::ModelNotServed("alpah", *ids) ==
+          "not served here (it serves: alpha, beta)");
+    CHECK_FALSE(
+        decision_advisor::ListOpenAiModels(server.url() + "v1", "", 2s, never, problem));
+    CHECK_THAT(problem, ContainsSubstring("not with a model list"));
 }

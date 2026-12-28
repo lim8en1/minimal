@@ -89,19 +89,6 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
                       std::chrono::milliseconds timeout, const std::function<bool()>& cancelled,
                       bool expect_json = true, const std::optional<std::string>& post_body = {});
 
-// The model ids an OpenAI-compatible API lists (GET <base>/models), or
-// nullopt with `problem` set.
-std::optional<std::vector<std::string>> ListOpenAiModels(const std::string& base_url,
-                                                         const std::string& bearer,
-                                                         std::chrono::milliseconds timeout,
-                                                         const std::function<bool()>& cancelled,
-                                                         std::string& problem);
-
-// Why `model` is not among `served` ("not served here (it serves: a, b, …)"),
-// or nullopt when it is.
-std::optional<std::string> ModelNotServed(const std::string& model,
-                                          const std::vector<std::string>& served);
-
 // Why "<provider>/<model>" does not resolve through providers.json (a typo
 // in the provider, a model it does not define, a backend no plugin
 // provides), or nullopt when it does. Needs the running host: with no

@@ -12,4 +12,8 @@ namespace minimal::decision_advisor {
 // what went wrong in a log line.
 inline constexpr std::size_t kMaxErrorDetailBytes = 200;
 
+// How many served model ids the config check names when the configured one
+// is missing: enough to spot a near-miss, short enough to read.
+inline constexpr std::size_t kServedModelsShown = 6;
+
 }  // namespace minimal::decision_advisor

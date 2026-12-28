@@ -441,8 +441,8 @@ object code.
   refuses) -- and a check has no side effects beyond its probes.
   `minimal/plugins/config_check.hpp` carries `CheckReport` and the probes
   most checks need: `ProbeHttp` (failures in words: cannot connect, the key
-  was refused, a typo in the path, not an API), `ListOpenAiModels` +
-  `ModelNotServed`, `ModelRefProblem`, `ResolveKey`, `ExecutableProblem`.
+  was refused, a typo in the path, not an API), `ModelRefProblem`,
+  `ResolveKey`, `ExecutableProblem`.
   The bundled checks: decision-advisor, cost-tracker,
   auto-naming, tools-web, tools-python, tools-bash
 

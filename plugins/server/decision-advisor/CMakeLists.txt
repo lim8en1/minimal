@@ -3,4 +3,5 @@ minimal_add_plugin(decision-advisor DISABLED_BY_DEFAULT
     settings.cpp
     decision.cpp
     systemone_client.cpp
-    advisor.cpp)
+    advisor.cpp
+    served_models.cpp)

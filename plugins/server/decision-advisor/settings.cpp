@@ -208,6 +208,15 @@ Settings ParseSettings(const nlohmann::json& bundled, const nlohmann::json& conf
     settings.questions = *questions;
     const auto* extra = resolved.Raw("extra_questions");
     if (extra == nullptr) resolved.Fail("extra_questions", unset);
+    if (!extra->is_object()) resolved.Fail("extra_questions", "must be an object of questions");
+    // Merged over `questions` in one request: a repeated key would replace
+    // the rubric checked above -- "action" the one the advisor acts on.
+    for (const auto& item : extra->items()) {
+        if (questions->contains(item.key())) {
+            resolved.Fail("extra_questions." + item.key(),
+                          "repeats a key of \"questions\" and would replace that question");
+        }
+    }
     settings.extra_questions = *extra;
     resolved.Finish();
     return settings;

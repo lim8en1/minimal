@@ -19,11 +19,6 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// The cancel-poll slice of every backoff sleep -- the longest a cancel waits to
-// be noticed. Not a tunable: is_cancelled() is a predicate, so the sleep must
-// poll; 25ms is below what a person waiting on a modal perceives, and a
-// handful of wakeups per backoff costs nothing next to the HTTP call.
-
 // Statuses the loop retries -- HTTP semantics, not a tunable: TypeSafe's own
 // SDK policy (408/429/5xx), of which 429 and 529-overloaded are the ones the
 // docs actually predict. Minus 501: llama-server's answer for a model that is
@@ -52,19 +47,26 @@ bool IsRetryableTransport(net::HttpErrorKind kind) {
 
 // Retry-After (seconds) or retry-after-ms (milliseconds), case-insensitively --
 // FindHeaderCI exists precisely for callers assembling headers from a response.
-std::optional<std::chrono::milliseconds> RetryAfterOf(const net::HttpResponse& response) {
+// Clamped to `cap` while still a double: "inf" or "1e300" parse, and casting
+// them to an integer count is undefined.
+std::optional<std::chrono::milliseconds> RetryAfterOf(const net::HttpResponse& response,
+                                                      std::chrono::milliseconds cap) {
+    const auto clamped = [cap](double millis) -> std::optional<std::chrono::milliseconds> {
+        if (!(millis >= 0.0)) return std::nullopt;  // negative, or NaN
+        const double limit = static_cast<double>(cap.count());
+        return std::chrono::milliseconds(static_cast<std::int64_t>(std::min(millis, limit)));
+    };
     if (auto seconds = net::FindHeaderCI(response.headers, "Retry-After")) {
         try {
-            const double value = std::stod(*seconds);
-            if (value >= 0.0) return std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::duration<double>(value));
+            const std::chrono::duration<double, std::milli> millis =
+                std::chrono::duration<double>(std::stod(*seconds));
+            if (auto delay = clamped(millis.count())) return delay;
         } catch (...) {
         }  // an HTTP-date or garbage value is treated as absent
     }
     if (auto millis = net::FindHeaderCI(response.headers, "retry-after-ms")) {
         try {
-            const double value = std::stod(*millis);
-            if (value >= 0.0) return std::chrono::milliseconds(static_cast<int64_t>(value));
+            return clamped(std::stod(*millis));
         } catch (...) {
         }
     }
@@ -93,21 +95,23 @@ nlohmann::json BuildBody(const Settings& settings, const nlohmann::json& state) 
                           {"questions", std::move(questions)}};
 }
 
-// One bounded sleep: the delay the policy asked for, clamped to the retry cap
-// and to the budget remaining, sliced so a cancel never waits out a backoff.
+// One bounded sleep: the delay asked for, clamped to the budget remaining, sliced so a cancel never waits out a backoff.
 // Returns false when the caller should give up (cancelled or budget gone).
 bool SleepFor(std::chrono::milliseconds delay, std::chrono::milliseconds budget_left,
               const std::function<bool()>& is_cancelled) {
     if (budget_left <= 0ms) return false;
+    // A zero delay (Retry-After: 0) means retry now, not give up.
     auto remaining = std::min({delay, budget_left});
-    if (remaining <= 0ms) return false;
+    if (remaining <= 0ms) return !is_cancelled();
     auto deadline = std::chrono::steady_clock::now() + remaining;
     for (;;) {
         if (is_cancelled()) return false;
         auto now = std::chrono::steady_clock::now();
         if (now >= deadline) return true;
-        const auto slice = std::min(common::kCancelPollSlice, std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                        deadline - now));
+        // Sliced so a cancel is noticed within the host's poll slice.
+        const auto slice = std::min(common::kCancelPollSlice,
+                                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        deadline - now));
         std::this_thread::sleep_for(slice);
     }
 }
@@ -118,9 +122,7 @@ bool SleepFor(std::chrono::milliseconds delay, std::chrono::milliseconds budget_
 // head with 501 "This model is not a decision model" -- the status alone
 // would not say which of the operator's knobs is wrong.
 std::string ErrorDetailOf(const std::string& body) {
-    // Keeps the warn line one line: enough for any server's error sentence,
-    // not an HTML error page. Same clip as mcp_connection's stderr quote.
-        auto parsed = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
+    auto parsed = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
     std::string detail;
     if (parsed.is_object()) {
         if (auto error = parsed.find("error"); error != parsed.end()) {
@@ -160,12 +162,14 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
 
     net::HttpRequest request;
     request.url = settings.endpoint;
-    request.body = BuildBody(settings, state).dump();
+    // Replace, not throw, on invalid UTF-8 (a summary cut mid-character):
+    // a throw here would skip the call and its decision-log line alike.
+    request.body = BuildBody(settings, state)
+                       .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     // An empty key sends no header at all -- a local llama-server started
     // without --api-key -- rather than a "Bearer " with nothing after it.
     if (!api_key.empty()) request.headers.push_back({"Authorization", "Bearer " + api_key});
     request.headers.push_back({"Content-Type", "application/json"});
-    request.request_timeout = std::chrono::milliseconds(settings.request_timeout_ms);
 
     const int total_attempts = settings.max_retries + 1;
     for (int attempt = 0; attempt < total_attempts; ++attempt) {
@@ -180,6 +184,10 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
             break;
         }
 
+        // Each attempt gets the per-attempt cap or what is left of the budget,
+        // whichever is less: a late attempt must not outlive budget_ms.
+        request.request_timeout =
+            std::min(std::chrono::milliseconds(settings.request_timeout_ms), budget_left);
         ++outcome.attempts;
         bool transport_retryable = false;
         std::string transport_error;
@@ -240,11 +248,11 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
         if (IsRetryableStatus(*status) && attempt + 1 < total_attempts) {
             const auto budget_left_now = std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - std::chrono::steady_clock::now());
-            auto delay = RetryAfterOf(*response).value_or(
-                ApplyJitter(BackoffFor(attempt, settings), settings.jitter));
-            // Two clamps, one purpose: no server header and no policy backoff
-            // can stretch one Advise past its budget.
-            delay = std::min(delay, std::chrono::milliseconds(settings.retry_after_cap_ms));
+            // retry_after_cap_ms bounds the server's header only; the policy
+            // backoff has backoff_max_ms. SleepFor clamps both to the budget.
+            const auto delay =
+                RetryAfterOf(*response, std::chrono::milliseconds(settings.retry_after_cap_ms))
+                    .value_or(ApplyJitter(BackoffFor(attempt, settings), settings.jitter));
             common::DefaultLogger().warn("decision-advisor: attempt {} got HTTP {}; retrying",
                                          attempt + 1, *status);
             if (!SleepFor(delay, budget_left_now, is_cancelled)) {
