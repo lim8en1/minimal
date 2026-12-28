@@ -15,8 +15,8 @@
 
 namespace {
 
-// Held for minimal_plugin_shutdown: the refresh thread must be joined before
-// the host's PluginStorage is destroyed.
+// Held for minimal_plugin_shutdown: the refresh thread is joined there, so
+// nothing writes the stored copy once the host is shutting down.
 std::shared_ptr<minimal::metadata_modelsdev::ModelsDevCatalog>& Catalog() {
     static std::shared_ptr<minimal::metadata_modelsdev::ModelsDevCatalog> catalog;
     return catalog;
@@ -45,8 +45,12 @@ void minimal_plugin_register_metadata_catalogs(
                       ? static_cast<minimal::lifetime::PendingTaskService*>(
                             context.services->Find(minimal::lifetime::kPendingTaskServiceName))
                       : nullptr;
+    // The stored copy is a file in the plugin's own data dir (none: memory
+    // only, downloaded once per server run).
+    std::filesystem::path store_file;
+    if (!context.data_dir.empty()) store_file = context.data_dir / kStoreFileName;
     Catalog() = std::make_shared<ModelsDevCatalog>(
-        settings, context.storage, HttpFetcher(settings.fetch_timeout), SystemNow, tasks);
+        settings, std::move(store_file), HttpFetcher(settings.fetch_timeout), SystemNow, tasks);
     // A fallback, not a kind slot: models.dev knows models of every wire
     // shape, and a kind slot would displace another plugin's own catalog.
     registry.RegisterFallback(Catalog());

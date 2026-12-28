@@ -5,7 +5,8 @@
 // for every backend kind.
 //
 // FETCHING IS LAZY. Nothing happens at registration: the first Lookup reads
-// the copy stored in PluginStorage, or, with none, downloads the catalog
+// the copy stored in the plugin's data dir (kStoreFileName), or, with none,
+// downloads the catalog
 // right then (bounded by fetch_timeout) -- a server whose config never needs
 // metadata never touches the network. Concurrent first lookups wait on the
 // one download.
@@ -13,7 +14,7 @@
 // THE STORED COPY IS REFRESHED in the background, the cost-tracker rates
 // pattern: a lookup that finds the copy older than refresh_interval answers
 // from it and starts one download on a plugin-owned thread; the new copy
-// replaces the old (in memory and in storage) when it arrives whole. That
+// replaces the old (in memory and on disk) when it arrives whole. That
 // download is a core.pending_tasks task while it runs, as cost-tracker's is:
 // the server neither exits under it nor waits past it, and its cancel signal
 // (the server stopping) abandons it. A first-use download runs on the
@@ -32,11 +33,13 @@
 // the index is immutable and swapped whole under a mutex, so a lookup holds
 // it by shared_ptr without a lock. Downloads are serialized on their own
 // mutex. Shutdown() (from minimal_plugin_shutdown) abandons the download in
-// flight and joins the refresh thread before the storage it writes to dies.
+// flight and joins the refresh thread, so nothing writes the stored copy
+// after it.
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -48,7 +51,6 @@
 #include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/net/http_client.hpp"
-#include "minimal/plugins/plugin_storage.hpp"
 #include "modelsdev_index.hpp"
 #include "modelsdev_settings.hpp"
 
@@ -56,8 +58,9 @@ namespace minimal::metadata_modelsdev {
 
 inline constexpr const char* kCatalogUrl = "https://models.dev/api.json";
 
-// The PluginStorage key the translated catalog is stored under.
-inline constexpr const char* kStorageKey = "catalog";
+// The file in the plugin's data dir the translated catalog is stored in. A
+// file, not a PluginStorage value: it is past that store's per-value quota.
+inline constexpr const char* kStoreFileName = "catalog.json";
 
 // One download of the catalog document, conditional on `stored` (the held
 // copy's validators; empty = unconditional): the body of a 2xx response and
@@ -82,10 +85,11 @@ std::int64_t SystemNow();
 
 class ModelsDevCatalog final : public llm::MetadataCatalog {
 public:
-    // `storage` may be null: the catalog then lives in memory only and is
-    // downloaded at the first lookup of each server run. So may `tasks`: then
-    // a background refresh holds nothing up.
-    ModelsDevCatalog(Settings settings, plugins::PluginStorage* storage, Fetcher fetch,
+    // `store_file` (the plugin's data dir / kStoreFileName) may be empty:
+    // the catalog then lives in memory only and is downloaded at the first
+    // lookup of each server run. `tasks` may be null: then a background
+    // refresh holds nothing up.
+    ModelsDevCatalog(Settings settings, std::filesystem::path store_file, Fetcher fetch,
                      Clock now = SystemNow, lifetime::PendingTaskService* tasks = nullptr);
     ~ModelsDevCatalog() override;
 
@@ -116,7 +120,7 @@ private:
     void NoteOnce(const std::string& note) const;
 
     const Settings settings_;
-    plugins::PluginStorage* const storage_;
+    const std::filesystem::path store_file_;
     const Fetcher fetch_;
     const Clock now_;
     lifetime::PendingTaskService* const tasks_;

@@ -590,10 +590,11 @@ filled and for how many models (nothing is logged when it filled nothing).
 
 **`metadata-modelsdev`** reads `https://models.dev/api.json`: nothing at
 startup, the whole catalog at the first lookup (~7.5 MB, fetched compressed,
-~0.9 MB), kept in the plugin's storage and refreshed in the background once
+~0.9 MB), its translated index kept in `<data dir>/plugins/metadata-modelsdev/catalog.json`
+(~1.3 MB) and refreshed in the background once
 it is older than `refresh_hours` (the stored copy answers meanwhile). The
-refresh is conditional on the stored copy's `ETag`: an unchanged catalog
-costs a `304` and no download, and restarts the copy's age. Offline or on a failed download, the stored
+refresh is conditional on the stored copy's `ETag` / `Last-Modified`: an
+unchanged catalog costs a `304` and no download, and restarts the copy's age. Offline or on a failed download, the stored
 copy stays in force; with none, lookups have no data yet (one warning in the
 server log; the models are asked about again, as above) and the download is
 tried again ten minutes later. Which models.dev

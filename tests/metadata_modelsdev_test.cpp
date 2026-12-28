@@ -26,7 +26,6 @@
 #include "temp_dir.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
-#include "minimal/plugins/plugin_storage.hpp"
 
 // The plugin's own sources are compiled into the test binary; its headers
 // are reached by path, like cost-tracker's.
@@ -225,6 +224,23 @@ TEST_CASE("models.dev: substring matching catches dated and prefixed ids",
 
 // --- the stored form ------------------------------------------------------------
 
+TEST_CASE("models.dev: a note names remote ids bounded and without control characters",
+          "[metadata_modelsdev]") {
+    // Two tables disagree on one id; each candidate's name is the document's.
+    const std::string long_id(4096, 'x');
+    json doc = json::object();
+    doc["t\x1b[31m"]["models"][long_id] = json{{"id", long_id}, {"limit", {{"context", 1}}}};
+    doc["u\u0085"]["models"][long_id] = json{{"id", long_id}, {"limit", {{"context", 2}}}};
+    const auto index = ModelsDevIndex::FromModelsDev(doc);
+    const auto ambiguous = index.Lookup(Query(long_id), llm::MetadataMatch::Full);
+    REQUIRE_FALSE(ambiguous.answer.has_value());
+    CHECK_THAT(ambiguous.note, ContainsSubstring("several different"));
+    CHECK(ambiguous.note.find('\x1b') == std::string::npos);
+    CHECK(ambiguous.note.find("\u0085") == std::string::npos);
+    // Two names of at most kMaxNotedNameBytes each, beside the query's own id.
+    CHECK(ambiguous.note.size() < long_id.size() + 2 * kMaxNotedNameBytes + 512);
+}
+
 TEST_CASE("models.dev: the stored copy answers exactly as the download did",
           "[metadata_modelsdev]") {
     const auto restored = ModelsDevIndex::FromStored(json::parse(Fixture().ToStored().dump()));
@@ -316,19 +332,22 @@ struct FakeDownload {
                 return fetched;
             }
             fetched.body = body;
+            fetched.validators.last_modified = last_modified;
             return fetched;
         };
     }
     // The ETag this "server" sends ("" = none), and the validators each
-    // download was asked with.
+    // download was asked with. Its Last-Modified rides a full answer only:
+    // its 304 names the ETag alone.
     std::string etag;
+    std::string last_modified;
     std::mutex seen_mtx;
     std::vector<net::HttpValidators> seen;
 };
 
 struct Harness {
     minimal::testing::TempDir dir;
-    plugins::PluginStorage storage{dir.path() / "plugin_storage.db"};
+    std::filesystem::path store = dir.path() / kStoreFileName;
     std::atomic<std::int64_t> now{1'000'000};
     Settings settings;
 
@@ -336,8 +355,14 @@ struct Harness {
         return [this] { return now.load(); };
     }
     std::unique_ptr<ModelsDevCatalog> Make(FakeDownload& download) {
-        return std::make_unique<ModelsDevCatalog>(settings, &storage, download.AsFetcher(),
+        return std::make_unique<ModelsDevCatalog>(settings, store, download.AsFetcher(),
                                                   AsClock());
+    }
+    bool Stored() const { return std::filesystem::exists(store); }
+    void Store(const std::string& text) const { std::ofstream(store) << text; }
+    json StoredJson() const {
+        std::ifstream in(store);
+        return json::parse(in);
     }
 };
 
@@ -373,7 +398,7 @@ TEST_CASE("models.dev catalog: nothing is downloaded until the first lookup, the
     CHECK_FALSE(WindowOf(*catalog, "no-such-model").has_value());
     CHECK_FALSE(Unavailable(*catalog, "no-such-model"));  // a final miss: the data says so
     CHECK(download.calls == 1);
-    CHECK(harness.storage.Get(kPluginName, kStorageKey).has_value());
+    CHECK(harness.Stored());
 }
 
 TEST_CASE("models.dev catalog: concurrent first lookups share one download",
@@ -465,6 +490,73 @@ TEST_CASE("models.dev catalog: an unchanged catalog is revalidated, not download
     CHECK(none.calls == 0);
 }
 
+TEST_CASE("models.dev catalog: a 304 naming one validator keeps the other",
+          "[metadata_modelsdev][catalog]") {
+    Harness harness;
+    FakeDownload first;
+    first.etag = "\"v1\"";
+    first.last_modified = "Mon, 28 Dec 2026 00:00:00 GMT";
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+
+    harness.now += 25 * 3600;  // stale
+    FakeDownload revalidate;
+    revalidate.etag = "\"v1\"";  // its 304 carries no Last-Modified
+    auto catalog = harness.Make(revalidate);
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    REQUIRE(Eventually([&] { return revalidate.finished.load() == 1; }));
+    catalog.reset();  // joins the refresh: its store is done
+    const json stored = harness.StoredJson();
+    CHECK(stored.value("etag", "") == "\"v1\"");
+    CHECK(stored.value("last_modified", "") == "Mon, 28 Dec 2026 00:00:00 GMT");
+}
+
+TEST_CASE("models.dev catalog: a stored copy past a megabyte survives the next run",
+          "[metadata_modelsdev][catalog]") {
+    // The real catalog's translated index is ~1.3 MB: past PluginStorage's
+    // per-value quota, which once kept it from ever being stored.
+    Harness harness;
+    json doc = json::parse(FixtureText());
+    for (int i = 0; i < 15000; ++i) {
+        const std::string id = "bulk-model-" + std::to_string(i) + "-with-a-long-enough-id";
+        doc["bulk"]["models"][id] =
+            json{{"id", id}, {"limit", {{"context", 128000}, {"output", 8192}}}};
+    }
+    FakeDownload first;
+    first.body = doc.dump();
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+    REQUIRE(harness.Stored());
+    CHECK(std::filesystem::file_size(harness.store) > 1024 * 1024);
+
+    FakeDownload none;
+    const auto catalog = harness.Make(none);
+    CHECK(WindowOf(*catalog, "bulk-model-14999-with-a-long-enough-id") == 128000);
+    CHECK(none.calls == 0);
+}
+
+TEST_CASE("models.dev catalog: a stored time in the future or a damaged validator never wedges "
+          "the refresh",
+          "[metadata_modelsdev][catalog]") {
+    Harness harness;
+    FakeDownload first;
+    first.etag = "\"v1\"";
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+    json stored = harness.StoredJson();
+    stored["fetched_at"] = harness.now.load() + 365 * 24 * 3600;  // a year ahead
+    stored["etag"] = "\"v1\"\r\nX-Injected: 1";  // refused as a request header
+    harness.Store(stored.dump());
+
+    FakeDownload refresh;
+    refresh.etag = "\"v2\"";
+    refresh.body = WithSonnetWindow(2000000);
+    const auto catalog = harness.Make(refresh);
+    // The copy answers, reads as stale, and is refreshed -- unconditionally.
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    REQUIRE(Eventually([&] { return WindowOf(*catalog, "claude-sonnet-5") == 2000000; }));
+    std::lock_guard<std::mutex> lock(refresh.seen_mtx);
+    REQUIRE(refresh.seen.size() == 1);
+    CHECK(refresh.seen.front().empty());
+}
+
 TEST_CASE("models.dev catalog: offline is no answer, logged once, and not retried per lookup",
           "[metadata_modelsdev][catalog][invariant]") {
     Harness harness;
@@ -515,7 +607,7 @@ TEST_CASE("models.dev catalog: a failed refresh keeps the stored copy",
 TEST_CASE("models.dev catalog: an unreadable stored copy is downloaded again",
           "[metadata_modelsdev][catalog]") {
     Harness harness;
-    harness.storage.Set(kPluginName, kStorageKey, "{not json");
+    harness.Store("{not json");
     FakeDownload download;
     minimal::testing::LogCapture log;
     CHECK(WindowOf(*harness.Make(download), "claude-sonnet-5") == 1000000);
@@ -526,7 +618,7 @@ TEST_CASE("models.dev catalog: an unreadable stored copy is downloaded again",
 TEST_CASE("models.dev catalog: without storage it still answers, from memory",
           "[metadata_modelsdev][catalog]") {
     FakeDownload download;
-    ModelsDevCatalog catalog(Settings{}, nullptr, download.AsFetcher(), [] { return 1; });
+    ModelsDevCatalog catalog(Settings{}, {}, download.AsFetcher(), [] { return 1; });
     CHECK(WindowOf(catalog, "claude-sonnet-5") == 1000000);
     CHECK(WindowOf(catalog, "gpt-5.5") == 400000);
     CHECK(download.calls == 1);  // the second lookup answered from memory
@@ -566,7 +658,7 @@ TEST_CASE("models.dev catalog: a background refresh holds the server while it ru
     refresh.body = WithSonnetWindow(2000000);
     refresh.release = &release;
     const auto catalog = std::make_unique<ModelsDevCatalog>(
-        harness.settings, &harness.storage, refresh.AsFetcher(), harness.AsClock(), &tasks);
+        harness.settings, harness.store, refresh.AsFetcher(), harness.AsClock(), &tasks);
     CHECK(tasks.Count() == 0);  // nothing is pending before a lookup decides on one
     CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
     CHECK(tasks.Count() == 1);  // begun with the decision, before the download
@@ -581,7 +673,7 @@ TEST_CASE("models.dev catalog: a background refresh holds the server while it ru
     hung.body = WithSonnetWindow(3000000);
     hung.release = &never;
     const auto cancelled = std::make_unique<ModelsDevCatalog>(
-        harness.settings, &harness.storage, hung.AsFetcher(), harness.AsClock(), &tasks);
+        harness.settings, harness.store, hung.AsFetcher(), harness.AsClock(), &tasks);
     CHECK(WindowOf(*cancelled, "claude-sonnet-5") == 2000000);
     REQUIRE(Eventually([&] { return hung.calls.load() == 1; }));
     tasks.CancelAll();
@@ -611,7 +703,7 @@ TEST_CASE("models.dev catalog: shutdown waits out a first-use download on a look
     REQUIRE(started);
     CHECK(finished_at_shutdown == 1);
     CHECK_FALSE(answered.load());
-    CHECK_FALSE(harness.storage.Get(kPluginName, kStorageKey).has_value());
+    CHECK_FALSE(harness.Stored());
 }
 
 TEST_CASE("models.dev catalog: a lookup after shutdown never reads storage",
@@ -648,8 +740,7 @@ TEST_CASE("models.dev catalog: destroying it joins the refresh in flight",
 TEST_CASE("models.dev catalog: a stored copy with no models is downloaded again",
           "[metadata_modelsdev][catalog]") {
     Harness harness;
-    harness.storage.Set(kPluginName, kStorageKey,
-                        R"({"format": 1, "tables": {}, "fetched_at": 1000000})");
+    harness.Store(R"({"format": 1, "tables": {}, "fetched_at": 1000000})");
     FakeDownload download;
     CHECK(WindowOf(*harness.Make(download), "claude-sonnet-5") == 1000000);
     CHECK(download.calls == 1);
@@ -673,7 +764,7 @@ TEST_CASE("live models.dev catalog downloads and answers for a well-known model"
     if (live == nullptr || std::string(live) != "1") {
         SKIP("set MINIMAL_LIVE_MODELSDEV=1 -- no live models.dev to talk to");
     }
-    ModelsDevCatalog catalog(Settings{}, nullptr, HttpFetcher(std::chrono::seconds(60)));
+    ModelsDevCatalog catalog(Settings{}, {}, HttpFetcher(std::chrono::seconds(60)));
     const auto answer = catalog.Lookup(Query("gpt-4o"), llm::MetadataMatch::Full).answer;
     REQUIRE(answer.has_value());
     REQUIRE(answer->context_window_tokens.has_value());

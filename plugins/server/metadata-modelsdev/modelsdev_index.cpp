@@ -7,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "minimal/common/utf8.hpp"
 #include "policy.hpp"
 
 namespace minimal::metadata_modelsdev {
@@ -149,11 +150,28 @@ bool IsExact(const Candidate& candidate, const std::string& model_id) {
 
 std::string NameOf(const Candidate& candidate) { return *candidate.table + "/" + *candidate.id; }
 
+// A remote table or model id fit for a log line: control characters (C0,
+// DEL and C1) as '?', ill-formed UTF-8 as U+FFFD, and at most
+// kMaxNotedNameBytes, cut on a character boundary -- the document is
+// models.dev's, and a log line is the operator's.
+std::string ForNote(std::string_view name) {
+    std::string out;
+    std::size_t i = 0;
+    while (i < name.size()) {
+        const char32_t cp = common::Utf8Decode(name, i);
+        // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
+        const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
+        (void)common::AppendUtf8(out, control ? U'?' : cp);
+        if (out.size() > kMaxNotedNameBytes) break;
+    }
+    return common::TruncateUtf8Bytes(out, kMaxNotedNameBytes);
+}
+
 // "a, b, c and 4 more" -- a note names a few, never hundreds.
 std::string NameList(const std::vector<std::string>& names) {
     std::string out;
     const std::size_t shown = std::min(names.size(), kMaxNotedCandidates);
-    for (std::size_t i = 0; i < shown; ++i) out += (i == 0 ? "" : ", ") + names[i];
+    for (std::size_t i = 0; i < shown; ++i) out += (i == 0 ? "" : ", ") + ForNote(names[i]);
     if (names.size() > shown) out += " and " + std::to_string(names.size() - shown) + " more";
     return out;
 }

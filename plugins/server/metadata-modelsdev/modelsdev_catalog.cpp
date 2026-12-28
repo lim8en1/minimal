@@ -6,8 +6,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/common/atomic_write.hpp"
 #include "minimal/common/http_status.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/net/http_client.hpp"
 #include "policy.hpp"
@@ -48,10 +50,27 @@ std::int64_t SystemNow() {
         .count();
 }
 
-ModelsDevCatalog::ModelsDevCatalog(Settings settings, plugins::PluginStorage* storage,
+namespace {
+
+// A stored validator goes back to models.dev as a request header, which the
+// transport refuses with a control character in it -- every refresh would
+// fail. A damaged one is dropped instead: the next download is unconditional.
+std::string StoredValidator(const json& stored, const char* key) {
+    const auto it = stored.find(key);
+    if (it == stored.end() || !it->is_string()) return {};
+    std::string value = it->get<std::string>();
+    for (const unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f) return {};  // NOLINT(readability-magic-numbers) -- C0 and DEL
+    }
+    return value;
+}
+
+}  // namespace
+
+ModelsDevCatalog::ModelsDevCatalog(Settings settings, std::filesystem::path store_file,
                                    Fetcher fetch, Clock now, lifetime::PendingTaskService* tasks)
     : settings_(settings),
-      storage_(storage),
+      store_file_(std::move(store_file)),
       fetch_(std::move(fetch)),
       now_(std::move(now)),
       tasks_(tasks) {}
@@ -71,7 +90,8 @@ void ModelsDevCatalog::Shutdown() {
     // A first-use download runs on a lookup's own thread, not the
     // refresher's: every download holds fetch_mutex_, so taking it waits
     // that one out (stopping_ has already abandoned it), and any later one
-    // sees stopping_ before it starts. Nothing touches storage after this.
+    // sees stopping_ before it starts. Nothing touches the stored copy
+    // after this.
     const std::lock_guard<std::mutex> fetch_lock(fetch_mutex_);
 }
 
@@ -89,7 +109,7 @@ llm::MetadataResult ModelsDevCatalog::Lookup(const llm::MetadataQuery& query,
 std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        // After Shutdown the host's storage may be gone: never read it then.
+        // After Shutdown nothing is loaded: the server is going away.
         if (!loaded_ && !stopping_) {
             loaded_ = true;
             LoadStoredLocked();
@@ -115,19 +135,24 @@ std::shared_ptr<const ModelsDevIndex> ModelsDevCatalog::Current() const {
 }
 
 void ModelsDevCatalog::LoadStoredLocked() const {
-    if (storage_ == nullptr) return;
+    if (store_file_.empty()) return;
     try {
-        const auto raw = storage_->Get(kPluginName, kStorageKey);
-        if (!raw) return;
-        if (!llm::JsonDepthWithinLimit(*raw)) throw std::runtime_error("nested too deeply");
-        const json stored = json::parse(*raw);
+        const auto raw = common::ReadFile(store_file_, kMaxStoredCatalogBytes);
+        if (raw.status == common::ReadFileResult::Status::kNotFound) return;
+        if (!raw.ok()) throw std::runtime_error(raw.error);
+        if (!llm::JsonDepthWithinLimit(raw.contents)) throw std::runtime_error("nested too deeply");
+        const json stored = json::parse(raw.contents);
         auto index = std::make_shared<const ModelsDevIndex>(ModelsDevIndex::FromStored(stored));
         if (index->ModelCount() == 0) throw std::runtime_error("it lists no models");
         const auto at = stored.find("fetched_at");
-        // No timestamp reads as ancient: the copy is used and refreshed.
+        // No timestamp reads as ancient: the copy is used and refreshed. So
+        // does one in the future (a clock set back, a damaged file), which
+        // would otherwise keep the copy "fresh" -- never refreshed -- until
+        // the clock caught up.
         fetched_at_ = at != stored.end() && at->is_number_integer() ? at->get<std::int64_t>() : 0;
-        validators_.etag = stored.value("etag", "");
-        validators_.last_modified = stored.value("last_modified", "");
+        if (fetched_at_ > now_()) fetched_at_ = 0;
+        validators_.etag = StoredValidator(stored, "etag");
+        validators_.last_modified = StoredValidator(stored, "last_modified");
         index_ = std::move(index);
     } catch (const std::exception& error) {
         common::DefaultLogger().warn(
@@ -158,8 +183,10 @@ void ModelsDevCatalog::StartBackgroundRefreshLocked() const {
         });
     } catch (const std::exception& error) {
         // Out of threads (or memory): the stored copy stays in force, and
-        // the next lookup tries again.
+        // the next try waits the failure back-off -- not the next lookup,
+        // which would warn once per lookup while the copy is stale.
         refreshing_ = false;
+        failed_at_ = now_();
         common::DefaultLogger().warn("{}: catalog refresh not started: {}", kPluginName,
                                      error.what());
     }
@@ -211,8 +238,13 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     } catch (const std::exception& failure) {
         error = failure.what();
     }
-    // A 304 that names no validators keeps the ones it answered to.
-    if (unchanged && validators.empty()) validators = stored;
+    // A 304 updates the validators it names and keeps the others it
+    // answered to.
+    if (unchanged) {
+        net::HttpValidators kept = stored;
+        kept.Update(validators);
+        validators = std::move(kept);
+    }
     const std::int64_t now = now_();
 
     // Shut down (or cancelled) while downloading: neither stored nor
@@ -231,14 +263,19 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     }
 
     // Stored before it is published, serialized by fetch_mutex_: a store
-    // failure costs only the next server run its copy.
-    if (storage_ != nullptr) {
+    // failure costs only the next server run its copy. A file of its own in
+    // the plugin's data dir, not a PluginStorage value: the translated index
+    // is past that store's per-value quota (~1.3 MB, Dec 2026), and it is
+    // one document written whole, which an atomic file write is.
+    if (!store_file_.empty()) {
         try {
             json record = fresh->ToStored();
             record["fetched_at"] = now;
             record["etag"] = validators.etag;
             record["last_modified"] = validators.last_modified;
-            storage_->Set(kPluginName, kStorageKey, record.dump());
+            const auto written = common::write_file(
+                store_file_, record.dump(-1, ' ', false, json::error_handler_t::replace));
+            if (!written.ok) throw std::runtime_error(written.error);
         } catch (const std::exception& failure) {
             common::DefaultLogger().warn("{}: storing the models.dev catalog failed: {}",
                                          kPluginName, failure.what());

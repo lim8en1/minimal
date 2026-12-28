@@ -31,9 +31,19 @@ inline constexpr std::chrono::seconds kRetryAfterFailure = std::chrono::minutes(
 // enough to see which platforms disagree, short enough for one log line.
 inline constexpr std::size_t kMaxNotedCandidates = 4;
 
+// And each name it shows at most this many bytes: real ids are tens of
+// bytes, and a damaged or hostile document's must not make one log line
+// arbitrarily long.
+inline constexpr std::size_t kMaxNotedNameBytes = 128;
+
 // The document's size bound. models.dev's api.json is ~7 MiB (Dec 2026),
 // near the transport's 8 MiB default for a GET; room for years of growth,
 // orders below anything that could exhaust memory.
 inline constexpr std::size_t kMaxCatalogBytes = 64 * common::kMiB;
+
+// The stored copy's read bound: the translated index is a fraction of the
+// document (~1.3 MB of ~7.5, Dec 2026), so the document's own bound is
+// ample, and a damaged file past it is downloaded again, not read.
+inline constexpr std::size_t kMaxStoredCatalogBytes = kMaxCatalogBytes;
 
 }  // namespace minimal::metadata_modelsdev
