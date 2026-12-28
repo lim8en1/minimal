@@ -62,7 +62,45 @@ _minimal_libdir_to_runtime_dep_rpath(MINIMAL_LIBDIR_TO_RUNTIME_DEP_RPATH)
 
 # --- Bundled -----------------------------------------------------------------
 
-# minimal_add_plugin(<name> [DISABLED_BY_DEFAULT] <sources>... [USES <host>...])
+# A bundled plugin is two targets: the MODULE (<name>) compiled from its entry
+# TU -- the FIRST source listed, the one holding the extern "C" symbols -- and
+# <name>_impl, an OBJECT library of the rest, linked into the module. The test
+# binary links every _impl too (MINIMAL_BUNDLED_PLUGIN_IMPLS, tests/), so each
+# plugin source compiles once, not once for the .so and again for the tests;
+# the entry TUs stay out of it, their C symbols would collide across plugins.
+#
+# Settings a plugin's CMakeLists adds to <name> after the call (an include
+# dir, a library) apply to the whole plugin, as they would to one target: at
+# the end of the plugin's directory they are copied onto <name>_impl. PRIVATE,
+# so the test binary gets the libraries to link, not the include paths.
+function(_minimal_plugin_impl name)
+    if(NOT ARGN)
+        return()
+    endif()
+    add_library(${name}_impl OBJECT ${ARGN})
+    set_target_properties(${name}_impl PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(${name} PRIVATE ${name}_impl)
+    set_property(GLOBAL APPEND PROPERTY MINIMAL_BUNDLED_PLUGIN_IMPLS "${name}_impl")
+    cmake_language(EVAL CODE
+        "cmake_language(DEFER CALL _minimal_plugin_impl_settings [[${name}]])")
+endfunction()
+
+function(_minimal_plugin_impl_settings name)
+    foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+        get_target_property(_value ${name} ${property})
+        if(_value)
+            set_property(TARGET ${name}_impl PROPERTY ${property} "${_value}")
+        endif()
+    endforeach()
+    get_target_property(_libraries ${name} LINK_LIBRARIES)
+    list(REMOVE_ITEM _libraries ${name}_impl minimal_plugin_abi_tag)
+    target_link_libraries(${name}_impl PRIVATE ${_libraries})
+endfunction()
+
+# minimal_add_plugin(<name> [DISABLED_BY_DEFAULT] <entry> <sources>... [USES <host>...])
+#
+# <entry>: the TU holding the extern "C" symbols (plugin.cpp); <sources> are
+# compiled once, into <name>_impl (see _minimal_plugin_impl above).
 #
 # DISABLED_BY_DEFAULT: the plugin ships present but off until the operator
 # enables it in plugins.json (it spends tokens or sends data on its own
@@ -88,8 +126,10 @@ endfunction()
 # this call to allow the includes (ctest plugin_conformance).
 function(minimal_add_plugin name)
     cmake_parse_arguments(PARSE_ARGV 1 map "DISABLED_BY_DEFAULT" "" "USES")
-    add_library(${name} MODULE ${map_UNPARSED_ARGUMENTS})
+    list(POP_FRONT map_UNPARSED_ARGUMENTS _entry)
+    add_library(${name} MODULE ${_entry})
     target_link_libraries(${name} PRIVATE minimal::server_core minimal_plugin_abi_tag)
+    _minimal_plugin_impl(${name} ${map_UNPARSED_ARGUMENTS})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
     foreach(host IN LISTS map_USES)
@@ -148,10 +188,11 @@ endfunction()
 # memory, ordinary symbol resolution -- see the linkage history in
 # plugins/CMakeLists.txt), installs into the client plugin tree -- a SIBLING of
 # the server's above (plugins/client vs plugins/server), same depth, same
-# RPATH hop count.
-function(minimal_add_client_plugin name)
-    add_library(${name} MODULE ${ARGN})
+# RPATH hop count. The same <entry> <sources>... split into <name>_impl.
+function(minimal_add_client_plugin name entry)
+    add_library(${name} MODULE ${entry})
     target_link_libraries(${name} PRIVATE minimal::client_core minimal_plugin_abi_tag)
+    _minimal_plugin_impl(${name} ${ARGN})
     target_compile_options(${name} PRIVATE ${MINIMAL_WARNING_FLAGS})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
 
