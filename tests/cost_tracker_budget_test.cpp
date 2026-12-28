@@ -13,6 +13,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "minimal/plugins/plugin_storage.hpp"
 #include "temp_dir.hpp"
@@ -198,6 +199,35 @@ TEST_CASE("budget: a server keeping no cost history refuses a budget", "[cost_tr
     CHECK(refusal->code == kRunBudgetUncheckedCode);
 }
 
+TEST_CASE("budget: a session tree it cannot read refuses with the unchecked code",
+          "[cost_tracker][budget]") {
+    // The index lists the store on first use; a storage error there is a
+    // budget that cannot be checked, said with its code -- not a gate that
+    // threw.
+    Harness h;
+    h.Spent("root", "", 0.1);
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open((h.dir.path() / "plugin_storage.db").c_str(), &raw) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw, "ALTER TABLE plugin_kv RENAME TO plugin_kv_hidden;", nullptr,
+                         nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    SECTION("the run's") {
+        h.options = {{"max_usd", 1}};
+        const auto refusal = h.Ask("root", "", "root");
+        REQUIRE(refusal);
+        CHECK(refusal->reason.find("session tree is unreadable") != std::string::npos);
+        CHECK(refusal->code == kRunBudgetUncheckedCode);
+    }
+    SECTION("the group's") {
+        h.group_members["g"] = {"root"};
+        h.options = {{"group_max_usd", 1}};
+        const auto refusal = h.Ask("root", "", "root");
+        REQUIRE(refusal);
+        CHECK(refusal->reason.find("session tree is unreadable") != std::string::npos);
+        CHECK(refusal->code == kGroupBudgetUncheckedCode);
+    }
+}
+
 TEST_CASE("budget: a turn being committed counts once", "[cost_tracker][budget]") {
     // The observer's commit (store append, then in-flight clear) holds the
     // commit lock; between the two steps the turn is on both sides.
@@ -284,6 +314,17 @@ TEST_CASE("in-flight rounds are kept per turn: a turn's completion clears its ow
     CHECK(h.in_flight.Records("root", /*except_turn=*/2).empty());
 }
 
+TEST_CASE("in-flight rounds: a turn that never ran clears nothing",
+          "[cost_tracker][budget]") {
+    InFlightUsage in_flight;
+    in_flight.RecordRound("root", Round(10000, false, 0));   // a round with no turn number
+    in_flight.RecordRound("root", Round(20000, false, 1));
+    in_flight.ClearTurn("root", 0);   // TurnSummary::turn of a turn a gate rejected
+    CHECK(in_flight.Records("root").size() == 2);
+    in_flight.ClearTurn("root", 1);
+    CHECK(in_flight.Records("root").size() == 1);
+}
+
 TEST_CASE("group budget: the group's whole spend stops a member's run",
           "[cost_tracker][budget][groups]") {
     Harness h;
@@ -300,10 +341,15 @@ TEST_CASE("group budget: the group's whole spend stops a member's run",
     CHECK(refusal->reason.find("group budget reached: $1.0500 of $1.0000 spent by group 'g' (3 run(s)") ==
           0);
     CHECK(refusal->code == kGroupBudgetCode);
-    // A subagent of a member asks in its root's group.
+    // A subagent of a member asks in its root's group (the subagent itself is
+    // in none: asked by its own id, the group could not be checked).
     h.rounds.clear();
     h.Spent("c", "", 0.25);
-    CHECK(h.Ask("c-sub", "c", "c"));
+    const auto sub = h.Ask("c-sub", "c", "c");
+    REQUIRE(sub);
+    CHECK(sub->reason.find("group budget reached: $1.0500 of $1.0000 spent by group 'g' (3 run(s)") ==
+          0);
+    CHECK(sub->code == kGroupBudgetCode);
 }
 
 TEST_CASE("group budget: max_usd stays the run's own", "[cost_tracker][budget][groups]") {
@@ -317,6 +363,24 @@ TEST_CASE("group budget: max_usd stays the run's own", "[cost_tracker][budget][g
     REQUIRE(refusal);
     CHECK(refusal->reason.find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
     CHECK(refusal->code == kRunBudgetCode);
+}
+
+TEST_CASE("group budget: a run over its own budget is refused for that, whatever its group",
+          "[cost_tracker][budget][groups]") {
+    Harness h;
+    h.Spent("loner", "", 0.6);
+    h.options = {{"max_usd", 0.5}, {"group_max_usd", 5}};
+    // In no group: the group budget cannot be checked, but the run's own,
+    // which it is over, is what the refusal is for.
+    const auto refusal = h.Ask("loner", "", "loner");
+    REQUIRE(refusal);
+    CHECK(refusal->reason.find("budget reached: $0.6000 of $0.5000 spent by this run") == 0);
+    CHECK(refusal->code == kRunBudgetCode);
+    // Under its own budget, the group's that cannot be checked refuses.
+    h.options = {{"max_usd", 5}, {"group_max_usd", 5}};
+    const auto unchecked = h.Ask("loner", "", "loner");
+    REQUIRE(unchecked);
+    CHECK(unchecked->code == kGroupBudgetUncheckedCode);
 }
 
 TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][groups]") {

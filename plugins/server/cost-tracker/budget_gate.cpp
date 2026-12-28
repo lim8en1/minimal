@@ -1,8 +1,11 @@
 #include "budget_gate.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <iterator>
+#include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -121,13 +124,32 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
         }
         return sessions;
     };
-    const std::vector<std::string> run_sessions = with_asking(index_.Subtree(request.root_session_id));
+    // The index reads its sessions from plugin storage on first use: a
+    // failure there is a budget that cannot be checked, said with its code.
+    const auto subtree = [this](const std::string& root,
+                                std::string& problem) -> std::optional<std::vector<std::string>> {
+        try {
+            return index_.Subtree(root);
+        } catch (const std::exception& error) {
+            problem = std::string("the session tree is unreadable (") + error.what() + ")";
+            return std::nullopt;
+        }
+    };
+    std::vector<std::string> run_sessions;
+    if (run_budget > 0.0) {
+        std::string problem;
+        auto sessions = subtree(request.root_session_id, problem);
+        if (!sessions) return cannot(run, problem);
+        run_sessions = with_asking(std::move(*sessions));
+    }
 
     // The group's sessions, looked up before the commit lock: the session
     // database and the index's lazy build are reads the observer's commit
-    // must not wait on.
+    // must not wait on. A group that cannot be checked refuses only after the
+    // run's own budget had its say: a run over its budget is refused for that.
     std::vector<std::string> group_sessions;
-    if (group_budget > 0.0) {
+    std::optional<agent::RoundRefusal> group_unchecked;
+    const auto collect_group = [&]() -> std::optional<agent::RoundRefusal> {
         if (!groups_.available()) {
             return cannot(group, "this server cannot tell which run group a run is in");
         }
@@ -145,14 +167,19 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
         }
         std::set<std::string> seen;
         for (const auto& member : *members) {
-            for (auto& id : index_.Subtree(member)) {
+            std::string problem;
+            auto sessions = subtree(member, problem);
+            if (!sessions) return cannot(group, problem);
+            for (auto& id : *sessions) {
                 if (seen.insert(id).second) group_sessions.push_back(std::move(id));
             }
         }
         group_sessions = with_asking(std::move(group_sessions));
         group.spent_by = "group '" + info->name + "' (" + std::to_string(members->size()) +
                          " run(s), their subagents included)";
-    }
+        return std::nullopt;
+    };
+    if (group_budget > 0.0) group_unchecked = collect_group();
 
     const auto rate = rates_.Resolve(request.model);
     UsageRecord next;
@@ -199,6 +226,7 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
         if (!turns) return cannot(run, problem);
         if (auto refusal = judge(run, run_budget, *turns)) return refusal;
     }
+    if (group_unchecked) return group_unchecked;
     if (group_budget > 0.0) {
         std::string problem;
         const auto turns = Spent(group_sessions, request, problem);

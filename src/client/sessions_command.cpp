@@ -315,7 +315,9 @@ nlohmann::json PluginOptionsJson(const v1::GroupSummary& group) {
 }
 
 // "PLUGIN.KEY=VALUE" per option, VALUE as JSON, in plugin then key order --
-// what `--plugin-option` takes back.
+// what `--plugin-option` takes back. A plugin's options that are not an
+// object (a damaged row; the server refuses to read one) show as
+// "PLUGIN=TEXT": said, not dropped, and not something to feed back.
 std::vector<std::string> PluginOptionLines(const v1::GroupSummary& group) {
     std::vector<std::string> lines;
     const nlohmann::json all = PluginOptionsJson(group);  // outlives the loop's items()

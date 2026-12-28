@@ -6110,10 +6110,11 @@ TEST_CASE("group plugin options: stored, inherited by every member's run, overri
     fixture.Start();
 
     const auto create_group = [&](std::map<std::string, std::string> options,
-                                  v1::CreateGroupResponse* out) {
+                                  v1::CreateGroupResponse* out,
+                                  const std::string& name = "research") {
         grpc::ClientContext context;
         v1::CreateGroupRequest request;
-        request.set_name("research");
+        request.set_name(name);
         request.set_project_root((fixture.dir / "work").string());
         request.mutable_plugin_options()->insert(options.begin(), options.end());
         return fixture.stub->CreateGroup(&context, request, out);
@@ -6126,7 +6127,15 @@ TEST_CASE("group plugin options: stored, inherited by every member's run, overri
           grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(create_group({{"budget", R"({"a":null})"}}, &ignored).error_code() ==
           grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(create_group({{"budget", R"({"":1})"}}, &ignored).error_code() ==
+          grpc::StatusCode::INVALID_ARGUMENT);
     CHECK(fixture.db->ListGroups(std::nullopt, true).empty());
+    // An empty object names nothing: left out, whoever it names.
+    {
+        v1::CreateGroupResponse empty;
+        REQUIRE(create_group({{"nobody", "{}"}}, &empty, "empty").ok());
+        CHECK(empty.group().plugin_options().empty());
+    }
 
     v1::CreateGroupResponse made;
     REQUIRE(create_group({{"budget", R"({"group_max_usd":20,"label":"nightly"})"}}, &made).ok());

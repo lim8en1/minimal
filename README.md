@@ -119,7 +119,7 @@ reason is prose on stderr (`error: the turn was stopped by plugin '…': …`),
 and a stable code follows on its own line, `[stopped <plugin>.<code>]` (just
 `[stopped <plugin>]` when the plugin gave no code). In `jsonl`, the `error`
 line and the `turn_completed` line carry the same `"stop_code":
-"<plugin>.<code>"`. Scripts match the code, never the prose: the codes are a
+"<plugin>.<code>"` (`"<plugin>"` alone when it gave no code). Scripts match the code, never the prose: the codes are a
 contract, listed in docs/CONFIGURATION.md "Plugin stop codes".
 
 ```sh

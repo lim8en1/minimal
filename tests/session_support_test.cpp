@@ -405,13 +405,19 @@ TEST_CASE("GroupMembers lists a group's top-level members, oldest first",
         fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
     const auto second =
         fixture.db->CreateSession("", std::nullopt, "/elsewhere", "build", std::nullopt, links);
-    // A member's subagent is not a member: a plugin finds it by its parent.
-    (void)fixture.db->CreateSession("", first.session_id, "/p", "build");
+    // A member's subagent is not a member, though its row names the group:
+    // a plugin finds it by its parent.
+    (void)fixture.db->CreateSession("", first.session_id, "/p", "build", std::nullopt, links);
     fixture.db->CreateSession("", std::nullopt, "/p", "build");   // not in the group
+    // A pruned member (a run record now) still did what it did.
+    const auto pruned =
+        fixture.db->CreateSession("", std::nullopt, "/p", "build", std::nullopt, links);
+    REQUIRE(fixture.db->MarkPruned({pruned.session_id}).size() == 1);
 
     auto members = fixture.support->GroupMembers(group.group_id);
     REQUIRE(members);
-    CHECK(*members == std::vector<std::string>{first.session_id, second.session_id});
+    CHECK(*members ==
+          std::vector<std::string>{first.session_id, second.session_id, pruned.session_id});
     // "Cannot say" is nullopt, never an empty list: an unknown or deleted group.
     CHECK_FALSE(fixture.support->GroupMembers("01NOSUCHGROUP0000000000000"));
     REQUIRE(fixture.db->MarkGroupDeleted(group.group_id));

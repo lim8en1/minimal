@@ -1904,6 +1904,18 @@ void MergePluginOptions(nlohmann::json& options, const nlohmann::json& changes) 
 
 GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
     if (created != nullptr) *created = false;
+    // The shape every reader of the row expects (DecodePluginOptions), checked
+    // before anything is read or written: a keyed create that finds its group
+    // is refused alike, and a bad value never reaches the table.
+    const bool options_shaped =
+        group.plugin_options.is_object() &&
+        std::all_of(group.plugin_options.begin(), group.plugin_options.end(),
+                    [](const nlohmann::json& keys) { return keys.is_object(); });
+    if (!options_shaped) {
+        throw std::invalid_argument(
+            "a group's plugin options must be a JSON object of JSON objects (plugin name -> "
+            "its options)");
+    }
     std::lock_guard lock(mu_);
     const auto read_by = [this](const char* where, const std::string& a,
                                 const std::string& b) -> std::optional<GroupRecord> {
@@ -1956,9 +1968,6 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
         sqlite3_bind_text(insert.stmt, 10, group.title.value_or("").c_str(), -1,
                           SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 11, group.title ? "explicit" : "", -1, SQLITE_STATIC);
-        if (!group.plugin_options.is_object()) {
-            throw std::invalid_argument("a group's plugin options must be a JSON object");
-        }
         const std::string options = group.plugin_options.dump();
         sqlite3_bind_text(insert.stmt, 12, options.c_str(), -1, SQLITE_TRANSIENT);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {

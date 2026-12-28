@@ -641,6 +641,9 @@ nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
             throw LaunchError(Code::kInvalidArgument,
                               "plugin option for '" + plugin + "' is not a JSON object: " + text);
         }
+        // Names nothing, so asks nothing of a reader: left out alike on a run,
+        // a group's creation and a group change.
+        if (value.empty()) continue;
         // Removing keys reads nothing, so it needs no reader: a group's option
         // for a plugin since disabled must stay removable.
         const bool removes_only =
@@ -652,7 +655,6 @@ nlohmann::json ParsePluginOptions(const RoundGateRegistry* round_gates,
                               "plugin option for '" + plugin +
                                   "': no loaded plugin of that name takes run options");
         }
-        if (value.empty()) continue;  // names nothing
         for (const auto& [key, option] : value.items()) {
             if (key.empty()) {
                 throw LaunchError(Code::kInvalidArgument,

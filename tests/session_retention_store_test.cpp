@@ -10,6 +10,7 @@
 #include <cctype>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <variant>
@@ -1087,6 +1088,47 @@ TEST_CASE("groups: plugin options are stored as given and change key by key",
     SECTION("a damaged row is an error, never read as no options") {
         RawExec(dir.path() / "s.db", "UPDATE groups SET plugin_options = '[1]';");
         CHECK_THROWS(db.GetGroup(group.group_id));
+        // A plugin's options that are not an object are damage too.
+        RawExec(dir.path() / "s.db", "UPDATE groups SET plugin_options = '{\"p\": 1}';");
+        CHECK_THROWS(db.GetGroup(group.group_id));
+        // A change does not write over it, and leaves the row as it was.
+        CHECK_THROWS(db.UpdateGroupPluginOptions(group.group_id, {{"p", {{"k", 1}}}}));
+        CHECK(RawScalar(dir.path() / "s.db", "SELECT plugin_options FROM groups;") ==
+              "{\"p\": 1}");
+        // ...and the store is usable after the rollback.
+        RawExec(dir.path() / "s.db", "UPDATE groups SET plugin_options = '{}';");
+        CHECK(db.UpdateGroupPluginOptions(group.group_id, {{"p", {{"k", 1}}}}));
+    }
+    SECTION("options not shaped plugin -> object are refused before anything is written") {
+        NewGroup bad = request;
+        bad.name = "bad";
+        bad.plugin_options = {{"cost-tracker", 5}};
+        CHECK_THROWS_AS(db.CreateGroup(bad), std::invalid_argument);
+        bad.plugin_options = nlohmann::json::array();
+        CHECK_THROWS_AS(db.CreateGroup(bad), std::invalid_argument);
+        CHECK(db.ListGroups(std::nullopt, false).size() == 1);
+        // Keyed, refused alike even when the key finds a group.
+        NewGroup keyed = request;
+        keyed.name = "keyed";
+        keyed.idempotency_key = "k";
+        (void)db.CreateGroup(keyed);
+        keyed.plugin_options = {{"cost-tracker", 5}};
+        CHECK_THROWS_AS(db.CreateGroup(keyed), std::invalid_argument);
+    }
+    SECTION("concurrent changes both land") {
+        constexpr int kWriters = 8;
+        std::vector<std::thread> writers;
+        for (int i = 0; i < kWriters; ++i) {
+            writers.emplace_back([&db, &group, i] {
+                db.UpdateGroupPluginOptions(group.group_id,
+                                            {{"p", {{"k" + std::to_string(i), i}}}});
+            });
+        }
+        for (auto& writer : writers) writer.join();
+        const auto stored = db.GetGroup(group.group_id)->plugin_options;
+        REQUIRE(stored.contains("p"));
+        CHECK(stored.at("p").size() == kWriters);
+        CHECK(stored.at("cost-tracker") == request.plugin_options.at("cost-tracker"));
     }
 }
 

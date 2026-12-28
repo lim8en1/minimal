@@ -23,6 +23,7 @@ agent::SessionSupportService* FindSupport(const plugins::ServiceRegistry* servic
 GroupDirectory SessionSupportGroups(const plugins::ServiceRegistry* services) {
     if (services == nullptr) return {};
     GroupDirectory directory;
+    directory.present = [services] { return FindSupport(services) != nullptr; };
     directory.group_of =
         [services](const std::string& session_id) -> std::optional<agent::SessionGroupInfo> {
         auto* support = FindSupport(services);

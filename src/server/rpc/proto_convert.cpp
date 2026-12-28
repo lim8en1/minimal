@@ -510,7 +510,9 @@ v1::GroupSummary ToProto(const session::GroupRecord& group) {
     out.set_title_source(group.title_source);
     if (group.plugin_options.is_object()) {
         for (const auto& [plugin, options] : group.plugin_options.items()) {
-            (*out.mutable_plugin_options())[plugin] =
+            // Scrubbed like every stored string: an ill-formed key would make
+            // the peer reject the whole response.
+            (*out.mutable_plugin_options())[Clean(plugin)] =
                 options.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         }
     }
