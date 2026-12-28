@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,23 @@ public:
 private:
     plugins::ViewSpec spec_;
     int rows_;
+};
+
+// A view whose render always throws.
+class ThrowingView final : public plugins::View {
+public:
+    explicit ThrowingView(plugins::ViewPlacement placement) {
+        spec_.id = "throws";
+        spec_.title = "throws";
+        spec_.placement = placement;
+    }
+    const plugins::ViewSpec& spec() const override { return spec_; }
+    ftxui::Component component() override {
+        return ftxui::Renderer([]() -> ftxui::Element { throw std::runtime_error("boom"); });
+    }
+
+private:
+    plugins::ViewSpec spec_;
 };
 
 // A notice line that draws its messages as plain text.
@@ -362,6 +380,28 @@ TEST_CASE("under the threshold a side view is drawn over the chat, and only whil
     CHECK(CellOf(cells, "STATUS-ROW").first == 23);   // the status bar is never covered
     CHECK(fixture.editor_columns == 80);
     CHECK(fixture.plugin_views[0].drawn);
+}
+
+TEST_CASE("a focused side view that cannot draw gives the keyboard back to the prompt",
+          "[frame_renderer][side]") {
+    // Keys sent to a view nobody sees are lost -- and one disabled after
+    // repeated throws would have held them for good.
+    FrameFixture fixture(24);
+    fixture.width = 120;
+    fixture.views.push_back(std::make_unique<ThrowingView>(plugins::ViewPlacement::Side));
+    plugins::PluginViewEntry entry{fixture.views.back().get(),
+                                   fixture.views.back()->component()};
+    entry.visible = true;
+    entry.focused = true;
+    entry.surface_id = "throws";
+    fixture.plugin_views.push_back(std::move(entry));
+
+    const auto cells = fixture.Cells();
+    CHECK(CellOf(cells, "EDITOR-ROW") == std::pair{22, 0});   // no column beside it
+    CHECK(fixture.editor_columns == 120);
+    CHECK_FALSE(fixture.plugin_views[0].drawn);
+    CHECK_FALSE(fixture.plugin_views[0].focused);
+    CHECK(fixture.plugin_views[0].visible);   // still open: it may draw next time
 }
 
 TEST_CASE("only one side view is drawn, and one with no component is skipped",

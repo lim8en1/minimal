@@ -196,8 +196,10 @@ struct PromptEditorState {
 // command catalog, @-mention answers, the shared history, the keymap).
 // `pasting` is the bracketed-paste flag (null: a private one); the instance
 // reads it for Claims. `state`, `host` and `theme` outlive the component.
-// `ui`: the frame's main-column width (HostUi::MainColumns) the draft wraps
-// at; null = the terminal's width.
+// `ui`: where the draft's wrap width comes from -- the frame's main column
+// (HostUi::MainColumns), narrower than the terminal beside a docked side
+// view; null, or 0 answered, = the terminal's width. It outlives the
+// component too.
 ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                                   plugins::PromptEditorHost& host,
                                   std::shared_ptr<bool> pasting = nullptr,

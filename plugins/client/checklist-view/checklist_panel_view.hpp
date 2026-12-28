@@ -1,6 +1,7 @@
 #pragma once
 
-// The checklist panel view: one toggleable Panel view with TWO surfaces over
+// The checklist view: one toggleable side view (ViewPlacement::Side, the
+// frame's left column) with TWO surfaces over
 // the shared feed's cache -- FOCUSED (the current tab's tasklist) and SUMMARY
 // (one line per open tab with tasks, display names from the focus seam). Tab
 // flips surfaces; the view is strictly read-only (the model owns checklist
@@ -25,7 +26,7 @@ using minimal::client::Theme;
 class ChecklistPanelView final : public plugins::View {
 public:
     // `unavailable_after`: how long a session may stay unfetched before the
-    // panel says the server is not answering (kUnavailableAfter).
+    // view says the server is not answering (kUnavailableAfter).
     // `ui` may be null: "fetching…" then turns into "not answering" only on
     // a frame something else causes.
     ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed, plugins::FocusProvider* focus,

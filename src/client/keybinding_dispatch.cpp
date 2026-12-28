@@ -775,9 +775,14 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
         // The chat's own: the wheel over it, a click on a collapsible or a
         // queued row. Anything else falls through.
         if (!sid.empty() && ctx.chat_mouse && ctx.chat_mouse(sid, event)) return true;
-        // Then the panels: the focused one's, or with none focused every
-        // drawn one's in order (each checks whether the pointer is over it).
+        // Then the panels: the focused one's, or with no PANEL focused (the
+        // side view may hold the keyboard) every drawn one's in order (each
+        // checks whether the pointer is over it).
         plugins::PluginViewEntry* focused_panel = FocusedPanel(ctx.plugin_views);
+        if (focused_panel != nullptr &&
+            focused_panel->view->spec().placement != plugins::ViewPlacement::Panel) {
+            focused_panel = nullptr;
+        }
         for (auto& entry : ctx.plugin_views) {
             if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.visible ||
                 !entry.drawn) {

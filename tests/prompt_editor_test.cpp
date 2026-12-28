@@ -216,7 +216,9 @@ TEST_CASE("PromptEditor: a draft wraps at the main column's width, not the termi
     auto editor = minimal::client::prompt_editor::MakePromptEditor(TestTheme(), state, host,
                                                                    nullptr, &ui);
 
-    const std::string rendered = ToText(editor, 30, 10);
+    // A screen wider than the main column: the wrap comes from the seam,
+    // not from the room the element is given.
+    const std::string rendered = ToText(editor, 120, 10);
     std::size_t widest = 0;
     int x_rows = 0;
     for (std::size_t pos = 0; pos < rendered.size();) {

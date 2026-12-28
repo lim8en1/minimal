@@ -9,7 +9,7 @@
 // holding the server's "changes" push stream (with polling as the fallback),
 // one per-session cache, shared by both hooks below regardless of
 // registration order. The segment renders the focused session's counts; the
-// panel view renders the same data as either surface -- FOCUSED (the current
+// side view renders the same data as either surface -- FOCUSED (the current
 // tab's tasklist) or SUMMARY (one line per open tab, display names via the
 // FocusProvider seam). Neither surface ever calls out from a render path:
 // the StatusSegment::Render "cheap, never block" discipline.
@@ -53,7 +53,7 @@ private:
 
 namespace {
 // Focus, pushed: the feed fetches the focused session's list even when
-// neither the segment nor the panel is showing.
+// neither the segment nor the view is showing.
 class ChecklistObserver final : public plugins::Observer {
 public:
     explicit ChecklistObserver(std::shared_ptr<ChecklistFeed> feed) : feed_(std::move(feed)) {}
@@ -101,7 +101,7 @@ void minimal_client_plugin_register_status_segments(
 void minimal_client_plugin_register_views(
     plugins::ViewRegistry& registry,
     const plugins::ClientPluginRegistrationContext& context) {
-    // Both seams or none: the panel renders focus-keyed data it cannot fetch
+    // Both seams or none: the view renders focus-keyed data it cannot fetch
     // without the api, and cannot even name the focused session without the
     // focus provider. Degrade to not registering, the same rule the segment
     // follows for a missing api.

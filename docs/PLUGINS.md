@@ -76,7 +76,7 @@ cannot start without (**required**): replace one by disabling it in
 | `help-view` | The `help.overlay` keymap (`alt+h`, `/keymap`) and the `help.commands` list (bare `/help`) |
 | `theme-view` | The `theme` picker and `/theme [name]` |
 | `tools-panel` | The `tools.panel` view (`ctrl+t`): every open tab's tool calls with status, timing and the tail of their output |
-| `logo` | The start view's banner. By default the `wordmark` style: `# minimal_` drawn in braille at the largest size the terminal fits (8, 6 or 4 rows; `# minimal_` as plain text below that), the `#` in the theme's `error` colour. `client-plugins.d/logo.json`: `styles` lists the allowed styles -- `wordmark` and/or the generated block styles (`blocks`, `runes`, `digits`, `binary`, `hex`, `letters`, `symbols`, `shades`, `strokes`, `brackets`, `solid`, `noise`, `static`), one drawn at random per session; `text` (a text other than `minimal` skips the wordmark), `charset` (overrides the block styles' fill), `regenerate_per_session` |
+| `logo` | The start view's banner. By default the `wordmark` style: `# minimal_` drawn in braille at the largest size the tab body fits (8, 6 or 4 rows -- a side view docked beside it narrows it; `# minimal_` as plain text below that), the `#` in the theme's `error` colour. `client-plugins.d/logo.json`: `styles` lists the allowed styles -- `wordmark` and/or the generated block styles (`blocks`, `runes`, `digits`, `binary`, `hex`, `letters`, `symbols`, `shades`, `strokes`, `brackets`, `solid`, `noise`, `static`), one drawn at random per session; `text` (a text other than `minimal` skips the wordmark), `charset` (overrides the block styles' fill), `regenerate_per_session` |
 | `notice-line` | The notice rows above the prompt, in the optional `notice_line` slot: a persistent failure with a clickable `[x]` (or `notice.dismiss`), and the temporary notice below it. Disabled: no notice rows |
 | `cost-view` | The `{cost}` and `{token_detail}` status-bar segments (subscribe to `cost-tracker.endpoint`'s totals stream, polling only as a fallback; render cumulative $ and the token breakdown) + the `cost.panel` view (default binding `alt+u`): today / this week / this month, and spend per hour, day, week or month with proportional bars (`Tab` cycles; `p` narrows to this project's directory tree), fetched from the endpoint's `spend` method while the panel shows |
 | `ask-view` | The client half of `tool-ask`: the `ask` prompt renderer (the question modal) and the `ask` display renderer (the transcript row, expanded by default). Disabled, every ask is answered "unavailable" |
@@ -627,7 +627,9 @@ would leave the chat fewer than 40) the side view is drawn over the left of
 the chat instead, and only while it has the keyboard: the focus cycle, or its
 key, brings it up, and the keyboard going back to the prompt puts it away
 (it stays open, and docks again once the terminal is wide enough). Panels
-and side views share everything else: the focus rules below,
+and side views share everything else: the focus rules (a focused one holds
+the keyboard; a printable key or Escape it declines hands it back to the
+prompt -- the input model below),
 `HostUi::ShowView`/`SetPanelVisible`/`FocusPanel`/`CloseView`, the chrome
 (a title strip in a border) and `HostUi::PanelRows()` (for a side view, the
 column's height less its chrome). A plugin that fits text to a width itself
@@ -637,8 +639,8 @@ terminal's otherwise. `checklist-view`'s `checklist.panel` is the
 in-tree side view.
 
 **A view's own keys** (`ViewSpec::actions`, `sdk/views.hpp`): the
-`DeclaredAction`s a view answers while it has the keyboard (a focused panel,
-the open modal) -- id, default key, description. Core registers each default
+`DeclaredAction`s a view answers while it has the keyboard (a focused panel
+or side view, the open modal) -- id, default key, description. Core registers each default
 where `keybindings.json` binds nothing and lists them in the keymap help; the
 view matches its events against them through `ActionKeys`
 (`ClientPluginRegistrationContext::keys`: `Matches(action, event)`,
@@ -694,7 +696,7 @@ keyboard back to the prompt (a printable key goes on to it, so nothing typed
 is lost; the Escape is spent). Text
 filtering happens in the finder (`ListFinder`), a modal view of the
 plugin's own that takes text while it is open; share one model between the
-two and they show one state. A panel sizes itself with `HostUi::PanelRows()`
+two and they show one state. A panel or side view sizes itself with `HostUi::PanelRows()`
 (the rows its content gets this frame, read while it renders; pass the
 `HostUi` as `ListViewSpec::ui`). The tasks view (`plugins/client/tasks-view`)
 is the worked example.
