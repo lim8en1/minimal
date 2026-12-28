@@ -46,6 +46,28 @@ repository's chat template: `config.chat_template_jinja` (its
 string, or the template named `default` of a list). A gated repository's
 config is public; no token is needed or sent.
 
+### An upstream without a template
+
+A repository in Mistral's format (`params.json`, `tekken.json`) has no chat
+template: it lives only in the GGUF files made from it. Then the template
+is read from a GGUF copy chosen among the same search's results -- the most
+downloaded one that
+
+- is tagged `gguf`;
+- declares itself a quantization of the upstream and of nothing else
+  (`base_model:quantized:<upstream>`, or cardData naming it as the only
+  `base_model` with `base_model_relation: quantized`; a fine-tune, adapter,
+  merge or quantization of another, even beside it, rules it out);
+- and carries the upstream's own name once its quantization labels are off
+  (`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`): a renamed variant
+  (`...-Uncensored-GGUF`) is another model, whatever it declares.
+
+`GET https://huggingface.co/api/models/<copy>?expand[]=gguf&expand[]=tags&expand[]=cardData`
+gives `gguf.chat_template`, which Hugging Face extracted from the copy's
+model file, and the relation, checked again there. This reads Hugging
+Face's extracted metadata -- a few KB of JSON; it never downloads a model
+file. No such copy, or one without a template: no answer.
+
 ## Reading the template
 
 Only the template's code is read -- `{% %}` and `{{ }}`, not its text or
@@ -55,14 +77,34 @@ comments -- and it is never run:
 | --- | --- |
 | reads `enable_thinking` (Qwen3, Qwen3.5, GLM, Nemotron, MiMo, ...) | `thinking_toggle`: the model gains `@none` (thinking off) |
 | compares `reasoning_effort` with values (`== 'low'`, `!=`, `in ['low', 'high']`, `not in`) | those values, and its default beside them, as rungs, lowest first |
+| tests it for membership in a list or dict it set once to a literal (`set m = {'low': 8, 'high': 256}` ... `reasoning_effort in m`) | the list's values or the dict's keys, likewise |
+| compares a name it set once to `reasoning_effort` (`set effort = reasoning_effort \| default('high', true)` ... `effort not in [...]`) | the same, as if it compared `reasoning_effort` |
 | only interpolates `reasoning_effort` (gpt-oss: `"Reasoning: " + reasoning_effort`) | nothing: it renders any word, so it does not say which the model takes |
 | neither (Llama 3, Mistral, Gemma, ...) | nothing |
 
 An attribute of the same name (`message.reasoning_effort`), a `for` or
 macro variable and a `{% raw %}` section are not the variable, and a word
 outside the effort vocabulary (`none`, `minimal`, `low`,
-`medium`, `high`, `xhigh`, `max`) is dropped. Anything else is not
-understood, which says nothing: no rung is guessed. A thinking switch under
+`medium`, `high`, `xhigh`, `max`) is dropped. A named list, dict or alias
+counts only when it is set exactly once, to that literal or name, and bound
+nowhere else -- no second `set`, loop variable, macro parameter or
+`append`/`update`; a dict key that is no string literal, a value changed on
+the way (`m | reject(...)`, `m[1:]`, `'x' ~ reasoning_effort`) or a deeper
+alias of a rebound one count for nothing. Anything else is not
+understood, which says nothing: no rung is guessed.
+
+What that gives, for templates read in December 2026:
+
+| Model | Template | Ladder |
+| --- | --- | --- |
+| Qwen3, Qwen3.5 | `enable_thinking` | `none` (thinking off) |
+| gpt-oss | interpolates the effort | nothing |
+| Muse-Glimmer-1.5-30B | `reasoning_effort in reasoning_effort_map` (a dict), default `xhigh` | `low`, `medium`, `high`, `xhigh` |
+| NemoChonk-Nano-95B-A7B-Preview | via its GGUF copy (unsloth's): `effort not in ['low', 'high', 'max']`, `effort` an alias defaulting to `high` | `low`, `high`, `max` |
+
+The ladder belongs to the upstream's name: a fine-tune or variant with a
+name of its own (an "Uncensored" GGUF) is looked up by that name, and finds
+nothing unless a repository is named so. A thinking switch under
 another name (`thinking`, DeepSeek V3.1's) is not read: `enable_thinking` is
 the one llama.cpp sets. Whether the template renders reasoning and tool calls
 is logged beside the answer, for the operator.
@@ -75,14 +117,18 @@ switched off, renders reasoning, renders tool calls`.
 
 Nothing happens at server start, and starting a session never asks it (a
 session starts on what is cached). A model is looked up at the first listing
-fetch that wants its ladder -- the search and the model info, two or three
-small requests, one model at a time -- and its answer (the repository and
+fetch that wants its ladder -- the search and the model info (and a GGUF
+copy's, for an upstream without a template), two to four small requests,
+one model at a time -- and its answer (the repository and
 what its template says, or that there is none) is kept in `answers.json` in
 the plugin's data dir (`<data dir>/plugins/metadata-huggingface/`). Another
 quantization of the same model reuses it. Once older than `refresh_hours`,
 an answer is checked at its model's next lookup: the repository's model
 info, conditional on its `ETag` (unchanged: a `304`, and the age restarts);
-a repository gone, or none found before, is searched for again.
+for a template read from a GGUF copy, then the copy's, conditional on its
+own; a repository gone, or none found before, is searched for again (an
+upstream still without a template: the search, for a copy). Answers stored
+by an older version of the plugin are looked up again.
 
 Offline, or answered with anything but a result -- rate-limited (`429`), a
 server error, a refused or redirected search, a body that is not JSON -- a
@@ -107,6 +153,8 @@ network: a listing of tens of models costs one timeout, not tens.
 `tests/metadata_huggingface_test.cpp`, against recorded Hugging Face
 responses (`tests/data/metadata_huggingface/`: search pages trimmed to their
 first results; model infos of Qwen3.5-4B, Qwen3-8B, gpt-oss-20b,
-Llama-3.2-1B-Instruct, Hermes-3-Llama-3.1-8B and Hy-MT3-7B); no test touches
-the network. `MINIMAL_LIVE_HUGGINGFACE=1` runs the one live check
+Llama-3.2-1B-Instruct, Hermes-3-Llama-3.1-8B, Hy-MT3-7B, Muse-Glimmer-1.5-30B
+and NemoChonk-Nano-95B-A7B-Preview, and the GGUF model info of
+unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF; each test names its fixture's
+request); no test touches the network. `MINIMAL_LIVE_HUGGINGFACE=1` runs the one live check
 (`"[metadata_huggingface][live]"`).

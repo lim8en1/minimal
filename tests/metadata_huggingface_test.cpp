@@ -3,14 +3,17 @@
 // repository choice, and the catalog's lookups, stored answers and failure
 // handling. No test touches the network: the API's answers are recorded
 // responses (tests/data/metadata_huggingface/, real Hugging Face responses,
-// search pages trimmed to their first results), and the live check below is
-// opt-in.
+// search pages trimmed to their first results; each test names its fixture's
+// request), and the live check below is opt-in.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -176,6 +179,140 @@ TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadat
     CHECK(AnalyzeChatTemplate("{").efforts.empty());
 }
 
+TEST_CASE("huggingface: Muse-Glimmer's effort is a key of a named map: low to xhigh",
+          "[metadata_huggingface]") {
+    // meta-models/Muse-Glimmer-1.5-30B (GET /api/models/<repo>?expand[]=config,
+    // Dec 2026; tokenizer_config dropped): `set reasoning_effort_map =
+    // {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}`, and an effort not
+    // in it raises. Its default, `default('xhigh', true)`, is one of them.
+    const TemplateFacts facts = AnalyzeChatTemplate(TemplateOf("info_muse-glimmer-1.5-30b.json"));
+    CHECK(facts.efforts == Efforts{"low", "medium", "high", "xhigh"});
+    CHECK_FALSE(facts.thinking_toggle);
+}
+
+TEST_CASE("huggingface: NemoChonk's GGUF template compares an alias: low, high, max",
+          "[metadata_huggingface]") {
+    // unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF (GET /api/models/<repo>?
+    // expand[]=gguf&expand[]=tags&expand[]=cardData, Dec 2026; language tags
+    // and gguf sizes dropped): `set effort = reasoning_effort | default('high',
+    // true)`, and `effort not in ['low', 'high', 'max']` raises.
+    const auto chat_template =
+        GgufChatTemplateOf(json::parse(Fixture("gguf_unsloth_nemochonk-nano-95b-a7b-preview-gguf.json")));
+    REQUIRE(chat_template.has_value());
+    const TemplateFacts facts = AnalyzeChatTemplate(*chat_template);
+    CHECK(facts.efforts == Efforts{"low", "high", "max"});
+    CHECK_FALSE(facts.thinking_toggle);
+    CHECK(facts.renders_reasoning);
+    CHECK(facts.renders_tool_calls);
+
+    // mistralai/NemoChonk-Nano-95B-A7B-Preview (expand[]=config, Dec 2026, the
+    // whole response): Mistral format, no template of its own.
+    const json upstream = json::parse(Fixture("info_nemochonk-nano-95b-a7b-preview.json"));
+    CHECK_FALSE(ChatTemplateOf(upstream).has_value());
+    CHECK_FALSE(GgufChatTemplateOf(upstream).has_value());
+    CHECK_FALSE(GgufChatTemplateOf(json{{"gguf", {{"chat_template", ""}}}}).has_value());
+    CHECK_FALSE(GgufChatTemplateOf(json{{"gguf", "x"}}).has_value());
+    CHECK_FALSE(GgufChatTemplateOf(json::array()).has_value());
+}
+
+TEST_CASE("huggingface: a named list or dict counts only when it holds one set of literals",
+          "[metadata_huggingface]") {
+    // A list or tuple set once; a dict's string keys, whatever its values.
+    CHECK(AnalyzeChatTemplate("{% set levels = ['low', 'high'] %}"
+                              "{% if reasoning_effort in levels %}x{% endif %}")
+              .efforts == Efforts{"low", "high"});
+    CHECK(AnalyzeChatTemplate("{% set levels = ('minimal', 'max',) %}{% if reasoning_effort not in "
+                              "levels %}{{ raise_exception('no') }}{% endif %}")
+              .efforts == Efforts{"minimal", "max"});
+    CHECK(AnalyzeChatTemplate("{%- set budget = {'low': [1, 2], \"high\": {'n': (3)},} -%}"
+                              "{{ budget[reasoning_effort] if reasoning_effort in budget }}")
+              .efforts == Efforts{"low", "high"});
+
+    // A dict with a key that is no string literal says nothing about which
+    // words are in it; nor does one that does not parse.
+    CHECK(AnalyzeChatTemplate("{% set m = {'low': 1, 2: 'high'} %}"
+                              "{% if reasoning_effort in m %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set m = {low: 1} %}{% if reasoning_effort in m %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set m = {'low': } %}{% if reasoning_effort in m %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set m = {'low': 1) %}{% if reasoning_effort in m %}x{% endif %}")
+              .efforts.empty());
+
+    // A list set again, changed in place, or bound by a loop is ambiguous.
+    CHECK(AnalyzeChatTemplate("{% set levels = ['low', 'high'] %}{% if x %}{% set levels = ['max'] %}"
+                              "{% endif %}{% if reasoning_effort in levels %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set levels = ['low'] %}{% do levels.append('max') %}"
+                              "{% if reasoning_effort in levels %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set levels = ['low'] %}{% for levels in [['max']] %}"
+                              "{% if reasoning_effort in levels %}x{% endif %}{% endfor %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set levels = ['low', level] %}"
+                              "{% if reasoning_effort in levels %}x{% endif %}")
+              .efforts.empty());
+
+    // Membership in something made from the list is not in the list.
+    for (const char* tail : {"levels | reject('eq', 'low')", "levels[1:]", "levels + more",
+                             "['low', 'high'] + more", "levels.keys()"}) {
+        CAPTURE(tail);
+        CHECK(AnalyzeChatTemplate(std::string("{% set levels = ['low', 'high'] %}{% if reasoning_effort in ") +
+                                  tail + " %}x{% endif %}")
+                  .efforts.empty());
+    }
+    // A parenthesized string is no tuple: `in` on it tests for a substring.
+    CHECK(AnalyzeChatTemplate("{% if reasoning_effort in ('xhigh') %}x{% endif %}").efforts.empty());
+    // A comparison of something built from the effort is not of the effort.
+    CHECK(AnalyzeChatTemplate("{% if 'x' ~ reasoning_effort == 'low' %}x{% endif %}").efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% if reasoning_effort == 'lo' ~ 'w' %}x{% endif %}").efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% if 'a' ~ 'low' == reasoning_effort %}x{% endif %}").efforts.empty());
+}
+
+TEST_CASE("huggingface: a name set once to the effort is read as the effort",
+          "[metadata_huggingface]") {
+    CHECK(AnalyzeChatTemplate("{% set e = reasoning_effort %}{% if e == 'low' %}a"
+                              "{% elif 'max' == e %}b{% endif %}")
+              .efforts == Efforts{"low", "max"});
+    // Its default counts, with default's second argument in either spelling.
+    CHECK(AnalyzeChatTemplate("{% set e = reasoning_effort | default('medium', boolean=true) %}"
+                              "{% if e != 'high' %}x{% endif %}")
+              .efforts == Efforts{"medium", "high"});
+    CHECK(AnalyzeChatTemplate("{% set e = reasoning_effort | default('none', True) %}"
+                              "{% if e in ['low'] %}x{% endif %}")
+              .efforts == Efforts{"none", "low"});
+    // An alias of an alias, and a named list compared with one.
+    CHECK(AnalyzeChatTemplate("{% set a = reasoning_effort | default('low') %}{% set b = a %}"
+                              "{% set ok = {'low': 1, 'xhigh': 2} %}{% if b in ok %}x{% endif %}")
+              .efforts == Efforts{"low", "xhigh"});
+
+    // An alias set again, or bound by a loop or a macro parameter, may hold
+    // something else where it is compared -- and so may an alias of it.
+    for (const char* rebinding : {"{% set e = 'max' %}", "{% for e in xs %}{% endfor %}",
+                                  "{% macro m(e) %}{% endmacro %}", "{% set e, f = 1, 2 %}",
+                                  "{% set e %}max{% endset %}"}) {
+        CAPTURE(rebinding);
+        CHECK(AnalyzeChatTemplate(std::string("{% set e = reasoning_effort %}") + rebinding +
+                                  "{% if e == 'low' %}x{% endif %}")
+                  .efforts.empty());
+        CHECK(AnalyzeChatTemplate(std::string("{% set e = reasoning_effort %}") + rebinding +
+                                  "{% set f2 = e %}{% if f2 == 'low' %}x{% endif %}")
+                  .efforts.empty());
+    }
+    // Not an alias: set to something computed, or an attribute set.
+    CHECK(AnalyzeChatTemplate("{% set e = reasoning_effort | lower %}{% if e == 'low' %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set e = reasoning_effort if reasoning_effort else 'high' %}"
+                              "{% if e == 'low' %}x{% endif %}")
+              .efforts.empty());
+    CHECK(AnalyzeChatTemplate("{% set ns.e = reasoning_effort %}{% if ns.e == 'low' %}x{% endif %}")
+              .efforts.empty());
+    // A default whose second argument is no boolean is not understood.
+    CHECK(AnalyzeChatTemplate("{% if reasoning_effort | default('high', x) == 'low' %}x{% endif %}")
+              .efforts.empty());
+}
+
 // --- the name and the repository ---------------------------------------------
 
 TEST_CASE("huggingface: a GGUF artifact reduces to its model's name", "[metadata_huggingface]") {
@@ -234,6 +371,75 @@ TEST_CASE("huggingface: the upstream is the most downloaded repository of that e
                                   {{"id", "bad id/M"}, {"downloads", 99}}});
     CHECK(PickUpstream("M", {tie}) == "a/M");
     CHECK_FALSE(PickUpstream("M", {json::object()}).has_value());
+}
+
+TEST_CASE("huggingface: an upstream's GGUF copy is a quantization of it alone, of the same name",
+          "[metadata_huggingface]") {
+    // The real page for "NemoChonk-Nano-95B-A7B-Preview" (GET /api/models?
+    // search=..., Dec 2026, its first 16 results): the GGUF copies, the
+    // upstream, a fine-tune of a copy.
+    const json nemo = json::parse(Fixture("search_nemochonk-nano-95b-a7b-preview.json"));
+    CHECK(PickUpstream("NemoChonk-Nano-95B-A7B-Preview", {nemo}) ==
+          "mistralai/NemoChonk-Nano-95B-A7B-Preview");
+    CHECK(PickGgufCopy("mistralai/NemoChonk-Nano-95B-A7B-Preview", {nemo}) ==
+          "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF");
+    // "Muse-Glimmer-1.5-30B" (its first 29 results): the most downloaded is
+    // AtomicChat's Uncensored GGUF, which declares itself a quantization of
+    // the upstream -- a renamed variant is another model, and not taken.
+    const json muse = json::parse(Fixture("search_muse-glimmer-1.5-30b.json"));
+    CHECK(PickUpstream("Muse-Glimmer-1.5-30B", {muse}) == "meta-models/Muse-Glimmer-1.5-30B");
+    CHECK(PickGgufCopy("meta-models/Muse-Glimmer-1.5-30B", {muse}) == "unsloth/Muse-Glimmer-1.5-30B-GGUF");
+    CHECK_FALSE(PickGgufCopy("meta-models/Muse-Glimmer-1.5-30B", {nemo}).has_value());
+    CHECK_FALSE(PickGgufCopy("not a repository", {nemo}).has_value());
+
+    // Declared by a tag, or by cardData alone (case aside).
+    const std::string up = "o/M-1";
+    CHECK(QuantizationOf(json{{"tags", json::array({"gguf", "base_model:o/M-1", "base_model:quantized:o/M-1"})}},
+                         up));
+    CHECK(QuantizationOf(json{{"cardData", {{"base_model", "o/M-1"}, {"base_model_relation", "quantized"}}}},
+                         up));
+    CHECK(QuantizationOf(
+        json{{"cardData", {{"base_model", json::array({"O/m-1"})}, {"base_model_relation", "quantized"}}}}, up));
+    // Not declared: no relation, or only the base model.
+    CHECK_FALSE(QuantizationOf(json{{"tags", json::array({"gguf"})}}, up));
+    CHECK_FALSE(QuantizationOf(json{{"tags", json::array({"gguf", "base_model:o/M-1"})}}, up));
+    CHECK_FALSE(QuantizationOf(json{{"cardData", {{"base_model", "o/M-1"}}}}, up));
+    CHECK_FALSE(QuantizationOf(json::array(), up));
+    // A fine-tune, adapter or merge, a quantization of another: never, even
+    // beside the declaration.
+    for (const json& other :
+         {json{{"tags", json::array({"base_model:finetune:o/M-1"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1", "base_model:finetune:o/M-1"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1", "base_model:adapter:o/M-1"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1", "base_model:quantized:x/Other"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1", "base_model:x/Other"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1-Base"})}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1"})},
+               {"cardData", {{"base_model", json::array({"o/M-1", "x/Other"})}}}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1"})},
+               {"cardData", {{"base_model", "o/M-1"}, {"base_model_relation", "finetune"}}}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1"})}, {"cardData", {{"base_model", json::array()}}}},
+          json{{"tags", json::array({"base_model:quantized:o/M-1"})}, {"cardData", {{"base_model", 7}}}}}) {
+        CAPTURE(other.dump());
+        CHECK_FALSE(QuantizationOf(other, up));
+    }
+
+    // Among copies: a GGUF one, of that name, declaring the relation; the
+    // most downloaded, a tie to the smaller id.
+    const json page = json::array(
+        {{{"id", "t/M-1-Uncensored-GGUF"}, {"downloads", 900}, {"tags", {"gguf", "base_model:quantized:o/M-1"}}},
+         {{"id", "f/M-1-GGUF"}, {"downloads", 800}, {"tags", {"gguf", "base_model:finetune:o/M-1"}}},
+         {{"id", "m/M-1"}, {"downloads", 700}, {"tags", {"mlx", "base_model:quantized:o/M-1"}}},
+         {{"id", "n/M-1-GGUF"}, {"downloads", 600}, {"tags", {"gguf"}}},
+         {{"id", "o/M-1"}, {"downloads", 500}, {"tags", {"gguf", "base_model:quantized:o/M-1"}}},
+         {{"id", "b/M-1-Q4_K_M-GGUF"}, {"downloads", 100}, {"tags", {"gguf", "base_model:quantized:o/M-1"}}},
+         {{"id", "a/M-1-GGUF"}, {"downloads", 100}, {"tags", {"gguf", "base_model:quantized:o/M-1"}}}});
+    CHECK(PickGgufCopy("o/M-1", {page}) == "a/M-1-GGUF");
+
+    CHECK(GgufInfoUrl("unsloth/X-GGUF") ==
+          "https://huggingface.co/api/models/unsloth/X-GGUF"
+          "?expand%5B%5D=gguf&expand%5B%5D=tags&expand%5B%5D=cardData");
+    CHECK_THROWS_AS(GgufInfoUrl("../x"), std::invalid_argument);
 }
 
 TEST_CASE("huggingface: the API requests", "[metadata_huggingface]") {
@@ -421,6 +627,199 @@ TEST_CASE("huggingface catalog: an upstream crowded out of the first page is fou
     CHECK(api.urls[2] == "https://huggingface.co/api/models/tencent/Hy-MT3-7B?expand%5B%5D=config");
     CHECK_FALSE(Ask(*catalog, "Hy-MT3-7B-Q4_K_M").answer.has_value());
     CHECK(api.Count() == 3);
+}
+
+namespace {
+
+constexpr const char* kNemoSearch =
+    "https://huggingface.co/api/models?search=NemoChonk-Nano-95B-A7B-Preview&sort=downloads"
+    "&direction=-1&limit=100";
+constexpr const char* kNemoInfo =
+    "https://huggingface.co/api/models/mistralai/NemoChonk-Nano-95B-A7B-Preview?expand%5B%5D=config";
+constexpr const char* kNemoCopy =
+    "https://huggingface.co/api/models/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+    "?expand%5B%5D=gguf&expand%5B%5D=tags&expand%5B%5D=cardData";
+constexpr const char* kNemoArtifact = "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL";
+
+// The copy's recorded model info with `edit` applied.
+std::string NemoCopy(const std::function<void(json&)>& edit = {}) {
+    json info = json::parse(Fixture("gguf_unsloth_nemochonk-nano-95b-a7b-preview-gguf.json"));
+    if (edit) edit(info);
+    return info.dump();
+}
+
+void AddNemo(FakeApi& api) {
+    api.replies[kNemoSearch] = {200, Fixture("search_nemochonk-nano-95b-a7b-preview.json"), ""};
+    api.replies[kNemoInfo] = {200, Fixture("info_nemochonk-nano-95b-a7b-preview.json"), "W/\"nemo\""};
+    api.replies[kNemoCopy] = {200, NemoCopy(), "W/\"copy\""};
+}
+
+}  // namespace
+
+TEST_CASE("huggingface catalog: Muse-Glimmer's ladder comes from its own template",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    api.replies["https://huggingface.co/api/models?search=Muse-Glimmer-1.5-30B&sort=downloads"
+                "&direction=-1&limit=100"] = {200, Fixture("search_muse-glimmer-1.5-30b.json"), ""};
+    api.replies["https://huggingface.co/api/models/meta-models/Muse-Glimmer-1.5-30B?expand%5B%5D=config"] = {
+        200, Fixture("info_muse-glimmer-1.5-30b.json"), "W/\"muse\""};
+    const auto catalog = harness.Make(api);
+    // The user's file may be any copy's; the hint is reduced to the name.
+    const auto result = Ask(*catalog, "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf");
+    REQUIRE(result.answer.has_value());
+    CHECK(result.answer->efforts == Efforts{"low", "medium", "high", "xhigh"});
+    CHECK_FALSE(result.answer->thinking_toggle);
+    // Its own template: no copy is asked.
+    CHECK(api.Count() == 2);
+}
+
+TEST_CASE("huggingface catalog: an upstream without a template reads its GGUF copy's extracted metadata",
+          "[metadata_huggingface][catalog][invariant]") {
+    Harness harness;
+    FakeApi api;
+    AddNemo(api);
+    minimal::testing::LogCapture log;
+    {
+        const auto catalog = harness.Make(api);
+        const auto result = Ask(*catalog, kNemoArtifact);
+        REQUIRE(result.answer.has_value());
+        CHECK(result.answer->efforts == Efforts{"low", "high", "max"});
+        CHECK_FALSE(result.answer->thinking_toggle);
+        // The search, the upstream's model info (no template), the copy's
+        // model info -- the copy taken from the search, no second one.
+        REQUIRE(api.Count() == 3);
+        CHECK(api.urls[0] == kNemoSearch);
+        CHECK(api.urls[1] == kNemoInfo);
+        CHECK(api.urls[2] == kNemoCopy);
+        // Hugging Face's API only: never a model file, ranged or whole.
+        for (const std::string& url : api.urls) {
+            CHECK_THAT(url, Catch::Matchers::StartsWith("https://huggingface.co/api/models"));
+            CHECK_THAT(url, !ContainsSubstring("/resolve/") && !ContainsSubstring(".gguf"));
+        }
+        CHECK(log.Count("'NemoChonk-Nano-95B-A7B-Preview' is mistralai/NemoChonk-Nano-95B-A7B-Preview "
+                        "(its template from unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF): efforts "
+                        "low/high/max") == 1);
+    }
+    // Stored, with where the template came from: the next run asks nothing.
+    {
+        FakeApi later;
+        const auto catalog = harness.Make(later);
+        const auto result = Ask(*catalog, kNemoArtifact);
+        REQUIRE(result.answer.has_value());
+        CHECK(result.answer->efforts == Efforts{"low", "high", "max"});
+        CHECK(later.Count() == 0);
+    }
+
+    const auto catalog = harness.Make(api);
+    // Stale: the upstream (still without a template) and the copy, each
+    // conditional on its own ETag -- two 304s, the answer kept.
+    harness.now += kWeek;
+    CHECK(Ask(*catalog, kNemoArtifact).answer->efforts == Efforts{"low", "high", "max"});
+    REQUIRE(api.Count() == 5);
+    CHECK(api.urls[3] == kNemoInfo);
+    CHECK(api.validators[3].etag == "W/\"nemo\"");
+    CHECK(api.urls[4] == kNemoCopy);
+    CHECK(api.validators[4].etag == "W/\"copy\"");
+    harness.now += kWeek - 1;
+    CHECK(Ask(*catalog, kNemoArtifact).answer.has_value());
+    CHECK(api.Count() == 5);
+
+    // The copy's template changed: read again.
+    harness.now += kWeek;
+    api.replies[kNemoCopy] = {200, NemoCopy([](json& info) {
+                                  info["gguf"]["chat_template"] =
+                                      "{% if reasoning_effort in ['low', 'medium'] %}x{% endif %}";
+                              }),
+                              "W/\"copy2\""};
+    CHECK(Ask(*catalog, kNemoArtifact).answer->efforts == Efforts{"low", "medium"});
+    CHECK(api.Count() == 7);
+
+    // A rate limit on the copy is trouble, not a miss: the stored answer
+    // stands, however old.
+    harness.now += kWeek;
+    const FakeApi::Reply changed = api.replies[kNemoCopy];
+    api.replies[kNemoCopy] = {429, "", ""};
+    const auto limited = Ask(*catalog, kNemoArtifact);
+    REQUIRE(limited.answer.has_value());
+    CHECK(limited.answer->efforts == Efforts{"low", "medium"});
+    CHECK(api.Count() == 9);
+    api.replies[kNemoCopy] = changed;
+
+    // The copy no longer calls itself a quantization of the upstream: its
+    // template is not taken -- the search finds no other.
+    harness.now += kWeek;
+    api.replies[kNemoCopy] = {200, NemoCopy([](json& info) {
+                                  info["tags"].push_back(
+                                      "base_model:finetune:mistralai/NemoChonk-Nano-95B-A7B-Preview");
+                              }),
+                              "W/\"copy3\""};
+    const auto disowned = Ask(*catalog, kNemoArtifact);
+    CHECK_FALSE(disowned.answer.has_value());
+    CHECK_FALSE(disowned.unavailable);
+    REQUIRE(api.Count() == 13);  // upstream 304, copy, search, copy again
+    CHECK(api.urls[11] == kNemoSearch);
+    CHECK(api.urls[12] == kNemoCopy);
+}
+
+TEST_CASE("huggingface catalog: an upstream without a template and no GGUF copy of that name answers nothing",
+          "[metadata_huggingface][catalog][invariant]") {
+    Harness harness;
+    FakeApi api;
+    AddNemo(api);
+    // Only the copies that are not it: a fine-tune of a copy, a renamed
+    // "quantization" -- and the upstream.
+    json page = json::parse(Fixture("search_nemochonk-nano-95b-a7b-preview.json"));
+    json kept = json::array();
+    for (const json& result : page) {
+        const std::string id = result.at("id");
+        if (id.rfind("mistralai/", 0) == 0 || id.rfind("Kujirachan/", 0) == 0) kept.push_back(result);
+    }
+    kept.push_back({{"id", "AtomicChat/NemoChonk-Nano-95B-A7B-Uncensored-GGUF"},
+                    {"downloads", 1101982},
+                    {"tags", {"gguf", "base_model:quantized:mistralai/NemoChonk-Nano-95B-A7B-Preview"}}});
+    api.replies[kNemoSearch].body = kept.dump();
+    minimal::testing::LogCapture log;
+    const auto catalog = harness.Make(api);
+    const auto result = Ask(*catalog, kNemoArtifact);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK_FALSE(result.unavailable);
+    CHECK(api.Count() == 2);  // the search and the upstream: no copy asked
+    CHECK(log.Count("which has no chat template, nor a GGUF copy of that name") == 1);
+    // A variant's own name is no upstream of that name: no guess.
+    for (const char* only_base : {"", "&base_model_relation=base"}) {
+        api.replies[std::string("https://huggingface.co/api/models?search=NemoChonk-Nano-95B-A7B-Uncensored"
+                                "&sort=downloads&direction=-1&limit=100") +
+                    only_base] = {200, json::array({kept.back()}).dump(), ""};
+    }
+    const auto variant = Ask(*catalog, "NemoChonk-Nano-95B-A7B-Uncensored-Q4_K_M");
+    CHECK_FALSE(variant.answer.has_value());
+    CHECK_FALSE(variant.unavailable);
+}
+
+TEST_CASE("huggingface catalog: answers stored by an older version are looked up again",
+          "[metadata_huggingface][catalog]") {
+    // An older reading of the same template (an unchanged repository's 304
+    // would keep it): discarded, quietly.
+    Harness harness;
+    FakeApi api;
+    std::filesystem::create_directories(harness.Store().parent_path());
+    std::ofstream(harness.Store()) << json{
+        {"version", 1},
+        {"answers",
+         {{"qwen3.5-4b",
+           {{"name", "Qwen3.5-4B"}, {"repo", "Qwen/Qwen3.5-4B"}, {"etag", kQwenEtag},
+            {"fetched_at", harness.now}, {"thinking_toggle", false}}}}}}
+        .dump();
+    minimal::testing::LogCapture log;
+    const auto catalog = harness.Make(api);
+    const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+    REQUIRE(result.answer.has_value());
+    CHECK(result.answer->thinking_toggle);
+    CHECK(api.Count() == 2);
+    CHECK(api.validators[1].etag.empty());
+    CHECK(log.Count("the stored answers are unreadable") == 0);
+    CHECK(log.Count("from an older version") == 1);
 }
 
 TEST_CASE("huggingface catalog: gpt-oss and a model no repository is named after answer nothing",
@@ -686,7 +1085,7 @@ TEST_CASE("huggingface catalog: a damaged stored file or entry is looked up agai
     // An entry naming a repository no API path can hold, a validator with a
     // control character, a time in the future: none is trusted.
     std::ofstream(harness.Store()) << json{
-        {"version", 1},
+        {"version", 2},
         {"answers",
          {{"qwen3.5-4b",
            {{"name", "Qwen3.5-4B"}, {"repo", "../../etc"}, {"fetched_at", harness.now},
@@ -713,7 +1112,7 @@ TEST_CASE("huggingface catalog: a damaged stored file or entry is looked up agai
 
     // One entry of the wrong shape costs only itself.
     std::ofstream(harness.Store()) << json{
-        {"version", 1},
+        {"version", 2},
         {"answers",
          {{"qwen3.5-4b", {{"name", 7}}},
           {"llama-3.2-1b-instruct",

@@ -14,6 +14,15 @@
 // quantization or adapter of another (their tags say `base_model:quantized:`
 // / `base_model:adapter:`), the most downloaded of those. None: no answer;
 // a near name is never taken for the model.
+//
+// PickGgufCopy chooses the repository whose template stands in for an
+// upstream that has none (a Mistral-format one, whose template lives only in
+// its GGUF files): a GGUF repository that declares itself a quantization of
+// that upstream and of nothing else -- not a fine-tune, adapter, merge or a
+// quantization of another -- and whose name, without its quantization labels,
+// is the upstream's ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"), so a
+// renamed variant ("...-Uncensored-GGUF") that calls itself a quantization
+// is not taken either. The most downloaded of those.
 
 #include <optional>
 #include <string>
@@ -43,5 +52,20 @@ std::optional<std::string> PickUpstream(std::string_view name, const std::vector
 // escaping; anything else throws std::invalid_argument.
 std::string SearchUrl(std::string_view name, bool base_only);
 std::string ModelInfoUrl(std::string_view repo);
+
+// Whether `result` (a search result or a model info) declares itself a
+// quantization of `upstream` and of nothing else: a `base_model:quantized:
+// <upstream>` tag, or cardData naming `upstream` as its only base model with
+// `base_model_relation: quantized`; and no tag or cardData naming another
+// base model or relation.
+bool QuantizationOf(const nlohmann::json& result, std::string_view upstream);
+
+// The GGUF copy of `upstream` among `pages` (search responses), or nullopt.
+std::optional<std::string> PickGgufCopy(std::string_view upstream, const std::vector<nlohmann::json>& pages);
+
+// A GGUF repository's model info with the metadata Hugging Face extracted
+// from its model file (its chat template) and its relation to its base
+// model: the API only, never a model file. `repo` must pass IsRepoId.
+std::string GgufInfoUrl(std::string_view repo);
 
 }  // namespace minimal::metadata_huggingface

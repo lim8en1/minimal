@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -21,9 +25,10 @@ using nlohmann::json;
 
 namespace {
 
-// Bumped when the stored shape changes: an older file is then discarded,
-// not misread.
-constexpr int kStoreVersion = 1;  // NOLINT(readability-magic-numbers) -- an identifier, not a limit
+// Bumped when the stored shape changes, or the template reading does (an
+// unchanged repository's check keeps what was read before): an older file is
+// then discarded, not misread. 2: template_repo; named literals, aliases.
+constexpr int kStoreVersion = 2;  // NOLINT(readability-magic-numbers) -- an identifier, not a limit
 
 std::string Lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
@@ -68,12 +73,21 @@ StoredAnswer StoredAnswerOf(const json& entry, std::int64_t now) {
     answer.repo = entry.value("repo", std::string());
     if (!answer.repo.empty() && !IsRepoId(answer.repo)) throw std::runtime_error("a bad repository");
     answer.etag = CleanValidator(entry, "etag");
+    answer.template_repo = entry.value("template_repo", std::string());
+    if (!answer.template_repo.empty() && !IsRepoId(answer.template_repo)) {
+        throw std::runtime_error("a bad template repository");
+    }
+    answer.template_etag = CleanValidator(entry, "template_etag");
     answer.fetched_at = entry.value("fetched_at", std::int64_t{0});
     // A time in the future (a clock set back) would keep it fresh until the
     // clock caught up: it reads as ancient instead.
     if (answer.fetched_at > now) answer.fetched_at = 0;
     // Facts belong to a repository's template: none without one.
-    if (answer.repo.empty()) return answer;
+    if (answer.repo.empty() || answer.template_repo.empty()) {
+        answer.template_repo.clear();
+        answer.template_etag.clear();
+        return answer;
+    }
     answer.thinking_toggle = entry.value("thinking_toggle", false);
     answer.efforts = entry.value("efforts", std::vector<std::string>{});
     return answer;
@@ -99,7 +113,22 @@ std::string Describe(const StoredAnswer& answer, const TemplateFacts& facts) {
     if (text.empty()) add("no reasoning settings its template tells apart");
     if (facts.renders_reasoning) add("renders reasoning");
     if (facts.renders_tool_calls) add("renders tool calls");
-    return "'" + answer.name + "' is " + answer.repo + ": " + text;
+    const std::string lent =
+        answer.template_repo == answer.repo ? "" : " (its template from " + answer.template_repo + ")";
+    return "'" + answer.name + "' is " + answer.repo + lent + ": " + text;
+}
+
+void Apply(StoredAnswer& answer, const TemplateFacts& facts) {
+    answer.thinking_toggle = facts.thinking_toggle;
+    answer.efforts = facts.efforts;
+}
+
+// A GGUF copy's model info's template, when the info still declares it a
+// quantization of `upstream` (what was chosen from a search result is
+// checked again on the repository's own word).
+std::optional<std::string> CopyTemplateOf(const json& info, const std::string& upstream) {
+    if (!QuantizationOf(info, upstream)) return std::nullopt;
+    return GgufChatTemplateOf(info);
 }
 
 }  // namespace
@@ -234,6 +263,7 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
     StoredAnswer next;
     next.name = name;
     next.fetched_at = now_();
+    std::vector<json> pages;  // the search's, once one is made
 
     // The repository found before: checked, not searched for again.
     if (previous != nullptr && !previous->repo.empty() && IsRepoId(previous->repo)) {
@@ -241,19 +271,24 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
         stored.etag = previous->etag;
         Fetched info = Get(ModelInfoUrl(previous->repo), stored);
         if (info.status == common::kHttpNotModified && !stored.empty()) {
-            next = *previous;
-            next.fetched_at = now_();
-            if (!info.validators.etag.empty()) next.etag = info.validators.etag;
-            return next;
+            next.repo = previous->repo;
+            next.etag = info.validators.etag.empty() ? previous->etag : info.validators.etag;
+            // Its own template, unchanged: so is what it says.
+            if (previous->template_repo == previous->repo) {
+                next.template_repo = previous->template_repo;
+                next.thinking_toggle = previous->thinking_toggle;
+                next.efforts = previous->efforts;
+                return next;
+            }
+            // Still none of its own: the copy that lent one is checked, or
+            // one is chosen (there may be one now).
+            if (auto kept = CheckCopy(*previous, next)) return *kept;
+            return FromCopy(std::move(next), pages, false);
         }
         if (common::IsSuccessStatus(info.status)) {
-            const TemplateFacts facts =
-                AnalyzeChatTemplate(ChatTemplateOf(ParseBody(info.body)).value_or(""));
             next.repo = previous->repo;
             next.etag = info.validators.etag;
-            next.thinking_toggle = facts.thinking_toggle;
-            next.efforts = facts.efforts;
-            return next;
+            return FromUpstream(std::move(next), ParseBody(info.body), pages, false);
         }
         // Gone or closed: searched for again below.
     }
@@ -262,7 +297,6 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
     // upstream is among them; when the copies and fine-tunes sharing its
     // name crowd it out, a second search reads only repositories that
     // declare no base model.
-    std::vector<json> pages;
     std::optional<std::string> repo;
     for (const bool base_only : {false, true}) {
         Fetched page = Get(SearchUrl(name, base_only), {});
@@ -287,18 +321,74 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
                                      kPluginName, name, *repo, info.status);
         return next;
     }
-    const std::optional<std::string> chat_template = ChatTemplateOf(ParseBody(info.body));
-    const TemplateFacts facts = AnalyzeChatTemplate(chat_template.value_or(""));
     next.repo = *repo;
     next.etag = info.validators.etag;
-    next.thinking_toggle = facts.thinking_toggle;
-    next.efforts = facts.efforts;
-    if (chat_template) {
-        common::DefaultLogger().info("{}: {}", kPluginName, Describe(next, facts));
-    } else {
-        common::DefaultLogger().info("{}: '{}' is {}, which has no chat template", kPluginName,
-                                     name, *repo);
+    return FromUpstream(std::move(next), ParseBody(info.body), pages, true);
+}
+
+StoredAnswer HuggingFaceCatalog::FromUpstream(StoredAnswer next, const json& info,
+                                              std::vector<json>& pages, bool log) const {
+    const std::optional<std::string> chat_template = ChatTemplateOf(info);
+    if (!chat_template) return FromCopy(std::move(next), pages, log);
+    const TemplateFacts facts = AnalyzeChatTemplate(*chat_template);
+    next.template_repo = next.repo;
+    Apply(next, facts);
+    if (log) common::DefaultLogger().info("{}: {}", kPluginName, Describe(next, facts));
+    return next;
+}
+
+StoredAnswer HuggingFaceCatalog::FromCopy(StoredAnswer next, std::vector<json>& pages, bool log) const {
+    // The copies are among the search's results for the name; a check of a
+    // stored answer has made no search yet.
+    if (pages.empty()) {
+        Fetched page = Get(SearchUrl(next.name, false), {});
+        if (!common::IsSuccessStatus(page.status)) {
+            throw std::runtime_error("search: HTTP " + std::to_string(page.status));
+        }
+        pages.push_back(ParseBody(page.body));
     }
+    const std::optional<std::string> copy = PickGgufCopy(next.repo, pages);
+    if (copy) {
+        Fetched info = Get(GgufInfoUrl(*copy), {});
+        // A copy gone since the search lends nothing: none, chosen again
+        // once this answer is stale.
+        if (common::IsSuccessStatus(info.status)) {
+            if (const auto chat_template = CopyTemplateOf(ParseBody(info.body), next.repo)) {
+                const TemplateFacts facts = AnalyzeChatTemplate(*chat_template);
+                next.template_repo = *copy;
+                next.template_etag = info.validators.etag;
+                Apply(next, facts);
+                if (log) common::DefaultLogger().info("{}: {}", kPluginName, Describe(next, facts));
+                return next;
+            }
+        }
+    }
+    if (log) {
+        common::DefaultLogger().info("{}: '{}' is {}, which has no chat template{}", kPluginName,
+                                     next.name, next.repo,
+                                     copy ? ", nor has its GGUF copy " + *copy : ", nor a GGUF copy of that name");
+    }
+    return next;
+}
+
+std::optional<StoredAnswer> HuggingFaceCatalog::CheckCopy(const StoredAnswer& previous,
+                                                          StoredAnswer next) const {
+    if (previous.template_repo.empty() || !IsRepoId(previous.template_repo)) return std::nullopt;
+    net::HttpValidators stored;
+    stored.etag = previous.template_etag;
+    Fetched info = Get(GgufInfoUrl(previous.template_repo), stored);
+    next.template_repo = previous.template_repo;
+    if (info.status == common::kHttpNotModified && !stored.empty()) {
+        next.template_etag = info.validators.etag.empty() ? previous.template_etag : info.validators.etag;
+        next.thinking_toggle = previous.thinking_toggle;
+        next.efforts = previous.efforts;
+        return next;
+    }
+    if (!common::IsSuccessStatus(info.status)) return std::nullopt;
+    const auto chat_template = CopyTemplateOf(ParseBody(info.body), next.repo);
+    if (!chat_template) return std::nullopt;
+    next.template_etag = info.validators.etag;
+    Apply(next, AnalyzeChatTemplate(*chat_template));
     return next;
 }
 
@@ -310,7 +400,17 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
         if (!raw.ok()) throw std::runtime_error(raw.error);
         if (!llm::JsonDepthWithinLimit(raw.contents)) throw std::runtime_error("nested too deeply");
         const json stored = json::parse(raw.contents);
-        if (!stored.is_object() || stored.value("version", 0) != kStoreVersion) {
+        const auto version = stored.is_object() ? stored.find("version") : stored.end();
+        // An older version's answers were read the old way: looked up again,
+        // quietly -- an upgrade is no damage.
+        if (version != stored.end() && version->is_number_integer() &&
+            version->get<std::int64_t>() >= 1 && version->get<std::int64_t>() < kStoreVersion) {
+            common::DefaultLogger().info("{}: the stored answers are from an older version; looking models up again",
+                                         kPluginName);
+            return;
+        }
+        if (version == stored.end() || !version->is_number_integer() ||
+            version->get<std::int64_t>() != kStoreVersion) {
             throw std::runtime_error("an unknown format version");
         }
         const auto entries = stored.find("answers");
@@ -351,6 +451,8 @@ void HuggingFaceCatalog::StoreLocked() const {
             entries[key] = json{{"name", answer.name},
                                 {"repo", answer.repo},
                                 {"etag", answer.etag},
+                                {"template_repo", answer.template_repo},
+                                {"template_etag", answer.template_etag},
                                 {"fetched_at", answer.fetched_at},
                                 {"thinking_toggle", answer.thinking_toggle},
                                 {"efforts", answer.efforts}};
