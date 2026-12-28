@@ -147,6 +147,7 @@ Session::Session(SessionParams params, AgentPreset preset,
 
     SessionSinkDeps sink_deps{logger_,
                               params_.session_id,
+                              params_.parent_session_id,
                               params_.project_root,
                               channels_,
                               lifetime_,
@@ -160,8 +161,7 @@ Session::Session(SessionParams params, AgentPreset preset,
                               [this] { return InfoSnapshot(); },
                               [this](const std::string& tool_name, const nlohmann::json& input) {
                                   return executor_.hook_labels(tool_name, input);
-                              },
-                              [this] { return turn_seeded_.load(std::memory_order_acquire); }};
+                              }};
     SessionSinks sinks = BuildSessionSinks(sink_deps);
     SessionContext& context = sinks.context;
     context.parent_session_id = params_.parent_session_id;
@@ -1473,7 +1473,6 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         ~InTurnGuard() {
             std::lock_guard<std::mutex> lock(session->mutex_);
             session->worker_activity_ = WorkerActivity::kRunningOther;
-            session->turn_seeded_.store(false, std::memory_order_release);
         }
     } in_turn_guard{this};
     {
@@ -1481,10 +1480,11 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         worker_activity_ = WorkerActivity::kRunningTurn;
     }
     // Another session's model wrote this turn's text (SubmitSeededTurn): the
-    // user-prompt seams below -- and the steering gate, for what lands during
-    // the turn -- skip it.
+    // user-prompt seams below skip it. They key on who wrote the text, never
+    // on the session having a parent: a person typing into a child's tab is
+    // a user prompt like any other. (What lands mid-turn is the steering
+    // gate's, which asks the same question of each message.)
     const bool seeded = overrides != nullptr && overrides->seeded;
-    turn_seeded_.store(seeded, std::memory_order_release);
     // Every turn announces its start, paired with the TurnCompleted the
     // bottom block always emits: a client attached mid-turn, or one watching
     // a wake turn's long prefill, reads "in flight" from this rather than
@@ -1531,7 +1531,10 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // and keeps the default Unknown.
     llm::StopReason veto_stop_reason = llm::StopReason::Unknown;
     if (hooks_ != nullptr && !seeded && text) {
+        // parent_session_id: empty for a top-level session, so a hook can
+        // tell a person's text in a child's tab from any other.
         nlohmann::json payload{{"session_id", params_.session_id},
+                               {"parent_session_id", params_.parent_session_id},
                                {"project_root", params_.project_root.string()},
                                {"prompt", *text}};
         if (auto blocked = hooks_->Emit(hooks::kUserPromptSubmit, std::move(payload),
@@ -1590,24 +1593,25 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     if (!vetoed) {
         // Before the borrow ends: a per-turn --agent ran this turn.
         last_turn_preset_ = loop_->preset().key;
-        result = ExecuteTurn(std::move(text), first_seq);
+        result = ExecuteTurn(std::move(text), seeded, first_seq);
     }
     FinishTurn(std::move(result), vetoed, first_seq, default_name_candidate, started);
 }
 
-TurnResult Session::ExecuteTurn(std::optional<std::string> text, std::int64_t& first_seq) {
+TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
+                                std::int64_t& first_seq) {
     TurnResult result;
     std::optional<SessionEvent> failure;
     try {
         first_seq = store_->last_appended_seq() + 1;
         if (text) {
-            // @-mention expansion is for the HUMAN's typed turns only: a seeded
-            // task arrives from a model, and expanding '@' in model-generated
-            // prose would misfire on emails and ordinary sentences. No mentions
-            // -> a message byte-identical to the plain wrap
-            // (mention_expansion.hpp), so the unconditional-looking ternary
-            // changes nothing for anyone else.
-            llm::Message seed = !turn_seeded_.load(std::memory_order_acquire)
+            // @-mention expansion is for a PERSON's typed turns, a child's tab
+            // included: a seeded task arrives from a model, and expanding '@'
+            // in model-generated prose would misfire on emails and ordinary
+            // sentences. No mentions -> a message byte-identical to the plain
+            // wrap (mention_expansion.hpp), so the unconditional-looking
+            // ternary changes nothing for anyone else.
+            llm::Message seed = !seeded
                                     ? ExpandMentions(*text, params_.project_root, logger_)
                                     : llm::Message{llm::Role::User, {llm::TextBlock{std::move(*text)}}};
             result = loop_->RunTurn(std::move(seed));

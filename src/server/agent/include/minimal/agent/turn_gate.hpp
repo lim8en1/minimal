@@ -13,9 +13,10 @@
 // WHERE: on the session worker at turn start, AFTER the per-turn preset
 // override is applied (so `--agent X` on a resumed session is gated by X,
 // and the request says whether X continues the session's last turn),
-// for top-level turns with a prompt only -- the same scope as the hook veto
-// (a subagent's task is its parent's formulation; a seedless wake carries no
-// prompt). A rejection persists nothing, emits an error carrying the reason,
+// for typed turns with a prompt only -- the same scope as the hook veto (a
+// seeded turn, a child's task, is another model's formulation; a seedless
+// wake carries no prompt). A person's turn in a child session's tab is a
+// typed turn like any other. A rejection persists nothing, emits an error carrying the reason,
 // and completes the turn with StopReason::Rejected.
 //
 // CONTRACT for implementers:
