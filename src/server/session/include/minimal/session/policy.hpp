@@ -17,6 +17,12 @@ inline constexpr int kMaxHistoryPageSize = 1000;
 // with a long delete or resume; a few hundred rows keep each hold short.
 inline constexpr int kRowsPerLockedChunk = 500;
 
+// How long a connection to the session database waits on another's lock
+// before failing: the server's own connection against --check's read-only
+// probe, and the probe against the server. Both hold locks briefly, so a few
+// seconds turn a collision into a wait instead of an error.
+inline constexpr int kBusyTimeoutMs = 5000;
+
 // Appends between passive WAL checkpoints (and between retries of a failed
 // one): keeps the WAL from growing without bound while a busy session
 // writes, without checkpointing on every append.

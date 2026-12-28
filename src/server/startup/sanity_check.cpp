@@ -968,9 +968,9 @@ std::unique_ptr<session::SessionDatabase> OpenSessionDatabase(const ConfigBundle
 }
 
 void CheckSessionDatabase(const ConfigBundle& bundle, std::vector<CheckResult>& problems) {
-    if (auto problem = session::ProbeSessionDatabase(SessionDbPathOf(bundle))) {
-        problems.push_back(Fatal("session_db", std::move(*problem)));
-    }
+    auto probe = session::ProbeSessionDatabase(SessionDbPathOf(bundle));
+    if (probe.problem) problems.push_back(Fatal("session_db", std::move(*probe.problem)));
+    if (probe.note) problems.push_back(Warning("session_db", std::move(*probe.note)));
 }
 
 }  // namespace minimal::startup

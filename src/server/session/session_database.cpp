@@ -712,15 +712,23 @@ std::string UriPath(const std::filesystem::path& path) {
 
 }  // namespace
 
-std::optional<std::string> ProbeSessionDatabase(const std::filesystem::path& db_path) {
+DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path) {
     std::error_code ec;
-    if (!std::filesystem::exists(db_path, ec)) return std::nullopt;
+    // A real open refuses a symlink at the path; so does the probe.
+    if (std::filesystem::is_symlink(db_path, ec)) {
+        return {"session database '" + db_path.string() +
+               "' is a symbolic link; a server refuses to follow it", std::nullopt};
+    }
+    if (!std::filesystem::exists(db_path, ec)) return {};
     // Read-only and writing nothing. A read-only connection to a WAL database
-    // still creates the -wal/-shm files when they are missing; with no -wal
-    // there is nothing beyond the main file to read, so `immutable` opens it
-    // without them. A live server keeps both files, which mode=ro then reads.
-    const bool has_wal = std::filesystem::exists(db_path.string() + "-wal", ec);
-    const std::string uri = UriPath(db_path) + (has_wal ? "?mode=ro" : "?mode=ro&immutable=1");
+    // still creates the -wal/-shm files when they are missing; without both
+    // there is no live WAL to read through (a clean close removes them), so
+    // `immutable` opens the main file alone. A live server keeps both files,
+    // which mode=ro then reads. (Checked, then opened: a server starting in
+    // between can at worst make the probe report a spurious problem.)
+    const bool live_wal = std::filesystem::exists(db_path.string() + "-wal", ec) &&
+                          std::filesystem::exists(db_path.string() + "-shm", ec);
+    const std::string uri = UriPath(db_path) + (live_wal ? "?mode=ro" : "?mode=ro&immutable=1");
     sqlite3* db = nullptr;
     const int rc = sqlite3_open_v2(uri.c_str(), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,
                                    nullptr);
@@ -729,26 +737,37 @@ std::optional<std::string> ProbeSessionDatabase(const std::filesystem::path& db_
         ~Close() { sqlite3_close(db); }
     } close{db};
     if (rc != SQLITE_OK) {
-        return "session database '" + db_path.string() +
-               "': cannot open it read-only: " + (db ? sqlite3_errmsg(db) : "out of memory");
+        return {"session database '" + db_path.string() + "': cannot open it read-only: " +
+                    (db ? sqlite3_errmsg(db) : "out of memory"),
+                std::nullopt};
     }
+    // Beside a live server a read can meet its write lock for a moment.
+    sqlite3_busy_timeout(db, kBusyTimeoutMs);
     try {
         // The first read is where a file that is not a database fails.
         const int version = ReadUserVersion(db);
         if (version > SessionDatabase::kSchemaVersion) {
-            return "session database '" + db_path.string() +
-                   "': " + NewerSchemaError(version, SessionDatabase::kSchemaVersion);
+            return {"session database '" + db_path.string() +
+                        "': " + NewerSchemaError(version, SessionDatabase::kSchemaVersion),
+                    std::nullopt};
         }
-        // Every table definition parses, or the schema is damaged. (Older
-        // versions are fine: a real start migrates them.)
+        // Every table definition parses, or the schema is damaged.
         Stmt schema(db, "SELECT COUNT(*) FROM sqlite_schema;", "failed to read the schema");
         if (sqlite3_step(schema.stmt) != SQLITE_ROW) {
             ThrowSqliteError(db, "failed to read the schema");
         }
+        // An older version is only reported: a real start migrates it, and
+        // nothing here reads an old schema beyond its version number.
+        if (version < SessionDatabase::kSchemaVersion) {
+            return {std::nullopt, "session database '" + db_path.string() + "': schema v" +
+                                      std::to_string(version) + ", will be migrated to v" +
+                                      std::to_string(SessionDatabase::kSchemaVersion) +
+                                      " on next start"};
+        }
     } catch (const std::exception& e) {
-        return "session database '" + db_path.string() + "': " + e.what();
+        return {"session database '" + db_path.string() + "': " + e.what(), std::nullopt};
     }
-    return std::nullopt;
+    return {};
 }
 
 SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const OpenOptions& options)
@@ -782,20 +801,39 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     // 0600-owner-only create to land on some other file the caller does not
     // control -- the same reasoning behind ExclusiveFileLock's O_NOFOLLOW. And
     // its refusal is final: falling through, sqlite3_open followed the link
-    // and created the target under the umask. A file that already exists
-    // with a looser mode (an older binary, a copy) is tightened.
+    // and created the target under the umask. A file that already exists with
+    // a looser mode (an older binary, a copy) is tightened, and one that
+    // cannot be is refused rather than written to. The descriptor stays open
+    // across sqlite3_open, so the file SQLite opened can be checked to be
+    // this one: a link swapped in between is refused too. (Not
+    // SQLITE_OPEN_NOFOLLOW: it refuses a link anywhere in the path, and a
+    // data dir under a symlinked parent -- macOS's /var -- is ordinary.)
     const int fd = ::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0 && errno == ELOOP) {
         throw std::runtime_error("session database " + path_.string() +
                                  " is a symbolic link; refusing to follow it");
     }
+    struct stat ours {};
     if (fd >= 0) {
-        (void)::fchmod(fd, S_IRUSR | S_IWUSR);
-        ::close(fd);
+        const bool tight = ::fchmod(fd, S_IRUSR | S_IWUSR) == 0 ||
+                           (::fstat(fd, &ours) == 0 && (ours.st_mode & (S_IRWXG | S_IRWXO)) == 0);
+        if (!tight || ::fstat(fd, &ours) != 0) {
+            ::close(fd);
+            throw std::runtime_error("session database " + path_.string() +
+                                     " is readable by others and cannot be made owner-only");
+        }
     }
 
-    if (sqlite3_open(path_.c_str(), &db_) != SQLITE_OK) {
-        const std::string message = db_ ? sqlite3_errmsg(db_) : "sqlite3_open failed";
+    const int open_rc = sqlite3_open(path_.c_str(), &db_);
+    struct stat theirs {};
+    const bool swapped = fd >= 0 && open_rc == SQLITE_OK &&
+                         (::lstat(path_.c_str(), &theirs) != 0 || S_ISLNK(theirs.st_mode) ||
+                          theirs.st_dev != ours.st_dev || theirs.st_ino != ours.st_ino);
+    if (fd >= 0) ::close(fd);
+    if (open_rc != SQLITE_OK || swapped) {
+        const std::string message = swapped ? "the file changed under the open (a symbolic link?)"
+                                   : db_    ? sqlite3_errmsg(db_)
+                                            : "sqlite3_open failed";
         if (db_) sqlite3_close(db_);
         db_ = nullptr;
         throw std::runtime_error("failed to open session database " + path_.string() + ": " + message);
@@ -820,9 +858,10 @@ SessionDatabase::SessionDatabase(const std::filesystem::path& db_path, const Ope
     try {
         RequireWalJournal(db_, path_);
         for (const char* pragma : {"PRAGMA foreign_keys=ON;", "PRAGMA synchronous=NORMAL;",
-                                   "PRAGMA busy_timeout=5000;", "PRAGMA wal_autocheckpoint=0;"}) {
+                                   "PRAGMA wal_autocheckpoint=0;"}) {
             ExecChecked(db_, pragma, std::string("failed to set ") + pragma);
         }
+        sqlite3_busy_timeout(db_, kBusyTimeoutMs);
 
         const auto& migrations = options.migrations ? *options.migrations : DefaultMigrations();
         ApplyMigrations(db_, kSchemaVersion, migrations);

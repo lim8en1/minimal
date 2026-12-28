@@ -130,10 +130,17 @@ const std::vector<Migration>& DefaultMigrations();
 
 // `minimal-server --check`'s look at the database: opened READ-ONLY, without
 // the writer lock, migrations or the orphan sweep, so it answers beside a live
-// server and changes nothing. Returns what a real open would refuse over --
-// not a database, a schema it cannot read, a schema version newer than this
-// binary -- or nullopt. A missing file is no problem: a real start creates it.
-std::optional<std::string> ProbeSessionDatabase(const std::filesystem::path& db_path);
+// server and changes nothing. `problem` is what a real open would refuse over
+// that a read can see -- a symlink, not a database, a schema it cannot read, a
+// schema version newer than this binary. (What only a writer meets, the lock
+// a live server holds or a filesystem without WAL, is not probed.) `note`
+// reports an older schema a real start migrates; nothing reads it as one. A
+// missing file is neither: a real start creates it.
+struct DatabaseProbe {
+    std::optional<std::string> problem;
+    std::optional<std::string> note;
+};
+DatabaseProbe ProbeSessionDatabase(const std::filesystem::path& db_path);
 
 struct SessionSummary {
     std::string session_id;

@@ -1581,34 +1581,48 @@ TEST_CASE("the read-only probe answers what a real open would refuse, and writes
     };
 
     SECTION("a missing database is no problem, and stays missing") {
-        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+        const auto probe = minimal::session::ProbeSessionDatabase(path);
+        CHECK_FALSE(probe.problem.has_value());
+        CHECK_FALSE(probe.note.has_value());
         CHECK_FALSE(std::filesystem::exists(path));
     }
     SECTION("a sound database passes") {
         { SessionDatabase db(path); }
         const auto before = files();
-        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+        const auto probe = minimal::session::ProbeSessionDatabase(path);
+        CHECK_FALSE(probe.problem.has_value());
+        CHECK_FALSE(probe.note.has_value());
         CHECK(files() == before);
     }
     SECTION("a newer schema is named") {
         { SessionDatabase db(path); }
         (void)RawScalar(path, "PRAGMA user_version = 999;");
         const auto before = files();
-        const auto problem = minimal::session::ProbeSessionDatabase(path);
+        const auto problem = minimal::session::ProbeSessionDatabase(path).problem;
         REQUIRE(problem.has_value());
         CHECK(problem->find("newer than this binary") != std::string::npos);
         CHECK(files() == before);
     }
     SECTION("a file that is not a database is named") {
         std::ofstream(path) << std::string(4096, 'x');
-        const auto problem = minimal::session::ProbeSessionDatabase(path);
+        const auto problem = minimal::session::ProbeSessionDatabase(path).problem;
         REQUIRE(problem.has_value());
         CHECK(problem->find(path.string()) != std::string::npos);
     }
-    SECTION("an older schema is no problem: a real start migrates it") {
+    SECTION("a symlink is named, as a real open refuses it") {
+        { SessionDatabase db(dir.path() / "real.db"); }
+        std::filesystem::create_symlink(dir.path() / "real.db", path);
+        const auto problem = minimal::session::ProbeSessionDatabase(path).problem;
+        REQUIRE(problem.has_value());
+        CHECK(problem->find("symbolic link") != std::string::npos);
+    }
+    SECTION("an older schema is only reported: a real start migrates it") {
         { SessionDatabase db(path); }
         (void)RawScalar(path, "PRAGMA user_version = 12;");
-        CHECK_FALSE(minimal::session::ProbeSessionDatabase(path).has_value());
+        const auto probe = minimal::session::ProbeSessionDatabase(path);
+        CHECK_FALSE(probe.problem.has_value());
+        REQUIRE(probe.note.has_value());
+        CHECK(probe.note->find("schema v12, will be migrated") != std::string::npos);
     }
 }
 

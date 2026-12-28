@@ -110,6 +110,9 @@ RewindOutcome TranscriptRewinder::Redo() {
     // resume seed's shape, applied to a live loop. LoadAfter reads the
     // just-restored rows; they are active again.
     auto rows = reader_.LoadAfter(session_id_, pre_active_last);
+    // From the rows just read, not a second read after them: one more store
+    // round-trip that could fail would report a redo that already happened.
+    const std::int64_t active_last = rows.empty() ? pre_active_last : rows.back().seq;
     if (!rows.empty()) {
         const std::int64_t first_seq = rows.front().seq;
         std::vector<llm::Message> messages;
@@ -120,7 +123,7 @@ RewindOutcome TranscriptRewinder::Redo() {
 
     RewindOutcome outcome;
     outcome.truncated_to_seq = -1;
-    outcome.active_last_seq = reader_.ActiveLastSeq(session_id_);
+    outcome.active_last_seq = active_last;
     return outcome;
 }
 

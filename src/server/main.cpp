@@ -803,9 +803,10 @@ static int RunServer(int argc, char** argv) {
             session_db = minimal::startup::OpenSessionDatabase(bundle, db_problems);
         }
         for (const auto& result : db_problems) {
-            std::printf("\nsession database:\n  FATAL   [%s] %s\n", result.check_name.c_str(),
-                        result.message.c_str());
-            any_fatal = true;
+            const bool fatal = result.severity == minimal::config::CheckSeverity::Fatal;
+            std::printf("\nsession database:\n  %s [%s] %s\n", fatal ? "FATAL  " : "warning",
+                        result.check_name.c_str(), result.message.c_str());
+            if (fatal) any_fatal = true;
         }
     }
     if (any_fatal) {
