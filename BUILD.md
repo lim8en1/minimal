@@ -194,9 +194,13 @@ ctest --preset default
 ```
 
 Use `ctest --preset asan` / `ctest --preset tsan` with the sanitizer builds.
-The asan test preset sets `ASAN_OPTIONS=detect_leaks=0`. Sanitizer presets
-instrument dependencies too, so the first configure is slow; that is the point
-— leaks and races inside a dependency are still bugs that bite the harness.
+The asan test preset sets
+`ASAN_OPTIONS=detect_leaks=0:detect_stack_use_after_return=1`: the second
+catches a callback a background thread still holds after the frame it points
+into returned, every run instead of only when that stack is reused. Sanitizer
+presets instrument dependencies too, so the first configure is slow; that is
+the point — leaks and races inside a dependency are still bugs that bite the
+harness.
 
 ## Install
 
