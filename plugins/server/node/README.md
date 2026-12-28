@@ -15,7 +15,10 @@ echo '{"text":"Total 12.50 EUR"}' \
 - **`submit_result` tool**:
   - A preset definition builder swaps in the preset's `output_schema` as the
     tool's input schema. The schema is sent `strict` when it is closed and
-    fully required at every level, so providers enforce it while decoding.
+    fully required at every level and uses only keywords the check walks
+    (no `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems`,
+    `unevaluated*` and the like), so providers enforce it while decoding.
+    Any other schema is still enforced, by the tool's own validation.
   - Every call is validated against the same schema. Violations come back to
     the model as an error result listing each JSON-pointer path, and it
     retries.

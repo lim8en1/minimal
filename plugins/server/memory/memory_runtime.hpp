@@ -62,6 +62,9 @@ struct MemoryRuntime {
     std::mutex roots_mu;
     std::unordered_map<std::string, std::filesystem::path> session_roots;
     std::unordered_map<std::string, bool> session_offers_skill;
+    // Recordings not yet ended, per id: a resumed session reuses its id, and
+    // the old session's end arrives after the new one was recorded.
+    std::unordered_map<std::string, int> session_refs;
 
     // The entries a session rooted at `session_root` sees, and where it saves.
     // An empty root (no session) means global only.

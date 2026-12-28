@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
 #include "commands_core_fixture.hpp"
@@ -219,6 +220,9 @@ TEST_CASE("list answers named sessions with tasks, or every one", "[tasks]") {
     tasks::TasksEndpoint endpoint(rpc, hub);
     CHECK(nlohmann::json::parse(endpoint.Call("list", "{}")).at("sessions").size() == 2);
     CHECK_THROWS_AS(endpoint.Call("nope", "{}"), plugins::PluginRefusal);
+    // The service's own reason reaches the caller verbatim.
+    CHECK_THROWS_WITH(endpoint.Call("nope", "{}"),
+                      rpc.Handle("nope", "{}").error);
     CHECK_FALSE(endpoint.Subscribe("other", "{}", std::make_shared<RecordingSink>()));
 }
 

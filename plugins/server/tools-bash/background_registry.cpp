@@ -118,7 +118,7 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
         spill.Finish();
         output += "\n" + spill.Note(static_cast<std::size_t>(settings.max_output_bytes),
                                     outcome.sinks[0].total);
-        // An alt+b-moved command: its own file, so "the full output" there is
+        // A ctrl+alt+b-moved command: its own file, so "the full output" there is
         // only this part's -- the call's result had the rest, and names its
         // own file if that part was cut.
         if (adopted && spill.ok()) {

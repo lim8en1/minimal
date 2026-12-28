@@ -268,6 +268,23 @@ public:
 
 }  // namespace
 
+TEST_CASE("memory_save refuses a skill name whose directory exists without a SKILL.md",
+          "[memory]") {
+    // Supporting files a forgotten skill left behind (or anyone's directory
+    // of that name): not memory's to write a SKILL.md into.
+    Fixture f;
+    const auto dir = f.project / ".minimal" / "skills" / "assets-only";
+    fs::create_directories(dir);
+    { std::ofstream(dir / "notes.txt") << "kept"; }
+    auto save = MakeMemorySaveTool(f.rt);
+    nlohmann::json skill = Fact("assets-only", "use the assets: when asked");
+    skill["type"] = "skill";
+    const auto refused = f.Run(*save, skill);
+    REQUIRE(refused.is_error);
+    CHECK_THAT(refused.content_text, ContainsSubstring("already exists"));
+    CHECK_FALSE(fs::exists(dir / "SKILL.md"));
+}
+
 TEST_CASE("memory_save asks the skills plugin whether a skill name is taken anywhere",
           "[memory]") {
     // Memory knows only the directories it writes; a curated skill in another
@@ -582,6 +599,24 @@ TEST_CASE("the memory endpoint lists, shows and deletes for a session's project"
           1);
     CHECK(nlohmann::json::parse(endpoint->Call("nope", ""))["error"] ==
           "unknown method: nope");
+}
+
+TEST_CASE("a resumed session keeps what it recorded when the old session's end arrives late",
+          "[memory][regression]") {
+    // Resume reuses the session id, and the old session's end is delivered
+    // asynchronously -- after the new session's context recorded its root
+    // and tools. That late end used to erase them for the new session's life.
+    Fixture f;
+    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/false);  // the old session
+    f.rt->RememberSession("s1", f.session_root, /*offers_skill=*/true);   // its resume
+    f.rt->ForgetSession("s1");  // the old session's end, late
+    CHECK(f.rt->OffersSkill("s1"));
+    CHECK(f.rt->RootOf("s1") == f.session_root);
+    f.rt->ForgetSession("s1");  // the resumed session's own end
+    CHECK_FALSE(f.rt->OffersSkill("s1"));
+    CHECK_FALSE(f.rt->RootOf("s1").has_value());
+    f.rt->ForgetSession("s1");  // an end with nothing recorded is harmless
+    CHECK_FALSE(f.rt->RootOf("s1").has_value());
 }
 
 TEST_CASE("/memory opens the view bare and answers status in text", "[memory]") {

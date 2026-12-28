@@ -108,6 +108,9 @@ TEST_CASE("a stray file directly under skills/ is recorded as not loaded", "[ski
     REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
     CHECK(meta->load_error == "expected a skill directory containing SKILL.md, found a file");
+    // Its name is still taken, and where its SKILL.md would be is known: a
+    // writer asking SkillNames gets a path, never an empty one.
+    CHECK(meta->body_path == config.dir / "skills" / "stray.txt" / "SKILL.md");
 }
 
 TEST_CASE("an oversized SKILL.md is recorded as not loaded, never parsed",

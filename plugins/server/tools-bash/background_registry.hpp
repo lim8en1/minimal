@@ -62,7 +62,7 @@ public:
                                      std::int64_t timeout_ms, WatchHandles handles,
                                      tools::ToolOutputSpill spill, std::string* error);
 
-    // A FOREGROUND command the operator moved to the background (alt+b): the
+    // A FOREGROUND command the operator moved to the background (ctrl+alt+b): the
     // process is already running, handed back by a DrainAndReap handoff, and
     // its watcher takes over from here under `timeout_ms`. On refusal (the
     // task limit, or no watcher thread) nullopt with *error set and

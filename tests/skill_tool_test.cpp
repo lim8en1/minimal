@@ -210,16 +210,21 @@ TEST_CASE("the skills model gates the skill tool per name: allow, ask, deny, pre
     // rule syntax (docs/PLUGINS.md "What a tool tells the model").
     CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).model_why ==
           "a rule denies the `secret` skill");
-    // True for a skill saved mid-session too, which was not preloaded yet.
-    CHECK(Gate(*model, layer.get(), "style", ctx, fixture.tool).model_why ==
-          "the `style` skill is preloaded into the context, never loaded with this tool; one "
-          "saved during this session is there from the next");
+    // True for a skill saved mid-session too, which was not preloaded yet:
+    // never "is in the context", and never the `preload` setting's name.
+    const std::string preload_why = Gate(*model, layer.get(), "style", ctx, fixture.tool).model_why;
+    CHECK(preload_why ==
+          "the `style` skill is never loaded with this tool: its instructions are put in the "
+          "context when a session starts, so one saved during this session is not there until "
+          "the next");
+    CHECK(preload_why.find("preload") == std::string::npos);
     CHECK(Gate(*model, layer.get(), "secret", ctx, fixture.tool).why == "skills secret=deny");
     // The permissions brief's line: skill names, not the `@learned` selector
     // or the `preload` setting.
     CHECK(permissions_brief::RenderModelRules(model->DescribeForModel(layer.get())) ==
           "`skill`, by skill name: `*`=allow, learned skills=allow, `beta`=ask, "
-          "`secret`=deny, `style`=deny (preloaded into the context)");
+          "`secret`=deny, `style`=deny (its instructions are put in the context when a "
+          "session starts)");
 
     // No slice anywhere: only the plugin's default (learned skills load), so
     // a curated skill is denied.

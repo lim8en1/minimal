@@ -312,7 +312,7 @@ TEST_CASE("decision-advisor settings errors are named, never defaulted",
         Parse(nlohmann::json{{"extra_questions", {{"action", {{"type", "boolean"}}}}}}),
         ContainsSubstring("extra_questions.action: repeats a key of \"questions\""));
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"extra_questions", nlohmann::json::array()}}),
-                      ContainsSubstring("extra_questions: must be an object"));
+                      ContainsSubstring("extra_questions: must be an object of questions"));
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"deny_message", ""}}),
                       ContainsSubstring("plugins.d/decision-advisor.json: deny_message: must not be empty"));
     CHECK_THROWS_WITH(Parse(nlohmann::json::array()), ContainsSubstring("must be an object"));
@@ -611,6 +611,52 @@ TEST_CASE("decision-advisor budget bounds attempts: a slow server is abandoned, 
     // separates "the budget fired" from "waited on the server" without
     // timing a loaded runner's scheduler.
     CHECK(elapsed < 2000ms);
+}
+
+TEST_CASE("decision-advisor a per-attempt cap that is not positive is bounded by the budget",
+          "[decision_advisor][retry][budget]") {
+    // A caller-computed cap of 0 (a check with no time left) reached the
+    // transport as "0 = no timeout": the attempt waited on a silent server
+    // for as long as it held the connection. The budget bounds it instead.
+    int listen_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listen_fd >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    REQUIRE(::bind(listen_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(listen_fd, 1) == 0);
+    socklen_t length = sizeof(address);
+    REQUIRE(::getsockname(listen_fd, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+    const int port = ntohs(address.sin_port);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    std::thread holder([listen_fd, release] {
+        pollfd waiting{listen_fd, POLLIN, 0};
+        if (::poll(&waiting, 1, /*timeout_ms=*/30000) > 0 && (waiting.revents & POLLIN) != 0) {
+            const int fd = ::accept(listen_fd, nullptr, nullptr);
+            if (fd >= 0) {
+                (void)minimal::testing::WaitForDeadline(30s, [&release] { return release->load(); });
+                ::close(fd);
+            }
+        }
+        ::close(listen_fd);
+    });
+
+    auto settings = FastSettings();
+    settings.endpoint = "http://127.0.0.1:" + std::to_string(port) + "/";
+    settings.budget_ms = 50;
+    settings.request_timeout_ms = 0;
+    settings.max_retries = 0;
+    const auto before = std::chrono::steady_clock::now();
+    const auto outcome = AskSystemOne(net::HttpClient{}, settings, "k", nlohmann::json::object(),
+                                      [] { return false; });
+    const auto elapsed = std::chrono::steady_clock::now() - before;
+    release->store(true);
+    holder.join();
+    CHECK_FALSE(outcome.ok);
+    // Uncapped, the call returns only when the holder lets go (30 s); the
+    // bound is generous so a loaded runner cannot fail it.
+    CHECK(elapsed < 10s);
 }
 
 TEST_CASE("decision-advisor honors a large Retry-After only up to the cap, then the budget",

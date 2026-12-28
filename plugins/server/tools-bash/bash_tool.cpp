@@ -124,7 +124,7 @@ struct RunOutcome {
     std::size_t shown = 0;
     std::string state_payload;
     bool state_overflow = false;  // fd-9 payload exceeded the cap; state untouched
-    // The operator moved the command to the background (alt+b) mid-drain:
+    // The operator moved the command to the background (ctrl+alt+b) mid-drain:
     // `proc` is the still-running shell, `output` what it printed so far.
     bool handed_off = false;
     minimal::sidecar::Launched proc;
@@ -133,7 +133,7 @@ struct RunOutcome {
 // `handoff` (may be empty): DrainOptions::handoff -- true stops waiting
 // without killing, and the outcome carries the live process back.
 //
-// `spill` is the CALL's, shared by every drain of it (a refused alt+b drains
+// `spill` is the CALL's, shared by every drain of it (a refused ctrl+alt+b drains
 // the same process twice), and stays open: FinishSpill closes it once the
 // output is final. `spill_lead`: what earlier drains printed that never
 // reached the file (uncut, so it is the raw text), written ahead of this
@@ -401,7 +401,7 @@ public:
     // result). Serialized per session by the agent loop; see Tool::parallel_safe.
     bool parallel_safe() const override { return false; }
 
-    // alt+b: a running foreground command can become a background task.
+    // ctrl+alt+b: a running foreground command can become a background task.
     bool backgroundable() const override { return true; }
 
     // Pattern rules match the raw command line (trimmed): the one subject bash
@@ -676,7 +676,7 @@ public:
         timeout_ms = std::min(timeout_ms, settings->max_timeout_ms);
         const auto state = store_.Snapshot(ctx.session_id, ctx.project_root);
         // For every result that adopts no state (spawn failure, io error,
-        // cancel, timeout, alt+b): the shell stays where `state` put it, and
+        // cancel, timeout, ctrl+alt+b): the shell stays where `state` put it, and
         // the description promises the note whenever that is away from the
         // root -- its absence is read as "at the project root".
         const std::string standing_note = CwdNote(state.cwd, state.cwd, ctx.project_root);
@@ -687,7 +687,7 @@ public:
 
         // The RLIMIT_CPU backstop is fixed at launch and cannot be raised on
         // a running process portably, so a command that may still move to the
-        // background (alt+b) is launched with the background ceiling's
+        // background (ctrl+alt+b) is launched with the background ceiling's
         // backstop -- otherwise a CPU-bound command handed off after the sync
         // budget would die of SIGXCPU instead of finishing. The wall-clock
         // deadline below still bounds the foreground wait.
@@ -709,7 +709,7 @@ public:
                             proc.warnings);
         }
 
-        // alt+b (BackgroundToolCalls): stop waiting, keep the process. Only
+        // ctrl+alt+b (BackgroundToolCalls): stop waiting, keep the process. Only
         // when the result can be collected later at all, and only for a
         // request that landed while THIS call runs (ToolContext::
         // background_base) -- a refused attempt rebases, so one press is one
@@ -933,7 +933,7 @@ private:
                 std::to_string(started_task->pid)};
     }
 
-    // alt+b's handoff: the foreground command's live process becomes a
+    // ctrl+alt+b's handoff: the foreground command's live process becomes a
     // background task (BackgroundTaskRegistry::Adopt), and the model gets the
     // output so far plus the same acknowledgment `detach` gives. nullopt =
     // refused (limit, budget spent, no watcher): the process stays in
@@ -946,7 +946,7 @@ private:
                                       RunOutcome& outcome, tools::ToolOutputSpill& spill) {
         const std::int64_t elapsed_ms = ElapsedMs(started);
         // The background ceiling bounds the WHOLE run, the foreground part
-        // included: alt+b must not become a way to run past it.
+        // included: ctrl+alt+b must not become a way to run past it.
         const std::int64_t remaining = settings.background_max_timeout_ms - elapsed_ms;
         const auto refuse = [&](const std::string& reason) -> std::optional<ToolResult> {
             ctx.logger.info("bash[{}] background handoff refused for '{}': {}", ctx.session_id,

@@ -341,7 +341,7 @@ TEST_CASE("a background timeout footer speaks seconds, the unit of the timeout i
     CHECK(tools_bash::FormatDuration(300) == "300 ms");
 }
 
-TEST_CASE("alt+b's footer rounds measured spans to seconds", "[tools_bash][background]") {
+TEST_CASE("ctrl+alt+b's footer rounds measured spans to seconds", "[tools_bash][background]") {
     // Elapsed and remaining times are measurements, never whole seconds:
     // through FormatDuration they read "1798765 ms left".
     CHECK(tools_bash::FormatSpan(1798765) == "1799 s");
@@ -492,7 +492,7 @@ TEST_CASE("background tasks are tracked per session and erased with it",
 
 namespace {
 
-// A FOREGROUND invocation the "operator" moves to the background (alt+b)
+// A FOREGROUND invocation the "operator" moves to the background (ctrl+alt+b)
 // once `marker` shows up on the live channel -- a content trigger, not a
 // sleep, so the press provably lands mid-run.
 ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
@@ -529,7 +529,7 @@ ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
 
 }  // namespace
 
-TEST_CASE("alt+b moves a running foreground command to the background",
+TEST_CASE("ctrl+alt+b moves a running foreground command to the background",
           "[tools_bash][background][handoff]") {
     Harness h;
     const auto started = std::chrono::steady_clock::now();
@@ -561,7 +561,7 @@ TEST_CASE("alt+b moves a running foreground command to the background",
     CHECK(events.back().state == BackgroundTaskEvent::State::kFailed);
 }
 
-TEST_CASE("alt+b at the task limit keeps the command in the foreground",
+TEST_CASE("ctrl+alt+b at the task limit keeps the command in the foreground",
           "[tools_bash][background][handoff]") {
     Harness h;
     h.settings.max_background_tasks = 1;
@@ -607,7 +607,7 @@ TEST_CASE("a background request from before the call started does not move it",
     CHECK(h.background.CountRunning("s1") == 0);
 }
 
-TEST_CASE("alt+b's acknowledgment says where the shell is", "[tools_bash][background][handoff]") {
+TEST_CASE("ctrl+alt+b's acknowledgment says where the shell is", "[tools_bash][background][handoff]") {
     // A result that adopts no state still carries the standing cwd note: the
     // description reads a missing line as "at the project root".
     Harness h;
@@ -627,7 +627,7 @@ TEST_CASE("alt+b's acknowledgment says where the shell is", "[tools_bash][backgr
     REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
 }
 
-TEST_CASE("a refused alt+b keeps one spill file with the whole output",
+TEST_CASE("a refused ctrl+alt+b keeps one spill file with the whole output",
           "[tools_bash][background][handoff]") {
     // The retried drain opened a second spill under the same tool_use_id:
     // O_TRUNC wiped the part the first drain had saved, while the result
@@ -672,7 +672,7 @@ TEST_CASE("a refused alt+b keeps one spill file with the whole output",
     (void)blocker;
 }
 
-TEST_CASE("an alt+b-moved command's own spill says where it starts",
+TEST_CASE("a ctrl+alt+b-moved command's own spill says where it starts",
           "[tools_bash][background][handoff]") {
     // Its background part spills to <tool_use_id>-background.txt, whose note
     // says "the full output" while it holds only the part after the move.

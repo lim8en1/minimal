@@ -138,12 +138,19 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
     nested["properties"]["lines"]["items"]["additionalProperties"] = false;
     CHECK(node::IsStrictCompatible(nested));
     // A keyword the check does not walk is not known to be strict-safe.
-    for (const char* keyword : {"not", "if", "patternProperties", "contains"}) {
+    for (const char* keyword : {"not", "if", "patternProperties", "contains", "additionalItems",
+                                "prefixItems", "unevaluatedProperties", "unevaluatedItems"}) {
         CAPTURE(keyword);
         auto unwalked = nested;
         unwalked["properties"]["lines"][keyword] = nlohmann::json::object();
         CHECK_FALSE(node::IsStrictCompatible(unwalked));
     }
+    // An open map -- an additionalProperties subschema, no type or
+    // properties beside it -- is an object node, and not closed.
+    auto open_map = nested;
+    open_map["properties"]["lines"]["items"]["properties"]["a"] =
+        nlohmann::json::parse(R"({"additionalProperties": {"type": "string"}})");
+    CHECK_FALSE(node::IsStrictCompatible(open_map));
 }
 
 // --- the node slice ----------------------------------------------------------

@@ -401,11 +401,13 @@ private:
                 // operator's: logged, never in the model's text.
                 ctx.logger.error("session {}: preparing the python environment failed: {}",
                                  ctx.session_id, ensure_error);
-                *error = std::string("could not prepare the python environment (the server "
-                                     "log has the details)") +
+                *error = std::string("could not prepare the python environment") +
                          (discarded ? "\nThe interpreter was not started; the previous one's "
                                       "state was already discarded by clean=true."
-                                    : "\nThe interpreter was not started; nothing was lost.");
+                                    : "\nThe interpreter was not started; nothing was lost.") +
+                         ctx.ResolveToolReferences(
+                             "\nDo not retry {tool:python_exec} for this: tell the user (the "
+                             "server log has the reason).");
                 return nullptr;
             }
             record = shared.record;
@@ -470,9 +472,15 @@ private:
                     // specs) are the operator's: the log has them.
                     ctx.logger.error("session {}: installing newly declared packages failed: {}",
                                      ctx.session_id, install_error);
-                    return "installing the packages newly set up for this session failed. The "
-                           "interpreter and its state are untouched; install what you need "
-                           "into the venv yourself as the description says, or tell the user.";
+                    // Not retried on every call: the next one runs without
+                    // them (a clean=true restart tries again), so installing
+                    // them by hand is a way forward, not a loop.
+                    interp->AdoptDeclared(shared.record);
+                    return "installing the packages newly set up for this session failed, and "
+                           "this code did not run. The interpreter and its state are untouched, "
+                           "and the next call runs without those packages: install what you "
+                           "need into the venv yourself as the description says, or tell the "
+                           "user (the server log has the reason).";
                 }
                 interp->AdoptDeclared(shared.record);
                 text += note.empty() ? "" : "[" + note + "]";

@@ -185,9 +185,14 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
         }
 
         // Each attempt gets the per-attempt cap or what is left of the budget,
-        // whichever is less: a late attempt must not outlive budget_ms.
-        request.request_timeout =
-            std::min(std::chrono::milliseconds(settings.request_timeout_ms), budget_left);
+        // whichever is less: a late attempt must not outlive budget_ms. A cap
+        // that is not positive (a caller's computed one) is no cap of its
+        // own -- never the transport's "0 = no timeout" -- so the budget left
+        // bounds the attempt.
+        const auto cap = settings.request_timeout_ms > 0
+                             ? std::chrono::milliseconds(settings.request_timeout_ms)
+                             : budget_left;
+        request.request_timeout = std::min(cap, budget_left);
         ++outcome.attempts;
         bool transport_retryable = false;
         std::string transport_error;

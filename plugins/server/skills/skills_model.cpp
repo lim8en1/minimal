@@ -75,11 +75,14 @@ public:
                 return {PermissionMode::Ask, why,
                         tools::model_rule_text(subject, PermissionMode::Ask)};
             // Preloads are rendered when the session starts: a skill saved
-            // since matches the rule but is not in the context yet.
+            // since matches the rule but is not in the context yet. Said
+            // without the operator's mode name (`preload` is config), and
+            // without claiming the skill is there now.
             case SkillMode::Preload:
                 return {PermissionMode::AlwaysDeny, why + " (preloaded, never loaded by the tool)",
-                        subject + " is preloaded into the context, never loaded with this "
-                                  "tool; one saved during this session is there from the next"};
+                        subject + " is never loaded with this tool: its instructions are put in "
+                                  "the context when a session starts, so one saved during this "
+                                  "session is not there until the next"};
             case SkillMode::Deny: break;
         }
         return {PermissionMode::AlwaysDeny, why,
@@ -149,7 +152,7 @@ public:
                 case SkillMode::Ask: entry.mode = PermissionMode::Ask; break;
                 case SkillMode::Preload:
                     entry.mode = PermissionMode::AlwaysDeny;
-                    entry.note = "preloaded into the context";
+                    entry.note = "its instructions are put in the context when a session starts";
                     break;
                 case SkillMode::Deny: entry.mode = PermissionMode::AlwaysDeny; break;
             }

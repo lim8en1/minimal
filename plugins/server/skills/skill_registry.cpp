@@ -72,6 +72,11 @@ std::string SingleLine(std::string text) {
 SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
     SkillMeta meta;
     meta.name = candidate.filename().string();
+    // Where the declaration's SKILL.md is (or would be), set before any
+    // check can fail: a declaration that does not load still takes its name,
+    // and SkillNames::Find answers with this path for it.
+    const std::filesystem::path skill_md = candidate / "SKILL.md";
+    meta.body_path = skill_md;
 
     // The error_code overloads, not the throwing ones: this function is
     // documented never to throw, and the throwing overloads turn an unreadable
@@ -90,8 +95,6 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate) {
         return meta;
     }
 
-    const std::filesystem::path skill_md = candidate / "SKILL.md";
-    meta.body_path = skill_md;
     const bool is_file = std::filesystem::is_regular_file(skill_md, ec);
     if (ec && ec != std::errc::no_such_file_or_directory) {
         meta.load_error = "cannot stat SKILL.md: " + ec.message();

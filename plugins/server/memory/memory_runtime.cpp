@@ -38,10 +38,18 @@ void MemoryRuntime::RememberSession(const std::string& session_id,
     std::lock_guard<std::mutex> lock(roots_mu);
     session_roots[session_id] = root;
     session_offers_skill[session_id] = offers_skill;
+    ++session_refs[session_id];
 }
 
 void MemoryRuntime::ForgetSession(const std::string& session_id) {
     std::lock_guard<std::mutex> lock(roots_mu);
+    // A resume reuses the id: its context is built (RememberSession) before
+    // the old session's end -- delivered asynchronously -- arrives here, so
+    // that end must not take what the new one just recorded. Each end
+    // releases one recording; the last takes the state.
+    const auto it = session_refs.find(session_id);
+    if (it != session_refs.end() && --it->second > 0) return;
+    session_refs.erase(session_id);
     session_roots.erase(session_id);
     session_offers_skill.erase(session_id);
 }

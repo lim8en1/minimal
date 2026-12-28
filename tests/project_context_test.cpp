@@ -233,6 +233,10 @@ TEST_CASE("ProjectContextSection: a truncated body carries a visible marker",
 
     CHECK(ProjectContextSection(context).body.find(
               "[... AGENTS.md truncated: showing the first 64 of 640 bytes]") != std::string::npos);
+    // A total the loader could not learn is left out, never "64 of 64".
+    context.total_bytes = 0;
+    CHECK(ProjectContextSection(context).body.find(
+              "[... AGENTS.md truncated: showing the first 64 bytes]") != std::string::npos);
 }
 
 TEST_CASE("ProjectContextSection: empty body contributes nothing", "[project_context]") {

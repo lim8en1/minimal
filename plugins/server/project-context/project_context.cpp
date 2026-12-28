@@ -18,8 +18,8 @@ namespace {
 // Reads at most limit bytes (limit 0 or less: the whole file) and reports
 // whether anything was cut. Reading past the bound is what makes "truncated"
 // a fact rather than a second stat call racing the read.
-bool ReadBounded(const std::filesystem::path& path, std::int64_t limit, std::string& out,
-                 bool& truncated, std::uintmax_t& total_bytes) {
+bool ReadBoundedOrThrow(const std::filesystem::path& path, std::int64_t limit, std::string& out,
+                        bool& truncated, std::uintmax_t& total_bytes) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
 
@@ -41,9 +41,24 @@ bool ReadBounded(const std::filesystem::path& path, std::int64_t limit, std::str
     }
     std::error_code ec;
     total_bytes = std::filesystem::file_size(path, ec);
-    if (ec) total_bytes = buffer.size();
+    // Unknown (0) rather than the cut buffer's own size: "the first N of N
+    // bytes" would contradict the truncation it reports.
+    if (ec) total_bytes = truncated ? 0 : buffer.size();
     out = std::move(buffer);
     return true;
+}
+
+// The loader never throws (project_context.hpp): a file too large to hold
+// in memory is a read that failed, like any other.
+bool ReadBounded(const std::filesystem::path& path, std::int64_t limit, std::string& out,
+                 bool& truncated, std::uintmax_t& total_bytes) {
+    try {
+        return ReadBoundedOrThrow(path, limit, out, truncated, total_bytes);
+    } catch (const std::exception&) {
+        out.clear();
+        truncated = false;
+        return false;
+    }
 }
 
 }  // namespace
@@ -121,8 +136,11 @@ agent::ContextSection ProjectContextSection(const ProjectContext& context) {
     section.body = context.body;
     if (context.truncated) {
         section.body += "\n\n[... " + context.file_name + " truncated: showing the first " +
-                        std::to_string(context.body.size()) + " of " +
-                        std::to_string(context.total_bytes) + " bytes]";
+                        std::to_string(context.body.size()) +
+                        (context.total_bytes > context.body.size()
+                             ? " of " + std::to_string(context.total_bytes)
+                             : std::string()) +
+                        " bytes]";
     }
     return section;
 }

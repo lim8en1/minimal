@@ -63,7 +63,9 @@ std::string FormatViolations(const std::vector<Violation>& violations,
 // declares, at every level (properties, items, anyOf/oneOf/allOf, $defs,
 // definitions), and uses no keyword the check does not walk (not, if/then/
 // else, dependentSchemas, dependencies, patternProperties, propertyNames,
-// contains). A schema that is not strict-compatible is still enforced --
+// contains, additionalItems, prefixItems, unevaluatedProperties,
+// unevaluatedItems). A node with additionalProperties is an object node
+// whatever its type says. A schema that is not strict-compatible is still enforced --
 // by submit_result's own validation -- just not by constrained decoding.
 bool IsStrictCompatible(const nlohmann::json& schema);
 

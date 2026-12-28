@@ -50,7 +50,7 @@ nlohmann::json ReadLayer(config::Reader& reader) {
     // Sent verbatim, so only their shape is the advisor's business.
     for (const char* key : {"questions", "extra_questions"}) {
         if (const auto* v = reader.Raw(key)) {
-            if (!v->is_object()) reader.Fail(key, "must be an object");
+            if (!v->is_object()) reader.Fail(key, "must be an object of questions");
             out[key] = *v;
         }
     }
@@ -207,8 +207,8 @@ Settings ParseSettings(const nlohmann::json& bundled, const nlohmann::json& conf
     }
     settings.questions = *questions;
     const auto* extra = resolved.Raw("extra_questions");
+    // Each layer's reader already refused a non-object (ReadLayer).
     if (extra == nullptr) resolved.Fail("extra_questions", unset);
-    if (!extra->is_object()) resolved.Fail("extra_questions", "must be an object of questions");
     // Merged over `questions` in one request: a repeated key would replace
     // the rubric checked above -- "action" the one the advisor acts on.
     for (const auto& item : extra->items()) {

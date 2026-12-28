@@ -72,7 +72,8 @@ struct ProjectContext {
     // the model is not told a parent directory's file is the project's own.
     std::string relative_path;
     bool truncated = false;
-    // Valid when truncated: the file's size before truncation, for the marker.
+    // Valid when truncated: the file's size before truncation, for the
+    // marker; 0 when it could not be read (the marker then gives no total).
     std::uintmax_t total_bytes = 0;
 };
 

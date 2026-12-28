@@ -29,7 +29,9 @@ public:
     // at `project_root` (empty: the global skills alone) -- the nearest
     // declaration, a project's shadowing a global one -- or nullopt when no
     // root declares it. A declaration that fails to load counts: the name is
-    // still taken.
+    // still taken, and the path is where its SKILL.md would be -- a value
+    // means "taken" even when no file exists there (a stray file or a
+    // directory without SKILL.md in a skill root).
     virtual std::optional<std::filesystem::path> Find(const std::filesystem::path& project_root,
                                                       std::string_view name) const = 0;
 

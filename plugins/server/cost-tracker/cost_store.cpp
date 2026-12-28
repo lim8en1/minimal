@@ -1,6 +1,7 @@
 #include "cost_store.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -98,8 +99,18 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
                                  " is not an object");
     }
     using Json = nlohmann::json;
+    // An integer an int64 holds: a positive one past it (stored unsigned)
+    // is corruption like any other malformed field -- the runtime_error the
+    // header promises, never a value wrapped negative.
     const auto integer = [&](const char* key) {
-        return Field(entry, key, &Json::is_number_integer, session_id);
+        const auto* field = Field(entry, key, &Json::is_number_integer, session_id);
+        if (field != nullptr && field->is_number_unsigned() &&
+            field->get<std::uint64_t>() >
+                static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+            throw std::runtime_error("cost-tracker: stored turn for session " + session_id +
+                                     " has a malformed \"" + key + "\"");
+        }
+        return field;
     };
     const auto boolean = [&](const char* key) {
         return Field(entry, key, &Json::is_boolean, session_id);

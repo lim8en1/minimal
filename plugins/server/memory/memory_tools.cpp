@@ -150,7 +150,13 @@ std::optional<std::string> SkillNameTaken(const MemoryRuntime& rt, const Entry& 
     const std::string taken = "a skill named " + entry.name +
                               " already exists and was not saved to memory: choose another name";
     std::error_code ec;
-    if (!replaced && std::filesystem::exists(entry.path, ec)) return taken;
+    // The skill's directory, not only its SKILL.md: a directory of that name
+    // without one (supporting files left behind) is not memory's to write
+    // into either.
+    if (!replaced && (std::filesystem::exists(entry.path, ec) ||
+                      std::filesystem::exists(entry.path.parent_path(), ec))) {
+        return taken;
+    }
     const skills::SkillNames* names = rt.SkillNames();
     if (names == nullptr) return std::nullopt;
     // The session's own root: the skills plugin walks up from it, and

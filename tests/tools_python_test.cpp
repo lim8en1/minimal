@@ -2523,4 +2523,7 @@ TEST_CASE("a failed start after clean=true does not claim nothing was lost",
     CHECK(run.result.content_text.find("could not prepare") != std::string::npos);
     CHECK(run.result.content_text.find("nothing was lost") == std::string::npos);
     CHECK(run.result.content_text.find("clean=true") != std::string::npos);
+    // A next step, not a retry loop against a broken environment.
+    CHECK(run.result.content_text.find("tell the user") != std::string::npos);
+    CHECK(run.result.content_text.find("Do not retry python_exec") != std::string::npos);
 }

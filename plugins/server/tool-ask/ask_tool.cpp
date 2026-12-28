@@ -191,15 +191,36 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
     return std::nullopt;
 }
 
+// Model text in a one-line row (the tool row, the approval prompt, a result
+// line): every control character -- C0, DEL and C1 (U+0080..U+009F: U+009B
+// is a one-character CSI to some terminals) -- folds to a space; a newline
+// would forge another row, an ESC drive the operator's terminal. Ill-formed
+// UTF-8 becomes U+FFFD rather than passing as raw bytes -- an encoded
+// surrogate or a value past U+10FFFF included, which decode to a code point
+// with no encoding of its own.
+std::string OneLineOf(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const char32_t cp = common::Utf8Decode(text, i);
+        // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
+        const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
+        if (!common::AppendUtf8(out, control ? U' ' : cp)) (void)common::AppendUtf8(out, U'\uFFFD');
+    }
+    return out;
+}
+
 // Prose result, one line per question. The 1-based index always leads, so
 // duplicate or missing headers stay unambiguous; the header (or, without one,
-// the start of the question) names it. The header and labels are echoed
-// verbatim, since they were the model's own strings and the schema asks for
-// them on one line. The question and free text are JSON-quoted so a newline in
-// them cannot break the one-line-per-question shape.
+// the start of the question) names it. The header and labels are the model's
+// own strings, echoed as written but on one line (OneLineOf: a control
+// character in either would break the one-line-per-question shape the
+// description promises). The question and free text are JSON-quoted for the
+// same reason.
 std::string FormatAnswer(std::size_t index, const AskQuestion& question,
                          const AskSlot& slot) {
-    std::string name = question.header;
+    std::string name = OneLineOf(question.header);
     if (name.empty()) {
         // Cut by characters, not bytes: a byte cut through a multi-byte
         // character left a dangling sequence the dump below turned into U+FFFD.
@@ -221,7 +242,7 @@ std::string FormatAnswer(std::size_t index, const AskQuestion& question,
     std::string joined;
     for (const auto& label : slot.selected) {
         if (!joined.empty()) joined += ", ";
-        joined += label;
+        joined += OneLineOf(label);
     }
     return name + ": the user selected: " + joined;
 }
@@ -346,8 +367,10 @@ public:
         (void)ctx;
         tools::PermissionDisclosure disclosure;
         std::string first;
+        std::size_t more = 0;
         if (input.is_object() && input.contains("questions") && input.at("questions").is_array() &&
             !input.at("questions").empty() && input.at("questions")[0].is_object()) {
+            more = input.at("questions").size() - 1;
             // value() throws type_error on a non-string question: a gated
             // call would fail as "tool threw" instead of reaching execute's
             // own schema error.
@@ -359,31 +382,15 @@ public:
         if (common::CountCodePoints(first) > agent::kPermissionPreviewChars) {
             first = common::TruncateCodePoints(first, agent::kPermissionPreviewChars) + "...";
         }
-        disclosure.summary =
-            std::string("ask the user") + (first.empty() ? "" : ": " + first);
+        // The count Summary adds: approving the first question approves
+        // them all.
+        disclosure.summary = std::string("ask the user") + (first.empty() ? "" : ": " + first) +
+                             (more > 0 ? " (+" + std::to_string(more) + " more)" : "");
         disclosure.complete = true;
         return disclosure;
     }
 
 private:
-    // The model's question in a one-line UI row (the tool row, the approval
-    // prompt): every control character -- C0, DEL and C1 (U+0080..U+009F:
-    // U+009B is a one-character CSI to some terminals) -- folds to a space; a
-    // newline would forge another row, an ESC drive the operator's terminal.
-    // Ill-formed UTF-8 becomes U+FFFD rather than passing as raw bytes.
-    static std::string OneLineOf(const std::string& text) {
-        std::string out;
-        out.reserve(text.size());
-        std::size_t i = 0;
-        while (i < text.size()) {
-            const char32_t cp = common::Utf8Decode(text, i);
-            // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
-            const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
-            (void)common::AppendUtf8(out, control ? U' ' : cp);
-        }
-        return out;
-    }
-
     tools::ToolSpec spec_;
 };
 

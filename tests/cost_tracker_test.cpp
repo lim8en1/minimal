@@ -559,6 +559,12 @@ TEST_CASE("a wrong-typed stored field throws instead of decoding to a default",
     CHECK_THROWS_WITH(harness.store.Load("s5"),
                       Catch::Matchers::ContainsSubstring("\"parent_session_id\""));
 
+    // An integer past int64 is corruption too: the promised runtime_error,
+    // never a library exception nor a value wrapped negative.
+    harness.storage.Set("cost-tracker", "sessions/s6",
+                        R"({"turns":[{"model":"m","at":18446744073709551615}]})");
+    CHECK_THROWS_WITH(harness.store.Load("s6"), Catch::Matchers::ContainsSubstring("\"at\""));
+
     harness.storage.Set("cost-tracker", "sessions/s4", R"({"turns":[{"model":"m","in":7}]})");
     const auto sparse = harness.store.Load("s4");
     REQUIRE(sparse.turns.size() == 1);
@@ -1335,6 +1341,11 @@ TEST_CASE("cost-tracker: a stop abandons the rates download instead of waiting i
     // seen). A listener that accepts and never answers stands in for it.
     const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(listener >= 0);
+    // Closed however the test ends: a failed REQUIRE below must not leak it.
+    struct CloseListener {
+        int fd;
+        ~CloseListener() { ::close(fd); }
+    } close_listener{listener};
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -1558,6 +1569,11 @@ TEST_CASE("the startup refresh is a pending task while it runs, and shutdown can
     // until something stops it, so nothing below races its natural end.
     const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(listener >= 0);
+    // Closed however the test ends: a failed REQUIRE below must not leak it.
+    struct CloseListener {
+        int fd;
+        ~CloseListener() { ::close(fd); }
+    } close_listener{listener};
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -1595,7 +1611,6 @@ TEST_CASE("the startup refresh is a pending task while it runs, and shutdown can
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(tasks.Count() == 0);
-    ::close(listener);
 }
 
 namespace {

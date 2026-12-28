@@ -85,6 +85,22 @@ TEST_CASE("ask_user's permission disclosure never throws on a malformed question
         {"questions", {{{"question", "Which?\u009b2J\u0085next"}, {"options", {"a", "b"}}}}}};
     CHECK(tool->Disclose(c1, ctx).summary == "ask the user: Which? 2J next");
     CHECK(tool->Summary(forged) == "Which? allow: yes [2J");
+    // An encoded surrogate has no encoding of its own: U+FFFD, never dropped.
+    const nlohmann::json surrogate = {
+        {"questions", {{{"question", "Which\xED\xA0\x80?"}, {"options", {"a", "b"}}}}}};
+    CHECK(tool->Disclose(surrogate, ctx).summary == "ask the user: Which\uFFFD?");
+}
+
+TEST_CASE("ask_user's permission disclosure counts the questions after the first",
+          "[tool_ask]") {
+    // Approving the call approves every question: the prompt says how many.
+    auto tool = tool_ask::MakeAskTool();
+    tools::ToolContext ctx{common::DefaultLogger()};
+    const nlohmann::json three = {{"questions",
+                                   {{{"question", "Which language?"}},
+                                    {{"question", "Why?"}},
+                                    {{"question", "When?"}}}}};
+    CHECK(tool->Disclose(three, ctx).summary == "ask the user: Which language? (+2 more)");
 }
 
 TEST_CASE("ask_user reports unavailable, not an error, when no prompt broker is wired",
@@ -291,6 +307,16 @@ TEST_CASE("ask_user formats selections and free text as prose", "[tool_ask]") {
         tools::ToolContext ctx = Answering({Slot({}, "line one\nline two")});
         const auto result = tool->execute(OneQuestion(), ctx);
         CHECK(result.content_text == "1. Approach: the user answered: \"line one\\nline two\"");
+    }
+
+    SECTION("a header or label with a control character stays on one line") {
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["header"] = "Appro\nach";
+        input["questions"][0]["options"][1]["label"] = "pa\ntch";
+        tools::ToolContext ctx = Answering({Slot({"pa\ntch"})});
+        const auto result = tool->execute(input, ctx);
+        CHECK_FALSE(result.is_error);
+        CHECK(result.content_text == "1. Appro ach: the user selected: pa tch");
     }
 
     SECTION("submitting with nothing picked anywhere reads as a dismissal") {

@@ -769,8 +769,9 @@ public:
                     return CommandResult::Error("usage: " + std::string(Usage()));
                 }
                 if (!ValidHost(words[i + 1])) {
-                    return CommandResult::Error("--host takes host, host:port, [v6] or [v6]:port "
-                                                "(not a URL): '" +
+                    return CommandResult::Error("--host takes host, host:port, an IPv6 "
+                                                "address (bare or [v6]) or [v6]:port (not a "
+                                                "URL): '" +
                                                 words[i + 1] + "'");
                 }
                 hosts.push_back(words[i + 1]);

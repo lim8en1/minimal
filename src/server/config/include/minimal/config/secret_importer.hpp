@@ -29,8 +29,10 @@ inline constexpr std::string_view kSecretImporterServicePrefix = "core.secret_im
 struct ImportedSecret {
     std::string name;                 // stored as secret:<name>; non-empty, no ':' or whitespace
     std::string value;                // non-empty; never shown
-    // host or host:port -- no '/', '@', '?', '#', whitespace or control
-    // byte; empty = unrestricted
+    // Each what config::ValidHostSpec accepts -- host, host:port, an IPv6
+    // address (bare or [v6]) or [v6]:port; no '/', '@', '?', '#', whitespace
+    // or control byte, and a port that is a port. Anything else refuses the
+    // whole import. Empty = unrestricted.
     std::vector<std::string> hosts;
     // Lines shown after storing (commands to run, ...); shown to the user
     // like the error message, so none may quote `value`.
