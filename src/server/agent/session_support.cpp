@@ -74,7 +74,10 @@ std::optional<SessionLlm> SessionSupport::ResolveModelRef(const std::string& pro
 }
 
 std::string SessionSupport::ModelRefProblem(const std::string& provider_model) {
-    if (sessions_ == nullptr) return "the server has no sessions to resolve it with";
+    if (sessions_ == nullptr) {
+        if (early_resolver_ != nullptr) return early_resolver_->ModelRefProblem(provider_model);
+        return "the server has no sessions to resolve it with";
+    }
     // Resolve-only: a config check must not build and cache a provider.
     return sessions_->resolver().ModelRefProblem(provider_model);
 }

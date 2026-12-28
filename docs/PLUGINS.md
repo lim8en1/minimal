@@ -451,8 +451,15 @@ registry it fills, and `plugin_context.hpp` comes with it):
   (a model call, a paid search query) runs only when `context.on_demand`
   (the user pressed `c`); after a save, say it was skipped. It also runs for a plugin that is
   not running, with `context.services` null: probe what needs no host, say
-  what was skipped. Findings are information -- never a refusal (validation
-  refuses) -- and a check has no side effects beyond its probes.
+  what was skipped. At startup it runs once more for every loaded plugin,
+  with `context.startup` set: the server is not serving yet, so probe
+  nothing over the network and nothing slow -- answer what the config and
+  the host can at once (a model reference resolves, an executable is on
+  PATH), and say nothing about a probe skipped for it. Its warnings and
+  errors print in the startup report as `[plugin_config]` warnings
+  (`minimal-server --check` shows them too). Findings are information --
+  never a refusal (validation refuses) -- and a check has no side effects
+  beyond its probes.
   `minimal/plugins/config_check.hpp` carries `CheckReport` and the probes
   most checks need: `ProbeHttp` (failures in words: cannot connect, the key
   was refused, a typo in the path, not an API), `ModelRefProblem`,

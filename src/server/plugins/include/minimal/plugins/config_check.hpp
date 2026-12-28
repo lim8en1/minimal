@@ -49,6 +49,11 @@ struct ConfigCheckContext {
     // starting it. A probe that costs money -- a model call, a paid search
     // query -- runs only then: every save of any field would bill one.
     bool on_demand = false;
+    // The startup report asked, synchronously, before the server serves: no
+    // network probe and nothing slow -- only what the config and the host can
+    // answer at once (a model reference resolves, an executable is on PATH).
+    // A probe skipped for it is no finding: say nothing about it.
+    bool startup = false;
 };
 
 // A check's findings: what minimal_plugin_check_config writes to `out`.

@@ -834,6 +834,21 @@ static int RunServer(int argc, char** argv) {
         check_results.insert(check_results.end(), std::make_move_iterator(validation.begin()),
                              std::make_move_iterator(validation.end()));
     }
+    // What each loaded plugin finds in its own config (an unresolvable model
+    // reference, a limit past what it is meant for), as warnings beside
+    // core's. Its model references resolve against the providers just
+    // loaded: no session registry exists yet.
+    std::optional<minimal::agent::ProviderResolver> startup_models;
+    if (bundle.providers_loaded) {
+        startup_models.emplace(bundle.providers, providers, minimal::common::DefaultLogger());
+        session_support.ResolveModelsBeforeWire(&*startup_models);
+    }
+    {
+        auto findings = minimal::plugins::StartupConfigChecks(records, candidates, &services);
+        check_results.insert(check_results.end(), std::make_move_iterator(findings.begin()),
+                             std::make_move_iterator(findings.end()));
+    }
+    session_support.ResolveModelsBeforeWire(nullptr);
 
     bool any_fatal = false;
     if (check_results.empty()) {

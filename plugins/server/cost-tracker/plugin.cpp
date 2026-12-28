@@ -360,6 +360,8 @@ void minimal_plugin_check_config(const nlohmann::json& config,
                 continue;
             }
         }
+        // The startup report probes nothing: the refresh fetches it anyway.
+        if (context.startup) continue;
         const auto probe = minimal::plugins::ProbeHttp(
             source.url, bearer.empty() ? "" : "Bearer " + bearer, timeout, context.cancelled);
         if (!probe.ok) {

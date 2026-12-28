@@ -17,6 +17,7 @@
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/project_command_source.hpp"
+#include "minimal/config/config_bundle.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/agent/host_registries.hpp"
@@ -148,6 +149,15 @@ struct PluginRecord {
 };
 
 std::string_view ToString(LoadStatus status);
+
+// Every LOADED plugin's minimal_plugin_check_config, run for the startup
+// report (ConfigCheckContext::startup: no network probe) against its plugins.d
+// file from `candidates`: its warnings and errors, each as a startup Warning
+// naming the plugin and the field -- what a plugin finds in its own config is
+// information, never a refusal. A check that throws is one Warning.
+std::vector<config::CheckResult> StartupConfigChecks(const std::vector<PluginRecord>& records,
+                                                     const std::vector<PluginCandidate>& candidates,
+                                                     const ServiceRegistry* services);
 
 // Opens plugins and invokes whichever registration seams they export.
 //

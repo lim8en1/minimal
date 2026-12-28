@@ -29,4 +29,10 @@ inline constexpr std::chrono::milliseconds kSubscriptionHeartbeat{500};
 // enough that "checking..." never looks hung.
 inline constexpr std::chrono::milliseconds kConfigCheckBudget = std::chrono::seconds(20);
 
+// Every loaded plugin's config check at startup (ConfigCheckContext::startup:
+// no probes), one after another, before the server serves: a check that
+// answers from the config alone takes microseconds; this only bounds one
+// that ignores the flag.
+inline constexpr std::chrono::milliseconds kStartupConfigCheckBudget = std::chrono::seconds(2);
+
 }  // namespace minimal::plugins
