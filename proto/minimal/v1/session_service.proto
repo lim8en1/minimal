@@ -38,6 +38,7 @@ enum PermissionDecision {
 
 message PermissionResponse {
   string request_id = 1; // echoes the server-generated id from PermissionRequest
+  // UNSPECIFIED (or a value the server does not know) is read as DENY.
   PermissionDecision decision = 2;
   // Grants the operator chose to remember for this session. Every entry must be
   // a key the corresponding PermissionRequest offered -- the server drops
@@ -56,6 +57,8 @@ message PermissionResponse {
 
 message ConfirmationResponse {
   string request_id = 1; // echoes the server-generated id from ConfirmationRequest
+  // Must be one of the request's options, verbatim. Anything else -- empty
+  // included -- is "no answer": the command proceeds as if declined.
   string chosen_option = 2;
 }
 
@@ -138,6 +141,9 @@ message Attach {}
 // worker and runs at a turn boundary -- never between a tool_use and its
 // tool_result. Refusals come back as ErrorEvents, never as silence.
 message RewindRequest {
+  // The arm SET selects the action, and a bool arm must be set to true: an
+  // unset action, or `redo`/`step` set to false, names nothing and is
+  // refused with an ErrorEvent.
   oneof action {
     // Rewind: discard every active message with seq >= target_seq.
     int64 target_seq = 1;
@@ -179,6 +185,9 @@ message ClientEvent {
   // Redundant on every message rather than bound once via stream metadata —
   // trades a few bytes for messages that are self-describing on their own
   // (simpler to log/replay/test than reconstructing context from call metadata).
+  // The FIRST event binds the stream to its session; on a later event the
+  // field may be empty, and one naming another session is logged as a client
+  // routing bug and still applied to the bound session.
   string session_id = 1;
   oneof payload {
     UserChatTurn chat_turn = 2;
@@ -234,6 +243,8 @@ message SetPausedEvent {
 
 // A client-driven permission run-mode change (normal | bypass | allow-only).
 message SetRunModeEvent {
+  // UNSPECIFIED names no mode: the server ignores the event (with a warning)
+  // rather than switch the session to a default.
   PermissionRunMode run_mode = 1;
 }
 
@@ -441,9 +452,10 @@ message SessionMetadataEvent {
   string agent_preset = 3;
   // "<provider>/<model>" as resolved for this session.
   string model = 4;
-  // Mirrors tools::PermissionRunMode as a string (e.g. "normal") -- the status
-  // bar renders text, and a new enum value would need a wire release to be
-  // renderable.
+  // Mirrors tools::PermissionRunMode as a string -- "normal", "bypass" or
+  // "allow-only" today -- because the status bar renders text, and a new enum
+  // value would need a wire release to be renderable. Render an unknown one
+  // as given.
   string permission_mode = 5;
   // The session's context window in tokens, resolved from providers.json or
   // discovery. 0 = unknown; the status bar renders nothing for it, matching
@@ -507,6 +519,8 @@ message TurnCompletedEvent {
 // this event -- this channel is the operator's status display.
 message BackgroundTaskEvent {
   enum State {
+    // Zero, so an event with no state set reads as STARTED -- every event the
+    // server sends sets one. Not renumbered: the wire is frozen.
     STARTED = 0;
     COMPLETED = 1;   // exit status 0
     FAILED = 2;      // non-zero exit or killed by a signal
@@ -744,6 +758,9 @@ message GetMessagesRequest {
   // an empty one. Explicit presence separates "no cursor" from "before the
   // first message", which a sentinel drawn from the value space cannot.
   optional int64 before_seq = 2;
+  // Page size: 0 or negative takes the server's default
+  // (memory.scrollback_page_size); larger than the server's ceiling is
+  // clamped to it, never refused.
   int32 limit = 3;
   // Exclusive LOWER bound: when set, the response carries every ACTIVE row
   // with seq > after_seq ASCENDING -- a delta fetch ("only the changes").
@@ -1013,7 +1030,7 @@ message ListSessionsRequest {
   // Cursor, exclusive, from the last row of the previous page. Both halves are
   // required together: the sort key is (updated_at DESC, id ASC) and updated_at
   // alone is not unique, so a cursor on it would skip or repeat rows at a page
-  // boundary.
+  // boundary. A request setting only one half is INVALID_ARGUMENT.
   optional int64 before_updated_at = 5;
   optional string before_id = 6;
 
@@ -1209,6 +1226,7 @@ message CreateSessionResponse {
 // instruction, experiment there, keep whichever line you like. Forking a
 // live mid-turn session is safe; forking a SUBAGENT session is refused.
 message ForkSessionRequest {
+  reserved 2;
   string source_session_id = 1;
   string name = 3;         // empty = the free default-naming rule
   // "<provider>/<model>", empty = the source's own model -- including a

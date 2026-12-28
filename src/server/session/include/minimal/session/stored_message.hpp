@@ -63,8 +63,10 @@ struct CompactionRecord {
     std::int64_t created_at_unix_ms = 0;
 };
 
-// One keyset page. messages is descending by seq; has_more is true when a row
-// exists just past the page (the query fetches limit+1 and discards the probe).
+// One keyset page. From GetMessagesPage: messages descending by seq, has_more
+// true when an OLDER row exists past the page. From GetMessagesPageAfter (the
+// delta fetch): ascending, has_more true when more NEWER rows remain. Either
+// way the query fetches limit+1 and discards the probe row.
 // compactions are the records whose at_seq falls inside the page's seq range
 // (ascending by at_seq), so a client interleaves them without a second call.
 struct MessagePage {
