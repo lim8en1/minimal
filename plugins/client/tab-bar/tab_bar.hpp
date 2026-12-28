@@ -1,11 +1,13 @@
 #pragma once
 
 // The tab bar renders IDENTITY and ATTENTION and nothing else (ARCHITECTURE.md
-// "Tab states and attention"): the session name (truncated) with the active-tab
-// highlight, state carried by COLOR -- which costs zero width -- and the one
-// exception, a literal `!` for Waiting, the single state that demands human
-// action and must not depend on color alone. No nesting glyphs, no metadata:
-// adjacency conveys grouping; the status bar and tools panel carry detail.
+// "Tab states and attention"): the unit's name (truncated) with the
+// active-tab highlight, state carried by COLOR -- which costs zero width --
+// and the one exception, a literal `!` for Waiting, the single state that
+// demands human action and must not depend on color alone. No trees, no
+// metadata: a tab is a unit, its members are the unit's business (which one
+// the chat shows, how many there are); the status bar and tools panel carry
+// detail.
 //
 // OVERFLOW (ARCHITECTURE.md flagged this as undesigned): when every tab's
 // cell doesn't fit the terminal width, RenderTabBar shows a contiguous
@@ -49,10 +51,12 @@ struct TabBarWindow {
 TabBarWindow ComputeTabBarWindow(const std::vector<int>& cell_widths, int available_width,
                                  std::size_t focused_index, int marker_width);
 
-// The bundled tab bar (render.hpp TabBar): numbered cells with the state
-// glyph and color, the '!' attention mark, "↳" for a subagent, the overflow
-// window, and the filter badge at the trailing edge. Hidden for a lone tab
-// unless a filter is on (it would only repeat the status bar).
+// The bundled tab bar (render.hpp TabBar): one numbered cell per unit, with
+// the shown member's state glyph and color, "› member" when the chat shows a
+// member other than the root, "+N" for the unit's other sessions, the '!'
+// attention mark (any member waiting on you), "⧉" for a run group, and the
+// overflow window. Hidden for a lone tab of a lone session (it would only
+// repeat the status bar).
 class Bar final : public plugins::TabBar {
 public:
     ftxui::Element Render(const plugins::TabBarModel& model, const Theme& theme,

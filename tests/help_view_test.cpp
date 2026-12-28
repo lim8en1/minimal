@@ -51,7 +51,7 @@ public:
     void SetSubagentModel(const std::string&) override {}
     void NewTab() override {}
     void OpenSession(const std::string&, bool) override {}
-    void OpenSubagent(const std::string&, const std::string&, bool) override {}
+    void SelectMember(const std::string&) override {}
     void SetClientPluginEnabled(const std::string&, bool,
                                 std::function<void(const std::string&)>) override {}
 
@@ -85,14 +85,14 @@ TEST_CASE("keymap rows: within a group, core's curated order -- not the alphabet
           "[help_view]") {
     const auto rows = BuildKeymapRows(
         Bindings({{"tab.goto.2", "alt+2"}, {"tab.close", "ctrl+w"}, {"tab.previous", "alt+up"},
-                  {"tab.next", "alt+down"}, {"group.next", "alt+right"}}),
+                  {"tab.next", "alt+down"}, {"member.next", "alt+."}}),
         "");
     REQUIRE(rows.size() == 6);
     CHECK(rows[1].id == "tab.next");
     CHECK(rows[2].id == "tab.previous");
     CHECK(rows[3].id == "tab.goto.2");
     CHECK(rows[4].id == "tab.close");
-    CHECK(rows[5].id == "group.next");
+    CHECK(rows[5].id == "member.next");
 }
 
 TEST_CASE("keymap rows: the filter matches the id, the key or the description",

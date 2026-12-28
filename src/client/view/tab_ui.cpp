@@ -28,23 +28,24 @@ TabMaintenance::TabMaintenance(Dependencies deps) : deps_(std::move(deps)) {}
 // the result within the same call -- it returns the snapshot UNCHANGED, and
 // the worker's completion (BumpUiVersion) wakes the pump for a frame that
 // will see the applied page in a freshly-taken snapshot.
-void TabMaintenance::EnsureChatPane(const std::string& tab_id, TabUi& ui) {
+void TabMaintenance::EnsureChatPane(const std::string& view_id, TabUi& ui) {
     if (ui.chat || !deps_.make_chat_pane) return;
-    ui.chat = deps_.make_chat_pane(tab_id);
+    ui.chat = deps_.make_chat_pane(view_id);
 }
 
-SessionState::Snapshot TabMaintenance::Maintain(const std::string& tab_id,
+SessionState::Snapshot TabMaintenance::Maintain(const std::string& view_id,
                                                 SessionState::Snapshot snap) {
     // A sessionless tab (no session yet) has nothing streamed or persisted:
     // no ChatView, no streaming bookkeeping, no refresh. Its SessionState
-    // gains an id the moment EnsureSession resolves, and the next pass runs.
+    // gains an id the moment ConnectSlot resolves, and the next pass runs.
     if (snap.session_id.empty()) return snap;
-    TabUi& ui = deps_.tab_ui[tab_id];
+    TabUi& ui = deps_.tab_ui[view_id];
 
-    // The chat pane: built once per tab, lazily -- here rather than in
-    // Render(), so Render() only reads ui.chat for every tab this method has
-    // processed (it keeps a fallback for the one race where it hasn't).
-    EnsureChatPane(tab_id, ui);
+    // The chat pane: built once per shown session, lazily -- here rather
+    // than in Render(), so Render() only reads ui.chat for every view this
+    // method has processed (it keeps a fallback for the one race where it
+    // hasn't).
+    EnsureChatPane(view_id, ui);
 
     // Resolve any outstanding refresh and act on the version mismatch --
     // the whole decision (submit / latch / mark-current, success vs
@@ -75,9 +76,9 @@ SessionState::Snapshot TabMaintenance::Maintain(const std::string& tab_id,
 // rate, making it unclosable. Status/Silent notices keep rendering in the
 // frame; only their SIDE-EFFECTS are guarded here.
 void TabMaintenance::HandleNotice(const SessionState::Snapshot& snap) {
-    if (focused_.empty()) return;
+    if (focused_view_.empty()) return;
     if (!snap.latest_notice.has_value()) return;
-    TabUi& ui = deps_.tab_ui[focused_];
+    TabUi& ui = deps_.tab_ui[focused_view_];
     if (ui.handled_notice_seq == snap.notice_seq) return;   // already handled
     ui.handled_notice_seq = snap.notice_seq;
 
@@ -222,7 +223,7 @@ ftxui::Component MakeConsentModal(const plugins::PromptRendererRegistry& registr
 // property this restores. Both blocks below are verbatim what Render() used
 // to do, just relocated.
 void TabMaintenance::MaintainModals(const SessionState::Snapshot& snap) {
-    TabUi& ui = deps_.tab_ui[focused_];
+    TabUi& ui = deps_.tab_ui[focused_view_];
 
     // Core's two questions, drawn by whichever plugin renders the
     // "permission" / "confirmation" prompt kinds (both required at startup).
@@ -399,8 +400,24 @@ void TabMaintenance::Run() {
 
     const auto tabs = deps_.app.GetAllTabs();
     focused_.clear();
+    focused_view_.clear();
     for (const auto& tab : tabs) {
-        if (tab.is_focused) focused_ = tab.tab_id;
+        if (!tab.is_focused) continue;
+        focused_ = tab.tab_id;
+        focused_view_ = tab.view_id;
+    }
+    // The per-session caches of sessions no slot holds any more (a member
+    // swept after its grace, a closed tab's): their chat pane goes with them.
+    if (!deps_.tab_ui.empty()) {
+        const auto live = deps_.app.ViewIds();
+        for (auto it = deps_.tab_ui.begin(); it != deps_.tab_ui.end();) {
+            if (std::find(live.begin(), live.end(), it->first) != live.end()) {
+                ++it;
+                continue;
+            }
+            if (deps_.forget_view) deps_.forget_view(it->second);
+            it = deps_.tab_ui.erase(it);
+        }
     }
     if (focused_.empty()) {
         deps_.app.TickAppNotice();   // the welcome screen's line, same expiry
@@ -428,7 +445,7 @@ void TabMaintenance::Run() {
     // -- the refresh mutates SessionState out from under the copy this call
     // started with); HandleNotice and the renderer both read whatever
     // Maintain() settled on.
-    focused_details_ = Maintain(focused_, deps_.app.GetDetails(focused_));
+    focused_details_ = Maintain(focused_view_, deps_.app.GetDetails(focused_view_));
     focused_frame_ = ChatFrameFrom(focused_details_);
     HandleNotice(focused_details_);
     MaintainModals(focused_details_);

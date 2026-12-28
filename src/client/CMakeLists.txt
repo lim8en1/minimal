@@ -16,6 +16,7 @@ add_library(minimal_client_core SHARED
     rpc_queue.cpp
     keymap_help_model.cpp
     state.cpp
+    unit_index.cpp
     session_components.cpp
     command_catalog.cpp
     keybindings.cpp

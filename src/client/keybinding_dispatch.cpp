@@ -13,87 +13,13 @@
 
 namespace minimal::client {
 
-std::string NextRootGroup(const std::vector<AppState::TabSnapshot>& tabs,
-                          const std::string& focused, bool forward) {
-    std::vector<const AppState::TabSnapshot*> roots;
-    for (const auto& tab : tabs) {
-        if (!tab.is_subagent) roots.push_back(&tab);
-    }
-    if (roots.empty()) return "";
-
-    // Where the cycle stands: the focused root, or a focused subagent's own
-    // group root. Defaulting to index 0 made an unmatched `focused` behave as
-    // if the FIRST root were focused -- forward skipped it, and from a
-    // subagent the "next group" was the first root's neighbour, wherever
-    // the subagent's own group sat.
-    std::optional<std::size_t> at;
-    for (const auto& tab : tabs) {
-        if (tab.tab_id != focused) continue;
-        for (std::size_t i = 0; i < roots.size(); ++i) {
-            if (roots[i]->root_ordinal == tab.root_ordinal) at = i;
-        }
-        break;
-    }
-    if (!at) return forward ? roots.front()->tab_id : roots.back()->tab_id;
-    return roots[(*at + (forward ? 1 : roots.size() - 1)) % roots.size()]->tab_id;
-}
-
-// --- Tab-bar filter (see the header for the contract) ------------------------
-
-std::vector<AppState::TabSnapshot> FilterTabs(const std::vector<AppState::TabSnapshot>& tabs,
-                                              TabFilter filter, const std::string& focused) {
-    if (filter == TabFilter::All) return tabs;
-    if (filter == TabFilter::Group) {
-        // The focused tab's group only. An unknown focused handle falls back
-        // to everything -- see the header.
-        std::optional<int64_t> group;
-        for (const auto& tab : tabs) {
-            if (tab.tab_id == focused) {
-                group = tab.root_ordinal;
-                break;
-            }
-        }
-        if (!group.has_value()) return tabs;
-        std::vector<AppState::TabSnapshot> out;
-        for (const auto& tab : tabs) {
-            if (tab.root_ordinal == *group) out.push_back(tab);
-        }
-        return out;
-    }
-    // Agents: roots only.
-    std::vector<AppState::TabSnapshot> out;
-    for (const auto& tab : tabs) {
-        if (!tab.is_subagent) out.push_back(tab);
-    }
-    return out;
-}
-
-std::string ResolveGroupRoot(const std::vector<AppState::TabSnapshot>& tabs,
-                             const std::string& focused) {
-    std::optional<int64_t> group;
-    for (const auto& tab : tabs) {
-        if (tab.tab_id == focused) {
-            group = tab.root_ordinal;
-            break;
-        }
-    }
-    if (!group.has_value()) return "";
-    // The group's first non-subagent tab is its root (render order puts the
-    // root before its children), so a focused ROOT resolves to itself here.
-    for (const auto& tab : tabs) {
-        if (tab.root_ordinal == *group && !tab.is_subagent) return tab.tab_id;
-    }
-    return "";
-}
-
-std::string NextVisibleTab(const std::vector<AppState::TabSnapshot>& tabs, TabFilter filter,
-                           const std::string& focused, bool forward) {
-    const auto visible = FilterTabs(tabs, filter, focused);
-    if (visible.empty()) return "";
+std::string NextTab(const std::vector<AppState::TabSnapshot>& tabs, const std::string& focused,
+                    bool forward) {
+    if (tabs.empty()) return "";
     std::size_t idx = 0;
     bool found = false;
-    for (std::size_t i = 0; i < visible.size(); ++i) {
-        if (visible[i].tab_id == focused) {
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        if (tabs[i].tab_id == focused) {
             idx = i;
             found = true;
             break;
@@ -101,32 +27,52 @@ std::string NextVisibleTab(const std::vector<AppState::TabSnapshot>& tabs, TabFi
     }
     // The old CycleFocus rule kept: nothing focused yet starts the cycle at
     // the first tab (forward) -- backward starts at the last.
-    if (!found) return forward ? visible.front().tab_id : visible.back().tab_id;
+    if (!found) return forward ? tabs.front().tab_id : tabs.back().tab_id;
     const std::size_t next =
-        forward ? (idx + 1) % visible.size() : (idx + visible.size() - 1) % visible.size();
-    return visible[next].tab_id;
+        forward ? (idx + 1) % tabs.size() : (idx + tabs.size() - 1) % tabs.size();
+    return tabs[next].tab_id;
 }
 
-TabFilterDecision ApplyTabFilterToggle(TabFilter current, TabFilter requested,
-                                       const std::vector<AppState::TabSnapshot>& tabs,
-                                       const std::string& focused) {
-    TabFilterDecision d;
-    d.filter = (requested == current) ? TabFilter::All : requested;
-    if (d.filter == TabFilter::All) return d;   // unfiltering hides nothing
-
-    // Only Agents can hide the focused tab (Group always contains it): land
-    // focus on the group's root in the same press.
-    if (d.filter == TabFilter::Agents) {
-        bool focused_hidden = false;
-        for (const auto& tab : tabs) {
-            if (tab.tab_id == focused) {
-                focused_hidden = tab.is_subagent;
-                break;
-            }
+std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapshot>& tabs,
+                                          const std::string& focused,
+                                          const std::function<bool(const MemberRow&)>& pick) {
+    // Every (tab, member) in scan order; the scan starts just after the
+    // focused tab's shown member -- not at a fixed index, which ignored where
+    // the user was and could "jump" to the member already shown, a visible
+    // no-op exactly when that member is why the key was pressed.
+    std::vector<MemberJump> order;
+    std::size_t start = 0;
+    bool placed = false;
+    for (const auto& tab : tabs) {
+        // A tab whose shown member is not in its rows (sessionless, or not
+        // indexed yet) still has a place: before its members.
+        if (tab.tab_id == focused && !placed) {
+            start = order.size();
+            placed = true;
         }
-        if (focused_hidden) d.focus_tab_id = ResolveGroupRoot(tabs, focused);
+        for (const auto& row : tab.members) {
+            if (pick(row)) order.push_back({tab.tab_id, row.session_id});
+            // Just after the shown member: past it when it qualifies itself.
+            if (tab.tab_id == focused && row.session_id == tab.session_id) start = order.size();
+        }
     }
-    return d;
+    if (order.empty()) return std::nullopt;
+    std::string shown;
+    for (const auto& tab : tabs) {
+        if (tab.tab_id == focused) shown = tab.session_id;
+    }
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        const auto& candidate = order[(start + i) % order.size()];
+        // The member already shown is never the answer.
+        if (candidate.tab_id == focused && candidate.session_id == shown) continue;
+        return candidate;
+    }
+    return std::nullopt;
+}
+
+CloseAsk CloseAskFor(const AppState::TabSnapshot& tab) {
+    if (tab.popped_out || !tab.unit_busy) return CloseAsk::kNone;
+    return tab.unit_kind == UnitKind::kGroup ? CloseAsk::kDetachOnly : CloseAsk::kStopOrDetach;
 }
 
 // --- Panel focus rules (see the header for the contract) ---------------------
@@ -312,25 +258,6 @@ bool TabBusyForInterrupt(const bool turn_in_flight, const SessionStateKind state
     }
 }
 
-std::string NextAttentionTab(const std::vector<AppState::TabSnapshot>& tabs,
-                             const std::string& focused) {
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < tabs.size(); ++i) {
-        if (tabs[i].tab_id == focused) {
-            start = i;
-            break;
-        }
-    }
-    for (std::size_t i = 0; i < tabs.size(); ++i) {
-        const std::size_t idx = (start + 1 + i) % tabs.size();   // +1: skip current
-        // The focused tab is never the answer: the wrap reached it last, and
-        // "jump" to where you already are is the no-op the header rules out.
-        if (tabs[idx].tab_id == focused) continue;
-        if (tabs[idx].attention_glyph == '!') return tabs[idx].tab_id;
-    }
-    return "";
-}
-
 bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
                     const std::vector<std::string>& ids) {
     for (const auto& id : ids) {
@@ -345,7 +272,7 @@ bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
                 case SessionStateKind::Waiting:
                     return true;
                 default:
-                    if (tab.turn_in_flight) return true;
+                    if (tab.turn_in_flight || tab.unit_busy) return true;
                     break;
             }
             break;
@@ -379,25 +306,6 @@ bool ResolvedKeymap::Matches(std::string_view action, const ftxui::Event& event)
         if (event == candidate) return true;
     }
     return false;
-}
-
-std::vector<std::string> TabsToClose(const std::vector<AppState::TabSnapshot>& tabs,
-                                     const std::string& sid) {
-    std::optional<int64_t> group;
-    bool is_root = false;
-    for (const auto& tab : tabs) {
-        if (tab.tab_id == sid) {
-            group = tab.root_ordinal;
-            is_root = !tab.is_subagent;
-        }
-    }
-    std::vector<std::string> staged;
-    for (const auto& tab : tabs) {
-        if (!is_root && tab.tab_id != sid) continue;
-        if (is_root && group.has_value() && tab.root_ordinal != *group) continue;
-        staged.push_back(tab.tab_id);
-    }
-    return staged;
 }
 
 namespace {
@@ -545,46 +453,20 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
 
     if (ctx.keymap.Matches("turn.cancel", event) && Interrupt(ctx, event)) return true;
 
-    // The ACTIVE tab filter (TabFilter): every tab-keyed navigation below
-    // acts on the VISIBLE set. A filter that hid tabs from the bar but not
-    // from alt+down/up would cycle focus through tabs the user cannot see;
-    // tab.goto.N's index contract is "the number the bar prints", which is
-    // the filtered list's numbering. jump.attention is the one exception
-    // (its own branch, below): it scans everything, deliberately.
-    const TabFilter filter = ctx.app.ActiveTabFilter();
-
     if (ctx.keymap.Matches("tab.next", event)) {
-        const auto target = NextVisibleTab(ctx.app.GetAllTabs(), filter, sid, /*forward=*/true);
+        const auto target = NextTab(ctx.app.GetAllTabs(), sid, /*forward=*/true);
         if (!target.empty()) ctx.app.SetFocusedTab(target);
         return true;
     }
     if (ctx.keymap.Matches("tab.previous", event)) {
-        const auto target = NextVisibleTab(ctx.app.GetAllTabs(), filter, sid, /*forward=*/false);
+        const auto target = NextTab(ctx.app.GetAllTabs(), sid, /*forward=*/false);
         if (!target.empty()) ctx.app.SetFocusedTab(target);
         return true;
     }
-    // tab.filter_group / tab.filter_agents: two toggles over the ONE shared
-    // filter state (TabFilter). The active filter pressed again returns to
-    // All; the other replaces it. When the new filter would hide the focused
-    // tab (Agents over a subagent), ApplyTabFilterDecision moves focus to
-    // the group's root in the same press, so focus never sits on a tab the
-    // bar does not show. Unfiltering (back to All) touches no focus.
-    if (ctx.keymap.Matches("tab.filter_group", event) ||
-        ctx.keymap.Matches("tab.filter_agents", event)) {
-        const auto tabs = ctx.app.GetAllTabs();
-        const auto decision = ApplyTabFilterToggle(
-            ctx.app.ActiveTabFilter(),
-            ctx.keymap.Matches("tab.filter_group", event) ? TabFilter::Group : TabFilter::Agents,
-            tabs, sid);
-        if (!decision.focus_tab_id.empty()) ctx.app.SetFocusedTab(decision.focus_tab_id);
-        ctx.app.SetTabFilter(decision.filter);
-        return true;
-    }
     // tab.goto.1..9: straight to the Nth tab, in tab-bar order (the number the
-    // bar prints before each name) -- the FILTERED list when a tab filter is
-    // active, per the ActiveTabFilter note above. A number past the last tab
-    // is consumed and ignored, like tab.next at an edge. The names are built
-    // once, not per event.
+    // bar prints before each name). A number past the last tab is consumed
+    // and ignored, like tab.next at an edge. The names are built once, not
+    // per event.
     static const std::array<std::string, 9> kGotoActions = [] {
         std::array<std::string, 9> names;
         for (std::size_t i = 0; i < names.size(); ++i) {
@@ -594,22 +476,50 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
     }();
     for (std::size_t i = 0; i < kGotoActions.size(); ++i) {
         if (!ctx.keymap.Matches(kGotoActions[i], event)) continue;
-        const auto visible = FilterTabs(ctx.app.GetAllTabs(), filter, sid);
-        if (i < visible.size()) ctx.app.SetFocusedTab(visible[i].tab_id);
+        const auto tabs = ctx.app.GetAllTabs();
+        if (i < tabs.size()) ctx.app.SetFocusedTab(tabs[i].tab_id);
         return true;
     }
-    const bool group_next = ctx.keymap.Matches("group.next", event);
-    const bool group_prev = ctx.keymap.Matches("group.previous", event);
-    if (group_next || group_prev) {
-        // Between root groups: focus the next (or previous) ROOT tab. The
-        // index math is NextRootGroup, above -- this is the same shape of
-        // "find my index among a filtered subset" bug that jump.attention
-        // had (below). Runs over the VISIBLE set: under the Agents filter
-        // that is the roots themselves; under Group the cycle stays inside
-        // the visible group.
-        const auto visible = FilterTabs(ctx.app.GetAllTabs(), filter, sid);
-        const auto target = NextRootGroup(visible, sid, group_next);
-        if (!target.empty()) ctx.app.SetFocusedTab(target);
+    // member.*: moves within the focused tab's unit -- up to the launcher,
+    // down to the first child, to the root, and sibling steps (a convenience;
+    // a 30-member unit is crossed with the jumps and the finder, not
+    // stepped). The tree math is MemberMoveTarget (unit_index.hpp). A move
+    // with nowhere to go is consumed: the key did what it could.
+    static const std::array<std::pair<const char*, MemberMove>, 5> kMemberMoves = {{
+        {"member.launcher", MemberMove::kLauncher},
+        {"member.first_child", MemberMove::kFirstChild},
+        {"member.root", MemberMove::kRoot},
+        {"member.next", MemberMove::kNextSibling},
+        {"member.previous", MemberMove::kPreviousSibling},
+    }};
+    for (const auto& [action, move] : kMemberMoves) {
+        if (!ctx.keymap.Matches(action, event)) continue;
+        for (const auto& tab : ctx.app.GetAllTabs()) {
+            if (tab.tab_id != sid) continue;
+            const std::string target = MemberMoveTarget(tab.members, tab.session_id, move);
+            if (!target.empty()) ctx.app.SelectMember(sid, target);
+            break;
+        }
+        return true;
+    }
+    if (ctx.keymap.Matches("member.pop_out", event)) {
+        // The shown member, into a tab of its own (the root of a unit already
+        // is one: nothing to do).
+        for (const auto& tab : ctx.app.GetAllTabs()) {
+            if (tab.tab_id != sid) continue;
+            const std::string popped = ctx.app.PopOut(sid, tab.session_id);
+            if (!popped.empty()) ctx.app.SetFocusedTab(popped);
+            break;
+        }
+        return true;
+    }
+    if (ctx.keymap.Matches("tree.follow", event)) {
+        const bool follow = !ctx.app.Follow();
+        ctx.app.SetFollow(follow);
+        if (!sid.empty()) {
+            ctx.app.TabNotice(sid, follow ? "follow: a blocking run is shown when it starts"
+                                          : "follow: off -- a run never takes the chat");
+        }
         return true;
     }
     if (ctx.keymap.Matches("notice.dismiss", event)) {
@@ -618,30 +528,22 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
         // screen's own notice line is the one on screen.
         return sid.empty() ? ctx.app.ClearAppNotice() : ctx.app.DismissTabPersistentNotice(sid);
     }
-    if (ctx.keymap.Matches("jump.attention", event)) {
-        // Crosses groups; wraps. Only tabs carrying the ! glyph qualify.
-        // Scans starting just AFTER the focused tab -- not a fixed index,
-        // which ignored which tab was actually focused and could "jump" to
-        // the focused tab itself, a visible no-op exactly when Waiting is
-        // the reason someone pressed the key. See NextAttentionTab, which
-        // this bug is now a unit test of.
-        //
-        // Scans ALL tabs, filtered or not: this is the cross-group RESCUE
-        // verb, and a '!' hidden by the tab filter is exactly when it is
-        // needed most (the tab bar's filter badge shows the hidden count).
-        // When the target IS filtered out, the filter clears first so the
-        // jump is actually visible -- one keypress always lands on the
-        // prompt, never on nothing.
-        const auto tabs = ctx.app.GetAllTabs();
-        const auto target = NextAttentionTab(tabs, sid);
-        if (!target.empty()) {
-            const auto visible = FilterTabs(tabs, filter, sid);
-            const bool target_visible = std::any_of(visible.begin(), visible.end(),
-                                                    [&](const auto& tab) {
-                                                        return tab.tab_id == target;
-                                                    });
-            if (!target_visible) ctx.app.SetTabFilter(TabFilter::All);
-            ctx.app.SetFocusedTab(target);
+    const bool jump_waiting = ctx.keymap.Matches("jump.attention", event);
+    if (jump_waiting || ctx.keymap.Matches("jump.failed", event)) {
+        // The rescue verbs: cross every unit, wrap, focus the member's tab and
+        // show the member there. Scans from just AFTER the shown member --
+        // not a fixed index, which ignored where the user was and could
+        // "jump" to the member already shown, a visible no-op exactly when
+        // it is why the key was pressed (NextMemberWhere).
+        const auto target = NextMemberWhere(
+            ctx.app.GetAllTabs(), sid, [jump_waiting](const MemberRow& row) {
+                // A run its launcher's process started answers to its own client.
+                if (row.run) return false;
+                return jump_waiting ? NeedsAttention(row) : row.failed;
+            });
+        if (target) {
+            ctx.app.SetFocusedTab(target->tab_id);
+            ctx.app.SelectMember(target->tab_id, target->session_id);
         }
         return true;
     }
@@ -774,7 +676,9 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
         }
         // The chat's own: the wheel over it, a click on a collapsible or a
         // queued row. Anything else falls through.
-        if (!sid.empty() && ctx.chat_mouse && ctx.chat_mouse(sid, event)) return true;
+        if (!ctx.focused_view.empty() && ctx.chat_mouse && ctx.chat_mouse(ctx.focused_view, event)) {
+            return true;
+        }
         // Then the panels: the focused one's, or with no PANEL focused (the
         // side view may hold the keyboard) every drawn one's in order (each
         // checks whether the pointer is over it).
@@ -795,28 +699,27 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
     for (const auto& action : ctx.chat_actions) {
         if (!chat_has_keys) break;
         if (!ctx.keymap.Matches(action, event)) continue;
-        if (!sid.empty() && ctx.chat_action) ctx.chat_action(sid, action);
+        if (!ctx.focused_view.empty() && ctx.chat_action) ctx.chat_action(ctx.focused_view, action);
         return true;
     }
     if (ctx.keymap.Matches("tab.close", event)) {
         if (!sid.empty()) {
-            // Closing a ROOT tab takes its whole group: TabsToClose stages
-            // the group in render order -- root FIRST, children after (the
-            // old "children first" claim inverted the actual order). ONE
-            // confirmation if any of it is in flight; app.cpp's confirm modal
-            // owns staging that (PendingClose, show_quit_confirm) and now
-            // asks close-vs-detach -- "detach" ends the streams with an
-            // explicit EndSession{DETACH} so the sessions keep running
-            // (/sessions reattaches), "close anyway" TERMINATEs. Idle groups
-            // close straight through: the bare stream drop reads as a DETACH
+            // A tab is a unit: closing it with work in flight asks ONE
+            // question (CloseAskFor) -- detach / stop all / cancel for a
+            // session unit, detach / cancel for a run group; app.cpp's
+            // confirm modal owns staging that (PendingClose). Idle units
+            // close straight through: the bare stream drops read as DETACH
             // server-side either way. This function stays ignorant of both
             // types.
-            const auto tabs = ctx.app.GetAllTabs();
-            auto ids = TabsToClose(tabs, sid);
-            if (AnyWorkInFlight(tabs, ids)) {
-                ctx.confirm_close(std::move(ids));
-            } else {
-                for (const auto& id : ids) ctx.close_tab(id);
+            for (const auto& tab : ctx.app.GetAllTabs()) {
+                if (tab.tab_id != sid) continue;
+                const CloseAsk ask = CloseAskFor(tab);
+                if (ask == CloseAsk::kNone) {
+                    ctx.close_tab(sid);
+                } else {
+                    ctx.confirm_close(sid, ask);
+                }
+                break;
             }
         }
         return true;

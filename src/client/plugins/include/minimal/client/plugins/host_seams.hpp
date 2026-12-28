@@ -229,8 +229,7 @@ public:
     void SetSubagentModel(const std::string& ref) override;
     void NewTab() override;
     void OpenSession(const std::string& session_id, bool is_live) override;
-    void OpenSubagent(const std::string& session_id, const std::string& parent_session_id,
-                      bool is_live) override;
+    void SelectMember(const std::string& session_id) override;
     void SetClientPluginEnabled(const std::string& id, bool enabled,
                                 std::function<void(const std::string&)> done) override;
 

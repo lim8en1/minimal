@@ -427,22 +427,24 @@ const plugins::MarkdownEngine& TuiApp::Markdown() const { return *env_.engine; }
 std::string TuiApp::KeyFor(std::string_view action) const {
     return env_.keybindings.KeyFor(std::string(action));
 }
-void TuiApp::CancelQueued(const std::string& tab_id, std::uint64_t turn_id) {
-    // The tab's session, resolved at click time (a pane may predate it).
-    app_->SendCancelQueuedTurnByTab(tab_id, turn_id);
+// A pane's id is its VIEW id (one per session shown): AppState's tab-keyed
+// calls take it as they take a tab id.
+void TuiApp::CancelQueued(const std::string& view_id, std::uint64_t turn_id) {
+    // The view's session, resolved at click time (a pane may predate it).
+    app_->SendCancelQueuedTurnByTab(view_id, turn_id);
 }
-void TuiApp::Notice(const std::string& tab_id, const std::string& text) {
-    app_->TabNotice(tab_id, text);
+void TuiApp::Notice(const std::string& view_id, const std::string& text) {
+    app_->TabNotice(view_id, text);
 }
 
-std::unique_ptr<plugins::ChatPane> TuiApp::MakeChatPane(const std::string& tab_id) {
+std::unique_ptr<plugins::ChatPane> TuiApp::MakeChatPane(const std::string& view_id) {
     std::unique_ptr<plugins::ChatPane> pane;
-    GuardChat([&] { pane = env_.chat_surface->Make(*this, tab_id, *env_.theme); });
+    GuardChat([&] { pane = env_.chat_surface->Make(*this, view_id, *env_.theme); });
     return pane;
 }
 
-plugins::ChatPane* TuiApp::PaneOf(const std::string& tab_id) {
-    const auto it = tab_ui_.find(tab_id);
+plugins::ChatPane* TuiApp::PaneOf(const std::string& view_id) {
+    const auto it = tab_ui_.find(view_id);
     return it != tab_ui_.end() ? it->second.chat.get() : nullptr;
 }
 
@@ -551,23 +553,35 @@ void TuiApp::BuildFrame() {
             }
             picker_controller_->WatchPendingView(ShownPluginModalRole());
             observer_pump_->Run();
+            // The unit bookkeeping that needs the UI thread: a blocking run
+            // is shown only over an empty prompt (the editor is this
+            // thread's), and a member nothing needs lets its stream go once
+            // its grace is up.
+            app_->ApplyFollows([this](const std::string& tab_id) {
+                const auto* editor = prompt_editors_.Editor(tab_id);
+                return editor == nullptr || editor->Text().empty();
+            });
+            app_->SweepSlots();
         },
         tab_ui_, theme, registries.prompt_renderers, permission_child_, show_permission_,
         confirmation_child_, show_confirmation_, prompt_child_, show_prompt_,
-        [this](const std::string& tab_id) { return MakeChatPane(tab_id); }});
+        [this](const std::string& view_id) { return MakeChatPane(view_id); },
+        [this](TabUi& ui) {
+            if (frame_renderer_) frame_renderer_->ForgetPluginCall(ui.chat.get());
+        }});
 
     // FrameRenderer owns the tab body / status-bar / plugin-panel assembly.
     const int panel_height = env_.ui.panel_height > 0 ? env_.ui.panel_height : 12;   // ui.json
     FrameRenderer::Dependencies frame_deps{
-        *app_, theme, tab_maintenance_->Focused(), tab_maintenance_->FocusedDetails(),
-        tab_maintenance_->FocusedChatFrame(), tab_ui_,
+        *app_, theme, tab_maintenance_->Focused(), tab_maintenance_->FocusedView(),
+        tab_maintenance_->FocusedDetails(), tab_maintenance_->FocusedChatFrame(), tab_ui_,
         registries.start_views, registries.status_segments, registries.tab_bar,
         registries.notice_line, panel_height,
         editor_, env_.status_bar.format, env_.status_segment_ids, env_.plugin_views,
         // The key the empty state names: the user's keymap decides it.
         env_.keybindings.KeyFor("session.picker"),
-        [this](const std::string& tab_id, TabUi& ui) {
-            tab_maintenance_->EnsureChatPane(tab_id, ui);
+        [this](const std::string& view_id, TabUi& ui) {
+            tab_maintenance_->EnsureChatPane(view_id, ui);
         }};
     // What a panel reads while it renders (HostUi::PanelRows).
     frame_deps.panel_rows = [provider = env_.host_focus_provider.get()](int rows) {
@@ -654,22 +668,25 @@ void TuiApp::BuildFrame() {
 
 KeyContext TuiApp::MakeKeyContext() {
     return KeyContext{
-        *app_, env_.keymap, tab_maintenance_->Focused(), show_plugin_modal_,
+        *app_, env_.keymap, tab_maintenance_->Focused(), tab_maintenance_->FocusedView(),
+        show_plugin_modal_,
         env_.plugin_views, plugin_modal_child_,
         [this] { OpenRoleView("sessions"); },
         [this] { picker_controller_->OpenAgentPicker(); },
         [this] { picker_controller_->OpenModelPicker(); },
         [this] { RequestQuit(); },
         [this](const std::string& id) { CloseTab(id); },
-        // tab.close with work in flight: stage ONE confirmation for the
-        // whole closing group, same as RequestQuit's own busy branch.
-        [this](std::vector<std::string> ids) { StageClose(std::move(ids), /*quit=*/false); },
-        chat_action_ids_,
-        [this](const std::string& tab_id, std::string_view action) {
-            if (auto* pane = PaneOf(tab_id)) GuardChat([&] { pane->OnAction(action); });
+        // tab.close with work in flight: ONE confirmation for the unit, its
+        // choices what the unit may do (CloseAskFor).
+        [this](const std::string& id, CloseAsk ask) {
+            StageClose({id}, /*quit=*/false, ask);
         },
-        [this](const std::string& tab_id, const ftxui::Event& event) {
-            auto* pane = PaneOf(tab_id);
+        chat_action_ids_,
+        [this](const std::string& view_id, std::string_view action) {
+            if (auto* pane = PaneOf(view_id)) GuardChat([&] { pane->OnAction(action); });
+        },
+        [this](const std::string& view_id, const ftxui::Event& event) {
+            auto* pane = PaneOf(view_id);
             bool consumed = false;
             if (pane != nullptr) GuardChat([&] { consumed = pane->OnMouse(event); });
             return consumed;
@@ -756,7 +773,8 @@ void TuiApp::RunPump() {
             prompt_editors_.WantsFrames(app_->FocusedTabId()) ||
             env_.host_focus_provider->TakeRedrawDue() ||
             running_tool_redraw_due || spinner_redraw_due ||
-            tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue();
+            tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue() ||
+            app_->SlotSweepDue();
         if (version != last_version || debounce_pending) {
             // Coalesce: skip the post while the previous Custom is still
             // unconsumed. last_version moves ONLY on a successful post, so a
@@ -875,8 +893,8 @@ void TuiApp::SetSubagentModel(const std::string& ref) { picker_controller_->SetS
 void TuiApp::OpenSession(const std::string& session_id, bool is_live) {
     picker_controller_->OpenSession(session_id, is_live);
 }
-void TuiApp::OpenSubagent(const std::string& session_id, const std::string& parent, bool is_live) {
-    picker_controller_->OpenSubagent(session_id, parent, is_live);
+void TuiApp::SelectMember(const std::string& session_id) {
+    picker_controller_->SelectMember(session_id);
 }
 
 void TuiApp::SetClientPluginEnabled(const std::string& id, bool enabled,
@@ -1005,15 +1023,11 @@ CommandCatalogCache::Snapshot TuiApp::CurrentCatalog() {
 }
 
 // Tab close, for every caller (keybinding, quit confirmation, quit,
-// /detach-session): the per-tab UI caches must die WITH the tab -- tab_ui
-// entries were never erased once, leaking each closed tab's streaming buffer,
-// grants and surface body for the process lifetime.
+// /detach-session): the per-tab UI caches must die WITH the tab -- the
+// editor here; the per-session caches (tab_ui) with the slots the tab alone
+// needed, in the next maintenance pass's prune.
 void TuiApp::CloseTab(const std::string& id) {
     app_->CloseTab(id);
-    if (const auto it = tab_ui_.find(id); it != tab_ui_.end() && frame_renderer_) {
-        frame_renderer_->ForgetPluginCall(it->second.chat.get());
-    }
-    tab_ui_.erase(id);
     // The tab's editor dies WITH the tab (state AND component together -- the
     // component's closures captured the state's address; neither may outlive
     // the other). The "" pre-tab entry is never forgotten.
@@ -1024,7 +1038,7 @@ void TuiApp::CloseTab(const std::string& id) {
 // Tabs are sessionless until the first message: OpenTab mints a TAB (a
 // client-side container, no RPC, no server row); the session comes into
 // existence only when a message is submitted (SubmitChatTurn ->
-// AppState::EnsureSession, single-flight per tab on the RPC worker). Nothing
+// AppState::ConnectSlot, single-flight per tab on the RPC worker). Nothing
 // reaches the server until there is something to say, and a tab abandoned
 // before that leaves no row at all.
 std::string TuiApp::FocusedOrNewTab() {
@@ -1120,7 +1134,7 @@ void TuiApp::SubmitCommand(const std::string& line) {
                                  "in a moment");
     } else if (known && !sessionless && submits_prompt) {
         // A prompt command starts the session, like a first message: the
-        // command parks on the tab, EnsureSession creates the session with
+        // command parks on the tab, ConnectSlot creates the session with
         // the staged model/agent, then the command runs on the new stream.
         app_->SubmitCommand(tab, line);
     } else if (!sessionless) {
@@ -1204,7 +1218,7 @@ void TuiApp::RequestQuit() {
     const auto tabs = app_->GetAllTabs();
     std::vector<std::string> ids;
     for (const auto& tab : tabs) ids.push_back(tab.tab_id);
-    // HasQueuedWork: a sessionless tab's EnsureSession job can still be
+    // HasQueuedWork: a sessionless tab's ConnectSlot job can still be
     // QUEUED (not yet started, so its state hasn't moved off Idle --
     // AnyWorkInFlight can't see it) when quit is pressed. StopRpcQueue
     // DISCARDS the queue rather than draining it, so without this check a
@@ -1218,41 +1232,59 @@ void TuiApp::RequestQuit() {
 
 ftxui::Component TuiApp::MakeQuitConfirm() {
     using namespace ftxui;
-    // THREE answers, not two (the close-vs-detach split): "close anyway"
-    // destroys the sessions and everything in flight (EndSession{TERMINATE});
-    // "detach" ends only the streams -- the sessions keep running
-    // server-side, work finishes unattended, the server shuts itself down
-    // once nothing is busy; "cancel" (esc) backs out.
+    // Quit asks THREE answers, not two (the close-vs-detach split): "close
+    // anyway" destroys the sessions and everything in flight
+    // (EndSession{TERMINATE}); "detach" ends only the streams -- the sessions
+    // keep running server-side, work finishes unattended, the server shuts
+    // itself down once nothing is busy; "cancel" (esc) backs out.
+    // A tab's close asks what its unit may do (CloseAskFor): a session unit
+    // detach / stop all (its root ends, and the runs it owns with it, on the
+    // server) / cancel; a run group detach / cancel -- its members are other
+    // runs, never this tab's to stop.
     // Drawn by the "confirmation" prompt renderer like the server's own
     // confirmations, built fresh per ask (a renderer answers once); anything
-    // but one of the three options is "cancel".
+    // but one of the options is "cancel".
     static const std::vector<std::string> kQuitOptions = {"close anyway", "cancel", "detach"};
+    static const std::vector<std::string> kUnitOptions = {"detach", "stop all", "cancel"};
+    static const std::vector<std::string> kGroupOptions = {"detach", "cancel"};
+    const bool quit = pending_close_.quit;
+    const bool group = !quit && pending_close_.ask == CloseAsk::kDetachOnly;
+    const std::vector<std::string>& options = quit ? kQuitOptions : group ? kGroupOptions
+                                                                          : kUnitOptions;
     const auto on_quit_choice = [this](const std::string& chosen) {
-        if (chosen != "close anyway" && chosen != "detach") {
+        const bool terminate = chosen == "close anyway" || chosen == "stop all";
+        if (!terminate && chosen != "detach") {
             show_quit_confirm_ = false;
             pending_close_ = PendingClose{};
             return;
         }
         // State the intent on the wire FIRST, while the streams are still
-        // open: DETACH or TERMINATE per the answer. Then close the tabs root
-        // first, children after (the staging order -- see PendingClose); each
-        // Close() lands on an already-ended stream and degrades to a no-op.
-        app_->EndTabSessions(pending_close_.tab_ids, chosen == "detach"
-                                                         ? EndSessionMode::kDetach
-                                                         : EndSessionMode::kTerminate);
+        // open: DETACH or TERMINATE per the answer (per unit: only a session
+        // unit's root is ever terminated, see EndTabSessions). Then close the
+        // tabs; each Close() lands on an already-ended stream and degrades to
+        // a no-op.
+        app_->EndTabSessions(pending_close_.tab_ids,
+                             terminate ? EndSessionMode::kTerminate : EndSessionMode::kDetach);
         for (const auto& id : pending_close_.tab_ids) CloseTab(id);
         if (pending_close_.quit) quit_();
         show_quit_confirm_ = false;
         pending_close_ = PendingClose{};
     };
+    const std::string detail =
+        quit ? "a session still has work in flight. close: destroy it now. "
+               "detach: keep it running in the background (/sessions reattaches)."
+        : group ? "this group's runs are still working. detach: keep them running in the "
+                  "background (/sessions reattaches) -- they are other runs, not this tab's "
+                  "to stop."
+                : "this tab's runs are still working. detach: keep them running in the "
+                  "background (/sessions reattaches). stop all: end the session and every "
+                  "run it owns.";
     auto modal = MakeConsentModal(
         env_.registries.prompt_renderers, "confirmation",
-        ConfirmationPayload("app_quit", "work is still running",
-                            "a session still has work in flight. close: destroy it now. "
-                            "detach: keep it running in the background (/sessions reattaches).",
-                            kQuitOptions, /*safe_option=*/"cancel"),
-        "", *env_.theme, [on_quit_choice](const plugins::PromptReply& reply) {
-            on_quit_choice(ConfirmationChoice(kQuitOptions, reply));
+        ConfirmationPayload(quit ? "app_quit" : "tab_close", "work is still running", detail,
+                            options, /*safe_option=*/"cancel"),
+        "", *env_.theme, [on_quit_choice, &options](const plugins::PromptReply& reply) {
+            on_quit_choice(ConfirmationChoice(options, reply));
         });
     // Startup refuses without a "confirmation" renderer; if it threw here,
     // a bare layer that Escape still cancels -- never one that traps input.
@@ -1347,8 +1379,8 @@ void TuiApp::AnswerTrust(const std::string& root, const std::string& chosen) {
     });
 }
 
-void TuiApp::StageClose(std::vector<std::string> ids, bool quit) {
-    pending_close_ = PendingClose{quit, std::move(ids)};
+void TuiApp::StageClose(std::vector<std::string> ids, bool quit, CloseAsk ask) {
+    pending_close_ = PendingClose{quit, ask, std::move(ids)};
     *quit_confirm_child_ = MakeQuitConfirm();
     show_quit_confirm_ = true;
 }

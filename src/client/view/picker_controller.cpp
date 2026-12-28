@@ -37,44 +37,62 @@ std::string PickerController::AttachOrResume(const std::string& session_id, bool
 }
 
 // HostActions::OpenSession, from the "sessions" view. Off the loop thread:
-// AttachTab/ResumeTab carry 5 s deadlines. A PAST session opens into its own
-// root group; it is not a child of whatever is focused. AttachOrResume never
-// returns "".
+// the attach/resume RPCs carry 5 s deadlines.
 void PickerController::OpenSession(const std::string& session_id, bool is_live) {
-    deps_.app.RunOnRpcQueue([this, session_id, is_live] {
-        deps_.app.SetFocusedTab(AttachOrResume(session_id, is_live));
-    });
+    deps_.app.RunOnRpcQueue([this, session_id, is_live] { OpenSessionNow(session_id, is_live); });
 }
 
-// HostActions::OpenSubagent, from the "subagents" view: a run of the focused
-// session, opened in its group -- attached when live, resumed when stored (a
-// child session is a session like any other once its task is done).
-void PickerController::OpenSubagent(const std::string& session_id, const std::string& parent,
-                                    bool is_live) {
-    deps_.app.RunOnRpcQueue([this, session_id, is_live, parent] {
-        // Already open -> focus it. Everything downstream (AttachTab's and
-        // ResumeTab's duplicate rules) agrees: one tab per session, the
-        // existing one is the answer.
-        int64_t root_ordinal = -1;
-        for (const auto& tab : deps_.app.GetAllTabs()) {
-            if (tab.session_id == session_id) {
-                deps_.app.SetFocusedTab(tab.tab_id);
+void PickerController::OpenSessionNow(const std::string& session_id, bool is_live) {
+    // In a tab already: shown there (one place per session).
+    if (const std::string open = deps_.app.TabOfSession(session_id); !open.empty()) {
+        deps_.app.SetFocusedTab(open);
+        deps_.app.SelectMember(open, session_id);
+        return;
+    }
+    // Where it sits decides which unit it opens in.
+    const auto row = deps_.client.GetSession(session_id);
+    if (row.status.ok()) {
+        const auto& summary = row.summary;
+        deps_.app.NoteListed(summary);
+        is_live = summary.is_live();
+        // A group's member opens in the group's tab (USER DECISIONS 6).
+        if (!summary.group_id().empty() && summary.depth() == 0) {
+            if (const std::string tab = deps_.app.OpenGroup(summary.group_id(), session_id);
+                !tab.empty()) {
+                deps_.app.SetFocusedTab(tab);
                 return;
             }
-            // Group under the parent's root -- the same ordinal lookup
-            // OnSessionLaunched does, so the child takes its "↳" place.
-            if (tab.session_id == parent) root_ordinal = tab.root_ordinal;
         }
-        if (is_live) {
-            if (std::string attached = deps_.app.AttachTab(session_id, root_ordinal);
-                !attached.empty()) {
-                deps_.app.SetFocusedTab(attached);
+        // A run under a unit's top: the top's tab, when the top is live.
+        if (summary.depth() > 0 && !summary.root_session_id().empty()) {
+            std::string tab = deps_.app.TabOfSession(summary.root_session_id());
+            if (tab.empty()) tab = deps_.app.AttachSessionGroup(summary.root_session_id(), "");
+            if (!tab.empty() && deps_.app.SelectMember(tab, session_id)) {
+                deps_.app.SetFocusedTab(tab);
                 return;
             }
-            // is_live went stale between the fetch and this click (the
-            // session just ended): resume it from the store instead.
         }
-        deps_.app.SetFocusedTab(deps_.app.ResumeTab(session_id, root_ordinal));
+    }
+    // A PAST session (or one its unit cannot take) opens rooted at itself.
+    // AttachOrResume never returns "".
+    deps_.app.SetFocusedTab(AttachOrResume(session_id, is_live));
+}
+
+// HostActions::SelectMember, from the "subagents" view: a run of the focused
+// session, shown in the focused tab -- attached when live, its transcript when
+// stored (a child session is a session like any other once its task is done).
+void PickerController::SelectMember(const std::string& session_id) {
+    const std::string tab = deps_.app.FocusedTabId();
+    if (!tab.empty() && deps_.app.SelectMember(tab, session_id)) return;
+    // The member index does not know it (a stored run of an earlier run of
+    // the TUI): the store says where it sits.
+    deps_.app.RunOnRpcQueue([this, tab, session_id] {
+        const auto row = deps_.client.GetSession(session_id);
+        if (row.status.ok()) {
+            deps_.app.NoteListed(row.summary);
+            if (!tab.empty() && deps_.app.SelectMember(tab, session_id)) return;
+        }
+        OpenSessionNow(session_id, row.status.ok() && row.summary.is_live());
     });
 }
 

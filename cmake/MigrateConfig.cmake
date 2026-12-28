@@ -67,6 +67,16 @@ if(NOT _pending)
         endif()
     endforeach()
 endif()
+# And the TUI's keybindings.json naming an action the tab per unit of work
+# removed (config_migration.cpp MigrateKeybindingsJson and keybindings.cpp
+# RemovedActions -- keep the three in step): its lines do nothing until
+# renamed or removed.
+if(NOT _pending AND EXISTS "${_config_dir}/keybindings.json")
+    file(READ "${_config_dir}/keybindings.json" _keybindings_json)
+    if(_keybindings_json MATCHES "\"(group\\.next|group\\.previous|tab\\.filter_group|tab\\.filter_agents)\"")
+        set(_pending ON)
+    endif()
+endif()
 if(NOT _pending)
     return()
 endif()

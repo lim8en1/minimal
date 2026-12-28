@@ -24,7 +24,7 @@ namespace {
 // Reads the focused tab's DEEP snapshot (focused_details) and its row in the
 // light tab list; a SESSIONLESS tab renders too -- it has a name ("new
 // session") and any staged /agent //model choices, lacking only the
-// server-side metadata, which fills in at EnsureSession.
+// server-side metadata, which fills in at ConnectSlot.
 plugins::TabStatus FocusedTabStatus(const std::string& focused,
                                     const std::vector<AppState::TabSnapshot>& tabs,
                                     const SessionState::Snapshot& details) {
@@ -109,16 +109,6 @@ ftxui::Element FrameRenderer::Render() {
     // the tools panel -- reads HostUi::Activity, cached on change).
     const auto tabs = deps_.app.GetAllTabs(/*include_tool_output=*/false);
 
-    // The tab bar renders the FILTERED list (state.hpp's TabFilter -- the
-    // user's tab.filter_group/tab.filter_agents choice), while `tabs` above
-    // stays the FULL list: the status-bar lookups below are cross-session by
-    // design. The
-    // badge (TabBarBadge) surfaces what the filter hides -- most importantly
-    // how many hidden tabs carry '!'.
-    const TabFilter tab_filter = deps_.app.ActiveTabFilter();
-    const auto visible_tabs = FilterTabs(tabs, tab_filter, deps_.focused);
-    const auto badge = ComputeTabBarBadge(tabs, visible_tabs, tab_filter);
-
     // The snapshot (and everything derived from it) was taken by
     // TabMaintenance::Run() on this loop iteration's event, BEFORE Render --
     // never here: this method must stay side-effect-free and non-blocking
@@ -163,15 +153,14 @@ ftxui::Element FrameRenderer::Render() {
     // what the panels' height budget is taken from.
     int fixed_rows = 0;
     // The bar decides when it has something to say (the bundled one hides
-    // for a lone tab unless a filter is on); core only takes the row away
+    // for a lone tab with no other members); core only takes the row away
     // when the terminal is too short. A throwing bar draws no row.
     tab_hits_.cells.clear();
     notice_hits_.close_drawn = false;
     if (const plugins::TabBar* bar = deps_.tab_bar_registry.get(); bar != nullptr && !space_critical) {
         plugins::TabBarModel model;
-        model.badge = badge;
         // Without tool rows (TabBarModel's contract): this runs every render.
-        for (const auto& tab : visible_tabs) {
+        for (const auto& tab : tabs) {
             model.tabs.push_back(ActivityOf(tab, /*with_tools=*/false));
         }
         Element row;
@@ -213,7 +202,7 @@ ftxui::Element FrameRenderer::Render() {
         // this tab): the body is blank for that frame, but the panels, the
         // editor and the status bar still paint -- returning early blanked
         // the whole screen, the user's draft included.
-        const auto ui_it = deps_.tab_ui.find(focused);
+        const auto ui_it = deps_.tab_ui.find(deps_.focused_view);
         TabUi* ui = ui_it == deps_.tab_ui.end() ? nullptr : &ui_it->second;
 
         {
@@ -251,7 +240,7 @@ ftxui::Element FrameRenderer::Render() {
                 // ui.chat is normally built by TabMaintenance::Maintain, but a
                 // frame can reach a tab that pass skipped (it raced a closing
                 // tab, or the tab is sessionless): built here too.
-                if (!ui->chat && deps_.ensure_chat_pane) deps_.ensure_chat_pane(focused, *ui);
+                if (!ui->chat && deps_.ensure_chat_pane) deps_.ensure_chat_pane(deps_.focused_view, *ui);
                 // Plugin code on the frame: a throw shows an error line for
                 // this tab, never ends the TUI.
                 Element body;

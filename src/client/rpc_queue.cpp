@@ -68,7 +68,7 @@ void RpcQueue::WorkerMain() {
             queue_.pop_front();
             running_job_ = true;
         }
-        // Contained, not propagated: a throwing job (EnsureSession, a
+        // Contained, not propagated: a throwing job (ConnectSlot, a
         // scrollback fetch, a sessionless command -- all arbitrary
         // downstream code) escaping this call would std::terminate the
         // worker thread, taking the whole client down for a single bad job.

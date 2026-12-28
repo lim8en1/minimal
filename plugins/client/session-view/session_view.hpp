@@ -4,7 +4,7 @@
 // views core and the server open by role: "sessions" (ctrl+o, a bare
 // /sessions on a sessionless tab, the /sessions view hint) and "subagents"
 // (the /subagents view hint, for the focused session). Opening a row is a
-// HostActions verb (OpenSession / OpenSubagent / NewTab); deleting one is a
+// HostActions verb (OpenSession / SelectMember / NewTab); deleting one is a
 // confirmed ClientApi::DeleteSession, then a fresh list.
 
 #include <atomic>

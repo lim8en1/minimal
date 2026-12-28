@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <atomic>
@@ -10,6 +11,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -21,6 +24,7 @@
 #include "minimal/client/session_client.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/client/rpc_policy.hpp"
+#include "minimal/client/unit_index.hpp"
 
 namespace minimal::client::plugins {
 class AttentionState;
@@ -337,7 +341,7 @@ public:
     void OnSessionMetadata(const v1::SessionMetadataEvent& metadata);
 
     // Sessionless-tab support. A tab's SessionState is constructed before its
-    // session exists (session_id "" and no metadata), so EnsureSession tells
+    // session exists (session_id "" and no metadata), so ConnectSlot tells
     // the state its id once the create resolves. The /agent //model desired
     // state (SetDesired* below) seeds the status-bar fields directly -- the
     // wire metadata event only arrives once a session exists.
@@ -347,7 +351,7 @@ public:
     void SetDesiredPermissionMode(std::string mode);
 
     // The tab's desired agent/model (unresolved refs, client-chosen; empty =
-    // none). Read by EnsureSession (create-options overlay) under the state's
+    // none). Read by ConnectSlot (create-options overlay) under the state's
     // own mutex.
     std::string DesiredModel() const;
     // The desired model is "the default" (the picker's default row, `/model
@@ -467,6 +471,12 @@ public:
     // polls it to keep that spinner moving through a silent stretch (a
     // model prefill streams nothing).
     bool IsBusy() const;
+
+    // The derived state alone, without a snapshot copy -- the slot sweep's
+    // "is it waiting on the user" read (AppState::SweepSlots).
+    SessionStateKind Kind() const;
+    // The label alone ("" until named), for the unit rows.
+    std::string DisplayName() const;
 
     // Elapsed time of whichever running tool started most recently (the one
     // whose live clock is in the finest-grained FormatDuration bucket), or
@@ -802,35 +812,9 @@ private:
 };
 
 // ============================================================================
-// App-level state: ordered tabs (roots + their subagent children), focus, derived UI.
+// App-level state: tabs (one per unit of work), the session slots behind them,
+// the member index, focus.
 // ============================================================================
-
-struct TabInfo {
-    // CLIENT-GENERATED tab identity: the primary key for every UI operation
-    // (focus, close, the tab_ui map, pending_close, keybinding targets). A tab
-    // exists before its session does (OpenTab mints nothing -- the session is
-    // created when the first message is sent), so session_id cannot serve as
-    // the key: every sessionless tab would collide on "".
-    std::string tab_id;
-    std::string session_id;                   // empty until the session exists
-    std::shared_ptr<SessionState> state;      // never moves in the vector
-
-    std::optional<std::string> parent_session_id;   // nullopt => root session
-    int64_t root_ordinal = 0;         // when its ROOT tab was created (groups children)
-    uint32_t spawn_seq = 0;           // global monotonic counter: stable sort key
-};
-
-// The tab bar's filter state (tab.filter_group / tab.filter_agents): which
-// subset of tabs the bar and every tab-keyed navigation action (tab.next/
-// previous, tab.goto.N, group.next/previous) act on. The filtering itself is
-// keybinding_dispatch.hpp's FilterTabs -- pure over TabSnapshot, unit-tested
-// there; AppState only HOLDS the state, the same way focused_id_ does. Two
-// views, mutually exclusive, each toggling back to All when re-pressed:
-enum class TabFilter {
-    All,     // every tab (the default; per-run only, never persisted)
-    Group,   // the focused tab's group only (its root + its subagent children)
-    Agents,  // root tabs only -- subagent children hidden
-};
 
 class AppState {
 public:
@@ -844,23 +828,47 @@ public:
     // CloseAllTabs.)
     ~AppState();
 
+    // One tab: a UNIT of work (a root session and the sessions under it, a
+    // run group and its members, or one member popped out into a tab of its
+    // own) and the member its chat SHOWS. The per-session fields below are
+    // the shown member's; the unit's are marked.
     struct TabSnapshot {
-        std::string tab_id;            // the UI's tab handle (focus/close/map keys)
-        std::string session_id;        // empty while the tab has no session
+        std::string tab_id;            // the UI's tab handle (focus/close/the tab bar)
+        // The shown member's VIEW id: the key of the per-session UI caches
+        // (chat pane, prompt modals, refresh state) -- one per session, shared
+        // by every tab that shows it. Every tab-keyed AppState call takes it
+        // too.
+        std::string view_id;
+        std::string session_id;        // the shown member's; empty while sessionless
         bool has_session = false;      // what autocomplete / the /help overlay filter on
-        std::string display_name;      // for tab bar / picker
+        std::string display_name;      // the shown member's ("" until named)
         SessionStateKind state = SessionStateKind::Idle;
-        bool is_subagent = false;
-        int64_t root_ordinal = 0;
-        uint32_t spawn_seq = 0;
+
+        // --- The unit ---
+        UnitKind unit_kind = UnitKind::kSession;
+        // The root session ("" while the tab is sessionless), or the group.
+        std::string unit_id;
+        bool popped_out = false;       // one member, opened in a tab of its own
+        std::string unit_title;        // the root's name, or the group's ("" until named)
+        // Every member the client knows of, in tree order -- the root first
+        // for a session unit. Bounded by the member index.
+        std::vector<MemberRow> members;
+        int members_running = 0;       // of `members`: running, waiting, failed
+        int members_waiting = 0;
+        int members_failed = 0;
+        // Anything in the unit busy (the shown member's turn included):
+        // closing the tab asks first (keybinding_dispatch.hpp CloseAskFor).
+        bool unit_busy = false;
 
         // UI-derived
-        char attention_glyph = '\0';     // '!' when Waiting or plugin-raised, else nothing
+        // '!' when any member waits on the user (or a plugin raised one), else nothing
+        char attention_glyph = '\0';
         bool is_focused = false;
 
-        // The tab's tool rows (bounded buffers, R2) -- what the cross-session
-        // running-tools panel renders. Filled by the LIGHT snapshot; before it
-        // existed the panel forced a full deep Snapshot of EVERY tab per frame.
+        // The tool rows of every member this client is attached to (bounded
+        // buffers, R2) -- what the cross-session running-tools panel renders.
+        // Filled by the LIGHT snapshot; before it existed the panel forced a
+        // full deep Snapshot of EVERY tab per frame.
         std::vector<ToolExecutionState> tools;
         // See SessionState::Snapshot::running_command.
         std::string running_command;
@@ -899,7 +907,7 @@ public:
     // TAB vs SESSION. A tab is a client-side UI container holding a NULLABLE
     // session reference. OpenTab creates ONLY the tab -- no RPC, no server-side
     // row -- and the session comes into existence when the first message is
-    // sent (SubmitChatTurn -> EnsureSession), or never for a tab the user
+    // sent (SubmitChatTurn -> ConnectSlot), or never for a tab the user
     // abandons. This is the fix for the 0-message junk sessions a startup or
     // picker create used to leave behind: nothing is persisted until there is
     // something to say. Tabs are keyed by a client-generated tab_id (every
@@ -913,12 +921,11 @@ public:
     // Returns the new tab's tab_id. Never blocks, never touches the network.
     std::string OpenTab(const SessionClient::CreateOptions& opts);
 
-    // Attach a session already known to the server as a tab (resumes its
-    // stream). Used when the picker picks a live session, or when a child
-    // subagent starts.
-    //   parent_ordinal anchors grouping; -1 => treat as new root group.
-    // Returns the new tab's tab_id ("" on refusal/duplicate).
-    std::string AttachTab(const std::string& session_id, int64_t parent_ordinal = -1);
+    // Attach a session already known to the server as a tab of its own: the
+    // unit rooted at it (the picker's pick of a live session, a fork).
+    // Blocking (the Attach RPC). Returns the new tab's tab_id ("" on refusal,
+    // or when a tab is already rooted at it).
+    std::string AttachTab(const std::string& session_id);
 
     // Resume a STORED session (the session picker's "open a past session"
     // action): re-issues CreateSession with resume_session_id so the server
@@ -931,21 +938,27 @@ public:
     // failed pick is something the user can see and close. Always returns the
     // registered tab's tab_id; focus-if-empty follows OpenTab's rule, and the
     // picker focuses explicitly afterward.
-    //   parent_ordinal anchors grouping, as AttachTab's; -1 => a new root group.
-    std::string ResumeTab(const std::string& session_id, int64_t parent_ordinal = -1);
+    std::string ResumeTab(const std::string& session_id);
 
-    // The startup --resume path for a LIVE session: attach the session and,
-    // as one tab group under it, every LIVE child session below it (its
-    // launched runs that are child sessions, and theirs; a stored one is left
-    // for the picker to reopen). Children launched AFTER this call arrive the
-    // ordinary way, through OnSessionLaunched. Returns the root tab's tab_id, or ""
-    // when the main attach failed (e.g. the session ended between the
-    // caller's probe and this call -- the caller falls back to ResumeTab).
-    // `unit_root` is the session's unit's top (its row's root_session_id),
-    // empty when the session tops its own unit -- required, so no caller
-    // lists the wrong unit by leaving it out: one listing of the unit finds
-    // the children.
+    // The startup --resume path for a LIVE session: ONE tab for its unit.
+    // When the session is under a unit's top that is live, that unit's tab
+    // with the session shown; otherwise the unit rooted at the session. One
+    // listing of the unit (root_session_id: `unit_root`, the session's row's,
+    // empty when it tops its own unit -- required, so no caller lists the
+    // wrong unit by leaving it out) fills the member index; only the root and
+    // the shown member are attached -- the rest are attached when shown or
+    // waiting on the user. Runs launched later arrive through
+    // OnSessionLaunched. Returns the tab's tab_id, or "" when the attach
+    // failed (the session ended between the caller's probe and this call --
+    // the caller falls back to ResumeTab). Blocking.
     std::string AttachSessionGroup(const std::string& session_id, const std::string& unit_root);
+
+    // A run group's tab (the picker's group member): its members from one
+    // listing, `show` shown when it is one of them, else the newest live
+    // member, else the newest. A tab already open for the group shows `show`
+    // instead. Blocking (the listing, the attach). Returns the tab id, ""
+    // when the group lists no member.
+    std::string OpenGroup(const std::string& group_id, const std::string& show = "");
 
     // /fork: forks `session_id` at its current state (instruction, when
     // non-empty, is the fork's first user turn) and opens the fork as its own
@@ -956,17 +969,67 @@ public:
 
     // Called by the reader thread for a SessionLaunchedEvent on a stream of
     // ours -- the run's launcher's, or any session above it in its unit, so
-    // one launch may arrive on several streams (the first attaches; the rest
-    // find its tab). An OWNED run is attached as a tab in the group of its
-    // launcher's tab when that is open here, else of the tab it was announced
-    // on; a run that is not owned has a client of its own and opens nothing
-    // here.
-    void OnSessionLaunched(std::string_view stream_session_id, const v1::SessionLaunchedEvent& evt);
+    // one launch may arrive on several streams. An OWNED run joins the member
+    // index (and so its unit's tab) WITHOUT a stream: it is attached when
+    // shown or waiting on the user. A blocking one is a follow candidate
+    // (ApplyFollows). A run that is not owned has a client of its own and is
+    // not a member.
+    void OnSessionLaunched(const v1::SessionLaunchedEvent& evt);
+    void OnSessionLaunchEnded(const v1::SessionLaunchEndedEvent& evt);
 
-    // Both keyed by TAB id now (the session_id overload would be ambiguous for
-    // sessionless tabs, whose session_id is "").
+    // Drops the tab. The slots only it needed close at once (a bare stream
+    // drop, which the server reads as a detach); the unit's watch with them.
     void CloseTab(const std::string& tab_id);
     bool HasTab(const std::string& tab_id) const;
+
+    // --- Units: the verbs ---------------------------------------------------
+
+    // Shows member `session_id` of tab `tab_id`'s unit in its chat. Never
+    // blocks: a member not attached yet is attached on the RPC worker (a
+    // stored one shows its transcript; a message sent there resumes it).
+    // False -- nothing changes -- when the session is not in the unit as far
+    // as the member index knows.
+    bool SelectMember(const std::string& tab_id, const std::string& session_id);
+
+    // Opens member `session_id` of tab `tab_id`'s unit in a tab of its own,
+    // right after it, sharing the member's stream; returns the new tab ("" when
+    // it is not a member, or is the unit's root). Never blocks. The caller
+    // focuses it.
+    std::string PopOut(const std::string& tab_id, const std::string& session_id);
+
+    // The tab whose unit has `session_id` in it ("" none): the one rooted at
+    // it first, then one it is a member of.
+    std::string TabOfSession(const std::string& session_id) const;
+    // A stored row the caller fetched (GetSession): where the session sits,
+    // for the member index -- so a run of an earlier TUI can be shown in its
+    // unit.
+    void NoteListed(const v1::SessionSummary& row);
+
+    // tree.follow: whether a blocking child is shown when the user looks at
+    // its launcher (ShouldFollow); on by default, per run.
+    bool Follow() const;
+    void SetFollow(bool follow);
+
+    // Applies the follow rule (ShouldFollow) to the blocking launches heard
+    // since the last call, and forgets them. `editor_empty(tab_id)` says
+    // whether the tab's prompt is empty. UI thread (the editor is its).
+    void ApplyFollows(const std::function<bool(const std::string& tab_id)>& editor_empty);
+
+    // The slot sweep: a session slot nothing needs any more (not a tab's root
+    // or shown member, not waiting on the user, nothing queued on it) is
+    // detached once it has been unneeded for kSlotDetachGrace -- a need that
+    // returns first keeps it. Returns whether anything was detached. Called
+    // by the maintenance pass; `now` is a parameter so the grace is testable.
+    bool SweepSlots(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
+    // True when a released slot's grace has run out by `now`: the pump wakes
+    // a frame for the sweep (nothing else would, on an idle screen).
+    bool SlotSweepDue(std::chrono::steady_clock::time_point now =
+                          std::chrono::steady_clock::now()) const;
+    // Every view id a slot holds now: per-session UI caches for any other id
+    // are stale (TabMaintenance prunes them).
+    std::vector<std::string> ViewIds() const;
+    // How many session slots hold a stream: what the sweep bounds.
+    std::size_t AttachedSlotCount() const;
 
     // Ends each named tab's stream with an EXPLICIT EndSession{mode} --
     // DETACH: the session keeps running server-side (the close
@@ -977,13 +1040,18 @@ public:
     // wire. Tabs themselves are untouched -- callers erase them (and their
     // UI caches) via CloseTab afterward; a stream Detach already latched is
     // a no-op there. Sessionless tabs in the list contribute nothing.
+    //
+    // Per unit: TERMINATE ends a session unit's ROOT (the server cascades it
+    // over the runs it owns) and detaches the rest; a group's members, and a
+    // popped-out member, are only ever detached -- they are other runs.
+    // A slot another open tab still needs is left alone.
     void EndTabSessions(const std::vector<std::string>& tab_ids, EndSessionMode mode);
 
     // --- Sending on a tab's stream (UI calls these; routes ClientEvents out) ---
 
     // THE SEND ENTRIES for the prompt editor. Tab-keyed, and the only paths
     // that can CREATE a session: on a tab whose session does not exist yet the
-    // action is queued and EnsureSession runs on the RPC worker (single-flight
+    // action is queued and ConnectSlot runs on the RPC worker (single-flight
     // per tab), so a burst of submissions before the create resolves still
     // lands on ONE session. On a sessioned tab both delegate inline, exactly
     // like the session-keyed senders always did (fire-and-forget enqueue; no
@@ -1149,21 +1217,13 @@ public:
     // --- Focus (tab cycling lives in keybinding_dispatch: NextVisibleTab) ---
     void SetFocusedTab(const std::string& tab_id);
 
-    // --- Tab-bar filter (tab.filter_group / tab.filter_agents) --------------
-    // Which tabs the bar and tab-keyed navigation show (TabFilter above).
-    // SetTabFilter is a no-op when the value is unchanged (no pointless
-    // repaint); any real change bumps UiVersion so the pump redraws the bar.
-    // Per-run only: a fresh launch starts unfiltered.
-    void SetTabFilter(TabFilter filter);
-    TabFilter ActiveTabFilter() const;
-
     // --- Desired agent/model state (/agent, /model on ANY tab) ---
 
     // Sets the tab's desired agent/model (unresolved refs; validated by the
     // caller -- /model refs are shape-checked client-side, preset names are
     // validated server-side at create or at the turn-start convergence).
     // The choice is the same state on every tab:
-    //   * sessionless tab: rides the CreateSessionRequest when EnsureSession
+    //   * sessionless tab: rides the CreateSessionRequest when ConnectSlot
     //     creates the session (the first message),
     //   * sessioned tab: converges at the NEXT TURN START, where
     //     SubmitChatTurn sends the core switch (SetAgentPreset / SetModel)
@@ -1280,6 +1340,8 @@ public:
     // The focused tab's TAB id ("" when no tabs) -- the UI's handle for it,
     // valid whether or not a session exists yet.
     std::string FocusedTabId() const;
+    // The focused tab's shown member's VIEW id ("" when no tabs).
+    std::string FocusedViewId() const;
 
     // True while the focused tab has a tool mid-call. The render pump polls
     // this every tick (see app.cpp's pump lambda) to force a repaint even
@@ -1382,7 +1444,7 @@ public:
         return rpc_queue_.Busy() || bulk_queue_.Busy() || closer_.Busy();
     }
 
-    // True if any sessionless tab has actions waiting for its EnsureSession
+    // True if any sessionless tab has actions waiting for its ConnectSlot
     // to land (SubmitChatTurn/SubmitCommand/OnTabEnsureSession's queued
     // closures) -- work AnyWorkInFlight (keybinding_dispatch.hpp) can't see,
     // since that reads SessionStateKind and a freshly queued sessionless tab
@@ -1395,7 +1457,7 @@ public:
     // Escape hatch: runs an arbitrary job on the same async RPC worker,
     // off the loop thread. For a call site that needs a blocking AppState
     // method itself (AttachTab/ResumeTab, whose CreateSession/Attach RPCs
-    // carry 5s deadlines; EnsureSession likewise) run off-thread, without
+    // carry 5s deadlines; ConnectSlot likewise) run off-thread, without
     // widening that method's own contract
     // -- every AppState method's locking is already safe from any thread,
     // so this relocates WHERE it runs rather than changing what it does or
@@ -1405,7 +1467,7 @@ public:
     // need it immediately (headless mode, tests).
     //
     // `must_run` defaults to TRUE: everything routed through this hatch
-    // today resolves a latch or a user action (EnsureSession's queued
+    // today resolves a latch or a user action (ConnectSlot's queued
     // sends, the picker's DeleteSession) and must never be dropped by the
     // queue's eviction (rpc_queue.hpp). A genuinely droppable keystroke-
     // class job (RequestSuggestPaths) submits directly with must_run=false.
@@ -1413,7 +1475,7 @@ public:
     // `lane`: kBulk for listing-sized work a user waits on only inside its own
     // overlay (picker fetches, ListModels' up-to-15 s discovery refresh, a
     // delete). One FIFO worker ran those ahead of the first message's
-    // EnsureSession, @-mention suggestions and scrollback refreshes; the bulk
+    // ConnectSlot, @-mention suggestions and scrollback refreshes; the bulk
     // lane is its own worker, so a slow listing delays only other listings.
     enum class RpcLane { kInteractive, kBulk };
     void RunOnRpcQueue(std::function<void()> job, bool must_run = true,
@@ -1422,27 +1484,33 @@ public:
     }
 
 private:
-    struct TabEntry {
-        TabInfo info;
-        std::shared_ptr<SessionClient::Stream> stream;   // null while the tab is sessionless
+    // One session this client may hold a stream to, whichever tabs show it --
+    // a popped-out member and its unit's tab share one. Keyed by its VIEW id
+    // ("v<n>"). A slot without a stream is a sessionless tab's (its session
+    // is created by the first message), a stored member's transcript (a
+    // message resumes it), or one being attached.
+    struct SessionSlot {
+        std::string slot_id;
+        std::string session_id;                   // empty until the session exists
+        std::shared_ptr<SessionState> state;      // never replaced for the slot's life
+        std::shared_ptr<SessionClient::Stream> stream;
 
-        // The CreateOptions a sessionless tab carries, applied verbatim by
-        // EnsureSession. Meaningless once `stream` exists (the options went
-        // out with the CreateSession that made it).
+        // How ConnectSlot brings the session in: Attach (a member known to be
+        // open -- an attach the server refuses leaves a stored view), else
+        // the CreateOptions (a create, or resume_session_id's resume).
+        bool attach = false;
         SessionClient::CreateOptions pending_create;
 
-        // Single-flight create for a sessionless tab (the per-tab form of the
-        // queue-and-create pattern that used to live in RunTui's
-        // create_session_and_run). `ensuring` is only ever set on the RPC
-        // worker (the sole EnsureSession runner); `pending` is pushed by any
-        // thread under mtx_ and drained by the worker after the create
-        // resolves. A failed create drops the pending actions -- their senders
-        // see the tab's visible error notice, the same outcome a synchronous
-        // failure always had.
+        // Single-flight connect (the per-slot form of the queue-and-create
+        // pattern that used to live in RunTui's create_session_and_run).
+        // `ensuring` is set by whichever thread runs ConnectSlot; `pending` is
+        // pushed by any thread under mtx_ and drained once the connect
+        // resolves. A failed connect drops the pending actions -- their
+        // senders see the slot's visible error notice.
         bool ensuring = false;
         std::vector<std::function<void(const std::string& session_id)>> pending;
 
-        // True from the moment the create resolves (the stream becomes
+        // True from the moment the connect resolves (the stream becomes
         // visible) until the drained backlog is on the wire. Gates the
         // sessioned fast paths: a submit landing in the attach window would
         // otherwise overtake the still-pending backlog, and the server --
@@ -1451,27 +1519,54 @@ private:
         // of running their own turns. FIFO submission order is the contract
         // the stacked-sends guarantee rests on.
         bool draining = false;
+
+        // When the last reason to keep it went (SweepSlots); nullopt while one
+        // holds.
+        std::optional<std::chrono::steady_clock::time_point> released_at;
     };
 
-    // Routes a ServerEvent to its owned tab (by event.session_id()). Handles derived
-    // state (state_, tokens, pending modals). Subagent-started events are deferred and
-    // applied after the lock is released so we never open a stream while holding it.
-    void DispatchToTab(const std::string& session_id, const v1::ServerEvent& event);
+    // One tab: a unit and the member it shows.
+    struct Tab {
+        std::string tab_id;
+        UnitKind kind = UnitKind::kSession;
+        std::string unit_id;      // the root session ("" while sessionless), or the group
+        bool popped_out = false;
+        std::string title;        // a group's name (a session unit's is its root's)
+        std::string root_slot;    // a session unit's root: kept attached
+        std::string shown_slot;   // the member its chat shows
+    };
+
+    // One unit's WatchSessions call, on a thread of its own.
+    struct UnitWatch {
+        std::shared_ptr<SessionClient::CallCanceller> cancel;
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> ended;   // the call returned
+    };
+
+    // Applies a ServerEvent from a slot's own stream to that slot's state
+    // (`target`; null once the slot is gone -- a late event of a detached
+    // stream goes nowhere). Handles derived state (state_, tokens, pending
+    // modals) and the launch announcements.
+    void DispatchToSlot(const std::shared_ptr<SessionState>& target, const v1::ServerEvent& event);
 
     mutable std::mutex mtx_;
-    std::vector<TabEntry> tabs_;
-    uint64_t next_tab_seq_ = 0;   // tab_id minting ("t1", "t2", ...)
-
-    int64_t next_root_ordinal_ = 0;
-    uint32_t next_spawn_seq_ = 0;
-    std::string focused_id_;
-    SelectionHooks selection_hooks_;     // active tab ("" => none)
+    std::vector<Tab> tabs_;             // render order
+    std::list<SessionSlot> slots_;     // a list: a slot's address survives another's coming and going
+    uint64_t next_tab_seq_ = 0;    // tab_id minting ("t1", "t2", ...)
+    uint64_t next_slot_seq_ = 0;   // view id minting ("v1", "v2", ...)
+    std::string focused_id_;       // the focused tab ("" => none)
+    SelectionHooks selection_hooks_;
     std::optional<CommandNotice> app_notice_;   // AppNotice; under mtx_
 
-    // The tab-bar filter (TabFilter / ActiveTabFilter). Under mtx_ with
-    // focused_id_: written by the loop thread's dispatch, read by the frame
-    // -- the same single-threaded-plus-lock shape focused_id_ has.
-    TabFilter tab_filter_ = TabFilter::All;
+    // What the client knows of every open unit's members (unit_index.hpp).
+    UnitIndex index_;
+    // Blocking launches heard since the last ApplyFollows: launcher -> its
+    // newest blocking run. Bounded by the member index.
+    std::map<std::string, std::string> follows_;
+    bool follow_ = true;
+    // One watch per unit top / group ("r:<top>", "g:<group>"), for every open
+    // tab's unit that has members.
+    std::map<std::string, UnitWatch> watches_;
 
     // ui.json bounds (0 = built-in default), applied to every new SessionState.
     int scrollback_max_messages_ = 0;
@@ -1502,17 +1597,6 @@ private:
     // model at once; its stream closes here, in FIFO order (a group's
     // Detach runs before its Close). Drained, not discarded, on stop.
     RpcQueue closer_{kStreamCloserQueueCapacity, /*drain_on_stop=*/true};
-    std::vector<std::pair<std::string, v1::SessionLaunchedEvent>> pending_launches_;   // deferred
-    // Fast-path skip for DispatchToTab's drain step (see .cpp): true only
-    // while pending_launches_ actually holds something. Every call to
-    // DispatchToTab -- one per wire event, on every tab's own reader thread
-    // -- used to take mtx_ a SECOND time just to swap out an
-    // almost-always-empty vector; subagent spawns are rare relative to
-    // stream/tool events. Release-store paired with an acquire-load makes
-    // the flag alone sufficient to skip the lock: a thread that observes
-    // `false` here is guaranteed (release-acquire) to also see an empty
-    // pending_launches_ if it looked, without needing the mutex to say so.
-    std::atomic<bool> has_pending_launches_{false};
 
     std::shared_ptr<SessionClient> client_;
 
@@ -1521,40 +1605,69 @@ private:
 
     // Teardown latch (fix for "subagent attached concurrently with quit is
     // never detached"): set as the FIRST act of CloseAllTabs/DetachAllTabs,
-    // BEFORE tabs_ is drained. OnSessionLaunched checks it and refuses to
-    // attach, so a SessionLaunchedEvent landing on a reader thread during
-    // quit can neither open a stream that no teardown will ever detach, nor
-    // touch tabs_/SetFocusedTab mid-destruction.
+    // BEFORE the slots are drained. Every path that would open a stream
+    // (ConnectSlot, a watch's attach) checks it, so nothing opens a stream
+    // that no teardown will ever detach.
     std::atomic<bool> shutting_down_{false};
 
-    // Unlocked, mutex held by caller. Tab-keyed (the UI's primary axis).
-    TabEntry* FindTab(const std::string& tab_id);
-    // Session-keyed lookups: wire-event routing (events carry session_id),
-    // the senders, and subagent parenting -- all only ever target tabs that
-    // have a session.
-    TabEntry* FindTabBySession(const std::string& session_id);
-    // Places `entry` in the open group `group_ordinal` (a launched run's
-    // tab): under the group's leader, or -- the leader closed while the
-    // group's children stay open -- under one of them. A group with no
-    // open tab, or a negative ordinal: its own root group.
-    void PlaceInGroupLocked(TabEntry& entry, int64_t group_ordinal);
-    // The tab a refused resume left: no stream, retrying the resume of
-    // `session_id` on its next message, nothing queued or in flight. A live
-    // stream for that session may take its place.
-    static bool IsIdlePlaceholder(const TabEntry& tab, const std::string& session_id);
-    void TakeOverPlaceholderLocked(TabEntry& tab,
-                                   const std::shared_ptr<SessionClient::Stream>& stream,
-                                   const std::string& session_id);
+    // --- Lookups: unlocked, mutex held by caller ---
+    Tab* FindTabLocked(const std::string& tab_id);
+    const Tab* FindTabLocked(const std::string& tab_id) const;
+    SessionSlot* FindSlotLocked(const std::string& slot_id);
+    const SessionSlot* FindSlotLocked(const std::string& slot_id) const;
+    // The slot a tab-keyed call means: a tab id names its shown member's
+    // slot, a view id its own.
+    SessionSlot* SlotForLocked(const std::string& id);
+    const SessionSlot* SlotForLocked(const std::string& id) const;
+    // Session-keyed (wire routing, the senders): only slots with a session.
+    SessionSlot* FindSlotBySession(const std::string& session_id);
+    const SessionSlot* FindSlotBySession(const std::string& session_id) const;
     std::shared_ptr<SessionClient::Stream> GetStream(const std::string& session_id);
 
-    // RPC-worker only: creates the session for a sessionless tab (Stream::Open
-    // with the staged create-options), registers the stream, then drains the
-    // entry's pending actions. Returns the session id ("" on refusal, with the
-    // error surfaced visibly on the tab).
-    std::string EnsureSession(const std::string& tab_id);
+    // A new slot (fresh state, bounded), appended; returns its id.
+    std::string NewSlotLocked(const std::string& session_id);
+    // The slot for member `session_id`, made when there is none: attached
+    // when the index has it open, else a stored view. Seeds its label.
+    std::string MemberSlotLocked(const std::string& session_id);
+    // Whether a slot without a stream still has to be connected (an attach
+    // or a resume not tried yet, nothing in flight).
+    static bool NeedsConnect(const SessionSlot& slot);
+    // Whether `session_id` is in tab `tab`'s unit, as the index knows it.
+    bool InUnitLocked(const Tab& tab, const std::string& session_id) const;
+    // The unit's rows, the root first (TabSnapshot::members).
+    std::vector<MemberRow> UnitRowsLocked(const Tab& tab) const;
+    // Why a slot stays: a tab's root or shown member, a connect or backlog in
+    // flight, or a question waiting on the user.
+    bool SlotNeededLocked(const SessionSlot& slot) const;
+    // Every slot no tab needs and nothing else keeps, erased now; their
+    // streams are returned for the caller to close outside the lock.
+    std::vector<std::shared_ptr<SessionClient::Stream>> DropUnneededSlotsLocked();
+    // The watch a tab's unit takes ("" none yet: sessionless).
+    std::string WatchKeyLocked(const Tab& tab) const;
+    // Starts the watch for tab `tab`'s unit unless it is running.
+    void EnsureWatchLocked(const Tab& tab);
+    // Watches no open tab's unit takes any more, moved out for the caller
+    // to stop outside the lock.
+    std::vector<UnitWatch> TakeUnusedWatchesLocked();
+    // Cancels and joins (closer_ when it runs, else inline).
+    void StopWatches(std::vector<UnitWatch> watches);
+    // The watch thread's body and its event handler.
+    void RunWatch(const std::string& key, const v1::WatchSessionsRequest& request,
+                  const std::shared_ptr<SessionClient::CallCanceller>& cancel);
+    void OnWatchEvent(const v1::WatchSessionsRequest& request, const v1::SessionStatusEvent& event);
+    // Starts connecting slots on the RPC worker.
+    void ConnectLater(const std::vector<std::string>& slot_ids);
 
-    // Kicks EnsureSession onto the RPC worker (callers hold no lock).
-    void RunEnsure(const std::string& tab_id);
+    // Not the UI thread: brings slot `slot_id`'s session in -- creates the
+    // session for a sessionless tab (Stream::Open with the staged
+    // create-options), resumes a stored one, or attaches an open member --
+    // registers the stream, then drains the slot's pending actions. Returns
+    // the session id ("" on refusal, with the error surfaced visibly on the
+    // slot; an attach refused leaves a stored view, quietly).
+    std::string ConnectSlot(const std::string& slot_id);
+
+    // Kicks ConnectSlot onto the RPC worker (callers hold no lock).
+    void RunEnsure(const std::string& slot_id);
 
     // How a send the stream REFUSED is reported: kError marks the tab
     // errored (OnError); kKeepPending only raises a notice (OnSendFailed),
@@ -1589,9 +1702,12 @@ private:
     // freshly constructed SessionState -- identical in OpenTab and AttachTab.
     void ApplyUiBounds(SessionState& state) const;
     // Wires the stream's on-closed handler (transport-death vs. attach-refusal
-    // vs. clean-close routing) for `session_id` -- identical in OpenTab and
-    // AttachTab.
-    void WireOnClosed(SessionClient::Stream& stream, const std::string& session_id);
+    // vs. clean-close routing) to the slot's own state: a stream closing after
+    // its slot was swept tells nobody (a newer slot of the session is not
+    // its).
+    void WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& state);
+    // A stream whose events land in `state`.
+    std::shared_ptr<SessionClient::Stream> MakeSlotStream(const std::shared_ptr<SessionState>& state);
 };
 
 // An ErrorEvent as the notice line shows it: the message, its taxonomy

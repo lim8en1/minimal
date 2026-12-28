@@ -107,6 +107,7 @@ struct FrameFixture {
             .app = app,
             .theme = theme,
             .focused = focused,
+            .focused_view = focused,
             .focused_details = details,
             .focused_frame = frame,
             .tab_ui = tab_ui,

@@ -68,9 +68,16 @@ public:
     void ChooseDefaultModel(const std::string& default_ref);
     // `/subagent-model <ref|inherit>` on the focused tab.
     void SetSubagentModel(const std::string& ref);
-    // HostActions::OpenSession / OpenSubagent (see registries.hpp).
+    // HostActions::OpenSession / SelectMember (see host.hpp). OpenSession
+    // opens the session's UNIT: a tab already holding it shows it; a run
+    // group's member opens in the group's tab; a run under a live unit top
+    // in the top's tab, shown there; anything else in a tab rooted at it --
+    // attached when live, resumed when stored. Off the loop thread.
     void OpenSession(const std::string& session_id, bool is_live);
-    void OpenSubagent(const std::string& session_id, const std::string& parent, bool is_live);
+    // Shows `session_id` in the focused tab when it is in its unit -- asking
+    // the store where it sits when the member index does not know it -- and
+    // opens its own unit (OpenSession) otherwise.
+    void SelectMember(const std::string& session_id);
 
     // Every pump pass, with the plugin modal showing ("" = none): a waiting
     // first message whose role view is gone without a choice is cancelled
@@ -89,6 +96,8 @@ private:
     // A live session attaches, a stored one resumes (see the definition for
     // why the split is load-bearing). RPC worker.
     std::string AttachOrResume(const std::string& session_id, bool is_live);
+    // OpenSession's body, on the RPC worker.
+    void OpenSessionNow(const std::string& session_id, bool is_live);
 
     // A first message waiting on EnsureSelectionThen's views.
     struct PendingSelection {

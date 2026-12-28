@@ -2839,3 +2839,49 @@ TEST_CASE("a plugins.d file both halves rewrite is reported once, and dry-run ag
     CHECK_FALSE(written.contains("timeout_s"));
     CHECK(written.contains("permissions"));
 }
+
+TEST_CASE("keybindings.json: group.* become member.*, the tab filters go, once",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "keybindings.json",
+              R"({"tab.next": "alt+down", "group.next": "alt+right", "group.previous": "alt+left",
+                  "tab.filter_group": "alt+v", "tab.filter_agents": "alt+o", "my.view": "alt+t"})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    REQUIRE(report.errors.empty());
+    const auto keys = ReadJson(config.path() / "keybindings.json");
+    CHECK(keys.at("member.next") == "alt+right");   // the user's keys kept
+    CHECK(keys.at("member.previous") == "alt+left");
+    CHECK_FALSE(keys.contains("group.next"));
+    CHECK_FALSE(keys.contains("tab.filter_group"));
+    CHECK_FALSE(keys.contains("tab.filter_agents"));
+    CHECK(keys.at("tab.next") == "alt+down");
+    CHECK(keys.at("my.view") == "alt+t");
+    CHECK(AnyContains(report.notes, "'group.next' is now 'member.next' (its key 'alt+right' kept)"));
+    CHECK(AnyContains(report.notes, "'tab.filter_agents' removed"));
+    CHECK(std::filesystem::exists(config.path() / "keybindings.json.pre-migrate"));
+
+    // Again: nothing left to do.
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("keybindings.json: a new name already bound wins over the old one's key",
+          "[config_migration]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "keybindings.json",
+              R"({"member.next": "alt+.", "group.next": "alt+right"})");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    REQUIRE(report.errors.empty());
+    REQUIRE(report.files.size() == 1);
+    const auto keys = nlohmann::json::parse(report.files.front().second);
+    CHECK(keys.at("member.next") == "alt+.");
+    CHECK_FALSE(keys.contains("group.next"));
+    CHECK(AnyContains(report.notes, "'member.next', which replaced it, has a key already"));
+    // A dry run: the file on disk is as it was.
+    CHECK(ReadJson(config.path() / "keybindings.json").contains("group.next"));
+}

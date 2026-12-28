@@ -61,7 +61,7 @@ public:
     // `must_run` marks a job the drop-oldest eviction may NEVER drop. Jobs
     // that resolve a latch -- a scrollback refresh (clears the refresh
     // machine's refresh_pending via its refresh_seq bump), an older-page
-    // fetch (clears the load-older latch inside the job), an EnsureSession
+    // fetch (clears the load-older latch inside the job), an ConnectSlot
     // or sessionless command (resolves queued user actions), a
     // command-catalog fetch (clears its slot's in-flight flag) -- strand
     // that latch forever when evicted: the setter already fired and the job

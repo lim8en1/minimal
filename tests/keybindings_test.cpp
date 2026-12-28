@@ -175,13 +175,32 @@ TEST_CASE("a plugin default on a key something else holds names the clash", "[ke
     // Regression: slot defaults (chat.*, prompt.*) were folded in without the
     // collision warning core defaults get, so a user binding on the same key
     // silently killed one of the two.
-    auto keys = client::Keybindings::Parse(R"({"tab.filter_agents": "alt+t"})");
+    auto keys = client::Keybindings::Parse(R"({"member.pop_out": "alt+t"})");
     std::string clash;
     CHECK(keys.EnsureDefault("chat.toggle_timestamps", "alt+t", &clash));
-    CHECK(clash == "tab.filter_agents");
+    CHECK(clash == "member.pop_out");
     clash.clear();
     CHECK(keys.EnsureDefault("chat.other", "alt+q", &clash));
     CHECK(clash.empty());
     // Already bound: not a default, not a clash.
     CHECK_FALSE(keys.EnsureDefault("chat.other", "alt+w", &clash));
+}
+
+TEST_CASE("a binding to a removed action is kept, and said at startup", "[keybindings]") {
+    // group.* and the tab filters went with the flat tab list: the binding
+    // does nothing now, and --migrate-config is what rewrites the file.
+    const auto keys = client::Keybindings::Parse(
+        R"({"group.next": "alt+.", "tab.filter_group": "alt+v", "my.view": "alt+t"})");
+    CHECK(keys.KeyFor("group.next") == "alt+.");   // kept, inert
+    const auto& warnings = keys.warnings();
+    REQUIRE(warnings.size() == 2);
+    const auto said = [&](const std::string& needle) {
+        for (const auto& line : warnings) {
+            if (line.find(needle) != std::string::npos) return true;
+        }
+        return false;
+    };
+    CHECK(said("'group.next' is no longer an action ('member.next' replaced it)"));
+    CHECK(said("'tab.filter_group' is no longer an action"));
+    CHECK(said("--migrate-config"));
 }

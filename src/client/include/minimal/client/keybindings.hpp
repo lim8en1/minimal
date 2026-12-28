@@ -61,6 +61,9 @@ public:
 
     // Whether `action` is one of core's own (every one has a default).
     static bool IsCoreAction(std::string_view action);
+    // Whether `action` was one of core's and is gone (group.next, the tab
+    // filters): loading warns about it by name, with what replaced it.
+    static bool IsRemovedAction(std::string_view action);
 
     // What loading noticed but did not refuse (two actions on one key, a
     // binding on a reserved key, an unreadable config dir): the caller says

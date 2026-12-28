@@ -74,11 +74,11 @@ private:
     // /sessions reattaches).
     struct PendingClose {
         bool quit = false;
-        // STAGING ORDER: render order -- the root FIRST, its children directly
-        // after (TabsToClose walks the tab list, where children follow their
-        // parent). Closing the root terminates the whole group, so the child
-        // closes below land on already-terminated sessions and are no-ops; the
-        // order is therefore safe either way.
+        // A tab close's question (CloseAskFor): what its unit may do. Quit
+        // asks its own.
+        CloseAsk ask = CloseAsk::kNone;
+        // Render order. Each tab is a unit: ending it ends (or detaches) its
+        // members with it (AppState::EndTabSessions).
         std::vector<std::string> tab_ids;
     };
 
@@ -118,8 +118,7 @@ private:
     // The "+ new session" row: a sessionless tab, focused.
     void NewTab() override;
     void OpenSession(const std::string& session_id, bool is_live) override;
-    void OpenSubagent(const std::string& session_id, const std::string& parent,
-                      bool is_live) override;
+    void SelectMember(const std::string& session_id) override;
     void SetClientPluginEnabled(const std::string& id, bool enabled,
                                 std::function<void(const std::string&)> done) override;
     // Shows the plugin view registered as `role` ("agents", ...); false, with
@@ -158,17 +157,17 @@ private:
     std::string KeyFor(std::string_view action) const override;
     void CancelQueued(const std::string& tab_id, std::uint64_t turn_id) override;
     void Notice(const std::string& tab_id, const std::string& text) override;
-    // A tab's pane (the chat surface's Make, contained); the tab's existing
+    // A view's pane (the chat surface's Make, contained); the view's existing
     // one; a contained call into one.
-    std::unique_ptr<plugins::ChatPane> MakeChatPane(const std::string& tab_id);
-    plugins::ChatPane* PaneOf(const std::string& tab_id);
+    std::unique_ptr<plugins::ChatPane> MakeChatPane(const std::string& view_id);
+    plugins::ChatPane* PaneOf(const std::string& view_id);
     static void GuardChat(const std::function<void()>& call);
     void ApplyTheme(const std::string& name);
     std::vector<std::string> ListThemeNames() const;
     void ClearFocusedNotice();
     void FocusedNotice(const std::string& text);
     void RequestQuit();
-    void StageClose(std::vector<std::string> ids, bool quit);
+    void StageClose(std::vector<std::string> ids, bool quit, CloseAsk ask = CloseAsk::kNone);
     // The close/quit confirmation, through the "confirmation" prompt kind.
     ftxui::Component MakeQuitConfirm();
     // The startup "trust this directory?" question, same prompt kind.
@@ -223,8 +222,9 @@ private:
     bool& show_plugin_modal_ = modals_.Flag(ModalId::kPluginModal);
     bool& show_prompt_ = modals_.Flag(ModalId::kPluginPrompt);
     PendingClose pending_close_;
-    // Per-tab UI caches, keyed by TAB id (AppState's tab handle -- the only
-    // key that exists for a sessionless tab). CloseTab erases from it.
+    // Per-session UI caches, keyed by VIEW id (AppState::TabSnapshot::view_id
+    // -- one per session shown, a sessionless tab's included). The
+    // maintenance pass prunes a view whose slot is gone.
     std::map<std::string, TabUi> tab_ui_;
 
     MentionSuggestor suggest_;

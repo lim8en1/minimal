@@ -1,6 +1,7 @@
 #include "minimal/client/view/tab_activity.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <utility>
@@ -37,7 +38,11 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
         mix(hash(tab.session_id));
         mix(static_cast<std::uint64_t>(tab.state));
         mix(static_cast<std::uint64_t>(tab.attention_glyph));
-        mix((tab.is_focused ? 1U : 0U) | (tab.is_subagent ? 2U : 0U));
+        mix((tab.is_focused ? 1U : 0U) | (tab.popped_out ? 2U : 0U));
+        mix(hash(tab.unit_title));
+        mix(static_cast<std::uint64_t>(tab.members.size()));
+        mix(static_cast<std::uint64_t>(tab.members_running));
+        mix(static_cast<std::uint64_t>(tab.members_waiting));
     }
     return key;
 }
@@ -63,34 +68,30 @@ plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tool
     plugins::TabActivity activity;
     activity.tab_id = tab.tab_id;
     activity.session_id = tab.session_id;
-    activity.display_name = tab.display_name;
+    activity.display_name = tab.unit_title;
+    // The shown member, when it is not the unit's root (a session unit's
+    // first row) -- a group's tab always shows one of its members.
+    const bool shows_root = tab.unit_kind == UnitKind::kSession &&
+                            (tab.members.empty() || tab.members.front().session_id == tab.session_id);
+    if (!shows_root) activity.selected_title = tab.display_name;
     activity.state = StateWord(tab.state);
     activity.attention = tab.attention_glyph != '\0';
     activity.focused = tab.is_focused;
-    activity.subagent = tab.is_subagent;
-    activity.root_ordinal = tab.root_ordinal;
-    activity.spawn_seq = tab.spawn_seq;
+    activity.unit_kind = tab.unit_kind == UnitKind::kGroup ? "group" : "session";
+    activity.popped_out = tab.popped_out;
+    // The unit's own sessions (a run its launcher's process started is not
+    // counted), less a session unit's root.
+    const std::ptrdiff_t owned = std::count_if(tab.members.begin(), tab.members.end(),
+                                               [](const MemberRow& row) { return !row.run; });
+    const std::ptrdiff_t root_rows =
+        tab.unit_kind == UnitKind::kSession && !tab.members.empty() ? 1 : 0;
+    activity.members = static_cast<int>(std::max<std::ptrdiff_t>(owned - root_rows, 0));
+    activity.members_running = tab.members_running;
+    activity.members_waiting = tab.members_waiting;
     if (with_tools) {
         for (const auto& tool : tab.tools) activity.tools.push_back(ToolActivityOf(tool));
     }
     return activity;
-}
-
-plugins::TabBarBadge ComputeTabBarBadge(const std::vector<AppState::TabSnapshot>& all,
-                                        const std::vector<AppState::TabSnapshot>& visible,
-                                        TabFilter filter) {
-    if (filter == TabFilter::All) return {};
-    plugins::TabBarBadge badge;
-    badge.active = true;
-    badge.label = filter == TabFilter::Group ? "group" : "agents";
-    badge.hidden = all.size() >= visible.size() ? all.size() - visible.size() : 0;
-    for (const auto& tab : all) {
-        if (tab.attention_glyph == '\0') continue;
-        const bool shown = std::any_of(visible.begin(), visible.end(),
-                                       [&](const auto& v) { return v.tab_id == tab.tab_id; });
-        if (!shown) ++badge.attention;
-    }
-    return badge;
 }
 
 std::shared_ptr<const plugins::TabActivitySnapshot> TabActivityFeed::Get(const AppState& app) {

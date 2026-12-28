@@ -126,11 +126,10 @@ void TuiApp::RegisterClientCommands() {
         app_->SetFocusedTab(app_->OpenTab(NewTabOptions()));
         return true;
     }});
-    // A TAB operation: end the group's streams with EndSession{DETACH} and
-    // erase the tabs (TabsToClose: the focused root plus its children, or the
-    // whole group from a child). The sessions keep running server-side and
-    // /sessions reattaches them. No confirmation: nothing is destroyed.
-    router.Add({"detach-session", "detach this tab group; work keeps running, /sessions reattaches",
+    // A TAB operation: end the unit's streams with EndSession{DETACH} and
+    // erase the tab. The sessions keep running server-side and /sessions
+    // reattaches them. No confirmation: nothing is destroyed.
+    router.Add({"detach-session", "detach this tab and its runs; work keeps running, /sessions reattaches",
                 /*runs_beside_turn=*/true, true, [this](const CommandInvocationText&) {
         const std::string focused_tab = app_->FocusedTabId();
         if (focused_tab.empty()) return true;
@@ -138,9 +137,8 @@ void TuiApp::RegisterClientCommands() {
             CloseTab(focused_tab);   // nothing to detach; closing is the whole job
             return true;
         }
-        const auto ids = TabsToClose(app_->GetAllTabs(), focused_tab);
-        app_->EndTabSessions(ids, EndSessionMode::kDetach);
-        for (const auto& id : ids) CloseTab(id);
+        app_->EndTabSessions({focused_tab}, EndSessionMode::kDetach);
+        CloseTab(focused_tab);
         FocusedNotice("detached -- /sessions reattaches a live session");
         return true;
     }});

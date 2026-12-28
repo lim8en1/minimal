@@ -24,16 +24,9 @@ plugins::ToolActivity ToolActivityOf(const ToolExecutionState& tool);
 // tab bar, every render) skips a JSON summary per running tool per tab.
 plugins::TabActivity ActivityOf(const AppState::TabSnapshot& tab, bool with_tools = true);
 
-// What `filter` keeps out of the bar: the tabs of `all` that `visible` lacks,
-// and how many of those carry attention (the glyph, not the state: Waiting
-// and a plugin raise are the same signal). Inactive for TabFilter::All.
-plugins::TabBarBadge ComputeTabBarBadge(const std::vector<AppState::TabSnapshot>& all,
-                                        const std::vector<AppState::TabSnapshot>& visible,
-                                        TabFilter filter);
-
 // Rebuilds the snapshot only when something in it changed -- any tab's tool
 // rows or output (AppState::ToolsVersion), or a tab's name, state, attention,
-// focus or kind -- and otherwise hands back the last one, so a view keyed on
+// focus, shown member or member counts -- and otherwise hands back the last one, so a view keyed on
 // its version redraws on change, not per frame. UI thread.
 class TabActivityFeed {
 public:

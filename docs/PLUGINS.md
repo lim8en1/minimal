@@ -69,7 +69,7 @@ cannot start without (**required**): replace one by disabling it in
 | `chat-renderers` | Fallback renderers for every chat row kind (messages through the markdown engine, thinking, tool activity, attachments, system notes, switches, compactions) and the core display kinds (`diff`, `file`, `process`, `markdown`). A plugin claiming one kind replaces just that one. Disabled: rows read as plain text |
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
-| `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per visible tab with its state, attention mark and filter badge; click to focus. Disabled: no bar |
+| `tab-bar` | The tab bar (exclusive, optional `tab_bar` slot): a cell per tab -- one per unit of work -- with the shown run, the unit's other runs (`+N`), its state and attention mark; click to focus. Disabled: no bar |
 | `session-status` | The status bar's usual segments: `{permission_mode}`, `{activity}`, `{model}`, `{agent}`, `{tokens}`, `{paused}`, `{session}`, `{version}` |
 | `session-view` | The `sessions` modal (resume a stored session, delete one, load more, sort, every project's) and the `subagents` modal |
 | `selection-view` | The `agents`, `models` and `subagent-models` modals: choose the focused tab's agent preset, model, or its subagents' model |

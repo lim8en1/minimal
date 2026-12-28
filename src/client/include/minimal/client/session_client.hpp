@@ -594,9 +594,27 @@ public:
     // CancelSubscriptions runs, which unblocks it like a plugin
     // subscription (kError, CANCELLED). After CancelSubscriptions a new
     // call is not made at all: kCancelled, `status` untouched.
+    //
+    // `canceller` (optional) ends this one watch from another thread -- a
+    // unit's tab closed while its watch sat in a read with nothing to say.
+    // Cancelled before the call starts, the call is not made (kCancelled).
+    class CallCanceller {
+    public:
+        void Cancel();
+
+    private:
+        friend class SessionClient;
+        // False when already cancelled: the call must not start.
+        bool Register(grpc::ClientContext* context);
+        void Unregister();
+        std::mutex mtx_;
+        grpc::ClientContext* context_ = nullptr;
+        bool cancelled_ = false;
+    };
     SubscribeOutcome Watch(const v1::WatchSessionsRequest& request,
                            const std::function<bool(const v1::SessionStatusEvent&)>& on_event,
-                           grpc::Status* status = nullptr);
+                           grpc::Status* status = nullptr,
+                           const std::shared_ptr<CallCanceller>& canceller = nullptr);
 
     // Opens the bidi stream, sends one user turn, and pumps ServerEvents to
     // `on_event` until the stream ends or `on_event` returns false.
@@ -806,7 +824,7 @@ private:
     // `on_message` returns false. `open(stub, context)` starts the call.
     template <typename Message, typename Open>
     SubscribeOutcome RunStream(Open open, const std::function<bool(const Message&)>& on_message,
-                               grpc::Status* status);
+                               grpc::Status* status, CallCanceller* canceller = nullptr);
 
     // Monotonic command request ids; the server echoes them verbatim.
     // ATOMIC, because its own comment describes the racy case as the reason it

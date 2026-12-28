@@ -748,14 +748,12 @@ ftxui::Component SubagentsView::component() {
         bool include_ended = false;
         bool has_more = false;
         std::vector<v1::SessionSummary> children;
-        std::string parent;
         client::MenuStatus status;
         {
             std::lock_guard<std::mutex> lock(state->mtx);  // a snapshot; released before the kit
             include_ended = state->include_ended;
             has_more = state->next.has_value();
             children = state->children;
-            parent = state->parent;
             status = {state->loading, state->error, state->memory};
         }
         const auto close = [ui = seams.ui] { ui->CloseView(kSubagentsViewId); };
@@ -786,10 +784,12 @@ ftxui::Component SubagentsView::component() {
             },
             spec,
             {.on_select =
-                 [actions = seams.actions, children, parent, close](const client::MenuRow& row) {
+                 [actions = seams.actions, children, close](const client::MenuRow& row) {
                      for (const auto& child : children) {
                          if (child.session_id() != row.id) continue;
-                         actions->OpenSubagent(row.id, parent, child.is_live());
+                         // Shown in the focused tab: a run is a member of its
+                         // launcher's unit.
+                         actions->SelectMember(row.id);
                          close();
                          return;
                      }

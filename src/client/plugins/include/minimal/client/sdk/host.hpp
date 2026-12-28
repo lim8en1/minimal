@@ -52,19 +52,27 @@ struct ToolActivity {
     std::shared_ptr<const nlohmann::json> input = std::make_shared<const nlohmann::json>();
 };
 
-// One tab, for views that show every tab (the tools panel).
+// One tab -- a unit of work: a root session and the runs under it, a run
+// group's members, or one member popped out -- for views that show every tab
+// (the tab bar, the tools panel).
 struct TabActivity {
     std::string tab_id;
-    std::string session_id;     // "" while the tab has no session
-    std::string display_name;   // "" until the session is named
-    // "idle", "thinking", "working", "waiting", "error" or "done".
+    std::string session_id;     // the member its chat shows; "" while the tab has no session
+    std::string display_name;   // the unit's: its root's name, or its group's ("" until named)
+    // The shown member's name when it is not the unit's root ("" otherwise,
+    // and until it is named).
+    std::string selected_title;
+    // The shown member's: "idle", "thinking", "working", "waiting", "error"
+    // or "done".
     std::string state;
-    bool attention = false;     // waiting on the user, or raised by a plugin
+    bool attention = false;     // a member waiting on the user, or raised by a plugin
     bool focused = false;
-    bool subagent = false;
-    std::int64_t root_ordinal = 0;   // which root session's tree, in open order
-    std::uint32_t spawn_seq = 0;     // within it: 0 the root, then children
-    std::vector<ToolActivity> tools;
+    std::string unit_kind = "session";   // "session" or "group"
+    bool popped_out = false;    // one member, in a tab of its own
+    int members = 0;            // the unit's sessions besides its root (a group: all of them)
+    int members_running = 0;    // of the unit's sessions: running
+    int members_waiting = 0;    // ... and waiting on the user
+    std::vector<ToolActivity> tools;   // every member the TUI is attached to
 };
 
 // Every open tab, in tab order. `version` moves only when something here
@@ -224,10 +232,11 @@ public:
     // live (`is_live`, as the session list said), resumed from its
     // transcript otherwise. A session already open in a tab just focuses it.
     virtual void OpenSession(const std::string& session_id, bool is_live) = 0;
-    // A run of `parent_session_id`: an open tab is focused, a live one
-    // attached into its parent's tab group, a stored one resumed there.
-    virtual void OpenSubagent(const std::string& session_id, const std::string& parent_session_id,
-                              bool is_live) = 0;
+    // Shows `session_id` -- a run of the focused tab's unit (a subagent, a
+    // session under it) -- in that tab's chat: attached when it is live, its
+    // transcript when it is stored (a message sent there resumes it). A
+    // session outside the focused unit opens in its own unit's tab.
+    virtual void SelectMember(const std::string& session_id) = 0;
 
     // Turns client plugin `id` (ClientPluginInfo::id) on or off in
     // client-plugins.json, for the next TUI start; the focused tab's notice
