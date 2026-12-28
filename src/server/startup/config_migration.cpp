@@ -25,6 +25,7 @@
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/clock.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/read_file.hpp"
@@ -512,7 +513,11 @@ PermissionMode WebBase(const OldLayer* preset, const OldLayer& global) {
         if (preset != nullptr && preset->per_tool.count(tool)) {
             mode = preset->per_tool.at(tool);
         } else if (preset != nullptr && preset->read_only) {
-            mode = *preset->read_only;
+            // ResolveOld's rule: a preset's category answer meets the
+            // operator's per-tool override, and the stricter stands.
+            mode = global.per_tool.count(tool)
+                       ? tools::most_restrictive(*preset->read_only, global.per_tool.at(tool))
+                       : *preset->read_only;
         } else if (global.per_tool.count(tool)) {
             mode = global.per_tool.at(tool);
         } else {
@@ -1294,12 +1299,14 @@ std::optional<std::string> MigratePresetText(const std::string& text, const std:
 // already (under dry_run only in the report): `rewrite` gets what that half
 // wrote, and the report keeps one entry per file, holding what it ends up
 // as. `rewrite` returns nullopt for nothing to do and throws to refuse; its
-// notes join the report only with the file they describe.
+// notes join the report only with the file they describe. `earlier` names
+// whose rewrite a refusal leaves in place, for its error.
 void RewriteAfterPermissions(
     const std::filesystem::path& path, const std::string& label,
     const std::function<std::optional<std::string>(const std::string&, std::vector<std::string>&)>&
         rewrite,
-    bool dry_run, MigrationReport& report) {
+    bool dry_run, MigrationReport& report,
+    std::string_view earlier = "the permission migration's rewrite") {
     const auto pending = std::find_if(report.files.begin(), report.files.end(),
                                       [&](const auto& file) { return file.first == path; });
     try {
@@ -1322,8 +1329,8 @@ void RewriteAfterPermissions(
         if (pending == report.files.end()) {
             error += " left unchanged";
         } else {
-            error += std::string(dry_run ? " would keep" : " keeps") +
-                     " only the permission migration's rewrite (the original " +
+            error += std::string(dry_run ? " would keep" : " keeps") + " only " +
+                     std::string(earlier) + " (the original " +
                      (dry_run ? "would be" : "is") + " saved as " + path.filename().string() +
                      kBackupSuffix + ")";
         }
@@ -1417,15 +1424,20 @@ std::optional<std::string> MigrateServerSettings(const Json& original,
     const bool has_linger = old_server.contains("idle_shutdown_seconds");
     const bool has_budget = old_server.contains("discovery_warmup_timeout_seconds");
     if (!has_linger && !has_budget) return std::nullopt;
-    // A span the new key can hold in ms, or a refusal that leaves the file.
+    // A span the new key can hold in ms -- what ParseServer accepts for
+    // idle_grace_ms, so the rewritten file loads -- or a refusal that leaves
+    // the file.
     const auto whole_seconds = [](const Json& value, const char* key) {
         constexpr std::int64_t kMaxSeconds =
-            std::numeric_limits<std::int64_t>::max() /
-            std::chrono::milliseconds(std::chrono::seconds(1)).count();
-        if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
-            value.get<std::int64_t>() > kMaxSeconds) {
+            std::chrono::duration_cast<std::chrono::seconds>(common::kMaxDeadline).count();
+        if (!value.is_number_integer() || value.get<std::int64_t>() < 0) {
             throw std::runtime_error(std::string("settings.json: server.") + key +
                                      " is not a whole number of seconds");
+        }
+        if (value.get<std::int64_t>() > kMaxSeconds) {
+            throw std::runtime_error(std::string("settings.json: server.") + key +
+                                     " is longer than server.idle_grace_ms can hold (at most " +
+                                     std::to_string(kMaxSeconds) + " seconds)");
         }
         return value.get<std::int64_t>();
     };
@@ -2666,7 +2678,10 @@ void RenameClientPluginConfigs(const std::filesystem::path& config_dir,
                                  path.filename().string();
         const std::string to = std::string(common::kClientPluginConfigDirName) + "/" +
                                target.filename().string();
-        if (std::filesystem::exists(target, ec)) {
+        // Anything at the target stops it, a symlink included -- dangling or
+        // not: exists() follows a link and missed a dangling one, which the
+        // rename then replaced.
+        if (std::filesystem::exists(std::filesystem::symlink_status(target, ec))) {
             report.errors.push_back(from + ": " + to + " exists too -- merge the two by hand and "
                                     "remove " + from + " (the client reads only " + to + ")");
             continue;
@@ -2810,7 +2825,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                 }
                 return MigrateServerSettings(doc, notes);
             },
-            dry_run, report);
+            dry_run, report,
+            // The permission half, the opencode half, or both: these keys'
+            // own conversion is what is missing from it.
+            "the earlier conversions' rewrite, without its server keys converted");
     }
 
     // --- client-plugins.d: keyed by the plugin's name -----------------------

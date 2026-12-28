@@ -94,7 +94,10 @@ std::vector<CheckResult> StartupSanityCheck::check_providers() {
     // plugin registered makes every model under it unusable, and saying so once
     // per model is what tells the user which references are dead.
     const auto kinds = inputs_.registries.providers->kinds();
-    const auto refs = bundle_.providers.ModelRefs();
+    // Every declared model, not the picker's listing: a whitelist or
+    // blacklist hides a model from /model, never from resolution, so a
+    // filtered model is as usable as a listed one.
+    const auto refs = bundle_.providers.DeclaredModelRefs();
     bool any_usable = false;
     std::unordered_map<std::string, bool> backend_reported;
 

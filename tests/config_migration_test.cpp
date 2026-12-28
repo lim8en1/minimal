@@ -32,6 +32,7 @@
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
+#include "minimal/common/clock.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -845,6 +846,31 @@ TEST_CASE("an override on a model-governed tool is carried or said, never lost",
           "deny");
 }
 
+TEST_CASE("a preset's read_only meets the operator's web override, the stricter standing",
+          "[config_migration][regression]") {
+    // Review: WebBase took a preset's read_only without the operator's
+    // per-tool override, so web_search=deny under read_only=allow migrated
+    // to a preset slice ("default": "ask") that replaced the operator's deny.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    WriteFile(config.path() / "permissions.json",
+              R"({"per_tool_overrides": {"web_search": "deny", "web_fetch": "deny"}})");
+    WriteFile(config.path() / "agents" / "p.md",
+              "---\nname: p\nallowed_tools: [web_search, web_fetch]\n"
+              "permission_mode: {read_only: allow}\n---\nBody.\n");
+    REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+    CHECK(ReadJson(config.path() / "plugins.d" / "tools-web.json").at("permissions").at("default") ==
+          "deny");
+    const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "p.md");
+    const nlohmann::json slices = agent::PresetPermissionSlices(models, raw);
+    INFO(slices.dump());
+    // Nothing wider than the operator's deny: no default of its own, or deny.
+    if (slices.contains("tools-web")) {
+        CHECK(slices.at("tools-web").value("default", "deny") == "deny");
+    }
+}
+
 TEST_CASE("a preset already half in the new shape is refused, and notes nothing",
           "[config_migration]") {
     // allowed_tools beside tools: (or plugins: entries with slices) had one
@@ -883,11 +909,14 @@ TEST_CASE("a bundled client plugin's settings file is renamed to its plugin's na
     testing::TempDir bundled;
     WriteFile(bundled.path() / "chat-view" / "minimal_chat_view.so", "stub");
     WriteFile(bundled.path() / "minimal_tools_panel.so", "stub");
+    WriteFile(bundled.path() / "minimal_tab_bar.so", "stub");
     const auto dir = config.path() / "client-plugins.d";
     WriteFile(dir / "minimal_chat_view.json", R"({"fold_tools": "collapsed"})");
     WriteFile(dir / "minimal_tools_panel.json", "{}");
     WriteFile(dir / "tools-panel.json", R"({"output_lines": 3})");
     WriteFile(dir / "minimal_mystery.json", "{}");  // no such bundled module: a user's
+    WriteFile(dir / "minimal_tab_bar.json", "{}");
+    std::filesystem::create_symlink(config.path() / "nowhere.json", dir / "tab-bar.json");
     const startup::MigrationHost host{.bundled_client_plugin_dir = bundled.path()};
 
     const auto dry = startup::MigrateConfig(config.path(), models, true, {}, host);
@@ -903,6 +932,11 @@ TEST_CASE("a bundled client plugin's settings file is renamed to its plugin's na
     CHECK(ReadJson(dir / "tools-panel.json").at("output_lines") == 3);
     CHECK(std::filesystem::exists(dir / "minimal_tools_panel.json"));
     CHECK(std::filesystem::exists(dir / "minimal_mystery.json"));
+    // A dangling symlink at the target is something there too, never
+    // replaced.
+    CHECK(AnyContains(report.errors, "client-plugins.d/tab-bar.json exists too"));
+    CHECK(std::filesystem::is_symlink(dir / "tab-bar.json"));
+    CHECK(std::filesystem::exists(dir / "minimal_tab_bar.json"));
     // A bundled dir that cannot be read is said, never a silent skip.
     WriteFile(dir / "minimal_logo.json", "{}");
     const auto unread = startup::MigrateConfig(
@@ -1420,8 +1454,7 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
         for (const std::string text :
              {R"({"server": {"idle_shutdown_seconds": "soon"}})",
               // The second key is the bad one: the first is not half-written.
-              R"({"server": {"idle_shutdown_seconds": 30, "discovery_warmup_timeout_seconds": -1}})",
-              R"({"server": {"idle_shutdown_seconds": 9223372036854775807}})"}) {
+              R"({"server": {"idle_shutdown_seconds": 30, "discovery_warmup_timeout_seconds": -1}})"}) {
             testing::TempDir config;
             WriteFile(config.path() / "settings.json", text);
             const auto refused = startup::MigrateConfig(config.path(), models, false);
@@ -1430,6 +1463,26 @@ TEST_CASE("settings.json's server lifetime keys become the pending-task lifecycl
             CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
             CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json.pre-migrate"));
         }
+        // Past what idle_grace_ms holds: the rewrite would not load.
+        for (const std::string text : {R"({"server": {"idle_shutdown_seconds": 9223372036854775807}})",
+                                       R"({"server": {"idle_shutdown_seconds": 5000000000}})"}) {
+            testing::TempDir config;
+            WriteFile(config.path() / "settings.json", text);
+            const auto refused = startup::MigrateConfig(config.path(), models, false);
+            CHECK(AnyContains(refused.errors, "is longer than server.idle_grace_ms can hold"));
+            CHECK(AnyContains(refused.errors, "settings.json left unchanged"));
+            CHECK(common::ReadFile(config.path() / "settings.json").contents == text);
+        }
+    }
+    SECTION("the longest span that carries over loads") {
+        const auto longest =
+            std::chrono::duration_cast<std::chrono::seconds>(common::kMaxDeadline).count();
+        testing::TempDir config;
+        WriteFile(config.path() / "settings.json",
+                  R"({"server": {"idle_shutdown_seconds": )" + std::to_string(longest) + "}}");
+        REQUIRE(startup::MigrateConfig(config.path(), models, false).errors.empty());
+        CHECK_NOTHROW(config::ParseSettingsConfig(
+            nlohmann::json::parse(common::ReadFile(config.path() / "settings.json").contents)));
     }
 }
 

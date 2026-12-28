@@ -644,14 +644,12 @@ static int RunServer(int argc, char** argv) {
         // now governs it: with no plugin loaded (a broken plugins.json, every
         // plugin failing) it would drop every rule as governing nothing. It
         // is skipped then, with what the loader found; every conversion that
-        // needs no plugin still runs.
+        // needs no plugin still runs. What is skipped is the report's note
+        // (MigrateConfig says it, once); here only what the loader found.
         const bool any_loaded = std::any_of(records.begin(), records.end(),
                                             [](const auto& record) { return record.ok(); });
         if (!any_loaded) {
-            std::fprintf(stderr,
-                         "warning: no plugin loaded, so the permission migration is skipped "
-                         "(permissions.json and the presets' permission-era keys are left as "
-                         "they are); the conversions that need no plugin still run\n");
+            std::fprintf(stderr, "warning: no plugin loaded:\n");
             for (const auto& problem : plugin_config_problems) {
                 std::fprintf(stderr, "  %s\n", problem.c_str());
             }

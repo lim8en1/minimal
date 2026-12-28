@@ -534,6 +534,26 @@ TEST_CASE("a discover-entry whose backend registers no catalog warns",
     CHECK(hits[0]->message.find("disc") != std::string::npos);
 }
 
+TEST_CASE("a static model the picker filters out still counts as usable",
+          "[sanity_check][usable_provider][discover][regression]") {
+    // Review: the check walked the picker's listing, which a blacklist
+    // narrows, so an entry whose static models were all filtered (resolution
+    // ignores filters) read as discover-only: a false Fatal.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Write("providers.json",
+            R"({"providers":{"disc":{"backend":"fixture",)"
+            R"("url":"http://localhost:1/v1","discover":true,"models":{"m":{}},)"
+            R"("blacklist":["m"]}}})");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "usable_provider");
+    CHECK(std::none_of(hits.begin(), hits.end(), [](const auto* hit) {
+        return hit->severity == CheckSeverity::Fatal;
+    }));
+}
+
 TEST_CASE("a discover-only provider with no catalog leaves nothing usable",
           "[sanity_check][usable_provider][discover]") {
     // It counted as usable before its catalog was checked: only a warning,

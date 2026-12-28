@@ -118,7 +118,11 @@ TEST_CASE("minimal-server --migrate-config with no plugin loaded skips only the 
     const std::string log = Slurp(dir.path() / "x.log");
     INFO(log);
     CHECK(code == 0);
-    CHECK(log.find("the permission migration is skipped") != std::string::npos);
+    // Said once -- the report's note -- not again by the server beside it.
+    const std::string skipped = "the permission migration was skipped";
+    REQUIRE(log.find(skipped) != std::string::npos);
+    CHECK(log.find(skipped) == log.rfind(skipped));
+    CHECK(log.find("permission migration is skipped") == std::string::npos);
     CHECK(log.find("enabeld") != std::string::npos);  // the problem, listed
     CHECK(Slurp(config / "permissions.json") == permissions);
     CHECK_FALSE(std::filesystem::exists(config / "permissions.json.pre-migrate"));
