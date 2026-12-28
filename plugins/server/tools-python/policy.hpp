@@ -67,8 +67,8 @@ inline constexpr std::size_t kFinishedRing = 8;
 
 // One python_exec's code: far past any real snippet; a file is run by path.
 inline constexpr std::size_t kMaxCodeBytes = common::kMiB;
-// First-line previews of the code: a task's label, and a call's row header.
-inline constexpr std::size_t kTaskLabelChars = 80;
+// First-line preview of the code in a call's row header (a task's label is
+// tools::kTaskLabelChars).
 inline constexpr std::size_t kSummaryChars = 200;
 // The code a python_exec permission prompt shows: a few screens of a modal
 // that scrolls -- every snippet a model writes inline, while a pasted

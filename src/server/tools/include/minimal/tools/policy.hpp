@@ -29,4 +29,9 @@ inline constexpr int kMaxAbandonedAdvisors = 8;
 // session from filling the project's .minimal/ with logs nobody reads.
 inline constexpr std::size_t kSpillKeepPerSession = 50;
 
+// A background task's label (BackgroundTaskEvent::command) from the first line
+// of what started it -- a python snippet, a subagent's task: a tasks-panel row
+// and a wait_tasks line, not the text itself.
+inline constexpr std::size_t kTaskLabelChars = 80;
+
 }  // namespace minimal::tools

@@ -23,14 +23,8 @@ inline constexpr std::int64_t kDefaultMaxPerRun = 8;
 // past it the task has outgrown the harness, but that is the operator's call.
 inline constexpr std::int64_t kMaxConcurrentWarning = 8;
 
-// A non-blocking child's background-task label ("<preset>: <task>"): the
-// task's first line, cut here -- a tasks-panel row and a wait_tasks line, not
-// the brief itself.
-inline constexpr std::size_t kTaskLabelChars = 80;
-
-// How much of a spawn's task a permission prompt quotes: enough to judge the
-// call on one line.
-inline constexpr std::size_t kPermissionPreviewChars = 100;
+// (A task's label width is tools::kTaskLabelChars; a permission prompt's
+// quote is agent::kPermissionPreviewChars.)
 
 // The spawn tool's description lists each node preset's input and output
 // schemas, up to this many bytes in all: a node contract is what the model

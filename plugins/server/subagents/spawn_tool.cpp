@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "minimal/agent/child_session_service.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/policy.hpp"
@@ -33,6 +34,12 @@ struct ChildResult {
     bool is_error;
     std::string text;
 };
+
+// A submitted value as the parent reads it. The value is the child model's:
+// text it wrote may not be valid UTF-8, which must not throw here.
+std::string DumpValue(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
 
 ChildResult ResultOf(const agent::ChildOutcome& result) {
     if (result.stop_reason == llm::StopReason::Cancelled) {
@@ -63,9 +70,9 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
             return {false,
                     "[The subagent submitted this on its last tool round (max_turns), "
                     "when told to submit what it had; the result may be partial.]\n\n" +
-                        result.turn_result->dump()};
+                        DumpValue(*result.turn_result)};
         }
-        return {false, result.turn_result->dump()};
+        return {false, DumpValue(*result.turn_result)};
     }
     // A plugin stopped it (a budget, a looping response): whatever text it
     // left is not an answer. The guard's reason is written for the user and
@@ -107,7 +114,7 @@ ChildResult ResultOf(const agent::ChildOutcome& result) {
 // task>", cut to a row's width.
 std::string TaskLabel(const std::string& preset_name, const std::string& task) {
     const std::string_view first_line = std::string_view(task).substr(0, task.find('\n'));
-    std::string label = common::TruncateCodePoints(first_line, kTaskLabelChars);
+    std::string label = common::TruncateCodePoints(first_line, tools::kTaskLabelChars);
     if (label.size() < first_line.size() || first_line.size() < task.size()) label += "...";
     return preset_name + ": " + label;
 }
@@ -225,6 +232,16 @@ public:
         // Depth and the limits, admitted and counted at once (SpawnTree).
         SpawnTree::Admission admission = deps_.tree->Admit(ctx.session_id, *config);
         if (!admission.ticket) return {true, admission.refusal};
+        // Until a child exists to give it back (OnFinished), the place is
+        // this call's: a refused start or anything unwinding releases it.
+        struct TicketGuard {
+            SpawnTree& tree;
+            std::shared_ptr<SpawnTree::Node> ticket;
+            bool kept = false;
+            ~TicketGuard() {
+                if (!kept) tree.Release(ticket);
+            }
+        } ticket_guard{*deps_.tree, admission.ticket};
 
         auto spawn = std::make_shared<Spawn>();
         spawn->parent_id = ctx.session_id;
@@ -300,9 +317,9 @@ public:
 
         const agent::ChildStart start = children->Start(std::move(child));
         if (start.error != agent::ChildStartError::kNone) {
-            deps_.tree->Release(admission.ticket);
-            return {true, StartRefusal(start, request, *spawn)};
+            return {true, StartRefusal(start, request, *spawn)};  // the guard releases
         }
+        ticket_guard.kept = true;  // OnFinished gives it back
         ctx.logger.info("session {}: spawned {} subagent {}", ctx.session_id,
                         request.blocking ? "blocking" : "non-blocking", start.child_id);
 
@@ -362,8 +379,8 @@ public:
                 const auto byte = static_cast<unsigned char>(c);
                 if (byte < 0x20 || byte == 0x7f) c = ' ';  // NOLINT(readability-magic-numbers): C0 and DEL
             }
-            if (common::CountCodePoints(text) > kPermissionPreviewChars) {
-                text = common::TruncateCodePoints(text, kPermissionPreviewChars) + "...";
+            if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
+                text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
             } else if (more_lines) {
                 text += "...";
             }
@@ -501,6 +518,18 @@ private:
 
     static void OnFinished(Spawn& spawn, const agent::ChildOutcome& outcome,
                            common::Logger& logger) {
+        // Whatever else fails below, a blocking waiter must wake.
+        struct Wake {
+            Spawn& spawn;
+            const agent::ChildOutcome& outcome;
+            ~Wake() {
+                try {
+                    spawn.done.set_value(outcome);
+                } catch (const std::future_error&) {
+                    // already set
+                }
+            }
+        } wake{spawn, outcome};
         spawn.tree->Release(spawn.ticket);
         // Classified once: the hook must not call a submit_result child
         // (EndTurn, no text) or a max_turns wrap-up an error when the parent
@@ -519,10 +548,7 @@ private:
                            {"stop_reason", hooks::StopReasonName(outcome.stop_reason)},
                            {"hit_max_turns", outcome.hit_max_turns},
                            {"is_error", result.is_error}});
-        if (spawn.blocking) {
-            spawn.done.set_value(outcome);  // the waiter words the result itself
-            return;
-        }
+        if (spawn.blocking) return;  // the waiter words the result itself (Wake)
         // Non-blocking: the call already got its "started" ack, so the result
         // arrives at the parent's next turn boundary as a task-result
         // notification, never a second tool_result. The terminal event first,
@@ -543,7 +569,6 @@ private:
                         "(terminating or queue full), result dropped",
                         child_id, result.is_error ? "error" : "ok");
         }
-        spawn.done.set_value(outcome);
     }
 
     // A start core refused, in the words the model can act on. Why is the

@@ -25,6 +25,7 @@
 #include "../plugins/server/subagents/subagents_config.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/child_session_service.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/settings_config.hpp"
@@ -616,10 +617,10 @@ TEST_CASE("spawn_subagent disclosure names the preset, shows a node's input, and
 TEST_CASE("spawn_subagent disclosure cuts a long task by code points and marks the cut",
           "[subagents][tool]") {
     ToolFixture fx;
-    const std::string task(subagents::kPermissionPreviewChars + 20, 'x');
+    const std::string task(agent::kPermissionPreviewChars + 20, 'x');
     const auto disclosure = fx.tool->Disclose({{"task", task}}, fx.ctx);
     CHECK(disclosure.summary ==
-          "spawn subagent: " + std::string(subagents::kPermissionPreviewChars, 'x') + "...");
+          "spawn subagent: " + std::string(agent::kPermissionPreviewChars, 'x') + "...");
 }
 
 // --- /subagent-model's storage --------------------------------------------------------
