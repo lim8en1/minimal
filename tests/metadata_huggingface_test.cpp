@@ -1,0 +1,630 @@
+// metadata-huggingface: a self-hosted model's ladder from its upstream
+// repository's chat template -- the template reading, the name and
+// repository choice, and the catalog's lookups, stored answers and failure
+// handling. No test touches the network: the API's answers are recorded
+// responses (tests/data/metadata_huggingface/, real Hugging Face responses,
+// search pages trimmed to their first results), and the live check below is
+// opt-in.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "log_capture.hpp"
+#include "temp_dir.hpp"
+#include "minimal/llm/metadata_catalog.hpp"
+
+// The plugin's own sources are compiled into the test binary; its headers
+// are reached by path, like metadata-modelsdev's.
+#include "../plugins/server/metadata-huggingface/hf_catalog.hpp"
+#include "../plugins/server/metadata-huggingface/hf_repo.hpp"
+#include "../plugins/server/metadata-huggingface/hf_settings.hpp"
+#include "../plugins/server/metadata-huggingface/hf_template.hpp"
+
+using namespace minimal;
+using namespace minimal::metadata_huggingface;
+using Catch::Matchers::ContainsSubstring;
+using nlohmann::json;
+using Efforts = std::vector<std::string>;
+
+namespace {
+
+std::string Fixture(const std::string& name) {
+    const auto path = std::filesystem::path(MINIMAL_TESTS_DATA_DIR) / "metadata_huggingface" / name;
+    std::ifstream in(path);
+    REQUIRE(in.good());
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+std::string TemplateOf(const std::string& info_fixture) {
+    const auto chat_template = ChatTemplateOf(json::parse(Fixture(info_fixture)));
+    REQUIRE(chat_template.has_value());
+    return *chat_template;
+}
+
+}  // namespace
+
+// --- the chat template --------------------------------------------------------
+
+TEST_CASE("huggingface: a Qwen-style template is a thinking toggle without efforts",
+          "[metadata_huggingface]") {
+    // Qwen3.5 ships chat_template.jinja (config.chat_template_jinja); Qwen3
+    // the tokenizer_config string. Both close the think block when
+    // enable_thinking is false.
+    for (const char* fixture : {"info_qwen3.5-4b.json", "info_qwen3-8b.json"}) {
+        CAPTURE(fixture);
+        const TemplateFacts facts = AnalyzeChatTemplate(TemplateOf(fixture));
+        CHECK(facts.thinking_toggle);
+        CHECK(facts.efforts.empty());
+        CHECK(facts.renders_reasoning);
+        CHECK(facts.renders_tool_calls);
+    }
+}
+
+TEST_CASE("huggingface: gpt-oss interpolates its effort and names no values: no ladder",
+          "[metadata_huggingface]") {
+    // "Reasoning: " + reasoning_effort, defaulting to "medium": any word
+    // renders, so the template does not say which the model takes. The
+    // effort words in its text ("defaults to \"medium\"") are not code.
+    const TemplateFacts facts = AnalyzeChatTemplate(TemplateOf("info_gpt-oss-20b.json"));
+    CHECK_FALSE(facts.thinking_toggle);
+    CHECK(facts.efforts.empty());
+    CHECK(facts.renders_tool_calls);
+}
+
+TEST_CASE("huggingface: a template with neither says nothing about reasoning",
+          "[metadata_huggingface]") {
+    const TemplateFacts llama = AnalyzeChatTemplate(TemplateOf("info_llama-3.2-1b-instruct.json"));
+    CHECK_FALSE(llama.thinking_toggle);
+    CHECK(llama.efforts.empty());
+    CHECK_FALSE(llama.renders_reasoning);
+    const TemplateFacts hy = AnalyzeChatTemplate(TemplateOf("info_hy-mt3-7b.json"));
+    CHECK(hy == TemplateFacts{});
+}
+
+TEST_CASE("huggingface: a list of named templates is read through its default one",
+          "[metadata_huggingface]") {
+    // Hermes 3: [{"name": "default", ...}, {"name": "tool_use", ...}].
+    const json info = json::parse(Fixture("info_hermes-3-llama-3.1-8b.json"));
+    const auto chat_template = ChatTemplateOf(info);
+    REQUIRE(chat_template.has_value());
+    const auto& named = info.at("config").at("tokenizer_config").at("chat_template");
+    REQUIRE(named.is_array());
+    CHECK(*chat_template == named.at(0).at("template").get<std::string>());
+
+    CHECK_FALSE(ChatTemplateOf(json{{"config", {{"tokenizer_config", {{"chat_template", json::array(
+                                   {{{"name", "tool_use"}, {"template", "x"}}})}}}}}})
+                    .has_value());
+    CHECK_FALSE(ChatTemplateOf(json{{"config", json::object()}}).has_value());
+    CHECK_FALSE(ChatTemplateOf(json{{"config", {{"chat_template_jinja", ""}}}}).has_value());
+    CHECK_FALSE(ChatTemplateOf(json::array()).has_value());
+    // chat_template.jinja wins over the tokenizer config's.
+    CHECK(ChatTemplateOf(json{{"config",
+                               {{"chat_template_jinja", "a"},
+                                {"tokenizer_config", {{"chat_template", "b"}}}}}}) == "a");
+}
+
+TEST_CASE("huggingface: compared effort values and the default are the ladder, lowest first",
+          "[metadata_huggingface]") {
+    // No well-known template branches on its effort values (Dec 2026); this
+    // one is written for the shapes the reading takes.
+    const std::string chat_template = R"({%- set reasoning_effort = 'medium' -%}
+{%- if reasoning_effort == "high" %}Think hard.{% elif 'low' == reasoning_effort %}Be brief.
+{%- elif reasoning_effort in ['minimal', "auto"] %}Barely.{% endif %}
+{{- 'Reasoning: ' + reasoning_effort }})";
+    const TemplateFacts facts = AnalyzeChatTemplate(chat_template);
+    // "auto" is no effort word; "medium" is the default, which it takes.
+    CHECK(facts.efforts == Efforts{"minimal", "low", "medium", "high"});
+    CHECK_FALSE(facts.thinking_toggle);
+
+    // A filter default counts the same; != compares too.
+    CHECK(AnalyzeChatTemplate("{% if reasoning_effort | default('low') != 'max' %}x{% endif %}")
+              .efforts == Efforts{"low", "max"});
+}
+
+TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadata_huggingface]") {
+    // A default alone names one value, not values the template tells apart.
+    CHECK(AnalyzeChatTemplate("{%- set reasoning_effort = 'high' %}{{ reasoning_effort }}")
+              .efforts.empty());
+    // Text, comments and string contents are not code.
+    CHECK(AnalyzeChatTemplate("reasoning_effort == 'low' and enable_thinking").efforts.empty());
+    CHECK(AnalyzeChatTemplate("{# if reasoning_effort == 'low' or enable_thinking #}") ==
+          TemplateFacts{});
+    CHECK(AnalyzeChatTemplate("{{ 'enable_thinking %} reasoning_effort == \"low\"' }}") ==
+          TemplateFacts{});
+    // An attribute of the same name is a message's, not the caller's switch.
+    CHECK(AnalyzeChatTemplate("{% if message.reasoning_effort == 'low' or m.enable_thinking %}x"
+                              "{% endif %}") == TemplateFacts{});
+    // A template that sets the switch itself does not read the caller's.
+    CHECK_FALSE(AnalyzeChatTemplate("{% set enable_thinking = true %}").thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% set enable_thinking = enable_thinking | default(true) %}")
+              .thinking_toggle);
+    // A list with anything but literals is no list of values.
+    CHECK(AnalyzeChatTemplate("{% if reasoning_effort in ['low', level] %}x{% endif %}")
+              .efforts.empty());
+    // Unterminated blocks and quotes end the reading, not the process.
+    CHECK(AnalyzeChatTemplate("{% if enable_thinking").thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{{ 'open").efforts.empty());
+    CHECK(AnalyzeChatTemplate("{").efforts.empty());
+}
+
+// --- the name and the repository ---------------------------------------------
+
+TEST_CASE("huggingface: a GGUF artifact reduces to its model's name", "[metadata_huggingface]") {
+    CHECK(UpstreamName("Qwen3.5-4B-IQ4_XS") == "Qwen3.5-4B");
+    CHECK(UpstreamName("Llama-3.2-1B-Instruct-UD-Q6_K_XL") == "Llama-3.2-1B-Instruct");
+    CHECK(UpstreamName("Meta-Llama-3.1-8B-Instruct.Q4_K_M") == "Meta-Llama-3.1-8B-Instruct");
+    CHECK(UpstreamName("gpt-oss-20b-mxfp4.gguf") == "gpt-oss-20b");
+    CHECK(UpstreamName("qwen2.5-7b-instruct-q4_k_m") == "qwen2.5-7b-instruct");
+    CHECK(UpstreamName("Hy-MT3-30B-A3B.i1-Q4_K_S") == "Hy-MT3-30B-A3B");
+    CHECK(UpstreamName("Qwen3-8B-BF16") == "Qwen3-8B");
+    CHECK(UpstreamName("unsloth/Qwen3.5-4B-GGUF") == "Qwen3.5-4B");
+    CHECK(UpstreamName("hugging-quants/Llama-3.2-1B-Instruct-Q4_K_M-GGUF") ==
+          "Llama-3.2-1B-Instruct");
+    // A version or size that looks like nothing it strips stays.
+    CHECK(UpstreamName("Ornith-1.5-9B") == "Ornith-1.5-9B");
+    CHECK(UpstreamName("Muse-Glimmer-1.5-30B") == "Muse-Glimmer-1.5-30B");
+
+    // Nothing searchable: no lookup.
+    CHECK_FALSE(UpstreamName("").has_value());
+    CHECK_FALSE(UpstreamName("name with spaces").has_value());
+    CHECK_FALSE(UpstreamName("a&b=c").has_value());
+    CHECK_FALSE(UpstreamName(std::string(kMaxNameBytes + 1, 'a')).has_value());
+    CHECK_FALSE(UpstreamName(std::string(kMaxArtifactBytes + 1, 'a')).has_value());
+}
+
+TEST_CASE("huggingface: the upstream is the most downloaded repository of that exact name",
+          "[metadata_huggingface]") {
+    // The real page for "Qwen3.5-4B": the upstream, then its GGUF copies and
+    // fine-tunes, whose names only contain it.
+    const json qwen = json::parse(Fixture("search_qwen3.5-4b.json"));
+    CHECK(PickUpstream("Qwen3.5-4B", {qwen}) == "Qwen/Qwen3.5-4B");
+    CHECK(PickUpstream("qwen3.5-4b", {qwen}) == "Qwen/Qwen3.5-4B");  // case aside
+    // A near name is never taken.
+    CHECK_FALSE(PickUpstream("Qwen3.5", {qwen}).has_value());
+
+    // "Hy-MT3-7B": its quantized copies outrank the upstream; the first
+    // page holds none of that name, the base-only one the upstream and a
+    // re-upload.
+    const json crowded = json::parse(Fixture("search_hy-mt3-7b.json"));
+    const json base = json::parse(Fixture("search_hy-mt3-7b_base.json"));
+    CHECK_FALSE(PickUpstream("Hy-MT3-7B", {crowded}).has_value());
+    CHECK(PickUpstream("Hy-MT3-7B", {crowded, base}) == "tencent/Hy-MT3-7B");
+
+    // A quantization or adapter of another is never the upstream, however
+    // popular; a fine-tune of a base model may be (Qwen3.5-4B is one).
+    const json derived = json::array(
+        {{{"id", "q/M-1"}, {"downloads", 900}, {"tags", {"gguf", "base_model:quantized:o/M-1"}}},
+         {{"id", "a/M-1"}, {"downloads", 800}, {"tags", {"base_model:adapter:o/M-1"}}},
+         {{"id", "o/M-1"}, {"downloads", 10}, {"tags", {"base_model:finetune:o/M-1-Base"}}}});
+    CHECK(PickUpstream("M-1", {derived}) == "o/M-1");
+    // A tie goes to the smaller id; malformed results are skipped.
+    const json tie = json::array({{{"id", "b/M"}, {"downloads", 5}},
+                                  {{"id", "a/M"}, {"downloads", 5}},
+                                  {{"id", 7}},
+                                  "x",
+                                  {{"id", "bad id/M"}, {"downloads", 99}}});
+    CHECK(PickUpstream("M", {tie}) == "a/M");
+    CHECK_FALSE(PickUpstream("M", {json::object()}).has_value());
+}
+
+TEST_CASE("huggingface: the API requests", "[metadata_huggingface]") {
+    CHECK(SearchUrl("Qwen3.5-4B", false) ==
+          "https://huggingface.co/api/models?search=Qwen3.5-4B&sort=downloads&direction=-1"
+          "&limit=100");
+    CHECK(SearchUrl("Qwen3.5-4B", true) ==
+          "https://huggingface.co/api/models?search=Qwen3.5-4B&sort=downloads&direction=-1"
+          "&limit=100&base_model_relation=base");
+    CHECK(ModelInfoUrl("Qwen/Qwen3.5-4B") ==
+          "https://huggingface.co/api/models/Qwen/Qwen3.5-4B?expand%5B%5D=config");
+    CHECK(IsRepoId("Qwen/Qwen3.5-4B"));
+    CHECK_FALSE(IsRepoId("Qwen3.5-4B"));
+    CHECK_FALSE(IsRepoId("a/b/c"));
+    CHECK_FALSE(IsRepoId("../etc"));
+    CHECK_FALSE(IsRepoId("a/b?x=1"));
+}
+
+TEST_CASE("huggingface: settings default, bound, and refuse unknown keys",
+          "[metadata_huggingface]") {
+    const Settings defaults = ParseSettings(json::object());
+    CHECK(defaults.refresh_interval == std::chrono::hours(kDefaultRefreshHours));
+    CHECK(defaults.fetch_timeout == kDefaultFetchTimeout);
+    const Settings set = ParseSettings(json{{"refresh_hours", 6}, {"fetch_timeout_ms", 5000}});
+    CHECK(set.refresh_interval == std::chrono::hours(6));
+    CHECK(set.fetch_timeout == std::chrono::milliseconds(5000));
+    CHECK_THROWS_WITH(ParseSettings(json{{"refresh_hours", 0}}), ContainsSubstring("refresh_hours"));
+    CHECK_THROWS_WITH(ParseSettings(json{{"fetch_timeout_ms", 0}}),
+                      ContainsSubstring("fetch_timeout_ms"));
+    CHECK_THROWS_WITH(ParseSettings(json{{"token", "x"}}), ContainsSubstring("token: unknown field"));
+}
+
+// --- the catalog --------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kQwenSearch =
+    "https://huggingface.co/api/models?search=Qwen3.5-4B&sort=downloads&direction=-1&limit=100";
+constexpr const char* kQwenInfo =
+    "https://huggingface.co/api/models/Qwen/Qwen3.5-4B?expand%5B%5D=config";
+constexpr const char* kQwenEtag = "W/\"1e5c-qwen\"";
+
+// The API, answering recorded responses by URL; an unknown URL is a 404 (as
+// the API answers an unknown repository, 401 aside). Counts every request
+// and keeps what it was sent.
+struct FakeApi {
+    struct Reply {
+        int status = 200;
+        std::string body;
+        std::string etag;
+    };
+    std::map<std::string, Reply> replies;
+    bool offline = false;
+    std::mutex mtx;
+    std::vector<std::string> urls;
+    std::vector<net::HttpValidators> validators;
+
+    FakeApi() {
+        replies[kQwenSearch] = {200, Fixture("search_qwen3.5-4b.json"), ""};
+        replies[kQwenInfo] = {200, Fixture("info_qwen3.5-4b.json"), kQwenEtag};
+    }
+
+    Fetcher AsFetcher() {
+        return [this](const std::string& url, const net::HttpValidators& stored,
+                      const std::function<bool()>& stop) {
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                urls.push_back(url);
+                validators.push_back(stored);
+            }
+            if (stop()) throw std::runtime_error("aborted by caller");
+            if (offline) throw std::runtime_error("Could not resolve host: huggingface.co");
+            const auto it = replies.find(url);
+            if (it == replies.end()) return Fetched{404, "{\"error\":\"not found\"}", {}};
+            Fetched fetched{it->second.status, it->second.body, {}};
+            fetched.validators.etag = it->second.etag;
+            if (!stored.etag.empty() && stored.etag == it->second.etag) {
+                fetched.status = 304;
+                fetched.body.clear();
+            }
+            return fetched;
+        };
+    }
+    std::size_t Count() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return urls.size();
+    }
+};
+
+struct Harness {
+    testing::TempDir dir;
+    std::int64_t now = 1'800'000'000;
+    std::filesystem::path Store() const { return dir.path() / kStoreFileName; }
+    std::unique_ptr<HuggingFaceCatalog> Make(FakeApi& api, bool stored = true) {
+        return std::make_unique<HuggingFaceCatalog>(Settings{}, stored ? Store() : std::filesystem::path{},
+                                                    api.AsFetcher(), [this] { return now; });
+    }
+};
+
+llm::MetadataQuery Query(std::string artifact, std::string model = "local-alias") {
+    llm::MetadataQuery query;
+    query.model_id = std::move(model);
+    query.backend = "openai";
+    query.provider_name = "local";
+    query.artifact = std::move(artifact);
+    return query;
+}
+
+llm::MetadataResult Ask(const HuggingFaceCatalog& catalog, const std::string& artifact) {
+    return catalog.Lookup(Query(artifact), llm::MetadataMatch::Full);
+}
+
+constexpr std::int64_t kWeek = 7 * 24 * 3600;
+
+}  // namespace
+
+TEST_CASE("huggingface catalog: a query without an artifact is a final miss, asking nothing",
+          "[metadata_huggingface][catalog][invariant]") {
+    // A platform's model id (gpt-4o, an alias) is no repository name.
+    Harness harness;
+    FakeApi api;
+    const auto catalog = harness.Make(api);
+    const auto result = catalog->Lookup(Query("", "gpt-4o"), llm::MetadataMatch::Substring);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK_FALSE(result.unavailable);
+    // Nor one that reduces to nothing searchable.
+    CHECK_FALSE(Ask(*catalog, "bad name!").answer.has_value());
+    CHECK(api.Count() == 0);
+    CHECK_FALSE(std::filesystem::exists(harness.Store()));
+}
+
+TEST_CASE("huggingface catalog: the upstream's template answers, once, and is stored",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    minimal::testing::LogCapture log;
+    {
+        const auto catalog = harness.Make(api);
+        // Nothing at construction.
+        CHECK(api.Count() == 0);
+        const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+        REQUIRE(result.answer.has_value());
+        CHECK(result.answer->thinking_toggle);
+        CHECK(result.answer->efforts.empty());
+        CHECK_FALSE(result.answer->context_window_tokens.has_value());
+        CHECK_FALSE(result.answer->max_tokens.has_value());
+        CHECK(llm::MetadataEffortLadder(*result.answer) == Efforts{"none"});
+        // One search (the upstream was on the first page) and its model info.
+        REQUIRE(api.Count() == 2);
+        CHECK(api.urls[0] == kQwenSearch);
+        CHECK(api.urls[1] == kQwenInfo);
+        CHECK(log.Count("'Qwen3.5-4B' is Qwen/Qwen3.5-4B: thinking can be switched off") == 1);
+
+        // Another quantization of the same model: the same answer, no request.
+        CHECK(Ask(*catalog, "Qwen3.5-4B-Q8_0").answer.has_value());
+        CHECK(Ask(*catalog, "unsloth/Qwen3.5-4B-GGUF").answer.has_value());
+        CHECK(api.Count() == 2);
+    }
+    // The next server run answers from the stored file.
+    FakeApi later;
+    const auto catalog = harness.Make(later);
+    const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+    REQUIRE(result.answer.has_value());
+    CHECK(result.answer->thinking_toggle);
+    CHECK(later.Count() == 0);
+}
+
+TEST_CASE("huggingface catalog: an upstream crowded out of the first page is found by the base-only one",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    api.replies["https://huggingface.co/api/models?search=Hy-MT3-7B&sort=downloads&direction=-1"
+                "&limit=100"] = {200, Fixture("search_hy-mt3-7b.json"), ""};
+    api.replies["https://huggingface.co/api/models?search=Hy-MT3-7B&sort=downloads&direction=-1"
+                "&limit=100&base_model_relation=base"] = {200, Fixture("search_hy-mt3-7b_base.json"), ""};
+    api.replies["https://huggingface.co/api/models/tencent/Hy-MT3-7B?expand%5B%5D=config"] = {
+        200, Fixture("info_hy-mt3-7b.json"), "W/\"hy\""};
+    const auto catalog = harness.Make(api);
+    // Found -- and its template says nothing about reasoning: a final miss,
+    // stored like an answer.
+    const auto result = Ask(*catalog, "Hy-MT3-7B-Q4_K_M");
+    CHECK_FALSE(result.answer.has_value());
+    CHECK_FALSE(result.unavailable);
+    REQUIRE(api.Count() == 3);
+    CHECK(api.urls[2] == "https://huggingface.co/api/models/tencent/Hy-MT3-7B?expand%5B%5D=config");
+    CHECK_FALSE(Ask(*catalog, "Hy-MT3-7B-Q4_K_M").answer.has_value());
+    CHECK(api.Count() == 3);
+}
+
+TEST_CASE("huggingface catalog: gpt-oss and a model no repository is named after answer nothing",
+          "[metadata_huggingface][catalog][invariant]") {
+    Harness harness;
+    FakeApi api;
+    api.replies["https://huggingface.co/api/models?search=gpt-oss-20b&sort=downloads&direction=-1"
+                "&limit=100"] = {200, R"([{"id": "openai/gpt-oss-20b", "downloads": 4734904}])", ""};
+    api.replies["https://huggingface.co/api/models/openai/gpt-oss-20b?expand%5B%5D=config"] = {
+        200, Fixture("info_gpt-oss-20b.json"), ""};
+    minimal::testing::LogCapture log;
+    const auto catalog = harness.Make(api);
+
+    // Its effort values are not in its template: no ladder, never a guess.
+    const auto oss = Ask(*catalog, "gpt-oss-20b-mxfp4");
+    CHECK_FALSE(oss.answer.has_value());
+    CHECK_FALSE(oss.unavailable);
+
+    // Searched twice (all, then base-only), nothing of that name: final,
+    // and remembered.
+    const std::size_t before = api.Count();
+    const auto unknown = Ask(*catalog, "my-private-merge-Q4_K_M");
+    CHECK_FALSE(unknown.answer.has_value());
+    CHECK_FALSE(unknown.unavailable);
+    CHECK(api.Count() == before + 2);
+    CHECK(log.Count("no Hugging Face repository is named 'my-private-merge'") == 1);
+    CHECK_FALSE(Ask(*catalog, "my-private-merge-Q4_K_M").answer.has_value());
+    CHECK(api.Count() == before + 2);
+
+    // Once stale it is searched for again: the repository may exist now.
+    harness.now += kWeek;
+    (void)Ask(*catalog, "my-private-merge-Q4_K_M");
+    CHECK(api.Count() == before + 4);
+}
+
+TEST_CASE("huggingface catalog: a stale answer is checked with its ETag, not looked up again",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    const auto catalog = harness.Make(api);
+    REQUIRE(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    REQUIRE(api.Count() == 2);
+
+    // Fresh: no request.
+    harness.now += kWeek - 1;
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(api.Count() == 2);
+
+    // Stale: the repository's model info, conditional -- unchanged, a 304.
+    harness.now += 1;
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    REQUIRE(api.Count() == 3);
+    CHECK(api.urls[2] == kQwenInfo);
+    CHECK(api.validators[2].etag == kQwenEtag);
+    // ...which restarts its age.
+    harness.now += kWeek - 1;
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(api.Count() == 3);
+
+    // A changed template is read again.
+    harness.now += kWeek;
+    api.replies[kQwenInfo] = {200, Fixture("info_llama-3.2-1b-instruct.json"), "W/\"v2\""};
+    CHECK_FALSE(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(api.Count() == 4);
+
+    // A repository gone is searched for again.
+    harness.now += kWeek;
+    api.replies.erase(kQwenInfo);
+    CHECK_FALSE(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    REQUIRE(api.Count() >= 6);
+    CHECK(api.urls[5] == kQwenSearch);
+}
+
+TEST_CASE("huggingface catalog: offline is no answer yet, logged once, and not retried per model",
+          "[metadata_huggingface][catalog][invariant]") {
+    Harness harness;
+    FakeApi api;
+    api.offline = true;
+    minimal::testing::LogCapture log;
+    const auto catalog = harness.Make(api);
+
+    // Not a final miss: the caller asks again once there may be data.
+    const auto first = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+    CHECK_FALSE(first.answer.has_value());
+    CHECK(first.unavailable);
+    CHECK(Ask(*catalog, "Llama-3.2-1B-Instruct-Q6_K").unavailable);
+    CHECK(api.Count() == 1);  // a listing of many models costs one attempt
+    CHECK(log.Count("asking Hugging Face failed") == 1);
+
+    // Past the back-off it tries again, and says nothing new.
+    harness.now += kRetryAfterFailure.count();
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").unavailable);
+    CHECK(api.Count() == 2);
+    CHECK(log.Count("asking Hugging Face failed") == 1);
+
+    // Back online: answers.
+    api.offline = false;
+    harness.now += kRetryAfterFailure.count();
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+}
+
+TEST_CASE("huggingface catalog: a rate limit or server error keeps a stale answer in force",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    const auto catalog = harness.Make(api);
+    REQUIRE(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+
+    harness.now += kWeek;
+    for (const int status : {429, 503}) {
+        CAPTURE(status);
+        api.replies[kQwenInfo].status = status;
+        api.replies[kQwenInfo].etag.clear();  // no 304 for it
+        const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+        CHECK(result.answer.has_value());  // the stored answer, however old
+        CHECK_FALSE(result.unavailable);
+        harness.now += kRetryAfterFailure.count();
+    }
+    // A model with nothing stored waits for data instead.
+    Harness fresh;
+    FakeApi limited;
+    limited.replies[kQwenSearch].status = 429;
+    const auto empty = fresh.Make(limited);
+    const auto result = Ask(*empty, "Qwen3.5-4B-IQ4_XS");
+    CHECK_FALSE(result.answer.has_value());
+    CHECK(result.unavailable);
+}
+
+TEST_CASE("huggingface catalog: shutdown abandons the request in flight and stores nothing after",
+          "[metadata_huggingface][catalog][invariant]") {
+    Harness harness;
+    FakeApi api;
+    std::unique_ptr<HuggingFaceCatalog> catalog;
+    std::thread shutter;
+    // The search sees shutdown arrive and is abandoned (the transport's
+    // abort); Shutdown waits for it, on its own thread.
+    catalog = std::make_unique<HuggingFaceCatalog>(
+        Settings{}, harness.Store(),
+        [&](const std::string&, const net::HttpValidators&, const std::function<bool()>& stop) -> Fetched {
+            shutter = std::thread([&] { catalog->Shutdown(); });
+            while (!stop()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            throw std::runtime_error("aborted by caller");
+        },
+        [&] { return harness.now; });
+    const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+    shutter.join();
+    CHECK_FALSE(result.answer.has_value());
+    CHECK(result.unavailable);
+    CHECK_FALSE(std::filesystem::exists(harness.Store()));
+
+    // After it, nothing is asked.
+    const auto after = harness.Make(api);
+    after->Shutdown();
+    CHECK(Ask(*after, "Qwen3.5-4B-IQ4_XS").unavailable);
+    CHECK(api.Count() == 0);
+}
+
+TEST_CASE("huggingface catalog: a damaged stored file or entry is looked up again",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    std::filesystem::create_directories(harness.Store().parent_path());
+    {
+        std::ofstream(harness.Store()) << "{not json";
+        minimal::testing::LogCapture log;
+        const auto catalog = harness.Make(api);
+        CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+        CHECK(log.Count("the stored answers are unreadable") == 1);
+        CHECK(api.Count() == 2);
+    }
+    // An entry naming a repository no API path can hold, a validator with a
+    // control character, a time in the future: none is trusted.
+    std::ofstream(harness.Store()) << json{
+        {"version", 1},
+        {"answers",
+         {{"qwen3.5-4b",
+           {{"name", "Qwen3.5-4B"}, {"repo", "../../etc"}, {"fetched_at", harness.now},
+            {"thinking_toggle", true}}},
+          {"llama-3.2-1b-instruct",
+           {{"name", "Llama-3.2-1B-Instruct"}, {"repo", "meta-llama/Llama-3.2-1B-Instruct"},
+            {"etag", "a\nb"}, {"fetched_at", harness.now + kWeek}, {"thinking_toggle", true}}}}}}
+        .dump();
+    FakeApi again;
+    again.replies["https://huggingface.co/api/models/meta-llama/Llama-3.2-1B-Instruct"
+                  "?expand%5B%5D=config"] = {200, Fixture("info_llama-3.2-1b-instruct.json"), ""};
+    const auto catalog = harness.Make(again);
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(again.urls.front() == kQwenSearch);
+    // The future time reads as ancient: checked now, without the damaged ETag.
+    CHECK_FALSE(Ask(*catalog, "Llama-3.2-1B-Instruct-Q6_K").answer.has_value());
+    CHECK(again.validators.back().etag.empty());
+}
+
+TEST_CASE("huggingface catalog: without storage it answers from memory",
+          "[metadata_huggingface][catalog]") {
+    Harness harness;
+    FakeApi api;
+    const auto catalog = harness.Make(api, /*stored=*/false);
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+    CHECK(api.Count() == 2);
+}
+
+// --- live (opt-in) ------------------------------------------------------------
+
+TEST_CASE("live huggingface catalog finds a well-known model's upstream and template",
+          "[metadata_huggingface][live]") {
+    const char* live = std::getenv("MINIMAL_LIVE_HUGGINGFACE");
+    if (live == nullptr || std::string(live) != "1") {
+        SKIP("set MINIMAL_LIVE_HUGGINGFACE=1 -- no live Hugging Face to talk to");
+    }
+    HuggingFaceCatalog catalog(Settings{}, {}, HttpFetcher(std::chrono::seconds(30)));
+    // Qwen3's template switches thinking off; Llama 3.2's has no switch.
+    const auto qwen = catalog.Lookup(Query("Qwen3-8B-Q4_K_M"), llm::MetadataMatch::Full);
+    REQUIRE(qwen.answer.has_value());
+    CHECK(qwen.answer->thinking_toggle);
+    const auto llama =
+        catalog.Lookup(Query("Llama-3.2-1B-Instruct-UD-Q6_K_XL"), llm::MetadataMatch::Full);
+    CHECK_FALSE(llama.answer.has_value());
+    CHECK_FALSE(llama.unavailable);
+}

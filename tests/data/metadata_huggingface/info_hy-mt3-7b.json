@@ -1,0 +1,16 @@
+{
+ "_id": "6afbb71fd61a41947811aba3",
+ "id": "tencent/Hy-MT3-7B",
+ "config": {
+  "architectures": [
+   "HunYuanDenseV1ForCausalLM"
+  ],
+  "model_type": "hunyuan_v1_dense",
+  "tokenizer_config": {
+   "bos_token": "<|startoftext|>",
+   "eos_token": "<|eos|>",
+   "pad_token": "<|pad|>"
+  },
+  "chat_template_jinja": "{% set ns = namespace(has_head=true) %}{% set loop_messages = messages %}{% for message in loop_messages %}{% set content = message['content'] %}{% if loop.index0 == 0 %}{% if content == '' %}{% set ns.has_head = false %}{% elif message['role'] == 'system' %}{% set content = '<|startoftext|>' + content + '<|extra_4|>' %}{% endif %}{% endif %}{% if message['role'] == 'user' %}{% if loop.index0 == 1 and ns.has_head %}{% set content = content + '<|extra_0|>' %}{% else %}{% set content = '<|startoftext|>' + content + '<|extra_0|>' %}{% endif %}{% elif message['role'] == 'assistant' %}{% set content = content + '<|eos|>' %}{% endif %}{{ content }}{% endfor %}"
+ }
+}

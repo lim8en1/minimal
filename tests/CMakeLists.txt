@@ -218,6 +218,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     bash_background_test.cpp
     tasks_test.cpp
     metadata_modelsdev_test.cpp
+    metadata_huggingface_test.cpp
     tool_ask_test.cpp
     tools_web_test.cpp
     tools_web_permission_test.cpp

@@ -1,0 +1,134 @@
+#include "hf_repo.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <regex>
+
+#include "policy.hpp"
+
+namespace minimal::metadata_huggingface {
+
+using nlohmann::json;
+
+namespace {
+
+constexpr std::string_view kApiBase = "https://huggingface.co/api/models";
+
+bool NameChar(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.';
+}
+
+bool IsName(std::string_view name) {
+    return !name.empty() && name.size() <= kMaxNameBytes &&
+           std::all_of(name.begin(), name.end(), NameChar) && name.front() != '.' &&
+           name.front() != '-';
+}
+
+bool EqualsNoCase(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+               return std::tolower(static_cast<unsigned char>(x)) ==
+                      std::tolower(static_cast<unsigned char>(y));
+           });
+}
+
+// One quantization or packaging label at the end of a GGUF name, after a
+// separator: llama.cpp's quant types (Q4_K_M, IQ4_XS, TQ1_0, Q8_0, ...),
+// float formats, the uploaders' markers (unsloth's UD, mradermacher's i1,
+// an imatrix tag) and the -GGUF of a repository name.
+const std::regex& QuantSuffix() {
+    static const std::regex suffix(
+        R"(^(.+?)[-._](gguf|i?q[0-9]+(_[a-z0-9]+)*|tq[0-9]+_[0-9]+|bf16|fp16|fp32|f16|f32|fp8|mxfp4(_moe)?|nvfp4|ud|i1|imat|imatrix)$)",
+        std::regex::icase | std::regex::ECMAScript);
+    return suffix;
+}
+
+std::int64_t Downloads(const json& result) {
+    const auto it = result.find("downloads");
+    return it != result.end() && it->is_number_integer() ? it->get<std::int64_t>() : 0;
+}
+
+// A quantization or adapter of another repository: what it renders with is
+// the other's, and its own config rarely carries it.
+bool Derived(const json& result) {
+    const auto tags = result.find("tags");
+    if (tags == result.end() || !tags->is_array()) return false;
+    return std::any_of(tags->begin(), tags->end(), [](const json& tag) {
+        if (!tag.is_string()) return false;
+        const std::string& text = tag.get_ref<const std::string&>();
+        return text.rfind("base_model:quantized:", 0) == 0 || text.rfind("base_model:adapter:", 0) == 0;
+    });
+}
+
+}  // namespace
+
+std::optional<std::string> UpstreamName(std::string_view artifact) {
+    // A repository id's owner is the uploader's, not the model's.
+    if (const auto slash = artifact.rfind('/'); slash != std::string_view::npos) {
+        artifact.remove_prefix(slash + 1);
+    }
+    // Bounded before the regex, whose matching recurses per character.
+    if (artifact.size() > kMaxArtifactBytes) return std::nullopt;
+    std::string name(artifact);
+    constexpr std::string_view kGguf = ".gguf";
+    if (name.size() > kGguf.size() &&
+        EqualsNoCase(std::string_view(name).substr(name.size() - kGguf.size()), kGguf)) {
+        name.resize(name.size() - kGguf.size());
+    }
+    std::smatch match;
+    while (std::regex_match(name, match, QuantSuffix())) name = match[1].str();
+    if (!IsName(name)) return std::nullopt;
+    return name;
+}
+
+bool IsRepoId(std::string_view id) {
+    const auto slash = id.find('/');
+    if (slash == std::string_view::npos) return false;
+    return IsName(id.substr(0, slash)) && IsName(id.substr(slash + 1));
+}
+
+std::optional<std::string> PickUpstream(std::string_view name, const std::vector<json>& pages) {
+    std::optional<std::string> best;
+    std::int64_t best_downloads = -1;
+    for (const json& page : pages) {
+        if (!page.is_array()) continue;
+        for (const json& result : page) {
+            if (!result.is_object()) continue;
+            const auto id = result.find("id");
+            if (id == result.end() || !id->is_string()) continue;
+            const std::string& repo = id->get_ref<const std::string&>();
+            if (!IsRepoId(repo) || !EqualsNoCase(repo.substr(repo.find('/') + 1), name)) continue;
+            if (Derived(result)) continue;
+            const std::int64_t downloads = Downloads(result);
+            // Most downloaded; a tie goes to the smaller id, so the pick
+            // does not depend on the order of the pages.
+            if (downloads > best_downloads || (downloads == best_downloads && best && repo < *best)) {
+                best = repo;
+                best_downloads = downloads;
+            }
+        }
+    }
+    return best;
+}
+
+std::string SearchUrl(std::string_view name, bool base_only) {
+    // `name` is IsName-checked: nothing in it needs escaping.
+    std::string url(kApiBase);
+    url += "?search=";
+    url += name;
+    url += "&sort=downloads&direction=-1&limit=" + std::to_string(kSearchResults);
+    if (base_only) url += "&base_model_relation=base";
+    return url;
+}
+
+std::string ModelInfoUrl(std::string_view repo) {
+    // expand[]=config: the repository's config summary, which carries its
+    // chat template; brackets escaped.
+    std::string url(kApiBase);
+    url += "/";
+    url += repo;
+    url += "?expand%5B%5D=config";
+    return url;
+}
+
+}  // namespace minimal::metadata_huggingface
