@@ -248,16 +248,17 @@ ToolResult ReadWindowResult(const nlohmann::json& input, const std::filesystem::
             break;
         }
     }
-    std::string text = RenderWindow(window);
+    // One footer, whatever cut the window: why it ended where it did, and
+    // the call that continues. Never advice to change `limit` -- a smaller
+    // one returns fewer lines from the same start, never the rest, and a
+    // model told so re-read the same window over and over.
+    std::string reason;
+    if (clamped) reason = "at most " + std::to_string(settings.read_max_lines) + " lines per read";
     if (budget_hit) {
-        text += "\n[Stopped at the read byte budget (" + std::to_string(settings.read_max_bytes) +
-                " bytes); pass a smaller limit, or the offset above to continue.]";
+        reason += std::string(reason.empty() ? "" : ", and ") +
+                  "this read stopped at its size limit";
     }
-    if (clamped) {
-        text += "\n[The requested window was clipped to the configured read ceiling (" +
-                std::to_string(settings.read_max_lines) + " lines).]";
-    }
-    return ToolResult{false, std::move(text), FileDisplay(input, window)};
+    return ToolResult{false, RenderWindow(window, reason), FileDisplay(input, window)};
 }
 
 // The whole-file write. The ceiling is edit_max_editable_file_bytes, not a
@@ -558,7 +559,7 @@ private:
 
 }  // namespace
 
-std::string RenderWindow(const tools::FileWindow& window) {
+std::string RenderWindow(const tools::FileWindow& window, std::string_view reason) {
     if (window.lines.empty()) {
         return "[File has " + std::to_string(window.total_lines) +
                 " line(s); the requested range is past the end.]";
@@ -573,9 +574,10 @@ std::string RenderWindow(const tools::FileWindow& window) {
     // The pagination affordance has to be textual: the model sees only text, so
     // there is no structured channel to signal "there is more" through.
     if (window.truncated) {
-        out << "\n[Showing lines " << window.start_line << '-' << window.end_line << " of "
-            << window.total_lines << ". Pass offset=" << (window.end_line + 1)
-            << " to continue.]";
+        out << "\n[Lines " << window.start_line << "\u2013" << window.end_line << " of "
+            << window.total_lines;
+        if (!reason.empty()) out << "; " << reason;
+        out << ". Continue with offset=" << (window.end_line + 1) << ".]";
     }
     return out.str();
 }

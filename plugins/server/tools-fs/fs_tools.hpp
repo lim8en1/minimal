@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "fs_settings.hpp"
 #include "minimal/common/live_value.hpp"
@@ -30,7 +31,9 @@ std::unique_ptr<tools::Tool> MakeWriteTool(FsSettings settings);
 std::unique_ptr<tools::Tool> MakeEditTool(FsSettings settings);
 
 // Rendered by `read`. Exposed so the format -- including the truncation
-// footer the model relies on to page -- is testable directly.
-std::string RenderWindow(const tools::FileWindow& window);
+// footer the model relies on to page -- is testable directly. `reason`: why
+// the window ended before the file did, said in its one footer ("" when it
+// was just the window's size).
+std::string RenderWindow(const tools::FileWindow& window, std::string_view reason = {});
 
 }  // namespace minimal::tools_fs
