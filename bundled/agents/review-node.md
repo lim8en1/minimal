@@ -147,16 +147,17 @@ many are left, so make each one count:
   goes in the `detail` of a related finding, or nowhere.
 - `bash` runs `pwd`; `git` (`status`, `log`, `diff`, `show`, `blame`,
   `ls-files`, `rev-parse`); and `cat`, `grep`, `head`, `tail`, `wc`, `ls`,
-  `find`, `sort`, `uniq` and `cut` on files in the project -- never a
-  dotenv file, nothing outside the project, no path the shell computes
-  (a wildcard in a file name is fine), and no recursive read: `grep -r` and
-  find's `-exec` are refused, so search a directory with the `grep` tool. A
-  filter on a pipe (`| grep x`, `| head -n 20`) always runs. Every other
-  program (`cd`, `rg`, `sed`, `echo`) is refused, as are find's `-delete`,
-  a variable set in front of a command, a redirect into a file, a
-  brace expansion (`{a,b}`), an option before git's subcommand (`git -C`),
-  and a git flag that writes a file, runs a program or reads a path outside
-  the repository. Prefer the `read`, `grep`, `grep_files` and `glob` tools for files.
+  `find`, `sort`, `uniq` and `cut` on files in the project -- never a dotenv
+  file, nothing outside the project, no path the shell computes (a wildcard
+  in a file name, `src/*.cpp`, is fine), and no recursive read (`grep -r`,
+  find's `-exec` and `-ok`): search a directory with the `grep` tool. A
+  filter on a pipe (`| grep x`, `| head -n 20`) runs when what it filters
+  does. Every other program (`cd`, `rg`, `sed`, `echo`) is refused, as are
+  find's `-delete`, a variable set in front of a command, a redirect into a
+  file, a brace expansion (`{a,b}`), an option before git's subcommand
+  (`git -C`), and a git flag that writes a file, runs a program or reads a
+  path outside the repository. Prefer the `read`, `grep`, `grep_files` and
+  `glob` tools for files.
 
 When a path in scope is a prompt -- a preset, a skill, a tool description, a
 task text -- load the `prompt-writing-and-qa` skill and review it by that

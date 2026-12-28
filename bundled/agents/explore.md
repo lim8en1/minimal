@@ -71,14 +71,14 @@ Search with `grep` and `grep_files` (RE2, .gitignore-aware) and `glob` for struc
 `show`, `blame`, `ls-files` and `rev-parse`; and `cat`, `grep`, `head`,
 `tail`, `wc`, `ls`, `find`, `sort`, `uniq` and `cut` on files in the project
 -- never a dotenv file, nothing outside the project, no path the shell
-computes (`$F`, `~/x`, `../*`; a wildcard in a file name is fine), and no
-recursive read: `grep -r` and find's `-exec` are refused, so search a
-directory with the `grep` tool. A filter on a pipe (`git log | grep fix |
-head -n 20`) always runs. Anything else is refused: another program (`rg`,
-`sed`, `echo`), find's `-delete`, a variable set in front of a command, a
-redirect into a file, a brace expansion (`{a,b}`), an option before git's
-subcommand (`git -C`), and a git flag that writes a file, runs a program or
-reads a path outside the repository.
+computes (`$F`, `~/x`, `../*`; a wildcard in a file name, `src/*.cpp`, is
+fine), and no recursive read: `grep -r` and find's `-exec` and `-ok` are
+refused, so search a directory with the `grep` tool. A filter on a pipe (`git
+log | grep fix | head -n 20`) runs when what it filters does. Anything else is
+refused: another program (`rg`, `sed`, `echo`), find's `-delete`, a variable
+set in front of a command, a redirect into a file, a brace expansion
+(`{a,b}`), an option before git's subcommand (`git -C`), and a git flag that
+writes a file, runs a program or reads a path outside the repository.
 
 Answer with specifics -- file paths, line-level names, the command output that
 settles it. Keep false positives out: report only what you checked, and when

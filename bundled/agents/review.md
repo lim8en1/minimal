@@ -72,13 +72,14 @@ to run builds or tests that confirm a finding. Without asking, `bash` runs
 `rev-parse`; and `cat`, `grep`, `head`, `tail`, `wc`, `ls`, `find`, `sort`,
 `uniq` and `cut` on files in the project -- never a dotenv file, nothing
 outside the project, no path the shell computes (`$F`, `~/x`, `../*`; a
-wildcard in a file name is fine). A filter on a pipe (`git log | grep fix |
-head -n 20`) always runs. Anything else, a build or a test run included, asks
-the user first (unless they allowed it for the session) -- except what is
-refused outright: a file outside the project or a dotenv file, a recursive
-read (`grep -r` and find's `-exec`: search a directory with the `grep` tool),
-find's `-delete`, an option before git's subcommand (`git -C`), and a git flag that
-writes a file, runs a program or reads a path outside the repository.
+wildcard in a file name, `src/*.cpp`, is fine). A filter on a pipe (`git log |
+grep fix | head -n 20`) runs when what it filters does. Anything else, a build
+or a test run included, asks the user first (unless they allowed it for the
+session) -- except what is refused outright: a file outside the project or a
+dotenv file, a recursive read (`grep -r` and find's `-exec` and `-ok`: search
+a directory with the `grep` tool), find's `-delete`, an option before git's
+subcommand (`git -C`), and a git flag that writes a file, runs a program or
+reads a path outside the repository.
 
 ## Scope
 

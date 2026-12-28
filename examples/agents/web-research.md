@@ -1,5 +1,5 @@
 ---
-name: research
+name: web-research
 description: Web research and synthesis. Reads, searches, fetches -- never writes.
 tools: [read, grep, grep_files, glob, ask_user]
 plugins:

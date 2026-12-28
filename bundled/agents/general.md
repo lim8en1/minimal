@@ -32,13 +32,16 @@ plugins:
       deny: ["git push*", "git reset --hard*", "git clean -*f*",
              "sudo *", su, "su *", "doas *",
              "rm -* /", "rm -* / *", "rm / *", "rm -* //*", 'rm -* /\*', 'rm -* /\* *',
-             # The home dir itself, not a project under it (`rm -rf ~/src/x/build`).
+             # The home dir itself, not a project under it (`rm -rf ~/src/x/build`):
+             # `~`, `~/`, `~/*`, `~/*/`, `~//`, and its dot entries (`~/.`, `~/.*`).
              "rm -* ~", "rm -* ~ *", "rm -* ~/", "rm -* ~/ *", 'rm -* ~/\*', 'rm -* ~/\* *',
-             "rm -* ~//*",
+             'rm -* ~/\*/*', "rm -* ~//*", "rm -* ~/.*",
              "rm -* $HOME", "rm -* $HOME *", "rm -* $HOME/", "rm -* $HOME/ *",
-             'rm -* $HOME/\*', 'rm -* $HOME/\* *', "rm -* $HOME//*",
+             'rm -* $HOME/\*', 'rm -* $HOME/\* *',
+             'rm -* $HOME/\*/*', "rm -* $HOME//*", "rm -* $HOME/.*",
              "rm -* ${HOME}", "rm -* ${HOME} *", "rm -* ${HOME}/", "rm -* ${HOME}/ *",
-             'rm -* ${HOME}/\*', 'rm -* ${HOME}/\* *', "rm -* ${HOME}//*",
+             'rm -* ${HOME}/\*', 'rm -* ${HOME}/\* *',
+             'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
   - skills: ["*"]
