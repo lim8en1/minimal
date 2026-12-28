@@ -338,9 +338,10 @@ private:
     // counts are small.
     //
     // Each entry keeps the model snapshot it was built from, and serves only
-    // while ResolveCached still answers that same snapshot: a refresh (a new
-    // listing's window, a metadata catalog's) publishes a new one, and the
-    // next session gets a preset built from it. A model taken on trust is
+    // while the default selection still picks that model and ResolveCached
+    // still answers that same snapshot: a refresh (a new listing's window, a
+    // metadata catalog's, a listing that changes the only model) publishes a
+    // new one, and the next session gets a preset built from it. A model taken on trust is
     // never cached -- every ResolveCached of it is a new snapshot anyway.
     // `project_root`, or empty when its project-local content may not load.
     std::filesystem::path EffectiveRoot(const std::filesystem::path& project_root) const {

@@ -121,16 +121,23 @@ AgentPreset AgentPresetRegistry::Resolve(
         if (!ec) canonical = std::move(resolved);
     }
 
+    // What a session starting now would run, by the same rule ResolveUncached
+    // picks it (no parent, no override: the default selection). A preset is
+    // cached only when built on exactly this snapshot, and served only while
+    // it still is: a refresh publishing a new window -- or a new listing that
+    // changes which model the default selection picks at all, with no
+    // default_model configured -- rebuilds it.
+    const auto current_model = [this]() -> std::shared_ptr<const config::ResolvedModel> {
+        const auto selected = DefaultModel();
+        return selected ? providers_.ResolveCached(*selected) : nullptr;
+    };
+
     std::optional<CachedPreset> hit;
     {
         std::lock_guard<std::mutex> lock(cache_mu_);
         if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) hit = it->second;
     }
-    // Fresh while the model it was built from is still the one a session
-    // would start on (cache_): a refresh publishing a new window rebuilds it.
-    if (hit && providers_.ResolveCached(hit->preset.model_ref) == hit->model) {
-        return std::move(hit->preset);
-    }
+    if (hit && current_model() == hit->model) return std::move(hit->preset);
 
     // Resolved OUTSIDE the lock: ResolveUncached reads files and can throw, and
     // holding the cache mutex across disk I/O would serialize every concurrent
@@ -147,6 +154,10 @@ AgentPreset AgentPresetRegistry::Resolve(
     // snapshot the preset was built from -- a second lookup could meet a
     // listing published meanwhile and cache a window-less preset for good.
     if (used == nullptr || used->provisional) return resolved;
+    // Built on a snapshot a refresh has replaced meanwhile: this session's,
+    // not the cache's -- a racing resolve that built on the new one must not
+    // be overwritten by it.
+    if (current_model() != used) return resolved;
 
     std::lock_guard<std::mutex> lock(cache_mu_);
     // insert_or_assign: an entry found stale above is replaced; a racing

@@ -400,6 +400,41 @@ TEST_CASE("AgentPresetRegistry: a discover-only default_model starts without a f
     CHECK(calls == 1);
 }
 
+TEST_CASE("AgentPresetRegistry: a cached preset follows a listing that changes the only model",
+          "[agent_preset_registry][discover]") {
+    // Review: with no default_model the only listed model is the default,
+    // and the cache checked only that model's own snapshot -- unchanged when
+    // a listing elsewhere added a second model, so the warmed Resolve kept
+    // serving the old pick a cold one refuses.
+    TempConfigDir config;
+    config.WriteJson("providers.json",
+                     {{"providers",
+                       {{"main",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8000/v1"},
+                          {"models", {{"a", nlohmann::json::object()}}}}},
+                        {"disc",
+                         {{"backend", "openai"},
+                          {"url", "http://localhost:8001/v1"},
+                          {"discover", true}}}}}});
+    config.WriteJson("settings.json", nlohmann::json::object());
+    config.Write("agents/build.md", "---\nname: build\n---\nbody\n");
+    auto catalog = config::LoadProvidersConfig(config.dir / "providers.json");
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"),
+                                 catalog);
+    catalog.SetDiscoveryHook([](const std::string&, const llm::ProviderConfig&) {
+        return config::DiscoveryOutcome{
+            /*catalog_present=*/true, /*ok=*/true, {},
+            {llm::DiscoveredModel{"served", 8192, nlohmann::json::object(), std::nullopt}}};
+    });
+
+    CHECK(registry.Resolve("build").model_ref.str() == "main/a");  // cached
+    (void)catalog.RefreshDiscovery();  // a second model: the user picks now
+    CHECK_THROWS_WITH(registry.Resolve("build"),
+                      Catch::Matchers::ContainsSubstring("no model chosen"));
+}
+
 TEST_CASE("AgentPresetRegistry: a discovered default_model is the default, cold and refreshed",
           "[agent_preset_registry][discover]") {
     // Regression: a fresh server (every autospawned `minimal -p`) resolved
