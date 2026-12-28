@@ -326,6 +326,37 @@ TEST_CASE("DrainAndReap keeps reading while a stopped child winds down", "[sidec
     CHECK(WIFEXITED(outcome.wait_status));
 }
 
+TEST_CASE("DrainAndReap keeps what a stopped child wrote before it exited", "[sidecar][drain]") {
+    // The stop lands after the child wrote its last output and exited, with
+    // that output still in the pipe. The stop phase reaped the child and
+    // returned at once, nothing read the pipe again, and the tail was lost --
+    // under load the "keeps reading while a stopped child winds down" case
+    // lost its last pipeful this way. More than one read chunk, less than a
+    // pipe buffer, so the child never blocks and the loss is all or nothing.
+    constexpr std::size_t kTail = kPipeReadChunkBytes + 3000;
+    auto launched = Launch(SimpleSpec("exec head -c " + std::to_string(kTail) + " /dev/zero"));
+    REQUIRE(launched.ok);
+    const pid_t pid = launched.pid;
+    // The first stop check returns only once the child has exited -- peeked
+    // (WNOWAIT), so it stays unreaped for the drain -- before the drain loop
+    // has polled the pipe even once.
+    const auto exited = [pid] {
+        siginfo_t info{};
+        return waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+               info.si_pid == pid;
+    };
+    std::vector<PipeSink> sinks(1);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 64 * 1024;
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options,
+                                      [&] { return WaitFor(exited); });
+    CHECK(outcome.cancelled);
+    CHECK(WIFEXITED(outcome.wait_status));
+    CHECK(outcome.sinks[0].total == kTail);
+}
+
 TEST_CASE("DrainAndReap honors the stop check (cancellation)", "[sidecar][drain]") {
     std::atomic<bool> stop_now{false};
     // Flip the stop flag shortly after the child starts.

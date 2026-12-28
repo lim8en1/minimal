@@ -35,6 +35,12 @@ inline constexpr std::chrono::milliseconds kTerminateGrace{5000};
 // Generous because giving up leaves a zombie.
 inline constexpr std::chrono::milliseconds kPostKillReapCeiling{5000};
 
+// Ceiling on reading what a finished run left buffered in its pipes. The
+// writers are gone, so that is at most a pipe buffer per pipe -- microseconds
+// of reads; this bounds only a descendant that left the process group and
+// keeps writing, which would otherwise hold the caller forever.
+inline constexpr std::chrono::milliseconds kFinalDrainCeiling{1000};
+
 // One read() from a child's pipe. A pipe buffers tens of KiB; a fraction of
 // that per read keeps the drain loop turning over the other pipes and
 // cancellation between reads.
