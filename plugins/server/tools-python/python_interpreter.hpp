@@ -112,7 +112,7 @@ struct OutputRead {
 
 // One persistent interpreter: the process, its reader thread, and the request
 // queue. THE lifetime contract (deliberate deviation from background bash's
-// background_max_timeout_ms): a bash task is a stateless process, so a timer
+// kill deadline): a bash task is a stateless process, so a timer
 // may kill it; an interpreter is SHARED SESSION STATE, so no SYNCHRONOUS
 // wait ever destroys it -- timeouts demote a sync wait to async. The ONE
 // destructive timer is the request's own opt-in max_runtime: on expiry the
@@ -245,7 +245,7 @@ public:
     // Specs an ensure tried and failed to install. Kept apart from
     // Declared(): nothing was installed, so no session's conflict check may
     // count them; they only keep the per-exec diff from retrying the install
-    // on every call. A fresh interpreter (clean=true) tries again.
+    // on every call. A fresh interpreter (python_restart) tries again.
     std::vector<std::string> FailedInstalls();
     void AdoptFailedInstalls(const std::vector<std::string>& failed);
 

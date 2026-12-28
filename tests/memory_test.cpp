@@ -523,8 +523,9 @@ TEST_CASE("the section speaks of skills only when it lists some", "[memory]") {
     CHECK_THAT(facts_only, ContainsSubstring("Facts saved in earlier sessions."));
     CHECK(facts_only.find("skill") == std::string::npos);
 
-    // A global skill alone: no facts sentence, and no (global) legend --
-    // skills are listed by name, with nothing marked.
+    // A global skill alone: no facts sentence. The skill is marked like a
+    // fact -- memory_read and memory_forget take its scope -- so the legend
+    // that explains the mark is there too.
     Fixture g;
     auto save_g = MakeMemorySaveTool(g.rt);
     nlohmann::json skill = Fact("bisect", "find a regression", "Steps.", "global");
@@ -533,7 +534,8 @@ TEST_CASE("the section speaks of skills only when it lists some", "[memory]") {
     const std::string skills_only = RenderMemorySection(*g.rt, g.session_root, all);
     CHECK_THAT(skills_only, ContainsSubstring("Skills saved in earlier sessions."));
     CHECK(skills_only.find("Pinned facts") == std::string::npos);
-    CHECK(skills_only.find("(global) marks") == std::string::npos);
+    CHECK_THAT(skills_only, ContainsSubstring("bisect (global)"));
+    CHECK_THAT(skills_only, ContainsSubstring("(global) marks"));
 }
 
 TEST_CASE("skills alone are not a section without the skill tool", "[memory]") {

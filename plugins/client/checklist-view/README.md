@@ -21,7 +21,7 @@ data: two presentation surfaces over one fetch path.
     listed.
 
 The panel is strictly read-only: the model owns checklist mutations through
-the `checklist` tool; a user edit here would race it.
+the checklist tools; a user edit here would race it.
 
 ## How the data moves
 

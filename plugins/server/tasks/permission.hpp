@@ -12,8 +12,8 @@ namespace minimal::tasks {
 // Waiting changes nothing outside the turn: the tasks it waits on were
 // started -- and gated -- by their own tools.
 inline tools::PermissionSpec MakePermissionSpec() {
-    return {.tools = {{"wait_tasks", tools::PermissionMode::AlwaysAllow},
-                      {"wait_task", tools::PermissionMode::AlwaysAllow}}};
+    return {.tools = {{.tool = "wait_tasks", .mode = tools::PermissionMode::AlwaysAllow},
+                      {.tool = "wait_task", .mode = tools::PermissionMode::AlwaysAllow}}};
 }
 
 }  // namespace minimal::tasks

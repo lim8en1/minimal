@@ -328,7 +328,7 @@ TEST_CASE("a corrupted stored row is a loud error, never a silent empty list", "
 TEST_CASE("a storage error listing sessions is a refusal reply, not a throw", "[checklist][rpc]") {
     Fixture f;
     auto ctx = f.Context();
-    (void)f.tool->execute(Fixture::SetInput({{{"text", "listed"}}}), ctx);
+    (void)f.set->execute(Fixture::SetInput({{{"text", "listed"}}}), ctx);
     checklist::ChecklistRpcService service(*f.store);
     // Hide the table from under the open store: Keys now fails in SQLite.
     sqlite3* raw = nullptr;

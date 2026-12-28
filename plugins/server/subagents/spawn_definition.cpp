@@ -77,6 +77,7 @@ tools::ToolSpec SpawnSpec() {
              "starts with a fresh context, so this switches models without re-reading "
              "your whole history."}}}}},
         {"required", nlohmann::json::array({"task"})},
+        {"additionalProperties", false},
     };
     return spec;
 }

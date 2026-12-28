@@ -164,13 +164,14 @@ TEST_CASE("the bundled plugins register exactly these tools", "[tool_conformance
     // passes the checks below and the token budget. web_search is absent: it
     // registers only with a search API configured, and none is here.
     const std::set<std::string> expected = {
-        "ask_user",         "bash",          "checklist_set",  "checklist_update",
-        "checklist_view",   "edit",          "glob",           "grep",
-        "grep_files",       "memory_forget", "memory_read",    "memory_save",
-        "message_session",  "python_exec",   "python_input",   "python_interrupt",
-        "python_output",    "python_restart", "python_tasks",  "read",
-        "report_failure",   "search_sessions", "skill",        "submit_result",
-        "wait_task",        "wait_tasks",    "web_fetch",      "write"};
+        "ask_user",        "bash",           "checklist_set",   "checklist_update",
+        "checklist_view",  "edit",           "glob",            "grep",
+        "grep_files",      "memory_forget",  "memory_read",     "memory_save",
+        "message_session", "python_exec",    "python_input",    "python_interrupt",
+        "python_output",   "python_restart", "python_tasks",    "read",
+        "report_failure",  "search_sessions", "skill",          "spawn_subagent",
+        "submit_result",   "wait_task",      "wait_tasks",      "web_fetch",
+        "write"};
     std::set<std::string> registered;
     for (const auto& definition : BundledDefinitions()) {
         INFO(definition.name);

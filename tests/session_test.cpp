@@ -261,7 +261,7 @@ TEST_CASE("a session runs a full turn end to end", "[session]") {
 namespace {
 
 // Records what a tool sees on its ToolContext: the deferred-completion channel a
-// background task (bash run_in_background, python) schedules its result through.
+// background task (bash detach, python) schedules its result through.
 class InjectionProbeTool : public tools::Tool {
 public:
     InjectionProbeTool() {
@@ -3148,6 +3148,7 @@ TEST_CASE("a seeded turn submitted mid-turn is its own turn, never steered",
     const auto* text = std::get_if<llm::TextBlock>(&own.content.front());
     REQUIRE(text != nullptr);
     CHECK(text->text == "a task of its own");
+}
 
 TEST_CASE("the session's running tasks are the STARTED ones with no terminal event yet",
           "[session][background]") {
