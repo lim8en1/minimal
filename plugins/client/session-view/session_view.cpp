@@ -746,7 +746,7 @@ ftxui::Component SubagentsView::component() {
                 },
             .empty_message = include_ended
                                  ? " (no subagents or runs)"
-                                 : " (none running -- ctrl+a shows ended ones)",
+                                 : " (none active -- ctrl+a shows ended ones)",
         };
         spec.status = std::move(status);
         return seams.widgets->FilterableMenuModal(
@@ -777,6 +777,7 @@ ftxui::Component SubagentsView::component() {
                              std::lock_guard<std::mutex> key_lock(state->mtx);
                              state->include_ended = !state->include_ended;
                          }
+                         state->stale->store(true);  // the hint line, with or without a fetch
                          FetchChildren(state, *worker, api, /*reset=*/true);
                          return true;
                      }

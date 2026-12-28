@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 #include <future>
 #include <grpcpp/create_channel.h>
@@ -5643,25 +5644,37 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
     auto gate = std::make_unique<testing::GatedTool>("gate", started);
     auto* gate_ptr = gate.get();
     fixture.tools.Register(std::move(gate));
+    // One shared script, consumed in order: the subagent's turn, then the
+    // gated turn's two rounds.
+    fixture.Script(testing::TextResponse("finished"));
     fixture.Script(testing::ToolUseResponse("call-1", "gate", nlohmann::json::object()));
     fixture.Script(testing::TextResponse("done"));
     fixture.Start();
 
     const std::string idle_id = fixture.CreateSession();
     const std::string busy_id = fixture.CreateSession();
-    const std::string ended_id = fixture.CreateSession();
     const std::string stored_id =
         fixture.db->CreateSession("", std::nullopt, (fixture.dir / "work").string(), "main")
             .session_id;
 
-    // Ended: terminated, and still in the registry while it unwinds -- the
-    // state a closing session (or a finished subagent) is listed in.
-    fixture.sessions->Find(ended_id)->Terminate();
+    // Ended: a subagent whose single turn finished, still open (a spawn's
+    // completion hook is what makes the turn its last).
+    const auto child_row =
+        fixture.db->CreateSession("", idle_id, (fixture.dir / "work").string(), "main");
+    agent::SessionParams child_params;
+    child_params.session_id = child_row.session_id;
+    child_params.parent_session_id = idle_id;
+    child_params.agent_preset = "main";
+    child_params.project_root = fixture.dir / "work";
+    child_params.on_turn_finished = [](const agent::TurnResult&) {};
+    const auto child = fixture.sessions->Create(std::move(child_params));
+    const std::string ended_id = child_row.session_id;
+    REQUIRE(child->SubmitTurn("the task"));
 
     const auto state_of = [&](const std::string& id) { return GetSummary(fixture, id).live_state(); };
-    CHECK(state_of(idle_id) == v1::SESSION_LIVE_STATE_IDLE);
-    CHECK(state_of(ended_id) == v1::SESSION_LIVE_STATE_ENDED);
+    REQUIRE(PollUntil([&] { return state_of(ended_id) == v1::SESSION_LIVE_STATE_ENDED; }));
     CHECK(GetSummary(fixture, ended_id).is_live());  // still in the registry
+    CHECK(state_of(idle_id) == v1::SESSION_LIVE_STATE_IDLE);
     CHECK(state_of(stored_id) == v1::SESSION_LIVE_STATE_NOT_LIVE);
     CHECK_FALSE(GetSummary(fixture, stored_id).is_live());
 
@@ -5706,6 +5719,7 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
         // the four sessions exactly.
         v1::ListSessionsRequest request;
         request.set_include_all_dirs(true);
+        request.set_include_subagents(true);  // the ended one is a subagent
         grpc::ClientContext list_context;
         v1::ListSessionsResponse all;
         REQUIRE(fixture.stub->ListSessions(&list_context, request, &all).ok());
@@ -5719,6 +5733,7 @@ TEST_CASE("ListSessions reports each session's live state and pending prompt",
         const auto only = [&](v1::SessionLiveState state) {
             v1::ListSessionsRequest filtered;
             filtered.set_include_all_dirs(true);
+            filtered.set_include_subagents(true);
             filtered.add_live_states(state);
             return WalkPages(fixture, filtered, 10).ids;
         };
@@ -5771,6 +5786,8 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
     }
     db.RecordOutcome(main_roots[0], "end_turn", "", "");
     db.RecordOutcome(explore_roots[0], "cancelled", "", "");
+    // A failure wins over its stop reason: failed, never cut off.
+    db.RecordOutcome(main_roots[1], "max_tokens", "ran out mid-fix", "");
 
     const auto children = [&] {
         v1::ListSessionsRequest request;
@@ -5819,6 +5836,11 @@ TEST_CASE("ListSessions filters children, outcomes and presets alone and togethe
         cut.add_outcomes(v1::SESSION_OUTCOME_CUT_OFF);
         CHECK(AsSet(WalkPages(fixture, cut, 5).ids) ==
               std::set<std::string>{run_cut, explore_roots[0]});
+
+        v1::ListSessionsRequest failed;
+        failed.set_include_all_dirs(true);
+        failed.add_outcomes(v1::SESSION_OUTCOME_FAILED);
+        CHECK(WalkPages(fixture, failed, 5).ids == std::vector<std::string>{main_roots[1]});
     }
     SECTION("live_states with children_of") {
         auto live = children();
@@ -5896,15 +5918,17 @@ TEST_CASE("a client plugin pages a session's children through ClientApi",
     const auto page_through = [&](minimal::client::plugins::ClientApi::SessionQuery query) {
         std::set<std::string> ids;
         query.limit = 2;
-        for (int pages = 0; pages < 10; ++pages) {
+        bool ended = false;
+        for (int pages = 0; pages < 10 && !ended; ++pages) {
             std::string error;
             const auto page = api->ListSessions(query, &error);
             REQUIRE(page.has_value());
             for (const auto& row : page->sessions()) ids.insert(row.session_id());
-            if (!page->has_next_cursor()) break;
+            ended = !page->has_next_cursor();
             query.before_updated_at = page->next_cursor().updated_at_unix_ms();
             query.before_id = page->next_cursor().session_id();
         }
+        REQUIRE(ended);  // the listing ended on its own, not on the bound
         return ids;
     };
 
@@ -5925,4 +5949,37 @@ TEST_CASE("a client plugin pages a session's children through ClientApi",
     query.agent_presets.clear();
     query.outcomes = {v1::SESSION_OUTCOME_NONE};
     CHECK(page_through(query) == everything);
+}
+
+TEST_CASE("ListSessions pages a filtered listing exactly across updated_at ties",
+          "[session_service][list][filters]") {
+    // The cursor is a pair because updated_at alone is not unique: rows that
+    // tie must still tile the pages exactly, with the filter skipping rows
+    // between them. The store's timestamps are strictly monotonic, so the
+    // ties are written in directly.
+    ServiceFixture fixture;
+    fixture.Start();
+    const std::string work = (fixture.dir / "work").string();
+    std::set<std::string> wanted;
+    for (int i = 0; i < 5; ++i) {
+        wanted.insert(fixture.db->CreateSession("w", std::nullopt, work, "explore").session_id);
+        (void)fixture.db->CreateSession("skip", std::nullopt, work, "main");
+    }
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open((fixture.dir / "sessions.db").string().c_str(), &raw) == SQLITE_OK);
+        sqlite3_busy_timeout(raw, 30000);
+        REQUIRE(sqlite3_exec(raw, "UPDATE sessions SET updated_at = 1000;", nullptr, nullptr,
+                             nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    v1::ListSessionsRequest request;
+    request.set_project_root(work);
+    request.add_agent_presets("explore");
+    for (const int limit : {1, 2, 5}) {
+        const auto walk = WalkPages(fixture, request, limit);
+        CHECK(walk.ids.size() == wanted.size());
+        CHECK(AsSet(walk.ids) == wanted);
+        CHECK(walk.pages == (static_cast<int>(wanted.size()) + limit - 1) / limit);
+    }
 }

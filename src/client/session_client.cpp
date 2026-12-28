@@ -169,8 +169,18 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
         // The server says whether more match; a page's length does not
         // (it clamps a page to its own maximum without saying so).
         if (!page.response.has_next_cursor()) break;
-        options.before_updated_at = page.response.next_cursor().updated_at_unix_ms();
-        options.before_id = page.response.next_cursor().session_id();
+        const auto& next = page.response.next_cursor();
+        // A cursor must move past the page it ends: one that repeats the
+        // request's (or names no row) would ask for the same page forever.
+        if (next.session_id().empty() ||
+            (options.before_updated_at == next.updated_at_unix_ms() &&
+             options.before_id == next.session_id())) {
+            out.status = grpc::Status(grpc::StatusCode::INTERNAL,
+                                      "the server's session-list cursor did not advance");
+            return out;
+        }
+        options.before_updated_at = next.updated_at_unix_ms();
+        options.before_id = next.session_id();
     }
     return out;
 }

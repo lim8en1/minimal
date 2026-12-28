@@ -48,8 +48,11 @@ std::optional<session::SessionSummary> RootRow(const session::SessionDatabase& d
 
 SessionServiceImpl::LiveView SessionServiceImpl::ViewOf(agent::Session& session) {
     LiveView view;
-    // Ended first: a terminating session's worker may still be unwinding (not
-    // idle), and a finished subagent runs nothing more either way.
+    // Ended first: a finished subagent runs nothing more, and a session
+    // caught terminating (Terminate takes it out of the registry first, so
+    // only a reader holding it already sees this) may still be unwinding.
+    // The reads below are separate, so a session changing state meanwhile is
+    // reported as one of the states it passed through.
     if (session.terminated() || session.subagent_finished()) {
         view.state = v1::SESSION_LIVE_STATE_ENDED;
         return view;

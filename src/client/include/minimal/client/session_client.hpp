@@ -373,8 +373,8 @@ public:
     struct ListSessionsOptions {
         std::string project_root;
         bool include_all_dirs = false;
-        // Subagent rows (parent_session_id set) are hidden unless set -- the
-        // startup group-attach scan is the caller that needs them.
+        // Subagent rows (parent_session_id set) are hidden unless set
+        // (children_of lists them regardless).
         bool include_subagents = false;
         int32_t limit = kSessionListPageSize;
         // Keyset cursor (exclusive upper bound on updated_at, tie-broken by
@@ -408,7 +408,8 @@ public:
         return "cmd-" + std::to_string(command_counter_.fetch_add(1, std::memory_order_relaxed) + 1);
     }
     // Every page of a listing, following the server's next_cursor until a
-    // page comes back without one. `options`' cursor fields are ignored (the
+    // page comes back without one; a cursor that does not move ends the walk
+    // with an error rather than looping. `options`' cursor fields are ignored (the
     // walk starts at the first page); `options.limit` is the page size.
     // `keep` filters rows as they arrive (null keeps all). On a failed page
     // the rows gathered so far come back with that page's status.

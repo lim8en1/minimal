@@ -61,6 +61,22 @@ TEST_CASE("subagent picker rows: the live state names the row's state") {
     CHECK(rows[2].label.find("running") != std::string::npos);
     CHECK(rows[3].session_id == "f");
     CHECK(rows[3].label.find("ended ✓") != std::string::npos);
+    // Done: no live dot, though the session is still open.
+    CHECK(rows[3].label.rfind("\u25CF", 0) != 0);
+}
+
+TEST_CASE("subagent picker rows: a stored child is ended, a waiting one without a kind says so") {
+    auto stored = Child("s", "stored", false);
+    stored.set_live_state(minimal::v1::SESSION_LIVE_STATE_NOT_LIVE);
+    auto waiting = Child("w", "asks", true);
+    waiting.set_live_state(minimal::v1::SESSION_LIVE_STATE_WAITING);
+    waiting.set_pending_prompt_kind("\x1b\x07");  // nothing printable left
+    const auto rows = BuildSubagentPickerRows({stored, waiting}, "");
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].session_id == "w");
+    CHECK(rows[0].label.find("waiting  ") != std::string::npos);
+    CHECK(rows[0].label.find("()") == std::string::npos);
+    CHECK(rows[1].label.find("ended") != std::string::npos);
 }
 
 TEST_CASE("subagent picker rows: filter matches name or session id") {

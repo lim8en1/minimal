@@ -880,7 +880,8 @@ message SessionSummary {
 }
 
 // A session's runtime state, as ListSessions and GetSession report it and as
-// ListSessionsRequest.live_states filters on.
+// ListSessionsRequest.live_states filters on. A reader seeing a value it does
+// not know (a newer server) treats it as live but not one it can act on.
 enum SessionLiveState {
   // Not known: a server that predates the field. Never sent by this server,
   // and INVALID_ARGUMENT as a filter value.
@@ -889,15 +890,17 @@ enum SessionLiveState {
   SESSION_LIVE_STATE_NOT_LIVE = 1;
   // Live and idle: no turn running and nothing queued.
   SESSION_LIVE_STATE_IDLE = 2;
-  // Live and busy: a turn (or a command, a compaction) is running or queued.
+  // Live and its worker busy: a turn, a queued command or a compaction is
+  // running or waiting to. (A read-only command answered off the worker
+  // beside an idle session does not count.)
   SESSION_LIVE_STATE_RUNNING = 3;
   // Live and parked on a question a client must answer (a tool approval, a
   // command confirmation, a plugin prompt); pending_prompt_kind says which.
   // Takes precedence over RUNNING: the turn waits on it.
   SESSION_LIVE_STATE_WAITING = 4;
-  // Still in the registry but done: terminated and unwinding, or a subagent
-  // whose single turn finished and whose tab is still open. It runs nothing
-  // more.
+  // Still open but done: a subagent whose single turn finished and whose tab
+  // is still open. It runs nothing more. (A session being terminated leaves
+  // the registry first, so it reads NOT_LIVE, not ENDED.)
   SESSION_LIVE_STATE_ENDED = 5;
 }
 
@@ -1111,12 +1114,13 @@ message ListSessionsRequest {
   // there is more.
 
   // Only sessions whose live_state (SessionSummary.live_state) is one of
-  // these, as the registry stands when the request is served. UNSPECIFIED is
-  // INVALID_ARGUMENT. NOT_LIVE selects stored rows; the live states select
-  // from the sessions this server has open.
+  // these, as the registry stands when the request is served. UNSPECIFIED,
+  // or a value this server does not know, is INVALID_ARGUMENT. NOT_LIVE
+  // selects stored rows; the live states select from the sessions this
+  // server has open.
   repeated SessionLiveState live_states = 11;
   // Only sessions whose last turn's outcome (SessionOutcome) is one of these.
-  // UNSPECIFIED is INVALID_ARGUMENT.
+  // UNSPECIFIED, or a value this server does not know, is INVALID_ARGUMENT.
   repeated SessionOutcome outcomes = 12;
   // Only sessions running one of these agent presets (exact preset names).
   // An empty string in the list is INVALID_ARGUMENT.

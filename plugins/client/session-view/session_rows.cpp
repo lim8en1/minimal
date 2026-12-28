@@ -302,9 +302,9 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
     if (session.live_state() == v1::SESSION_LIVE_STATE_IDLE) state = "idle";
     if (session.live_state() == v1::SESSION_LIVE_STATE_WAITING) {
         state = "waiting";
-        if (!session.pending_prompt_kind().empty()) {
-            state += " (" + StripControlChars(session.pending_prompt_kind()) + ")";
-        }
+        std::string kind = StripControlChars(session.pending_prompt_kind());
+        if (Utf8ColumnWidth(kind) > kPromptKindWidth) kind = TruncateUtf8Columns(kind, kPromptKindWidth);
+        if (!kind.empty()) state += " (" + kind + ")";
     }
     if (!active) {
         const auto& outcome = session.outcome();
@@ -318,7 +318,9 @@ std::string SubagentLabel(const v1::SessionSummary& session, std::int64_t now_un
     }
     std::string count = std::to_string(session.message_count()) + " msgs";
     const std::string badge = RetentionBadge(session, now_unix_ms);
-    return std::string(LiveMarker(session.is_live())) + kind + SubagentName(session) + "  ·  " +
+    // The dot marks a child still at work: a finished subagent whose tab is
+    // open is live but done, and reads as the ended rows do.
+    return std::string(LiveMarker(active)) + kind + SubagentName(session) + "  ·  " +
            count + "  ·  " + state + "  ·  " + RelativeAge(session.updated_at_unix_ms(), now_unix_ms) +
            (badge.empty() ? "" : "  ·  " + badge);
 }

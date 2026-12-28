@@ -297,7 +297,8 @@ public:
     virtual std::string ProjectRoot() const { return {}; }
 
     // One page of the stored sessions -- this client's project's, or every
-    // project's -- newest first, top-level only. `before_*` is the keyset
+    // project's -- newest first: top-level ones, or the children or group
+    // members the query names. `before_*` is the keyset
     // cursor: the previous page's ListSessionsResponse.next_cursor (unset =
     // the first page). A response without next_cursor is the last page; a
     // page's length says nothing (filters apply before the page is cut).
@@ -320,7 +321,8 @@ public:
         std::string children_of;
         // Only these live states (SessionSummary.live_state; NOT_LIVE =
         // stored rows), last-turn outcomes, and agent presets. Empty = any;
-        // OR within one, AND across them.
+        // OR within one, AND across them. An UNSPECIFIED value or an empty
+        // preset name is refused (the call fails with the server's reason).
         std::vector<v1::SessionLiveState> live_states;
         std::vector<v1::SessionOutcome> outcomes;
         std::vector<std::string> agent_presets;

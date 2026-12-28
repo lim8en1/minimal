@@ -95,9 +95,9 @@ inline constexpr std::string_view kSessionsPageSql =
     " AND (?8 IS NULL OR s.group_id = ?8)"
     " AND (?9 OR s.pruned_at IS NULL)"
     // ?10/?11 the id-set filter (JSON arrays; ListSessionsFilter::ids), ?12
-    // the outcome bitmask (kOutcome* bits; 0 = any), ?13 the preset list
-    // (a JSON array). Each is a no-op when unbound, the same shape as the
-    // optional filters above.
+    // the outcome bitmask (bit N = OutcomeClass ordinal N; 0 = any), ?13 the
+    // preset list (a JSON array). ?10, ?11 and ?13 are no-ops when NULL; ?12
+    // must be bound (NULL matches nothing), as ListSessions always does.
     " AND (?10 IS NULL OR s.id IN (SELECT value FROM json_each(?10))"
     "      OR (?11 IS NOT NULL AND s.id NOT IN (SELECT value FROM json_each(?11))))"
     " AND (?12 = 0"
