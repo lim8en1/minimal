@@ -11,8 +11,10 @@
 //
 // THE SPEND, per request: every stored turn of the run's sessions, plus their
 // running turns' rounds. The asking session's running turn comes from the
-// request itself once it has rounds: the observer that fills the in-flight
-// table runs on its own thread and may not have seen the last round yet. A
+// request itself (the observer that fills the in-flight table runs on its own
+// thread and may not have seen the last round yet); its other turns still in
+// the table -- one whose completion the observer has not processed yet --
+// count beside it, told apart by the turn's identity (RoundUsage::turn). A
 // turn the observer is committing (in-flight table -> store) is read under its
 // commit lock, so it counts once. Rounds the observer has not processed yet
 // (its queue runs behind) are the one window left unseen.

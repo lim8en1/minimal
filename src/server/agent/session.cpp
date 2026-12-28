@@ -1785,6 +1785,7 @@ void Session::FinishTurn(TurnResult result, bool vetoed, std::int64_t first_seq,
         summary.tool_names_invoked = result.tool_names_invoked;
         summary.model = result.model;
         summary.turn_result = result.turn_result;
+        summary.turn = result.turn;
         summary.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started);
         observers_.NotifyTurnCompleted(InfoSnapshot(), std::move(summary));

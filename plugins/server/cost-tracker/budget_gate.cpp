@@ -1,6 +1,7 @@
 #include "budget_gate.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -72,13 +73,16 @@ std::optional<std::string> BudgetGate::Check(const agent::RoundGateRequest& requ
         }
         turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
                      std::make_move_iterator(history.turns.end()));
-        if (id == request.session_id && !request.turn_rounds.empty()) {
+        // The asking session's running turn from the request; any other turn
+        // of it still in the table (its completion not processed yet) beside
+        // it. Every other session's from the table alone.
+        const bool asking = id == request.session_id;
+        if (asking) {
             for (const auto& round : request.turn_rounds) turns.push_back(RecordOf(round));
-        } else {
-            auto live = in_flight_.Records(id);
-            turns.insert(turns.end(), std::make_move_iterator(live.begin()),
-                         std::make_move_iterator(live.end()));
         }
+        auto live = asking ? in_flight_.Records(id, request.turn) : in_flight_.Records(id);
+        turns.insert(turns.end(), std::make_move_iterator(live.begin()),
+                     std::make_move_iterator(live.end()));
     }
     const auto resolve = [this](const std::string& model) { return rates_.Resolve(model); };
     const SessionTotals totals = Aggregate(request.root_session_id, "", turns, resolve);

@@ -53,6 +53,7 @@ std::optional<RoundGateRegistry::Refusal> RoundGateRegistry::Check(
                                    request.root_session_id,
                                    request.model,
                                    request.round,
+                                   request.turn,
                                    request.turn_rounds,
                                    request.estimated_input_tokens,
                                    request.max_output_tokens,

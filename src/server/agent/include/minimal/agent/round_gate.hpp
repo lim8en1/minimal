@@ -30,7 +30,10 @@
 //     wins and later gates are not asked.
 //   - `turn_rounds` is authoritative for THIS session's running turn: session
 //     observers run on their own thread and may not have seen the latest
-//     round yet when the next request is gated.
+//     round yet when the next request is gated. `turn` names that turn
+//     (RoundUsage::turn), so a gate summing what observers recorded can
+//     leave out exactly the rounds `turn_rounds` replaces -- and keep an
+//     earlier turn whose completion the observers have not processed yet.
 
 #include <cstddef>
 #include <cstdint>
@@ -58,6 +61,8 @@ struct RoundGateRequest {
     std::string model;
     // 1-based: this request's position in the running turn.
     int round = 1;
+    // The running turn's identity (RoundUsage::turn).
+    std::uint64_t turn = 0;
     // This session's provider rounds so far in the running turn, oldest first.
     const std::vector<RoundUsage>& turn_rounds;
     // The request's input size as the request builder sizes it (the bytes/4
